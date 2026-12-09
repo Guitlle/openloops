@@ -33,6 +33,8 @@
 namespace lmms
 {
 
+class SampleClip;
+
 namespace gui
 {
 
@@ -92,10 +94,31 @@ public:
 	void setMonitorInput(bool monitor) { m_monitorInputModel.setValue(monitor); }
 	BoolModel* monitorInputModel() { return &m_monitorInputModel; }
 
+	// ---- Automatic Crossfades on Overlapping Clips ----
+	bool autoCrossfadeEnabled() const { return m_autoCrossfadeModel.value(); }
+	void setAutoCrossfadeEnabled(bool enabled) { m_autoCrossfadeModel.setValue(enabled); }
+	BoolModel* autoCrossfadeModel() { return &m_autoCrossfadeModel; }
+	void updateAutoCrossfades();
+
+	// ---- Take Lanes & Swipe Comping ----
+	bool takeLanesExpanded() const noexcept { return m_takeLanesExpanded; }
+	void setTakeLanesExpanded(bool expanded);
+	int numTakeLanes() const;
+	int soloTakeLane() const noexcept { return m_soloTakeLane; }
+	void setSoloTakeLane(int lane);
+
+	//! Add a WAV file clip onto a specific take lane (lane < 0 assigns next available take lane >= 1).
+	SampleClip* addTakeClip(const QString& wavPath, const TimePos& pos, int lane = -1);
+
+	//! Swipe-comp a region [start, end) from takeLane (> 0) into Lane 0 (Main Comp Lane),
+	//! splitting/trimming overlapping Lane 0 clips and applying automatic crossfades at splice points.
+	SampleClip* compRegionFromTake(int takeLane, const TimePos& start, const TimePos& end, tick_t crossfadePadTicks = 6);
+
 signals:
 	void playingChanged();
 	void recordArmedChanged(bool armed);
 	void monitorInputChanged(bool monitor);
+	void takeLanesChanged();
 
 public slots:
 	void updateClips();
@@ -108,9 +131,13 @@ private:
 	FloatModel m_panningModel;
 	BoolModel m_recordArmedModel;
 	BoolModel m_monitorInputModel;
+	BoolModel m_autoCrossfadeModel;
 	MixerChannelLcdModel m_mixerChannelModel;
 	AudioBusHandle m_audioBusHandle;
 	bool m_isPlaying;
+	bool m_takeLanesExpanded = false;
+	int m_soloTakeLane = -1;
+	bool m_updatingCrossfades = false;
 
 
 

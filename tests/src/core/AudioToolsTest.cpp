@@ -340,6 +340,73 @@ private slots:
 		QCOMPARE(slices, 4);
 		QCOMPARE(track->numOfClips(), 4);
 	}
+
+	void autoCrossfadeAndSwipeComping()
+	{
+		Song* song = Engine::getSong();
+		song->setTempo(120);
+		auto* track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(track != nullptr);
+		QVERIFY(track->autoCrossfadeEnabled());
+
+		// 1. Overlapping clips on Lane 0 automatically get matching equal-power crossfades
+		constexpr int sr = 48000;
+		auto bufA = makeSineBuffer(220.0f, 0.6f, sr * 2, sr); // 2s = 1 bar @ 120 BPM
+		auto bufB = makeSineBuffer(330.0f, 0.6f, sr * 2, sr);
+
+		auto* clipA = dynamic_cast<SampleClip*>(track->createClip(TimePos(0)));
+		clipA->setSampleBuffer(bufA);
+		clipA->setAutoResize(false);
+		clipA->changeLength(TimePos(DefaultTicksPerBar));
+
+		// Place clipB starting at 3/4 bar (overlap = 1/4 bar = 48 ticks = 500 ms @ 120 BPM)
+		auto* clipB = dynamic_cast<SampleClip*>(track->createClip(TimePos(DefaultTicksPerBar * 3 / 4)));
+		clipB->setSampleBuffer(bufB);
+		clipB->setAutoResize(false);
+		clipB->changeLength(TimePos(DefaultTicksPerBar));
+		track->updateAutoCrossfades();
+
+		QVERIFY2(std::abs(clipA->autoCrossfadeOutMs() - 500.0f) < 10.0f,
+			qPrintable(QStringLiteral("Expected ~500ms xfOut, got %1").arg(clipA->autoCrossfadeOutMs())));
+		QVERIFY2(std::abs(clipB->autoCrossfadeInMs() - 500.0f) < 10.0f,
+			qPrintable(QStringLiteral("Expected ~500ms xfIn, got %1").arg(clipB->autoCrossfadeInMs())));
+
+		// Disabling auto-crossfade clears automatic fades cleanly
+		track->setAutoCrossfadeEnabled(false);
+		QCOMPARE(clipA->autoCrossfadeOutMs(), 0.0f);
+		QCOMPARE(clipB->autoCrossfadeInMs(), 0.0f);
+
+		// 2. Take Lanes + Swipe Comping: Take 1 (220 Hz) & Take 2 (440 Hz) -> swipe-comp into Lane 0!
+		auto* compTrack = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(compTrack != nullptr);
+		auto take1Buf = makeSineBuffer(220.0f, 0.5f, sr * 2, sr);
+		auto take2Buf = makeSineBuffer(440.0f, 0.5f, sr * 2, sr);
+
+		auto* t1 = dynamic_cast<SampleClip*>(compTrack->createClip(TimePos(0)));
+		t1->setSampleBuffer(take1Buf);
+		t1->setTakeLane(1);
+		t1->setAutoResize(false);
+		t1->changeLength(TimePos(DefaultTicksPerBar));
+
+		auto* t2 = dynamic_cast<SampleClip*>(compTrack->createClip(TimePos(0)));
+		t2->setSampleBuffer(take2Buf);
+		t2->setTakeLane(2);
+		t2->setAutoResize(false);
+		t2->changeLength(TimePos(DefaultTicksPerBar));
+		QCOMPARE(compTrack->numTakeLanes(), 2);
+
+		// Swipe-comp first half of bar from Take 1, second half from Take 2 -> Lane 0 gets 2 crossfaded clips!
+		SampleClip* c1 = compTrack->compRegionFromTake(1, TimePos(0), TimePos(DefaultTicksPerBar / 2), 6);
+		QVERIFY(c1 != nullptr);
+		QCOMPARE(c1->takeLane(), 0);
+
+		SampleClip* c2 = compTrack->compRegionFromTake(2, TimePos(DefaultTicksPerBar / 2), TimePos(DefaultTicksPerBar), 6);
+		QVERIFY(c2 != nullptr);
+		QCOMPARE(c2->takeLane(), 0);
+		// Automatic crossfade must engage across the 6-tick comp splice boundary!
+		QVERIFY2(c2->autoCrossfadeInMs() > 10.0f,
+			qPrintable(QStringLiteral("Expected comp splice auto-crossfade, got %1 ms").arg(c2->autoCrossfadeInMs())));
+	}
 };
 
 QTEST_GUILESS_MAIN(AudioToolsTest)

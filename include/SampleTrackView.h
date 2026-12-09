@@ -91,6 +91,7 @@ private slots:
 	//! @brief Create and assign a new mixer Channel for this track.
 	void createMixerLine();
 	void corruptStateUpdate();
+	void updateTakeLanesLayout();
 
 
 private:
@@ -101,6 +102,7 @@ private:
 	FadeButton * m_activityIndicator;
 	QToolButton* m_armButton = nullptr;
 	QToolButton* m_monitorButton = nullptr;
+	QToolButton* m_takeLanesButton = nullptr;
 
 	TrackLabelButton * m_tlb;
 

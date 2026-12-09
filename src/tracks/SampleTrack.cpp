@@ -25,13 +25,20 @@
 
 #include "SampleTrack.h"
 
+#include <algorithm>
+#include <cmath>
+#include <unordered_map>
+#include <vector>
+
 #include <QDomElement>
 
+#include "AudioTools.h"
 #include "EffectChain.h"
 #include "Mixer.h"
 #include "panning.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
+#include "SampleBuffer.h"
 #include "SampleClip.h"
 #include "SamplePlayHandle.h"
 #include "SampleRecordHandle.h"
@@ -50,6 +57,7 @@ SampleTrack::SampleTrack(TrackContainer* tc) :
 	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, this, tr("Panning")),
 	m_recordArmedModel(false, this, tr("Record armed")),
 	m_monitorInputModel(false, this, tr("Monitor input")),
+	m_autoCrossfadeModel(true, this, tr("Auto-crossfade overlapping clips")),
 	m_mixerChannelModel(this),
 	m_audioBusHandle(tr("Sample track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel),
 	m_isPlaying(false)
@@ -60,6 +68,7 @@ SampleTrack::SampleTrack(TrackContainer* tc) :
 	connect(&m_mixerChannelModel, SIGNAL(dataChanged()), this, SLOT(updateMixerChannel()));
 	connect(&m_recordArmedModel, &BoolModel::dataChanged, this, &SampleTrack::updateLiveInputMonitoring);
 	connect(&m_monitorInputModel, &BoolModel::dataChanged, this, &SampleTrack::updateLiveInputMonitoring);
+	connect(&m_autoCrossfadeModel, &BoolModel::dataChanged, this, &SampleTrack::updateAutoCrossfades);
 }
 
 
@@ -106,11 +115,34 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 	}
 	else
 	{
+		// Determine active lane when Take Lanes are present:
+		// - If a specific lane is soloed, audition only that lane.
+		// - Else if any clip lives in a Take Lane (>0) AND Lane 0 has comped clips, play only Lane 0.
+		bool hasTakeLaneClips = false;
+		bool hasCompLaneClips = false;
+		for (int i = 0; i < numOfClips(); ++i)
+		{
+			if (auto* sc = dynamic_cast<SampleClip*>(getClip(i)))
+			{
+				if (sc->takeLane() > 0) { hasTakeLaneClips = true; }
+				else { hasCompLaneClips = true; }
+			}
+		}
+		const int activeLaneFilter = (m_soloTakeLane >= 0)
+			? m_soloTakeLane
+			: ((hasTakeLaneClips && hasCompLaneClips) ? 0 : -1);
+
 		bool nowPlaying = false;
 		for( int i = 0; i < numOfClips(); ++i )
 		{
 			Clip * clip = getClip( i );
 			auto sClip = dynamic_cast<SampleClip*>(clip);
+			if (!sClip) { continue; }
+			if (activeLaneFilter >= 0 && sClip->takeLane() != activeLaneFilter)
+			{
+				sClip->setIsPlaying(false);
+				continue;
+			}
 
 			if( _start >= sClip->startPosition() && _start < sClip->endPosition() )
 			{
@@ -203,6 +235,8 @@ void SampleTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& this
 	m_mixerChannelModel.saveSettings(doc, thisElem, "mixch");
 	m_recordArmedModel.saveSettings(doc, thisElem, "rec_armed");
 	m_monitorInputModel.saveSettings(doc, thisElem, "rec_monitor");
+	m_autoCrossfadeModel.saveSettings(doc, thisElem, "auto_crossfade");
+	if (m_takeLanesExpanded) { thisElem.setAttribute("take_lanes_expanded", "1"); }
 }
 
 
@@ -229,7 +263,10 @@ void SampleTrack::loadTrackSpecificSettings(const QDomElement & thisElem)
 	m_mixerChannelModel.loadSettings(thisElem, "mixch");
 	if (thisElem.hasAttribute("rec_armed")) { m_recordArmedModel.loadSettings(thisElem, "rec_armed"); }
 	if (thisElem.hasAttribute("rec_monitor")) { m_monitorInputModel.loadSettings(thisElem, "rec_monitor"); }
+	if (thisElem.hasAttribute("auto_crossfade")) { m_autoCrossfadeModel.loadSettings(thisElem, "auto_crossfade"); }
+	m_takeLanesExpanded = thisElem.attribute("take_lanes_expanded", "0").toInt() != 0;
 	updateLiveInputMonitoring();
+	updateAutoCrossfades();
 }
 
 
@@ -239,6 +276,7 @@ void SampleTrack::updateClips()
 {
 	Engine::audioEngine()->removePlayHandlesOfTypes( this, PlayHandle::Type::SamplePlayHandle );
 	setPlayingClips( false );
+	updateAutoCrossfades();
 }
 
 
@@ -269,6 +307,285 @@ void SampleTrack::updateLiveInputMonitoring()
 	m_audioBusHandle.setLiveInputMonitor(armed && monitor);
 	emit recordArmedChanged(armed);
 	emit monitorInputChanged(monitor);
+}
+
+void SampleTrack::updateAutoCrossfades()
+{
+	if (m_updatingCrossfades) { return; }
+	m_updatingCrossfades = true;
+
+	std::vector<SampleClip*> clips;
+	clips.reserve(static_cast<size_t>(numOfClips()));
+	for (int i = 0; i < numOfClips(); ++i)
+	{
+		if (auto* sc = dynamic_cast<SampleClip*>(getClip(i)))
+		{
+			clips.push_back(sc);
+		}
+	}
+
+	if (!m_autoCrossfadeModel.value() || clips.size() < 2)
+	{
+		for (SampleClip* c : clips)
+		{
+			c->setAutoCrossfadeMs(0.0f, 0.0f);
+		}
+		m_updatingCrossfades = false;
+		return;
+	}
+
+	std::vector<float> xfIn(clips.size(), 0.0f);
+	std::vector<float> xfOut(clips.size(), 0.0f);
+
+	for (size_t i = 0; i < clips.size(); ++i)
+	{
+		SampleClip* a = clips[i];
+		if (a->isMuted()) { continue; }
+		const tick_t aStart = a->startPosition().getTicks();
+		const tick_t aEnd = a->endPosition().getTicks();
+		if (aEnd <= aStart) { continue; }
+
+		for (size_t j = i + 1; j < clips.size(); ++j)
+		{
+			SampleClip* b = clips[j];
+			if (b->isMuted() || a->takeLane() != b->takeLane()) { continue; }
+			const tick_t bStart = b->startPosition().getTicks();
+			const tick_t bEnd = b->endPosition().getTicks();
+			if (bEnd <= bStart) { continue; }
+
+			const tick_t ovStart = std::max(aStart, bStart);
+			const tick_t ovEnd = std::min(aEnd, bEnd);
+			if (ovEnd <= ovStart) { continue; }
+
+			const tick_t ovTicks = ovEnd - ovStart;
+			const int sr = a->sample().sampleRate() > 0 ? a->sample().sampleRate() : 44100;
+			const double ovFrames = static_cast<double>(ovTicks) * static_cast<double>(Engine::framesPerTick(sr));
+			const float ovMs = static_cast<float>((ovFrames * 1000.0) / static_cast<double>(sr));
+
+			if (aStart < bStart && aEnd < bEnd)
+			{
+				// Classic A -> B crossfade
+				xfOut[i] = std::max(xfOut[i], ovMs);
+				xfIn[j] = std::max(xfIn[j], ovMs);
+			}
+			else if (bStart < aStart && bEnd < aEnd)
+			{
+				// Classic B -> A crossfade
+				xfOut[j] = std::max(xfOut[j], ovMs);
+				xfIn[i] = std::max(xfIn[i], ovMs);
+			}
+		}
+	}
+
+	for (size_t i = 0; i < clips.size(); ++i)
+	{
+		clips[i]->setAutoCrossfadeMs(xfIn[i], xfOut[i]);
+	}
+
+	m_updatingCrossfades = false;
+}
+
+void SampleTrack::setTakeLanesExpanded(bool expanded)
+{
+	if (m_takeLanesExpanded == expanded) { return; }
+	m_takeLanesExpanded = expanded;
+	emit takeLanesChanged();
+}
+
+int SampleTrack::numTakeLanes() const
+{
+	int maxLane = 0;
+	for (const Clip* c : getClips())
+	{
+		if (const auto* sc = dynamic_cast<const SampleClip*>(c))
+		{
+			maxLane = std::max(maxLane, sc->takeLane());
+		}
+	}
+	return maxLane;
+}
+
+void SampleTrack::setSoloTakeLane(int lane)
+{
+	const int clamped = lane < 0 ? -1 : std::clamp(lane, 0, 32);
+	if (m_soloTakeLane == clamped) { return; }
+	m_soloTakeLane = clamped;
+	updateClips();
+	emit takeLanesChanged();
+}
+
+SampleClip* SampleTrack::addTakeClip(const QString& wavPath, const TimePos& pos, int lane)
+{
+	const int targetLane = lane >= 0 ? lane : (numTakeLanes() + 1);
+	auto* clip = dynamic_cast<SampleClip*>(createClip(pos));
+	if (!clip) { return nullptr; }
+	clip->setSampleFile(wavPath);
+	clip->setTakeLane(targetLane);
+	clip->setDeclickMode(DeclickMode::Transient);
+	emit takeLanesChanged();
+	return clip;
+}
+
+SampleClip* SampleTrack::compRegionFromTake(
+	int takeLane, const TimePos& start, const TimePos& end, tick_t crossfadePadTicks)
+{
+	const tick_t selStart = start.getTicks();
+	const tick_t selEnd = end.getTicks();
+	if (takeLane <= 0 || selEnd <= selStart) { return nullptr; }
+
+	// 1. Locate source clip on takeLane covering the largest overlap with [selStart, selEnd)
+	SampleClip* srcClip = nullptr;
+	tick_t bestOverlap = 0;
+	for (int i = 0; i < numOfClips(); ++i)
+	{
+		auto* sc = dynamic_cast<SampleClip*>(getClip(i));
+		if (!sc || sc->takeLane() != takeLane || sc->sample().sampleSize() == 0) { continue; }
+		const tick_t ov = std::min(selEnd, sc->endPosition().getTicks())
+			- std::max(selStart, sc->startPosition().getTicks());
+		if (ov > bestOverlap)
+		{
+			bestOverlap = ov;
+			srcClip = sc;
+		}
+	}
+	if (!srcClip) { return nullptr; }
+
+	const tick_t pad = std::max<tick_t>(0, crossfadePadTicks);
+	const tick_t srcStart = srcClip->startPosition().getTicks();
+	const tick_t srcEnd = srcClip->endPosition().getTicks();
+	const tick_t extStart = std::max(srcStart, selStart - pad);
+	const tick_t extEnd = std::min(srcEnd, selEnd + pad);
+	if (extEnd <= extStart) { return nullptr; }
+
+	const SampleBuffer& srcBuf = srcClip->sample().buffer();
+	const int sr = srcBuf.sampleRate() > 0 ? srcBuf.sampleRate() : 44100;
+	const double fpt = std::max(1.0, static_cast<double>(Engine::framesPerTick(sr)));
+
+	auto tickToFrameInClip = [&](SampleClip* c, tick_t tick) -> f_cnt_t {
+		const tick_t relTick = tick - c->startPosition().getTicks() - c->startTimeOffset().getTicks();
+		if (relTick <= 0) { return 0; }
+		const f_cnt_t raw = static_cast<f_cnt_t>(std::llround(static_cast<double>(relTick) * fpt));
+		return std::min<f_cnt_t>(raw, static_cast<f_cnt_t>(c->sample().sampleSize()));
+	};
+
+	f_cnt_t f0 = tickToFrameInClip(srcClip, extStart);
+	f_cnt_t f1 = tickToFrameInClip(srcClip, extEnd);
+	if (f1 <= f0 + 16) { return nullptr; }
+	f0 = AudioTools::findZeroCrossing(srcBuf, f0, 128);
+	f1 = AudioTools::findZeroCrossing(srcBuf, f1, 128);
+	if (f1 <= f0) { return nullptr; }
+
+	auto compBuf = AudioTools::crop(srcBuf, f0, f1);
+
+	// 2. Carve out [selStart, selEnd) on Lane 0 (Main Comp Lane) so adjacent takes never double-play
+	std::vector<SampleClip*> lane0Clips;
+	for (int i = 0; i < numOfClips(); ++i)
+	{
+		if (auto* sc = dynamic_cast<SampleClip*>(getClip(i)); sc && sc->takeLane() == 0)
+		{
+			lane0Clips.push_back(sc);
+		}
+	}
+
+	for (SampleClip* existing : lane0Clips)
+	{
+		const tick_t cStart = existing->startPosition().getTicks();
+		const tick_t cEnd = existing->endPosition().getTicks();
+		if (cEnd <= selStart || cStart >= selEnd) { continue; }
+
+		if (cStart >= selStart && cEnd <= selEnd)
+		{
+			// Completely covered by the new comp phrase -> remove cleanly
+			delete existing;
+		}
+		else if (cStart < selStart && cEnd > selEnd)
+		{
+			// Split existing Lane 0 clip into left [cStart, selStart) and right [selEnd, cEnd)
+			const SampleBuffer& eb = existing->sample().buffer();
+			const f_cnt_t cutL = tickToFrameInClip(existing, selStart);
+			const f_cnt_t cutR = tickToFrameInClip(existing, selEnd);
+			const f_cnt_t totalF = static_cast<f_cnt_t>(eb.size());
+			const float gDb = existing->gainDb();
+			const float pSt = existing->pitchSemitones();
+			const DeclickMode dc = existing->declickMode();
+
+			if (cutR < totalF)
+			{
+				auto rightBuf = AudioTools::crop(eb, cutR, totalF);
+				auto* rightClip = dynamic_cast<SampleClip*>(createClip(TimePos(selEnd)));
+				if (rightClip)
+				{
+					rightClip->setSampleBuffer(rightBuf);
+					rightClip->setTakeLane(0);
+					rightClip->setGainDb(gDb);
+					rightClip->setPitchSemitones(pSt);
+					rightClip->setDeclickMode(dc);
+					rightClip->setAutoResize(false);
+					rightClip->changeLength(TimePos(cEnd - selEnd));
+				}
+			}
+			if (cutL > 0)
+			{
+				existing->setSampleBuffer(AudioTools::crop(eb, 0, cutL));
+				existing->setAutoResize(false);
+				existing->changeLength(TimePos(selStart - cStart));
+			}
+			else
+			{
+				delete existing;
+			}
+		}
+		else if (cStart < selStart && cEnd > selStart)
+		{
+			// Trim right side of existing clip at selStart
+			const SampleBuffer& eb = existing->sample().buffer();
+			const f_cnt_t cutL = tickToFrameInClip(existing, selStart);
+			if (cutL > 0)
+			{
+				existing->setSampleBuffer(AudioTools::crop(eb, 0, cutL));
+				existing->setAutoResize(false);
+				existing->changeLength(TimePos(selStart - cStart));
+			}
+			else
+			{
+				delete existing;
+			}
+		}
+		else if (cStart < selEnd && cEnd > selEnd)
+		{
+			// Trim left side of existing clip at selEnd
+			const SampleBuffer& eb = existing->sample().buffer();
+			const f_cnt_t cutR = tickToFrameInClip(existing, selEnd);
+			const f_cnt_t totalF = static_cast<f_cnt_t>(eb.size());
+			if (cutR < totalF)
+			{
+				existing->setSampleBuffer(AudioTools::crop(eb, cutR, totalF));
+				existing->movePosition(TimePos(selEnd));
+				existing->setAutoResize(false);
+				existing->changeLength(TimePos(cEnd - selEnd));
+			}
+			else
+			{
+				delete existing;
+			}
+		}
+	}
+
+	// 3. Insert the comped phrase onto Lane 0 at extStart (overlaps by pad ticks -> auto-crossfaded!)
+	auto* compClip = dynamic_cast<SampleClip*>(createClip(TimePos(extStart)));
+	if (!compClip) { return nullptr; }
+	compClip->setSampleBuffer(compBuf);
+	compClip->setTakeLane(0);
+	compClip->setGainDb(srcClip->gainDb());
+	compClip->setPitchSemitones(srcClip->pitchSemitones());
+	compClip->setDeclickMode(srcClip->declickMode() == DeclickMode::None ? DeclickMode::Transient : srcClip->declickMode());
+	compClip->setAutoResize(false);
+	compClip->changeLength(TimePos(extEnd - extStart));
+
+	updateAutoCrossfades();
+	emit takeLanesChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+	return compClip;
 }
 
 } // namespace lmms
