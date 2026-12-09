@@ -66,6 +66,7 @@ Pass `--json` before any subcommand for machine-readable output.
 | `track freeze <track> [--tail 0.5] [--bars 0] [--pre-mixer] [--output-dir DIR]` | Non-destructively bounce an instrument track to a frozen companion WAV clip |
 | `track unfreeze <track> [--remove-file]` | Remove frozen companion track and unmute the live instrument track |
 | `pattern <track> --notes <expr> [--steps STR \| --euclid P,S[,R]] [--bar 0] [--bars 1] [--gate 0.85] [--volume 100]` | Write notes, chords (`chord:F3:min7`, `[F3+Ab3+C4]`), or scales (`scale:F2:minor`) into a `MidiClip` |
+| `steps [track] [--pattern N] [--ascii STR] [--count 1..128] [--div DIV] [--euclid P,S[,R]] [--fill-every N] [--rotate N] [--humanize] [--swing 0..100] [--clear]` | Configure Pattern Editor step tracks: ASCII notation (`X/x/o/.`), polymetric step counts, polyrhythmic divisions (`1/8`, `1/8T`, `1/16`, `1/16T`, `1/32`, `5:4`, `7:4`), Euclidean rhythms, and global swing |
 | `groove styles` | List built-in rhythm styles (`house`, `hiphop`, `trap`, `rock`, `breakbeat`) |
 | `groove apply <track> <style> [--complexity 0..1] [--intensity 0..1] [--swing 0..0.6] [--humanize 0..1] [--fill 0..1] [--bars 2] [--bar 0] [--seed 1] [--no-kick\|--no-snare\|--no-hats\|--no-perc]` | Generate a multi-bar drum groove directly into `<track>` |
 | `params <track> [--filter SUBSTR]` | List automatable parameters on `<track>` (native or CLAP) |
@@ -81,14 +82,17 @@ Pass `--json` before any subcommand for machine-readable output.
 | `mixer sidechain <from> <to> [--amount 1.0]` | Shorthand to route `<from>` into `<to>`'s Aux 3/4 sidechain bus |
 | `mixer unsend <from> <to>` | Remove a mixer send |
 
-### Live Recording, Audio Clip Tools & Consolidation
+### Live Recording, Comping, Audio Clip Tools & Consolidation
 | Command | Description |
 | :--- | :--- |
 | `record status` | Inspect audio input capture device, live recording state, and frames recorded |
 | `record arm <track> [--disarm] [--monitor]` | Arm/disarm a `SampleTrack` (created automatically if missing) and toggle live input monitoring |
-| `record start [--track NAME] [--gain dB] [--mode 0..3] [--count-in 0..4] [--auto-thresh dBFS] [--output-dir DIR]` | Start RT-safe WAV capture (`mode`: `0=Stereo`, `1=MonoL`, `2=MonoR`, `3=MonoSum`; `--auto-thresh` enables On-Input auto-trigger) |
+| `record start [--track NAME] [--gain dB] [--mode 0..3] [--count-in 0..4] [--auto-thresh dBFS] [--latency-offset ms] [--no-latency-comp] [--output-dir DIR]` | Start RT-safe WAV capture (`mode`: `0=Stereo`, `1=MonoL`, `2=MonoR`, `3=MonoSum`; `--auto-thresh` enables On-Input auto-trigger) |
 | `record stop [--no-clip]` | Stop recording and insert the recorded WAV clip onto the armed track |
-| `record split-take [--mute-previous]` | Finalize current take into a clip and start the next take immediately |
+| `record split-take [--mute-previous] [--no-take-lanes]` | Finalize current take into a Take Lane clip and start the next take immediately |
+| `record dump-retro [--track NAME] [--seconds 20] [--output-dir DIR]` | Retrospective Capture: dump the last N seconds of unrecorded audio input to a WAV clip |
+| `comp lanes <track> [--expand\|--collapse] [--solo N] [--auto-xf\|--no-auto-xf]` | Inspect or configure Take Lanes and Automatic Crossfades on a `SampleTrack` |
+| `comp swipe <track> <take_lane> <start_bar> <end_bar>` | Swipe-comp a bar range from a Take Lane onto Lane 0 with automatic crossfades |
 | `clip analyze <track> [--clip 0]` | Report peak dBFS, RMS dBFS, and detected pitch |
 | `clip normalize <track> [--target-db -0.1] [--clip 0]` | Normalize WAV peak to target dBFS |
 | `clip trim <track> [--threshold-db -60] [--clip 0]` | Trim leading/trailing silence |
@@ -154,6 +158,6 @@ Newline-delimited JSON-RPC 2.0 over a Unix domain stream socket (`AF_UNIX`, `SOC
 
 ### Supported RPC Methods (`OpenLoopsRpcServer`)
 * **Session:** `ping`, `get_state`, `set_bpm`, `play`, `stop`, `list_plugins`, `get_pdc`
-* **Tracks & Patterns:** `add_track`, `set_pattern`, `list_params`, `set_param`, `set_track_mix`, `list_groove_styles`, `generate_groove`, `freeze_track`, `unfreeze_track`
+* **Tracks & Patterns:** `add_track`, `set_pattern`, `pattern_steps`, `list_params`, `set_param`, `set_track_mix`, `list_groove_styles`, `generate_groove`, `freeze_track`, `unfreeze_track`
 * **Mixer:** `create_mixer_channel`, `list_mixer`, `set_mixer_channel`, `add_send`, `remove_send`
-* **Recording & Audio:** `record_status`, `record_start`, `record_stop`, `record_split_take`, `track_arm`, `clip_audio_tools`, `consolidate`
+* **Recording, Comping & Audio:** `record_status`, `record_start`, `record_stop`, `record_split_take`, `record_dump_retro`, `track_arm`, `track_take_lanes`, `track_comp_take`, `clip_audio_tools`, `consolidate`

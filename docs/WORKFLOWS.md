@@ -6,32 +6,40 @@ This guide covers the modern production workflows built into OpenLoops Studio: l
 
 ## 1. Live Audio Recording & Comping
 
-OpenLoops Studio uses a lock-free ring buffer (`AudioRecorder`) to stream audio from JACK or PortAudio directly to 24-bit/float WAV files without allocating or blocking on the real-time audio thread.
+OpenLoops Studio uses a lock-free ring buffer (`AudioRecorder`) to stream audio from **ALSA, JACK, PortAudio, or SDL** directly to WAV files without allocating or blocking on the real-time audio thread, with **zero-restart Input Device hot-swap** right inside the Audio Recorder dialog.
 
 ### Basic Recording Flow
-1. Create or select a **SampleTrack** in the Song Editor.
-2. Click the track's **Arm** button (and optionally **Monitor** to hear live input through the track's mixer channel).
-3. Configure recording options in the toolbar / Audio Recorder controls:
+1. Create or select a **SampleTrack** in the Song Editor (or open its `SampleTrackWindow` to use the compact `[R] Arm`, `[M] Mon`, and `● Recorder...` strip).
+2. Arm the track (and optionally enable **Monitor** to hear live input through the track's mixer channel).
+3. Configure recording options in the **Audio Recorder & Clip Editor** (`Ctrl+Shift+R`) or toggle recording directly in the Song Editor with **`Ctrl+R`**:
+   * **Input Device:** Switch live capture inputs across ALSA/JACK/PortAudio/SDL with zero restart.
    * **Input Mode:** `Stereo (1+2)`, `Mono Left (1)`, `Mono Right (2)`, or `Mono Sum (1+2)`.
    * **Input Gain:** `-24..+24 dB`.
-   * **Count-In:** `0–4` bars of metronome pre-roll before capture begins.
+   * **Count-In:** `0–4` bars of automatic **audible metronome clicks** before capture begins (including clean parked Bar 1 Count-In so clips land right on Bar 1).
    * **On-Input Auto-Threshold:** Arm recording to wait automatically until input exceeds your chosen threshold (e.g. `-36 dBFS`), then start capturing seamlessly.
-4. Click **Record** to start and **Stop** to finalize the WAV and place a `SampleClip` automatically on the armed track.
+   * **Auto Punch-In/Out & Latency Compensation:** Punch in/out cleanly over a loop/selection range with automatic round-trip latency compensation.
+4. Click **Record** (`Ctrl+R`) to start and **Stop** to finalize the WAV and place a `SampleClip` automatically on the armed track.
 
-### Multi-Take Comping (`Split Take`)
-* While recording, trigger **Split Take** (or `openloops-cli record split-take --mute-previous`) to finish the current take WAV into a clip on the track and immediately start a fresh take WAV with zero dropout.
+### Multi-Take Comping, Take Lanes & Retrospective Capture
+* **Split Take & Loop Auto-Take Lanes:** While recording (or looping a bar range), OpenLoops can automatically file each pass into numbered **Take Lanes** with zero dropout, and apply **Automatic Crossfades** on overlapping clips.
+* **Swipe Comping:** Expand Take Lanes on any `SampleTrack` (or run `openloops-cli comp swipe`) to promote the best phrases onto Lane 0 with automatic crossfades.
+* **Retrospective Audio Capture:** Even if you forgot to hit Record, dump the rolling input buffer (`openloops-cli record dump-retro --seconds 20`) straight onto a `SampleTrack` clip.
 
 ---
 
 ## 2. Audio Clip Editor & Offline Audio Tools
 
-Open the **Audio Tools / Clip Editor** dialog from any `SampleClip` context menu (`Edit Audio / Audio Tools...`) or drive every operation via `openloops-cli clip ...`.
+Double-click **any** `SampleClip` block in the Song Editor (even an empty one) or press **`Ctrl+Shift+R`** to open the **Audio Recorder & Clip Editor** pre-targeted to that clip and track (`Load Audio...` supports WAV, MP3, OGG, Opus, FLAC, AIFF, AU, CAF, VOX, and `.ds`).
+
+* **Audition Playhead & Transport Feedback:** An animated emerald playhead sweeps across the waveform synced to selection bounds and clip pitch ratio, with live `▶ Playing...` / `■ Stop` feedback.
+* **100-Step Undo / Redo & History Menu:** Every destructive edit pushes a labeled snapshot onto a 100-step RAM-capped stack (`Ctrl+Z`, `Ctrl+Shift+Z` / `Ctrl+Y`, plus a clickable `↩` / `↪` History dropdown to jump back N steps in one click).
 
 ### Non-Destructive Clip Properties
 Applied in real time during playback with zero file rewriting:
 * **Gain (dB)** and **Pitch (`-24..+24 st`)**
-* **Fade-In / Fade-Out (ms)**
+* **Fade-In / Fade-Out (ms)** & fade curve shapes
 * **De-Click Mode:** `0 = None`, `1 = Transient` (2 ms), `2 = Generic` (8 ms), `3 = Smooth` (20 ms)
+* **Reverse**, **Invert Polarity**, **Swap L↔R**, **Mono Sum**, and **Reset Clip Props**
 
 ### Offline Processing & Analysis
 * **Analyze:** Reports Peak dBFS, RMS dBFS, and detected fundamental pitch.
@@ -71,7 +79,13 @@ Built-in Waveform Similarity Overlap-Add (WSOLA) engine lets you warp audio clip
 
 ---
 
-## 4. Piano Roll, Pattern Editor & Groove Designer
+## 4. Piano Roll, Pattern Editor Overhaul & Groove Designer
+
+### Pattern Editor (Polymeter, Polyrhythm, Swing & Inline Step Graph)
+* **Vector Step Pads:** Crisp bar-aligned rounded step pads with beat-group shading, live velocity fill bars, active playhead glow, and a `+ Add Instrument / Track` footer.
+* **Per-Track Polymeter (`1..128` steps) & Polyrhythm (`1/8`, `1/8T`, `1/16`, `1/16T`, `1/32`, `5:4`, `7:4`):** Click any track's right-edge polymeter pill or context menu to set independent step counts and rhythmic subdivisions — each track loops independently inside the pattern.
+* **Global Swing & Groove Tools:** Dial global Pattern Swing (`0..100%`) directly in the Pattern Editor toolbar, or apply **Euclidean**, **Fill Every N**, **Rotate**, **Humanize**, and **ASCII Step Input** (`X` accent, `x` hit, `o` ghost, `.` rest).
+* **Inline Step Graph Editor:** Toggle **Graph** in the Pattern Editor toolbar to paint per-step **Velocity**, **Pan**, **Pitch**, and **Micro-Shift** directly underneath the active track's step pads.
 
 ### Piano Roll
 * **1-Click Portamento / Slide Notes:** Toggle the Slide flag on any note to glide pitch smoothly from overlapping notes (supported by native instruments and CLAP synths with note expressions).

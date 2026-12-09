@@ -67,7 +67,7 @@ SET(PROJECT_COPYRIGHT   "2008-${PROJECT_YEAR} LMMS Developers & OpenLoops Studio
 SET(VERSION_MAJOR       "0")
 SET(VERSION_MINOR       "1")
 SET(VERSION_RELEASE     "0")
-SET(VERSION_STAGE       "alpha.1")
+SET(VERSION_STAGE       "alpha.2")
 SET(VERSION_BUILD       "")
 SET(VERSION             "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_RELEASE}")
 IF(VERSION_STAGE)
@@ -840,6 +840,27 @@ IF(LMMS_BUILD_LINUX)
 		"${CMAKE_SOURCE_DIR}/src/gui/embed.cpp"
 		DESTINATION "include/lmms/")
 ENDIF(LMMS_BUILD_LINUX)
+
+# Install OpenLoops Python live-coding SDK, CLI launcher, and license attributions
+INSTALL(FILES
+	"${CMAKE_SOURCE_DIR}/python/openloops.py"
+	DESTINATION "${DATA_DIR}/openloops/python")
+INSTALL(PROGRAMS
+	"${CMAKE_SOURCE_DIR}/python/openloops_cli.py"
+	DESTINATION "${DATA_DIR}/openloops/python")
+INSTALL(FILES
+	"${CMAKE_SOURCE_DIR}/LICENSE.txt"
+	"${CMAKE_SOURCE_DIR}/THIRD_PARTY_LICENSES.md"
+	DESTINATION "${DATA_DIR}/openloops/licenses")
+IF(NOT WIN32)
+	INSTALL(CODE "
+		file(MAKE_DIRECTORY \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${BIN_DIR}\")
+		file(CREATE_LINK
+			\"../${DATA_DIR}/openloops/python/openloops_cli.py\"
+			\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${BIN_DIR}/openloops-cli\"
+			SYMBOLIC)
+	")
+ENDIF()
 
 #
 # add distclean-target

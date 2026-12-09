@@ -269,7 +269,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rstart.add_argument("--gain", type=float, default=None, help="Input gain in dB (-24..+24)")
     p_rstart.add_argument("--mode", type=int, default=None, help="Input mode: 0=Stereo, 1=MonoL, 2=MonoR, 3=MonoSum")
     p_rstart.add_argument("--count-in", type=int, default=None, help="Count-in pre-roll bars (0..4)")
-    p_rstart.add_argument("--auto-thresh", type=float, default=None, help="Edison On-Input trigger threshold in dBFS (e.g. -36)")
+    p_rstart.add_argument("--auto-thresh", type=float, default=None, help="On-Input auto-trigger threshold in dBFS (e.g. -36)")
     p_rstart.add_argument("--latency-offset", type=float, default=None, help="Manual round-trip latency calibration offset (ms)")
     p_rstart.add_argument("--no-latency-comp", action="store_true", help="Disable automatic round-trip latency compensation")
     p_rstart.add_argument("--output-dir", default="", help="Optional WAV directory")

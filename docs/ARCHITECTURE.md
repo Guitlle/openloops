@@ -10,7 +10,7 @@ OpenLoops Studio is a lean Qt 6 / C++20 fork of LMMS (`master` / post-`1.3.0-alp
 To keep the codebase agile and fast to build (~6.6 MB Release `openloops` binary, ~73–177 KB per modern plugin `.so`):
 * Removed Qt 5 compatibility branches (Qt 6 + C++20 native).
 * Removed legacy bundled LADSPA suites (`CALF`, `CAPS`, `CMT`, `TAP`, `SWH`), Wine/VST2 bridges, and redundant legacy instrument/effect plugins (~70k+ LOC removed).
-* Curated the plugin roster in [`cmake/modules/PluginList.cmake`](../cmake/modules/PluginList.cmake) to **35 focused plugins** (9 Instruments, 22 Effects & Meters, 4 I/O & Open Formats).
+* Curated the plugin roster in [`cmake/modules/PluginList.cmake`](../cmake/modules/PluginList.cmake) to **37 focused plugins** (9 Instruments, 24 Effects & Meters, 4 I/O & Open Formats).
 
 ---
 
@@ -23,11 +23,22 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ```
 
-### Running the Headless CTest Suite (27 Suites)
+### Running the Headless CTest Suite (29 Suites)
 Every core subsystem and modern built-in plugin has automated DSP, XML round-trip, and headless Qt `offscreen` GUI verification:
 
 ```bash
 QT_QPA_PLATFORM=offscreen ctest --test-dir build/tests --output-on-failure
+```
+
+### Packaging Linux Releases (AppImage & Portable Tarball)
+OpenLoops Studio uses CPack + `linuxdeploy` + `linuxdeploy-plugin-qt` ([`cmake/linux/LinuxDeploy.cmake`](../cmake/linux/LinuxDeploy.cmake)) and automates release builds in [`.github/workflows/release.yml`](../.github/workflows/release.yml) whenever a `v*` tag is pushed:
+
+```bash
+# Build self-contained Linux x86_64 AppImage (bundles Qt 6, plugins, data, CLI & licenses)
+cpack --config build/CPackConfig.cmake
+
+# Or build a portable Linux .tar.gz archive
+cmake --install build --prefix dist/OpenLoops-Studio
 ```
 
 To iterate quickly on a single plugin and its test:

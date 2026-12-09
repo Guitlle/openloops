@@ -1,6 +1,6 @@
-# OpenLoops Studio — Built-in Plugin Reference (35 Plugins)
+# OpenLoops Studio — Built-in Plugin Reference (37 Plugins)
 
-OpenLoops Studio ships with **35 lean, curated built-in plugins** (9 Instruments, 22 Effects & Meters, 4 I/O & Open Formats) engineered for zero audio-thread allocations, zero locks in DSP loops, and small binary footprints (~73 KB–447 KB per `.so`).
+OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments, 24 Effects & Meters, 4 I/O & Open Formats) engineered for zero audio-thread allocations, zero locks in DSP loops, and small binary footprints (~73 KB–447 KB per `.so`).
 
 ---
 
@@ -9,12 +9,12 @@ OpenLoops Studio ships with **35 lean, curated built-in plugins** (9 Instruments
 | Category | Plugins |
 | :--- | :--- |
 | **Instruments (9)** | `DrumRack`, `AudioFileProcessor`, `SlicerT`, `TripleOscillator`, `Kicker`, `Sf2Player`, `Lb302`, `Monstro`, `ClapInstrument` |
-| **Dynamics (5)** | `Limiter`, `Compressor`, `NoiseGate`, `TransientShaper`, `LOMM` |
+| **Dynamics (6)** | `Limiter`, `Compressor`, `NoiseGate`, `DeEsser`, `TransientShaper`, `LOMM` |
 | **EQ & Filters (3)** | `ParametricEq`, `AutoFilter`, `Eq` |
 | **Saturation & Lo-Fi (3)** | `SoftClipper`, `LoFiColor`, `SlewDistortion` |
 | **Time, Space & Modulation (5)** | `ReverbSC`, `Delay`, `ChorusFlanger`, `FrequencyShifter`, `Dispersion` |
 | **Stereo, Rhythm & Control (3)** | `StereoUtility`, `GrooveShaper`, `PeakControllerEffect` |
-| **Meters & Open Hosts (7)** | `Oscilloscope`, `SpectrumAnalyzer`, `ClapEffect`, `Lv2Instrument`, `Lv2Effect`, `MidiImport`, `MidiExport` |
+| **Meters, Tuner & Open Hosts (8)** | `Tuner`, `Oscilloscope`, `SpectrumAnalyzer`, `ClapEffect`, `Lv2Instrument`, `Lv2Effect`, `MidiImport`, `MidiExport` |
 
 ---
 
@@ -71,6 +71,11 @@ OpenLoops Studio ships with **35 lean, curated built-in plugins** (9 Instruments
   * **Floor** (`-80..0 dB`, default `-60 dB`), **Ratio** (`1:1–20:1`, default `20:1`)
   * **Attack** (`0.1–50 ms`), **Hold** (`0–500 ms`), **Release** (`10–1000 ms`)
   * **SC HPF** (`20–500 Hz`, default `80 Hz`) to prevent low-end rumble from falsely opening the gate.
+
+### `DeEsser` — Zero-Latency Split-Band & Wide-Band Vocal De-Esser
+* Controls harsh vocal sibilance (`S`/`T`/`SH`) with zero lookahead latency.
+* **Modes:** **Split-Band** (attenuates only the sibilant frequency band while preserving warmth) and **Wide-Band** (transparently ducks full signal on sibilance bursts).
+* **Parameters:** **Frequency** (`2–12 kHz`), **Threshold**, **Range**, **Attack / Release**, and **Listen / Sibilance Audition** to solo the detector band.
 
 ### `TransientShaper` — Dual-Envelope Attack/Sustain Processor
 * Shapes punch and room/tail energy independently of signal level (ideal for drums, acoustic guitars, and synth plucks).
@@ -179,8 +184,9 @@ OpenLoops Studio ships with **35 lean, curated built-in plugins** (9 Instruments
 
 ---
 
-## Meters, I/O & Open Plugin Formats
+## Meters, Tuner, I/O & Open Plugin Formats
 
+* **`Tuner`** — Zero-latency real-time chromatic YIN pitch tuner with analog needle + cents readout, configurable A4 calibration (`415–465 Hz`), and silent mute-while-tuning switch.
 * **`Oscilloscope`** — Real-time stereo waveform visualizer.
 * **`SpectrumAnalyzer`** — Real-time FFT frequency analyzer.
 * **`ClapEffect`** — Native CLAP audio effect host with full-graph PDC and multi-bus Aux 3/4 sidechain support.
