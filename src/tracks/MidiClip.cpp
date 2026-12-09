@@ -569,6 +569,25 @@ void MidiClip::clear()
 
 
 
+void MidiClip::setStepCount(int steps)
+{
+	const int perBar = std::max(1, TimePos::stepsPerBar());
+	const int clampedSteps = std::max(perBar, ((steps + perBar - 1) / perBar) * perBar);
+	if (clampedSteps < m_steps)
+	{
+		for (int i = clampedSteps; i < m_steps; ++i)
+		{
+			setStep(i, false);
+		}
+	}
+	m_steps = clampedSteps;
+	updateLength();
+	emit dataChanged();
+}
+
+
+
+
 void MidiClip::addSteps()
 {
 	m_steps += TimePos::stepsPerBar();

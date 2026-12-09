@@ -59,6 +59,8 @@ endforeach()
 
 add_dependencies(ClapHostTest openloops_test_clap)
 add_dependencies(ContentManagerTest openloops_test_clap)
+add_dependencies(GrooveGeneratorTest audiofileprocessor)
+set_target_properties(GrooveGeneratorTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(MixerPdcTest openloops_test_clap clapeffect clapinstrument)
 set_target_properties(MixerPdcTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(ParametricEqTest parametriceq)

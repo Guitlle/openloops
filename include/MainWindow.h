@@ -30,6 +30,7 @@
 #include <QList>
 #include <QMainWindow>
 #include <QMdiArea>
+#include <QPointer>
 
 #include "ConfigManager.h"
 
@@ -43,6 +44,7 @@ namespace lmms
 namespace gui
 {
 
+class GrooveDesignerDialog;
 class PluginView;
 class SubWindow;
 class ToolButton;
@@ -154,6 +156,7 @@ public slots:
 	bool saveProjectAsNewVersion();
 	void saveProjectAsDefaultTemplate();
 	void showSettingsDialog();
+	void showGrooveDesigner();
 	void aboutLMMS();
 	void help();
 	void toggleAutomationEditorWin();
@@ -245,6 +248,7 @@ private:
 	QMenu * m_viewMenu;
 
 	ToolButton * m_metronomeToggle;
+	QPointer<GrooveDesignerDialog> m_grooveDesignerDialog;
 
 	SessionState m_session;
 	

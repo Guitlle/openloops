@@ -14,12 +14,16 @@
 #include <algorithm>
 #include <numeric>
 
+#include <QDir>
+#include <QFileInfo>
 #include <QtTest>
 
+#include "ConfigManager.h"
 #include "Engine.h"
 #include "GrooveGenerator.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
+#include "PatternStore.h"
 #include "Song.h"
 #include "Track.h"
 
@@ -187,6 +191,91 @@ private slots:
 		QCOMPARE(clip->length().getTicks(), 2 * DefaultTicksPerBar);
 
 		delete track;
+	}
+
+	void bundledKitSamplesExistForAllStyles()
+	{
+		const QString samplesDir = ConfigManager::inst()->factorySamplesDir();
+		for (const auto& info : GrooveGenerator::styles())
+		{
+			const DrumKitPreset preset = GrooveGenerator::kitPresetForStyle(info.style);
+			QVERIFY(!preset.kitName.isEmpty());
+			QCOMPARE(preset.pieces.size(), static_cast<size_t>(kDrumRoleCount));
+			for (const DrumKitSampleSpec& spec : preset.pieces)
+			{
+				const QString fullPath = QDir(samplesDir).filePath(spec.relativeSamplePath);
+				QVERIFY2(QFileInfo::exists(fullPath),
+					qPrintable(QString("Missing bundled drum sample: %1").arg(fullPath)));
+			}
+		}
+	}
+
+	void patternAutoDetectLoadKitAndApplyBeatSteps()
+	{
+		PatternStore* ps = Engine::patternStore();
+		QVERIFY(ps != nullptr);
+
+		// 1. User manually creates Kick and Snare tracks in Pattern Editor
+		auto* userKick = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		auto* userSnare = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		QVERIFY(userKick != nullptr);
+		QVERIFY(userSnare != nullptr);
+		userKick->setName("My Custom Kick");
+		userSnare->setName("Punchy Snare");
+
+		const PatternDrumMapping detected = GrooveGenerator::autoDetectPatternTracks(ps);
+		QCOMPARE(detected.kick, userKick);
+		QCOMPARE(detected.snare, userSnare);
+		QCOMPARE(detected.closedHat, nullptr);
+		QCOMPARE(detected.openHat, nullptr);
+		QCOMPARE(detected.perc, nullptr);
+
+		// 2. Load missing kit lanes (preserving user's custom Kick & Snare!)
+		const PatternDrumMapping completed = GrooveGenerator::loadStyleDrumKit(ps, GrooveStyle::Rock, true);
+		QCOMPARE(completed.kick, userKick);
+		QCOMPARE(completed.snare, userSnare);
+		QVERIFY(completed.closedHat != nullptr);
+		QVERIFY(completed.openHat != nullptr);
+		QVERIFY(completed.perc != nullptr);
+
+		// 3. Apply a 2-bar Rock groove to Pattern 0 -> must produce BeatClip Step notes (32 steps, DefaultKey)
+		GrooveParams gp;
+		gp.style = GrooveStyle::Rock;
+		gp.complexity = 0.7f;
+		gp.intensity = 0.8f;
+		gp.bars = 2;
+		gp.fillAmount = 0.6f;
+
+		const int hits = GrooveGenerator::applyToPattern(ps, 0, gp, completed);
+		QVERIFY(hits >= 20);
+
+		const std::array<InstrumentTrack*, kDrumRoleCount> tracks = {
+			completed.kick, completed.snare, completed.closedHat, completed.openHat, completed.perc
+		};
+		for (InstrumentTrack* tr : tracks)
+		{
+			auto* clip = dynamic_cast<MidiClip*>(tr->getClip(0));
+			QVERIFY(clip != nullptr);
+			QCOMPARE(clip->type(), MidiClip::Type::BeatClip);
+			QCOMPARE(clip->stepCount(), 32);
+			for (const Note* n : clip->notes())
+			{
+				QCOMPARE(n->type(), Note::Type::Step);
+				QCOMPARE(n->key(), DefaultKey);
+			}
+		}
+
+		// Kick and Snare must definitely have step hits in Rock groove
+		QVERIFY(static_cast<MidiClip*>(completed.kick->getClip(0))->notes().size() >= 4);
+		QVERIFY(static_cast<MidiClip*>(completed.snare->getClip(0))->notes().size() >= 4);
+
+		// 4. Switching to 1 bar shrinks step count cleanly to 16 steps
+		gp.bars = 1;
+		const int hits1Bar = GrooveGenerator::applyToPattern(ps, 0, gp, completed);
+		QVERIFY(hits1Bar >= 8);
+		QCOMPARE(static_cast<MidiClip*>(completed.kick->getClip(0))->stepCount(), 16);
+
+		Engine::getSong()->clearProject();
 	}
 };
 

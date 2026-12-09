@@ -1,5 +1,5 @@
 /*
- * GrooveDesignerDialog.h - GarageBand-style Rhythm & Groove Designer UI with X/Y Feel Pad
+ * GrooveDesignerDialog.h - Pattern-Editor-first Rhythm & Groove Designer UI with X/Y Feel Pad
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -14,6 +14,7 @@
 #ifndef OPENLOOPS_GROOVE_DESIGNER_DIALOG_H
 #define OPENLOOPS_GROOVE_DESIGNER_DIALOG_H
 
+#include <array>
 #include <vector>
 
 #include <QDialog>
@@ -23,6 +24,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QGroupBox;
 class QLabel;
 class QPushButton;
 class QSlider;
@@ -83,25 +85,58 @@ class GrooveDesignerDialog : public QDialog
 {
 	Q_OBJECT
 public:
+	enum class TargetMode
+	{
+		PatternEditor = 0,
+		SongEditorGmTrack = 1
+	};
+
 	explicit GrooveDesignerDialog(QWidget* parent = nullptr);
 
 	GrooveParams currentParams() const;
+	PatternDrumMapping currentPatternMapping() const;
+
+	void refreshSources();
+
+protected:
+	void showEvent(QShowEvent* event) override;
 
 private slots:
+	void onTargetModeChanged(int idx);
 	void onStyleChanged(int idx);
 	void onParamsEdited();
 	void onMutateClicked();
+	void onLoadStyleKitClicked();
+	void onAutoMapClicked();
+	void onPlayToggleClicked();
 	void onApplyClicked();
-	void onNewDrumTrackClicked();
+	void onNewSongGmTrackClicked();
+	void updatePlayButtonState();
 
 private:
-	void refreshTrackList(InstrumentTrack* selectTrack = nullptr);
-	InstrumentTrack* selectedTrack() const;
+	TargetMode currentTargetMode() const;
+	void refreshPatternTrackCombos(const PatternDrumMapping* overrideMapping = nullptr);
+	void refreshSongTrackList(InstrumentTrack* selectTrack = nullptr);
+	InstrumentTrack* selectedSongTrack() const;
 	void refreshPreview();
+	void updateStyleKitButtonLabel();
 
+	QComboBox* m_targetModeCombo = nullptr;
 	QComboBox* m_styleCombo = nullptr;
 	QLabel* m_styleDescLabel = nullptr;
-	QComboBox* m_trackCombo = nullptr;
+
+	// Pattern Editor multi-track target UI
+	QGroupBox* m_patternMapBox = nullptr;
+	QLabel* m_patternInfoLabel = nullptr;
+	QPushButton* m_loadKitBtn = nullptr;
+	QPushButton* m_autoMapBtn = nullptr;
+	std::array<QComboBox*, kDrumRoleCount> m_roleCombos{};
+
+	// Song Editor single GM track target UI (optional mode)
+	QWidget* m_songTargetWidget = nullptr;
+	QComboBox* m_songTrackCombo = nullptr;
+	QPushButton* m_newGmTrackBtn = nullptr;
+
 	GrooveXYPad* m_xyPad = nullptr;
 	GroovePreviewStrip* m_previewStrip = nullptr;
 	QLabel* m_feelReadout = nullptr;
@@ -118,12 +153,15 @@ private:
 	QCheckBox* m_percCheck = nullptr;
 	QCheckBox* m_liveApplyCheck = nullptr;
 	QLabel* m_statusLabel = nullptr;
+	QPushButton* m_playBtn = nullptr;
+	QPushButton* m_applyBtn = nullptr;
 
 	uint32_t m_seed = 1;
 	bool m_updatingUi = false;
 };
 
 } // namespace gui
+
 } // namespace lmms
 
 #endif // OPENLOOPS_GROOVE_DESIGNER_DIALOG_H
