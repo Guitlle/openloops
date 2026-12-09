@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(deesser
+	DeEsserDsp.h
+	DeEsserControls.cpp
+	DeEsserEffect.cpp
+	DeEsserView.cpp
+	MOCFILES
+	DeEsserControls.h
+	DeEsserView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

@@ -32,6 +32,7 @@ SET(LMMS_PLUGIN_LIST
 	AutoFilter
 	ChorusFlanger
 	Compressor
+	DeEsser
 	Delay
 	Dispersion
 	Eq

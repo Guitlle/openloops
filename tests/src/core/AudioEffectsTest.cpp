@@ -31,6 +31,7 @@
 
 #include "../../../plugins/AutoFilter/AutoFilterDsp.h"
 #include "../../../plugins/ChorusFlanger/ChorusFlangerDsp.h"
+#include "../../../plugins/DeEsser/DeEsserDsp.h"
 #include "../../../plugins/Limiter/LimiterDsp.h"
 #include "../../../plugins/NoiseGate/NoiseGateDsp.h"
 #include "../../../plugins/StereoUtility/StereoUtilityDsp.h"
@@ -580,6 +581,93 @@ private slots:
 		}
 		ConfigManager::inst()->setValue("ui", "disableautoquit", prevAutoQuit);
 		QVERIFY2(gate->isAwake() && gateRunning, "NoiseGateEffect erroneously auto-quit while closed under Aux 3/4 external sidechain!");
+	}
+
+	void deEsserSplitBandSuppressionTransparencyAndListen()
+	{
+		// 1. Plugin instantiation & zero latency
+		std::unique_ptr<Effect> fx(Effect::instantiate("deesser", nullptr, nullptr));
+		QVERIFY(fx != nullptr);
+		QVERIFY(fx->isOkay());
+		QCOMPARE(fx->latencySamples(), f_cnt_t{0});
+
+		constexpr double sr = 48000.0;
+		constexpr int frames = 4096;
+		StereoDeEsserDsp deesser;
+		StereoDeEsserDsp::Params p;
+		p.frequencyHz = 7000.0f;
+		p.bandwidthQ = 2.5f;
+		p.thresholdDb = -24.0f;
+		p.maxRangeDb = 16.0f;
+		p.releaseMs = 40.0f;
+		p.mode = DeEsserMode::SplitBand;
+		p.listen = false;
+
+		// 2. Bit-transparent when sibilance is below threshold (low vocal fundamental at 250 Hz)
+		std::vector<SampleFrame> lowVocal(frames);
+		std::vector<SampleFrame> origLow(frames);
+		for (int i = 0; i < frames; ++i)
+		{
+			const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * 250.0f * i / static_cast<float>(sr));
+			lowVocal[static_cast<size_t>(i)] = SampleFrame{s, s};
+			origLow[static_cast<size_t>(i)] = SampleFrame{s, s};
+		}
+		deesser.processBlock(lowVocal.data(), frames, sr, p);
+		float maxLowErr = 0.0f;
+		for (int i = 512; i < frames; ++i)
+		{
+			maxLowErr = std::max(maxLowErr, std::abs(lowVocal[static_cast<size_t>(i)][0] - origLow[static_cast<size_t>(i)][0]));
+		}
+		QVERIFY2(maxLowErr < 1e-4f, qPrintable(QStringLiteral("DeEsser altered low vocal fundamental by %1").arg(maxLowErr)));
+
+		// 3. Split-Band heavily attenuates 7 kHz sibilant burst (> 8 dB) while preserving 250 Hz fundamental (< 0.5 dB change)
+		deesser.reset();
+		std::vector<SampleFrame> mixBuf(frames);
+		for (int i = 0; i < frames; ++i)
+		{
+			const float low = 0.35f * std::sin(2.0f * std::numbers::pi_v<float> * 250.0f * i / static_cast<float>(sr));
+			const float sib = 0.50f * std::sin(2.0f * std::numbers::pi_v<float> * 7000.0f * i / static_cast<float>(sr));
+			mixBuf[static_cast<size_t>(i)] = SampleFrame{low + sib, low + sib};
+		}
+		deesser.processBlock(mixBuf.data(), frames, sr, p);
+		QVERIFY2(deesser.gainReductionDb() > 8.0f,
+			qPrintable(QStringLiteral("Expected > 8 dB sibilance GR, got %1 dB").arg(deesser.gainReductionDb())));
+
+		// Measure 250 Hz and 7000 Hz amplitudes via Goertzel/DFT projection over steady-state tail
+		auto measureToneAmp = [&](float hz) -> double {
+			double re = 0.0, im = 0.0;
+			const int start = 1024;
+			const int count = frames - start;
+			for (int i = start; i < frames; ++i)
+			{
+				const double ang = 2.0 * std::numbers::pi * static_cast<double>(hz) * i / sr;
+				const double s = mixBuf[static_cast<size_t>(i)][0];
+				re += s * std::cos(ang);
+				im += s * std::sin(ang);
+			}
+			return 2.0 * std::hypot(re, im) / static_cast<double>(count);
+		};
+		const double out250 = measureToneAmp(250.0f);
+		const double out7k = measureToneAmp(7000.0f);
+		QVERIFY2(std::abs(out250 - 0.35) < 0.03,
+			qPrintable(QStringLiteral("Split-Band damaged 250 Hz fundamental: got %1 vs 0.35").arg(out250)));
+		QVERIFY2(out7k < 0.20,
+			qPrintable(QStringLiteral("Split-Band failed to tame 7 kHz sibilance: got %1 vs 0.50").arg(out7k)));
+
+		// 4. Listen mode solos the sibilance band (passes 7 kHz, strongly rejects 250 Hz)
+		deesser.reset();
+		p.listen = true;
+		for (int i = 0; i < frames; ++i)
+		{
+			const float low = 0.35f * std::sin(2.0f * std::numbers::pi_v<float> * 250.0f * i / static_cast<float>(sr));
+			const float sib = 0.50f * std::sin(2.0f * std::numbers::pi_v<float> * 7000.0f * i / static_cast<float>(sr));
+			mixBuf[static_cast<size_t>(i)] = SampleFrame{low + sib, low + sib};
+		}
+		deesser.processBlock(mixBuf.data(), frames, sr, p);
+		const double listen250 = measureToneAmp(250.0f);
+		const double listen7k = measureToneAmp(7000.0f);
+		QVERIFY2(listen7k > 0.40 && listen250 < 0.03,
+			qPrintable(QStringLiteral("Listen mode isolation failed: 7k=%1, 250=%2").arg(listen7k).arg(listen250)));
 	}
 };
 
