@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="data/openloops-logo.svg" alt="OpenLoops Studio Logo" width="96" height="96" />
+</p>
+
 # OpenLoops Studio
 
 [![OpenLoops Studio CI](https://github.com/Guitlle/openloops/actions/workflows/ci.yml/badge.svg)](https://github.com/Guitlle/openloops/actions/workflows/ci.yml)

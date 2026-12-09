@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="waveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#FBBF24"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded dark studio squircle tile -->
+  <rect x="10" y="10" width="236" height="236" rx="54" ry="54" fill="url(#bgGrad)" stroke="#334155" stroke-width="5"/>
+
+  <!-- Subtle outer glow halos -->
+  <circle cx="94" cy="128" r="52" fill="none" stroke="#38BDF8" stroke-opacity="0.10" stroke-width="26"/>
+  <circle cx="162" cy="128" r="52" fill="none" stroke="#F59E0B" stroke-opacity="0.10" stroke-width="26"/>
+
+  <!-- Right open loop (amber/gold) — single seamless path starting behind top cyan crossing -->
+  <path d="M 131.0 86.2 A 52 52 0 1 1 131.0 169.8"
+        fill="none" stroke="url(#goldGrad)" stroke-width="19" stroke-linecap="round"/>
+
+  <!-- Dark cutout halo so the cyan loop cleanly crosses OVER gold at the top -->
+  <path d="M 118.0 81.8 A 52 52 0 0 1 143.6 112.6"
+        fill="none" stroke="#111A2B" stroke-width="28" stroke-linecap="round"/>
+
+  <!-- Left open loop (electric cyan) — single unbroken seamless path! -->
+  <path d="M 131.0 164.5 A 52 52 0 1 1 143.6 112.6"
+        fill="none" stroke="url(#cyanGrad)" stroke-width="19" stroke-linecap="round"/>
+
+  <!-- Crisp audio waveform threading through the center -->
+  <path d="M 56 128 L 83 128 L 97 104 L 116 152 L 136 96 L 154 148 L 169 128 L 200 128"
+        fill="none" stroke="#0B1120" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.80"/>
+  <path d="M 56 128 L 83 128 L 97 104 L 116 152 L 136 96 L 154 148 L 169 128 L 200 128"
+        fill="none" stroke="url(#waveGrad)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Accent peak dot -->
+  <circle cx="136" cy="96" r="5.5" fill="#FFFFFF"/>
+</svg>

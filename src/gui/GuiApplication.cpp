@@ -158,12 +158,12 @@ GuiApplication::GuiApplication()
 		p.setPen(QPen(QColor(56, 189, 248, 190), 2.0));
 		p.drawPath(wave);
 
-		// Loop ring emblem
-		p.setPen(QPen(QColor(56, 189, 248), 3.5));
-		p.setBrush(Qt::NoBrush);
-		p.drawEllipse(QPointF(54, 72), 20, 20);
-		p.setPen(QPen(QColor(249, 200, 70), 3.5));
-		p.drawEllipse(QPointF(72, 72), 20, 20);
+		// OpenLoops Studio logo mark
+		const QPixmap logoPix = embed::getIconPixmap("icon", 68, 68);
+		if (!logoPix.isNull())
+		{
+			p.drawPixmap(30, 44, 68, 68, logoPix);
+		}
 
 		// Title & subtitle
 		QFont titleFont = p.font();
