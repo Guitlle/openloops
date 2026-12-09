@@ -27,10 +27,21 @@
 
 
 #include <algorithm>
+#include <cmath>
 #include <QApplication>
+#include <QClipboard>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QHBoxLayout>
 #include <QInputDialog>
+#include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QPainter>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QVBoxLayout>
 #include <set>
 
 #include "AutomationEditor.h"
@@ -39,6 +50,7 @@
 #include "GuiApplication.h"
 #include "InstrumentTrackView.h"
 #include "MidiClip.h"
+#include "PatternEditor.h"
 #include "PianoRoll.h"
 #include "RenameDialog.h"
 #include "SongEditor.h"
@@ -47,8 +59,6 @@
 
 namespace lmms::gui
 {
-
-constexpr int BeatStepButtonOffset = 4;
 
 MidiClipView::MidiClipView( MidiClip* clip, TrackView* parent ) :
 	ClipView( clip, parent ),
@@ -61,11 +71,55 @@ MidiClipView::MidiClipView( MidiClip* clip, TrackView* parent ) :
 	// TODO if this option is ever added to the GUI, rename it to legacysepattern
 	m_legacySEPattern(ConfigManager::inst()->value("ui", "legacysebb", "0").toInt())
 {
-	connect( getGUI()->pianoRoll(), SIGNAL(currentMidiClipChanged()),
-			this, SLOT(update()));
+	setMouseTracking(true);
+	if (getGUI() && getGUI()->pianoRoll())
+	{
+		connect( getGUI()->pianoRoll(), SIGNAL(currentMidiClipChanged()),
+				this, SLOT(update()));
+	}
 	update();
 
 	setStyle( QApplication::style() );
+}
+
+
+int MidiClipView::stepGridWidth() const
+{
+	if (const_cast<MidiClipView*>(this)->fixedClips())
+	{
+		return std::max(32, width() - 2 * BORDER_WIDTH - StepPillWidth);
+	}
+	return std::max(16, width() - 2 * BORDER_WIDTH);
+}
+
+
+QRect MidiClipView::stepPillRect() const
+{
+	const int gridRight = BORDER_WIDTH + stepGridWidth();
+	const int pillH = std::max(16, height() - 8);
+	return QRect(gridRight + 4, (height() - pillH) / 2, StepPillWidth - 8, pillH);
+}
+
+
+int MidiClipView::stepAtX(int x) const
+{
+	const int steps = std::max(1, m_clip->stepCount());
+	const int gridW = stepGridWidth();
+	if (x < BORDER_WIDTH || x >= BORDER_WIDTH + gridW)
+	{
+		return -1;
+	}
+	const int step = static_cast<int>((static_cast<int64_t>(x - BORDER_WIDTH) * steps) / gridW);
+	return std::clamp(step, 0, steps - 1);
+}
+
+
+void MidiClipView::notifyPatternEditorActiveClip()
+{
+	if (getGUI() && getGUI()->patternEditor() && getGUI()->patternEditor()->m_editor)
+	{
+		getGUI()->patternEditor()->m_editor->setActiveStepClip(m_clip);
+	}
 }
 
 
@@ -257,12 +311,362 @@ void MidiClipView::constructContextMenu( QMenu * _cm )
 	{
 		_cm->addSeparator();
 
+		auto* stepCountMenu = _cm->addMenu(tr("Step Count (Polymeter) — %1").arg(m_clip->stepCount()));
+		for (int count : {4, 5, 6, 7, 8, 12, 16, 24, 32})
+		{
+			QAction* act = stepCountMenu->addAction(tr("%1 steps").arg(count), this, [this, count]() {
+				m_clip->setStepCount(count);
+				Engine::getSong()->setModified();
+				update();
+			});
+			act->setCheckable(true);
+			act->setChecked(m_clip->stepCount() == count);
+		}
+		stepCountMenu->addSeparator();
+		stepCountMenu->addAction(tr("Custom..."), this, [this]() {
+			bool ok = false;
+			const int val = QInputDialog::getInt(this, tr("Polymetric Step Count"),
+				tr("Number of steps (1–%1):").arg(MidiClip::MaxPatternSteps),
+				m_clip->stepCount(), 1, MidiClip::MaxPatternSteps, 1, &ok);
+			if (ok)
+			{
+				m_clip->setStepCount(val);
+				Engine::getSong()->setModified();
+				update();
+			}
+		});
+
+		auto* divMenu = _cm->addMenu(tr("Step Division (Polyrhythm) — %1").arg(MidiClip::stepDivisionLabel(m_clip->stepDivision())));
+		const std::pair<MidiClip::StepDivision, QString> divisions[] = {
+			{MidiClip::StepDivision::Eighth,           tr("1/8  (8 steps / bar)")},
+			{MidiClip::StepDivision::EighthTriplet,    tr("1/8T (12 steps / bar — 3:2 triplet)")},
+			{MidiClip::StepDivision::Sixteenth,        tr("1/16 (16 steps / bar)")},
+			{MidiClip::StepDivision::SixteenthTriplet, tr("1/16T (24 steps / bar — 3:4 rolls)")},
+			{MidiClip::StepDivision::ThirtySecond,     tr("1/32 (32 steps / bar)")},
+			{MidiClip::StepDivision::Quintuplet,       tr("5:4  (20 steps / bar — quintuplet)")},
+			{MidiClip::StepDivision::Septuplet,        tr("7:4  (28 steps / bar — septuplet)")},
+		};
+		for (const auto& [div, label] : divisions)
+		{
+			QAction* act = divMenu->addAction(label, this, [this, div]() {
+				m_clip->setStepDivision(div, true);
+				Engine::getSong()->setModified();
+				update();
+			});
+			act->setCheckable(true);
+			act->setChecked(m_clip->stepDivision() == div);
+		}
+
+		auto* fillMenu = _cm->addMenu(tr("Quick Fill & Groove"));
+		fillMenu->addAction(tr("Fill every 2 steps"), this, [this]() {
+			m_clip->fillEveryNSteps(2);
+			Engine::getSong()->setModified();
+			update();
+		});
+		fillMenu->addAction(tr("Fill every 4 steps"), this, [this]() {
+			m_clip->fillEveryNSteps(4);
+			Engine::getSong()->setModified();
+			update();
+		});
+		fillMenu->addAction(tr("Fill every 8 steps"), this, [this]() {
+			m_clip->fillEveryNSteps(8);
+			Engine::getSong()->setModified();
+			update();
+		});
+		fillMenu->addSeparator();
+		fillMenu->addAction(tr("Euclidean Rhythm..."), this, &MidiClipView::openEuclideanDialog);
+		fillMenu->addAction(tr("Rotate Left (←)"), this, [this]() {
+			m_clip->rotateSteps(-1);
+			Engine::getSong()->setModified();
+			update();
+		});
+		fillMenu->addAction(tr("Rotate Right (→)"), this, [this]() {
+			m_clip->rotateSteps(1);
+			Engine::getSong()->setModified();
+			update();
+		});
+		fillMenu->addAction(tr("Humanize Velocity & Timing"), this, [this]() {
+			m_clip->humanizeSteps(16, 2);
+			Engine::getSong()->setModified();
+			update();
+		});
+		fillMenu->addSeparator();
+		fillMenu->addAction(tr("Clear steps"), m_clip, &MidiClip::clear);
+
+		auto* asciiMenu = _cm->addMenu(tr("ASCII Step Notation"));
+		asciiMenu->addAction(tr("Copy Steps as Text"), this, &MidiClipView::copyStepsAsAscii);
+		asciiMenu->addAction(tr("Paste / Edit Steps as Text..."), this, &MidiClipView::openPasteAsciiDialog);
+
+		_cm->addSeparator();
+
 		_cm->addAction( embed::getIconPixmap( "step_btn_add" ),
 			tr( "Add steps" ), m_clip, SLOT(addSteps()));
 		_cm->addAction( embed::getIconPixmap( "step_btn_remove" ),
 			tr( "Remove steps" ), m_clip, SLOT(removeSteps()));
 		_cm->addAction( embed::getIconPixmap( "step_btn_duplicate" ),
 			tr( "Clone Steps" ), m_clip, SLOT(cloneSteps()));
+	}
+}
+
+
+void MidiClipView::showStepConfigPopup(const QPoint& globalPos)
+{
+	QMenu menu(this);
+
+	auto* countMenu = menu.addMenu(tr("Steps (Polymeter) — %1").arg(m_clip->stepCount()));
+	for (int count : {4, 5, 6, 7, 8, 12, 16, 24, 32})
+	{
+		QAction* act = countMenu->addAction(tr("%1 steps").arg(count), this, [this, count]() {
+			m_clip->setStepCount(count);
+			Engine::getSong()->setModified();
+			update();
+		});
+		act->setCheckable(true);
+		act->setChecked(m_clip->stepCount() == count);
+	}
+	countMenu->addSeparator();
+	countMenu->addAction(tr("Custom..."), this, [this]() {
+		bool ok = false;
+		const int val = QInputDialog::getInt(this, tr("Polymetric Step Count"),
+			tr("Number of steps (1–%1):").arg(MidiClip::MaxPatternSteps),
+			m_clip->stepCount(), 1, MidiClip::MaxPatternSteps, 1, &ok);
+		if (ok)
+		{
+			m_clip->setStepCount(val);
+			Engine::getSong()->setModified();
+			update();
+		}
+	});
+
+	auto* divMenu = menu.addMenu(tr("Division (Polyrhythm) — %1").arg(MidiClip::stepDivisionLabel(m_clip->stepDivision())));
+	const std::pair<MidiClip::StepDivision, QString> divisions[] = {
+		{MidiClip::StepDivision::Eighth,           tr("1/8  (8 / bar)")},
+		{MidiClip::StepDivision::EighthTriplet,    tr("1/8T (12 / bar — 3:2)")},
+		{MidiClip::StepDivision::Sixteenth,        tr("1/16 (16 / bar)")},
+		{MidiClip::StepDivision::SixteenthTriplet, tr("1/16T (24 / bar — 3:4)")},
+		{MidiClip::StepDivision::ThirtySecond,     tr("1/32 (32 / bar)")},
+		{MidiClip::StepDivision::Quintuplet,       tr("5:4  (20 / bar — quintuplet)")},
+		{MidiClip::StepDivision::Septuplet,        tr("7:4  (28 / bar — septuplet)")},
+	};
+	for (const auto& [div, label] : divisions)
+	{
+		QAction* act = divMenu->addAction(label, this, [this, div]() {
+			m_clip->setStepDivision(div, true);
+			Engine::getSong()->setModified();
+			update();
+		});
+		act->setCheckable(true);
+		act->setChecked(m_clip->stepDivision() == div);
+	}
+
+	menu.addSeparator();
+	menu.addAction(tr("Fill every 2 steps"), this, [this]() {
+		m_clip->fillEveryNSteps(2);
+		Engine::getSong()->setModified();
+		update();
+	});
+	menu.addAction(tr("Fill every 4 steps"), this, [this]() {
+		m_clip->fillEveryNSteps(4);
+		Engine::getSong()->setModified();
+		update();
+	});
+	menu.addAction(tr("Fill every 8 steps"), this, [this]() {
+		m_clip->fillEveryNSteps(8);
+		Engine::getSong()->setModified();
+		update();
+	});
+	menu.addAction(tr("Euclidean Rhythm..."), this, &MidiClipView::openEuclideanDialog);
+	menu.addAction(tr("Rotate Left (←)"), this, [this]() {
+		m_clip->rotateSteps(-1);
+		Engine::getSong()->setModified();
+		update();
+	});
+	menu.addAction(tr("Rotate Right (→)"), this, [this]() {
+		m_clip->rotateSteps(1);
+		Engine::getSong()->setModified();
+		update();
+	});
+	menu.addAction(tr("Humanize Velocity & Timing"), this, [this]() {
+		m_clip->humanizeSteps(16, 2);
+		Engine::getSong()->setModified();
+		update();
+	});
+
+	menu.addSeparator();
+	menu.addAction(tr("Copy Steps as Text"), this, &MidiClipView::copyStepsAsAscii);
+	menu.addAction(tr("Paste / Edit Steps as Text..."), this, &MidiClipView::openPasteAsciiDialog);
+	menu.addAction(tr("Clear steps"), m_clip, &MidiClip::clear);
+
+	menu.exec(globalPos);
+}
+
+
+void MidiClipView::openEuclideanDialog()
+{
+	QDialog dlg(this);
+	dlg.setWindowTitle(tr("Euclidean Rhythm Generator"));
+	dlg.setMinimumWidth(340);
+
+	auto* root = new QVBoxLayout(&dlg);
+	auto* form = new QFormLayout();
+
+	auto* stepsSpin = new QSpinBox(&dlg);
+	stepsSpin->setRange(1, 64);
+	stepsSpin->setValue(std::clamp(m_clip->stepCount(), 1, 64));
+
+	auto* hitsSpin = new QSpinBox(&dlg);
+	hitsSpin->setRange(0, stepsSpin->value());
+	hitsSpin->setValue(std::min(5, stepsSpin->value()));
+
+	auto* rotSpin = new QSpinBox(&dlg);
+	rotSpin->setRange(-64, 64);
+	rotSpin->setValue(0);
+
+	auto* velSpin = new QSpinBox(&dlg);
+	velSpin->setRange(25, static_cast<int>(MaxVolume));
+	velSpin->setValue(static_cast<int>(DefaultVolume));
+	velSpin->setSuffix(QStringLiteral("%"));
+
+	form->addRow(tr("Steps (N):"), stepsSpin);
+	form->addRow(tr("Hits (K):"), hitsSpin);
+	form->addRow(tr("Rotation:"), rotSpin);
+	form->addRow(tr("Velocity:"), velSpin);
+	root->addLayout(form);
+
+	// Quick presets
+	auto* presetRow = new QHBoxLayout();
+	struct Preset { const char* name; int k; int n; int rot; };
+	const Preset presets[] = {
+		{"Tresillo 3/8", 3, 8, 0},
+		{"Cinquillo 5/8", 5, 8, 0},
+		{"Bossa 5/16", 5, 16, 0},
+		{"Afro 7/12", 7, 12, 0},
+	};
+	for (const auto& pr : presets)
+	{
+		auto* btn = new QPushButton(QString::fromLatin1(pr.name), &dlg);
+		btn->setFlat(false);
+		connect(btn, &QPushButton::clicked, &dlg, [stepsSpin, hitsSpin, rotSpin, pr]() {
+			stepsSpin->setValue(pr.n);
+			hitsSpin->setValue(pr.k);
+			rotSpin->setValue(pr.rot);
+		});
+		presetRow->addWidget(btn);
+	}
+	root->addLayout(presetRow);
+
+	auto* previewLabel = new QLabel(&dlg);
+	previewLabel->setStyleSheet(QStringLiteral(
+		"QLabel { font-family: monospace; font-size: 13px; padding: 6px 8px; "
+		"background: #141820; color: #38BDF8; border: 1px solid #334155; border-radius: 4px; }"));
+	previewLabel->setAlignment(Qt::AlignCenter);
+	root->addWidget(previewLabel);
+
+	auto updatePreview = [stepsSpin, hitsSpin, rotSpin, previewLabel]() {
+		const int n = stepsSpin->value();
+		hitsSpin->setMaximum(n);
+		const int k = hitsSpin->value();
+		const int rot = rotSpin->value();
+		std::vector<bool> grid(static_cast<size_t>(n), false);
+		if (k > 0)
+		{
+			for (int i = 0; i < n; ++i)
+			{
+				if (((i * k) % n) < k)
+				{
+					grid[static_cast<size_t>(((i + rot) % n + n) % n)] = true;
+				}
+			}
+		}
+		QString s;
+		for (int i = 0; i < n; ++i)
+		{
+			if (i > 0 && (i % 4) == 0) { s.append(QLatin1Char(' ')); }
+			s.append(grid[static_cast<size_t>(i)] ? QLatin1Char('x') : QLatin1Char('.'));
+		}
+		previewLabel->setText(s);
+	};
+	connect(stepsSpin, qOverload<int>(&QSpinBox::valueChanged), &dlg, updatePreview);
+	connect(hitsSpin, qOverload<int>(&QSpinBox::valueChanged), &dlg, updatePreview);
+	connect(rotSpin, qOverload<int>(&QSpinBox::valueChanged), &dlg, updatePreview);
+	updatePreview();
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+	connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+	root->addWidget(buttons);
+
+	if (dlg.exec() == QDialog::Accepted)
+	{
+		m_clip->applyEuclidean(hitsSpin->value(), stepsSpin->value(), rotSpin->value(),
+			static_cast<volume_t>(velSpin->value()));
+		Engine::getSong()->setModified();
+		update();
+	}
+}
+
+
+void MidiClipView::copyStepsAsAscii()
+{
+	if (QClipboard* cb = QApplication::clipboard())
+	{
+		cb->setText(m_clip->toAsciiPattern(true));
+	}
+}
+
+
+void MidiClipView::openPasteAsciiDialog()
+{
+	QDialog dlg(this);
+	dlg.setWindowTitle(tr("Edit Steps as ASCII Pattern"));
+	dlg.setMinimumWidth(420);
+
+	auto* root = new QVBoxLayout(&dlg);
+	auto* help = new QLabel(
+		tr("<b>X</b> = accent (135%) &nbsp;·&nbsp; <b>x</b> = hit (100%) &nbsp;·&nbsp; "
+		   "<b>o</b> = ghost (55%) &nbsp;·&nbsp; <b>.</b> = rest<br>"
+		   "<span style='color:#94A3B8;'>Spaces and | separators are ignored; total tokens set the track's step count.</span>"),
+		&dlg);
+	help->setWordWrap(true);
+	root->addWidget(help);
+
+	auto* edit = new QLineEdit(m_clip->toAsciiPattern(true), &dlg);
+	edit->setStyleSheet(QStringLiteral(
+		"QLineEdit { font-family: monospace; font-size: 14px; padding: 6px 8px; }"));
+	edit->selectAll();
+	root->addWidget(edit);
+
+	auto* countLabel = new QLabel(&dlg);
+	countLabel->setStyleSheet(QStringLiteral("color: #38BDF8; font-size: 11px;"));
+	root->addWidget(countLabel);
+
+	auto updateCount = [edit, countLabel]() {
+		int n = 0;
+		for (const QChar ch : edit->text())
+		{
+			if (ch == 'X' || ch == 'x' || ch == '1' || ch == '*' || ch == 'o' || ch == 'O'
+				|| ch == '.' || ch == '-' || ch == '_' || ch == '0')
+			{
+				++n;
+			}
+		}
+		countLabel->setText(n > 0 ? tr("%1 steps").arg(n) : tr("Enter at least one step token (x, X, o, .)"));
+	};
+	connect(edit, &QLineEdit::textChanged, &dlg, updateCount);
+	updateCount();
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+	connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+	root->addWidget(buttons);
+
+	if (dlg.exec() == QDialog::Accepted)
+	{
+		if (m_clip->applyAsciiPattern(edit->text()))
+		{
+			Engine::getSong()->setModified();
+			update();
+		}
 	}
 }
 
@@ -425,57 +829,150 @@ void MidiClipView::mousePressEvent( QMouseEvent * _me )
 {
 	const auto pos = position(_me);
 
-	bool displayPattern = fixedClips() || (pixelsPerBar() >= 96 && m_legacySEPattern);
-	if (_me->button() == Qt::LeftButton && m_clip->m_clipType == MidiClip::Type::BeatClip && displayPattern
-		&& pos.y() > BeatStepButtonOffset && pos.y() < BeatStepButtonOffset + m_stepBtnOff.height())
-
-	// when mouse button is pressed in pattern mode
-
+	const bool displayPattern = fixedClips() || (pixelsPerBar() >= 96 && m_legacySEPattern);
+	if (_me->button() == Qt::LeftButton && m_clip->m_clipType == MidiClip::Type::BeatClip && displayPattern)
 	{
-//	get the step number that was clicked on and
-//	do calculations in floats to prevent rounding errors...
-		float tmp = ((static_cast<float>(pos.x()) - BORDER_WIDTH)
-			* static_cast<float>(m_clip->m_steps)) / static_cast<float>(width() - BORDER_WIDTH * 2);
+		notifyPatternEditorActiveClip();
 
-		int step = int( tmp );
-
-//	debugging to ensure we get the correct step...
-//		qDebug( "Step (%f) %d", tmp, step );
-
-		if( step >= m_clip->m_steps )
+		// Right-edge polymeter / polyrhythm pill click
+		if (fixedClips() && stepPillRect().contains(pos))
 		{
-			qDebug( "Something went wrong in clip.cpp: step %d doesn't exist in clip!", step );
+			showStepConfigPopup(mapToGlobal(stepPillRect().bottomLeft()));
+			_me->accept();
 			return;
 		}
 
-		Note * n = m_clip->noteAtStep( step );
-
-		if( n == nullptr )
+		const int step = stepAtX(pos.x());
+		if (step < 0 || step >= m_clip->m_steps)
 		{
-			m_clip->addStepNote( step );
+			return;
 		}
-		else // note at step found
+
+		Note* n = m_clip->noteAtStep(step);
+		m_stepDragPaintState = (n == nullptr);
+		m_stepDragging = true;
+		m_lastPaintedStep = step;
+
+		m_clip->addJournalCheckPoint();
+		if (m_stepDragPaintState)
 		{
-			m_clip->addJournalCheckPoint();
-			m_clip->setStep( step, false );
+			m_clip->addStepNote(step);
+		}
+		else
+		{
+			m_clip->setStep(step, false);
 		}
 
 		Engine::getSong()->setModified();
 		update();
 
-		if( getGUI()->pianoRoll()->currentMidiClip() == m_clip )
+		if (getGUI() && getGUI()->pianoRoll() && getGUI()->pianoRoll()->currentMidiClip() == m_clip)
 		{
 			getGUI()->pianoRoll()->update();
 		}
+		_me->accept();
 	}
 	else
-
-	// if not in pattern mode, let parent class handle the event
-
 	{
+		if (fixedClips() && m_clip->m_clipType == MidiClip::Type::BeatClip)
+		{
+			notifyPatternEditorActiveClip();
+		}
 		ClipView::mousePressEvent( _me );
 	}
 }
+
+
+void MidiClipView::mouseMoveEvent(QMouseEvent* _me)
+{
+	const auto pos = position(_me);
+	const bool displayPattern = fixedClips() || (pixelsPerBar() >= 96 && m_legacySEPattern);
+	if (m_clip->m_clipType == MidiClip::Type::BeatClip && displayPattern)
+	{
+		if (m_stepDragging && (_me->buttons() & Qt::LeftButton))
+		{
+			const int step = stepAtX(pos.x());
+			if (step >= 0 && step < m_clip->m_steps && step != m_lastPaintedStep)
+			{
+				m_lastPaintedStep = step;
+				m_clip->setStep(step, m_stepDragPaintState);
+				Engine::getSong()->setModified();
+				update();
+				if (getGUI() && getGUI()->pianoRoll() && getGUI()->pianoRoll()->currentMidiClip() == m_clip)
+				{
+					getGUI()->pianoRoll()->update();
+				}
+			}
+			_me->accept();
+			return;
+		}
+
+		const bool overPill = fixedClips() && stepPillRect().contains(pos);
+		const int hoverStep = overPill ? -1 : stepAtX(pos.x());
+		if (overPill != m_hoverPill || hoverStep != m_hoverStep)
+		{
+			m_hoverPill = overPill;
+			m_hoverStep = hoverStep;
+			setCursor(overPill ? Qt::PointingHandCursor : Qt::ArrowCursor);
+			if (overPill)
+			{
+				setToolTip(tr("%1 steps · %2 division — click to configure polymeter, polyrhythm, Euclidean & ASCII")
+					.arg(m_clip->stepCount())
+					.arg(MidiClip::stepDivisionLabel(m_clip->stepDivision())));
+			}
+			else if (hoverStep >= 0)
+			{
+				if (const Note* n = m_clip->noteAtStep(hoverStep))
+				{
+					const int shift = m_clip->stepShiftTicks(hoverStep);
+					setToolTip(tr("Step %1 · Vel %2% · Pan %3 · Shift %4t (scroll wheel for velocity, drag to paint)")
+						.arg(hoverStep + 1)
+						.arg(n->getVolume())
+						.arg(n->getPanning())
+						.arg(shift >= 0 ? QStringLiteral("+%1").arg(shift) : QString::number(shift)));
+				}
+				else
+				{
+					setToolTip(tr("Step %1 — click or drag to paint steps").arg(hoverStep + 1));
+				}
+			}
+			else
+			{
+				setToolTip(m_clip->name());
+			}
+			update();
+		}
+		return;
+	}
+	ClipView::mouseMoveEvent(_me);
+}
+
+
+void MidiClipView::mouseReleaseEvent(QMouseEvent* _me)
+{
+	if (m_stepDragging && _me->button() == Qt::LeftButton)
+	{
+		m_stepDragging = false;
+		m_lastPaintedStep = -1;
+		_me->accept();
+		return;
+	}
+	ClipView::mouseReleaseEvent(_me);
+}
+
+
+void MidiClipView::leaveEvent(QEvent* _le)
+{
+	if (m_hoverStep != -1 || m_hoverPill)
+	{
+		m_hoverStep = -1;
+		m_hoverPill = false;
+		setCursor(Qt::ArrowCursor);
+		update();
+	}
+	ClipView::leaveEvent(_le);
+}
+
 
 void MidiClipView::mouseDoubleClickEvent(QMouseEvent *_me)
 {
@@ -499,18 +996,12 @@ void MidiClipView::wheelEvent(QWheelEvent * we)
 {
 	const auto pos = we->position().toPoint();
 	const bool displayPattern = fixedClips() || (pixelsPerBar() >= 96 && m_legacySEPattern);
-	if (m_clip->m_clipType == MidiClip::Type::BeatClip && displayPattern
-		&& pos.y() > BeatStepButtonOffset && pos.y() < BeatStepButtonOffset + m_stepBtnOff.height())
+	if (m_clip->m_clipType == MidiClip::Type::BeatClip && displayPattern)
 	{
-//	get the step number that was wheeled on and
-//	do calculations in floats to prevent rounding errors...
-		float tmp = ((float(pos.x()) - BORDER_WIDTH) *
-				float(m_clip -> m_steps)) / float(width() - BORDER_WIDTH*2);
-
-		int step = int( tmp );
-
-		if( step >= m_clip->m_steps )
+		const int step = stepAtX(pos.x());
+		if (step < 0 || step >= m_clip->m_steps)
 		{
+			we->ignore();
 			return;
 		}
 
@@ -519,6 +1010,8 @@ void MidiClipView::wheelEvent(QWheelEvent * we)
 			we->accept();
 			return;
 		}
+
+		notifyPatternEditorActiveClip();
 
 		Note * n = m_clip->noteAtStep( step );
 		const int direction = (we->angleDelta().y() > 0 ? 1 : -1) * (we->inverted() ? -1 : 1);
@@ -529,14 +1022,14 @@ void MidiClipView::wheelEvent(QWheelEvent * we)
 		}
 		if( n != nullptr )
 		{
-			int vol = n->getVolume();
-			if(direction > 0)
+			const int vol = n->getVolume();
+			if (direction > 0)
 			{
-				n->setVolume( qMin( 100, vol + 5 ) );
+				n->setVolume(static_cast<volume_t>(std::min<int>(MaxVolume, vol + 8)));
 			}
 			else
 			{
-				n->setVolume( qMax( 0, vol - 5 ) );
+				n->setVolume(static_cast<volume_t>(std::max<int>(MinVolume, vol - 8)));
 			}
 
 			Engine::getSong()->setModified();
@@ -579,7 +1072,7 @@ void MidiClipView::paintEvent( QPaintEvent * )
 
 	QColor c;
 	bool const muted = m_clip->getTrack()->isMuted() || m_clip->isMuted();
-	bool current = getGUI()->pianoRoll()->currentMidiClip() == m_clip;
+	bool current = getGUI() && getGUI()->pianoRoll() && getGUI()->pianoRoll()->currentMidiClip() == m_clip;
 	bool beatClip = m_clip->m_clipType == MidiClip::Type::BeatClip;
 
 	if( beatClip )
@@ -626,84 +1119,200 @@ void MidiClipView::paintEvent( QPaintEvent * )
 	}
 
 	// Compute pixels per bar
-	const int baseWidth = fixedClips() ? parentWidget()->width() - 2 * BORDER_WIDTH
+	const int baseWidth = fixedClips() ? stepGridWidth()
 						: width() - BORDER_WIDTH;
-	const float pixelsPerBar = 1.0f * baseWidth / m_clip->length() * TimePos::ticksPerBar();
+	const float pixelsPerBar = 1.0f * baseWidth / std::max<tick_t>(1, m_clip->length()) * TimePos::ticksPerBar();
 
 	const int offset = m_clip->startTimeOffset();
 
 	// Length of one bar/beat in the [0,1] x [0,1] coordinate system
-	const float tickLength = 1.0f / m_clip->length();
+	const float tickLength = 1.0f / std::max<tick_t>(1, m_clip->length());
 
 	const int x_base = BORDER_WIDTH;
 
 	bool displayPattern = fixedClips() || (pixelsPerBar >= 96 && m_legacySEPattern);
 	NoteVector const & noteCollection = m_clip->m_notes;
 
-	// Beat clip paint event (on BB Editor)
+	// Beat clip paint event (Pattern Editor step pads — crisp vector rendering)
 	if (beatClip && displayPattern)
 	{
-		QPixmap stepon0;
-		QPixmap stepon200;
-		QPixmap stepoff;
-		QPixmap stepoffl;
-		QPixmap stephighlight;
+		p.save();
+		p.setRenderHint(QPainter::Antialiasing, true);
+
+		// Clean dark step-rack trough background
+		p.fillRect(rect(), QColor(0x13, 0x17, 0x20));
+
 		const int steps = std::max(1, m_clip->m_steps);
-		const int w = width() - 2 * BORDER_WIDTH;
+		const int gridW = stepGridWidth();
+		const int groupSize = std::max(1, m_clip->beatGroupSize());
+		const int padTop = 3;
+		const int padH = std::max(12, height() - 6);
 
-		// scale step graphics to fit the beat clip length
-		stepon0
-			= m_stepBtnOn0.scaled(w / steps, m_stepBtnOn0.height(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-		stepon200 = m_stepBtnOn200.scaled(
-			w / steps, m_stepBtnOn200.height(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-		stepoff
-			= m_stepBtnOff.scaled(w / steps, m_stepBtnOff.height(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-		stepoffl = m_stepBtnOffLight.scaled(
-			w / steps, m_stepBtnOffLight.height(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-		stephighlight = m_stepBtnHighlight.scaled(
-			w / steps, m_stepBtnHighlight.height(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-
-		for (int it = 0; it < steps; it++)	// go through all the steps in the beat clip
+		// Compute per-track wrapped playhead step for polymeter/polyrhythm accuracy
+		int activePlayStep = -1;
+		if (Engine::getSong()->playMode() == Song::PlayMode::Pattern && Engine::getSong()->isPlaying())
 		{
-			Note* n = m_clip->noteAtStep(it);
+			const tick_t rawTick = Engine::getSong()->getPlayPos(Song::PlayMode::Pattern).getTicks();
+			const tick_t loopTicks = std::max<tick_t>(1, m_clip->stepLoopTicks());
+			const tick_t wrappedTick = ((rawTick % loopTicks) + loopTicks) % loopTicks;
+			activePlayStep = std::clamp(
+				static_cast<int>((static_cast<int64_t>(wrappedTick) * steps) / loopTicks),
+				0, steps - 1);
+		}
 
-			// figure out x and y coordinates for step graphic
-			const int x = BORDER_WIDTH + static_cast<int>(it * w / steps);
-			const int y = BeatStepButtonOffset;
+		// Optional track/clip accent color
+		const auto customCol = m_clip->color().has_value()
+			? m_clip->color()
+			: (m_clip->getTrack() ? m_clip->getTrack()->color() : std::nullopt);
+		const QColor baseAccent = customCol.value_or(QColor(0x38, 0xBD, 0xF8));
 
-			const bool isAtPlayPos = Engine::getSong()->getPlayPos(Song::PlayMode::Pattern) * TimePos::stepsPerBar() / TimePos::ticksPerBar() == it
-				&& Engine::getSong()->playMode() == Song::PlayMode::Pattern;
+		for (int it = 0; it < steps; ++it)
+		{
+			const int x0 = BORDER_WIDTH + static_cast<int>(std::llround(static_cast<double>(it) * gridW / steps));
+			const int x1 = BORDER_WIDTH + static_cast<int>(std::llround(static_cast<double>(it + 1) * gridW / steps));
+			const double cellW = static_cast<double>(std::max(3, x1 - x0));
+			const double hGap = (cellW >= 14.0) ? 1.5 : 0.75;
+			const QRectF padRect(x0 + hGap, padTop, std::max(2.0, cellW - 2.0 * hGap), padH);
+			const double radius = std::min(4.0, padRect.width() * 0.25);
+
+			// Subtle beat-group vertical divider
+			if (it > 0 && (it % groupSize) == 0)
+			{
+				p.setPen(QPen(QColor(0x33, 0x41, 0x55, 160), 1.0));
+				p.drawLine(QPointF(x0, 2.0), QPointF(x0, height() - 2.0));
+			}
+
+			const bool oddGroup = ((it / groupSize) % 2) == 1;
+			const bool isHovered = (it == m_hoverStep);
+			const bool isAtPlayPos = (it == activePlayStep);
+			const Note* n = m_clip->noteAtStep(it);
 
 			if (n)
 			{
-				const int vol = n->getVolume();
-				p.drawPixmap(x, y, stepoffl);
-				p.drawPixmap(x, y, stepon0);
-				p.setOpacity(std::sqrt(vol / 200.0));
-				p.drawPixmap(x, y, stepon200);
-				p.setOpacity(1);
-			}
-			else if ((it / 4) % 2)
-			{
-				p.drawPixmap(x, y, stepoffl);
+				const int vol = std::clamp(static_cast<int>(n->getVolume()), 0, static_cast<int>(MaxVolume));
+				const double velNorm = std::clamp(vol / static_cast<double>(MaxVolume), 0.0, 1.0);
+
+				QColor fillTop;
+				QColor fillBot;
+				if (vol >= 120)
+				{
+					// Accent hit — warm amber-gold glow
+					fillTop = customCol.has_value() ? baseAccent.lighter(135) : QColor(0xFB, 0xBF, 0x24);
+					fillBot = customCol.has_value() ? baseAccent : QColor(0xD9, 0x77, 0x06);
+				}
+				else if (vol <= 65)
+				{
+					// Ghost hit — soft muted blue
+					fillTop = baseAccent.darker(155);
+					fillBot = baseAccent.darker(210);
+				}
+				else
+				{
+					// Normal hit — crisp cyan / track accent
+					fillTop = baseAccent.lighter(115);
+					fillBot = baseAccent.darker(130);
+				}
+
+				if (isHovered)
+				{
+					fillTop = fillTop.lighter(112);
+				}
+
+				QLinearGradient padGrad(padRect.topLeft(), padRect.bottomLeft());
+				padGrad.setColorAt(0.0, fillTop);
+				padGrad.setColorAt(1.0, fillBot);
+				p.setBrush(padGrad);
+				p.setPen(QPen(isAtPlayPos ? QColor(255, 255, 255, 235) : fillTop.lighter(125), isAtPlayPos ? 1.5 : 0.9));
+				p.drawRoundedRect(padRect, radius, radius);
+
+				// Bottom velocity bar inside the pad
+				const double barH = 3.0;
+				const double barW = std::max(2.0, (padRect.width() - 4.0) * std::clamp(velNorm * 1.15, 0.12, 1.0));
+				const QRectF velRect(padRect.left() + 2.0, padRect.bottom() - barH - 2.0, barW, barH);
+				p.setPen(Qt::NoPen);
+				p.setBrush(QColor(255, 255, 255, 210));
+				p.drawRoundedRect(velRect, 1.2, 1.2);
+
+				// Micro-parameter indicator dot (non-default pitch, pan, or micro-shift)
+				const bool hasMicroParam = (n->key() != DefaultKey)
+					|| (n->getPanning() != DefaultPanning)
+					|| (m_clip->stepShiftTicks(it) != 0);
+				if (hasMicroParam && padRect.width() >= 10.0)
+				{
+					p.setBrush(QColor(0x0F, 0x17, 0x2A, 220));
+					p.drawEllipse(QPointF(padRect.right() - 4.5, padRect.top() + 4.5), 2.2, 2.2);
+				}
 			}
 			else
 			{
-				p.drawPixmap(x, y, stepoff);
+				// Inactive step pad: cool slate vs warm plum-charcoal alternating per beat group
+				QColor offFill = oddGroup ? QColor(0x2D, 0x26, 0x35) : QColor(0x22, 0x29, 0x36);
+				QColor offBorder = oddGroup ? QColor(0x46, 0x3A, 0x54) : QColor(0x33, 0x41, 0x55);
+				if (isHovered)
+				{
+					offFill = offFill.lighter(128);
+					offBorder = QColor(0x64, 0x74, 0x8B);
+				}
+
+				p.setBrush(offFill);
+				p.setPen(QPen(isAtPlayPos ? QColor(0x38, 0xBD, 0xF8, 220) : offBorder, isAtPlayPos ? 1.4 : 0.9));
+				p.drawRoundedRect(padRect, radius, radius);
 			}
+
+			// Playhead active-step highlight overlay
 			if (isAtPlayPos)
 			{
-				p.drawPixmap(x, y, stephighlight);
+				p.setPen(Qt::NoPen);
+				p.setBrush(QColor(255, 255, 255, n ? 65 : 38));
+				p.drawRoundedRect(padRect, radius, radius);
 			}
-		} // end for loop
+		}
 
-		// draw a transparent rectangle over muted clips
+		// Right-edge polymeter / polyrhythm loop boundary & clickable pill
+		if (fixedClips())
+		{
+			const int gridRight = BORDER_WIDTH + gridW;
+			const bool isPoly = (m_clip->stepCount() != m_clip->stepsPerBar())
+				|| (m_clip->stepDivision() != MidiClip::StepDivision::Sixteenth);
+
+			// Loop wrap boundary marker
+			p.setPen(QPen(isPoly ? QColor(0xF5, 0x9E, 0x0B, 220) : QColor(0x47, 0x55, 0x69, 180), 1.5));
+			p.drawLine(gridRight, 2, gridRight, height() - 2);
+
+			const QRect pill = stepPillRect();
+			QColor pillBg = m_hoverPill
+				? QColor(0x1E, 0x3A, 0x5F)
+				: (isPoly ? QColor(0x2B, 0x22, 0x18) : QColor(0x1B, 0x22, 0x30));
+			QColor pillBorder = m_hoverPill
+				? QColor(0x38, 0xBD, 0xF8)
+				: (isPoly ? QColor(0xF5, 0x9E, 0x0B, 200) : QColor(0x33, 0x41, 0x55));
+			QColor pillText = isPoly ? QColor(0xFD, 0xE6, 0x8A) : QColor(0xCB, 0xD5, 0xE1);
+
+			p.setBrush(pillBg);
+			p.setPen(QPen(pillBorder, 1.0));
+			p.drawRoundedRect(QRectF(pill), 4.0, 4.0);
+
+			QFont pillFont = this->font();
+			pillFont.setPixelSize(10);
+			pillFont.setBold(isPoly);
+			p.setFont(pillFont);
+			p.setPen(pillText);
+
+			const QString pillLabel = (m_clip->stepDivision() == MidiClip::StepDivision::Sixteenth)
+				? QString::number(m_clip->stepCount())
+				: QStringLiteral("%1·%2").arg(m_clip->stepCount()).arg(MidiClip::stepDivisionLabel(m_clip->stepDivision()));
+			p.drawText(pill, Qt::AlignCenter, pillLabel);
+		}
+
+		// Draw a translucent overlay over muted clips
 		if (muted)
 		{
-			p.setBrush(mutedBackgroundColor());
-			p.setOpacity(0.5);
-			p.drawRect(0, 0, width(), height());
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(15, 20, 30, 145));
+			p.drawRect(rect());
 		}
+
+		p.restore();
 	}
 	// Melody clip and Beat clip (on Song Editor) paint event
 	else if
@@ -826,26 +1435,29 @@ void MidiClipView::paintEvent( QPaintEvent * )
 		p.restore();
 	}
 
-	// bar lines
-	const int lineSize = 3;
-	p.setPen( c.darker( 200 ) );
-
-	for(float t = (offset % TimePos::ticksPerBar()) * pixelsPerBar / TimePos::ticksPerBar(); t < m_clip->length(); t += pixelsPerBar)
+	if (!(fixedClips() && beatClip))
 	{
-		p.drawLine( x_base + t - 1,
-				BORDER_WIDTH,
-				x_base + t - 1,
-				BORDER_WIDTH + lineSize );
-		p.drawLine( x_base + t - 1,
-				rect().bottom() - ( lineSize + BORDER_WIDTH ),
-				x_base + t - 1,
-				rect().bottom() - BORDER_WIDTH );
-	}
+		// bar lines
+		const int lineSize = 3;
+		p.setPen( c.darker( 200 ) );
 
-	// clip name
-	if (drawTextBox)
-	{
-		paintTextLabel(m_clip->name(), p);
+		for(float t = (offset % TimePos::ticksPerBar()) * pixelsPerBar / TimePos::ticksPerBar(); t < m_clip->length(); t += pixelsPerBar)
+		{
+			p.drawLine( x_base + t - 1,
+					BORDER_WIDTH,
+					x_base + t - 1,
+					BORDER_WIDTH + lineSize );
+			p.drawLine( x_base + t - 1,
+					rect().bottom() - ( lineSize + BORDER_WIDTH ),
+					x_base + t - 1,
+					rect().bottom() - BORDER_WIDTH );
+		}
+
+		// clip name
+		if (drawTextBox)
+		{
+			paintTextLabel(m_clip->name(), p);
+		}
 	}
 
 	if( !( fixedClips() && beatClip ) )

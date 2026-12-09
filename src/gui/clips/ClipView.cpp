@@ -28,6 +28,7 @@
 #include <cassert>
 
 #include <algorithm>
+#include <cmath>
 
 #include <QMenu>
 #include <QMouseEvent>
@@ -43,6 +44,7 @@
 #include "GuiApplication.h"
 #include "KeyboardShortcuts.h"
 #include "lmms_math.h"
+#include "MidiClip.h"
 #include "MidiClipView.h"
 #include "PatternClip.h"
 #include "PatternStore.h"
@@ -197,7 +199,20 @@ void ClipView::updateLength()
 {
 	if( fixedClips() )
 	{
-		setFixedWidth( parentWidget()->width() );
+		const double tpb = static_cast<double>(std::max<tick_t>(1, TimePos::ticksPerBar()));
+		if (const auto* mc = dynamic_cast<const MidiClip*>(m_clip);
+			mc && mc->type() == MidiClip::Type::BeatClip)
+		{
+			const int gridPx = std::max(32, static_cast<int>(std::llround(
+				static_cast<double>(mc->stepLoopTicks()) * pixelsPerBar() / tpb)));
+			setFixedWidth(gridPx + MidiClipView::StepPillWidth + 2 * BORDER_WIDTH);
+		}
+		else
+		{
+			const int clipPx = std::max(32, static_cast<int>(std::llround(
+				static_cast<double>(m_clip->length()) * pixelsPerBar() / tpb)));
+			setFixedWidth(clipPx + 2 * BORDER_WIDTH);
+		}
 	}
 	else
 	{
