@@ -90,7 +90,7 @@ void Editor::toggleMaximize()
 
 Editor::Editor(bool record, bool stepRecord) :
 	QMainWindow(),
-	m_toolBar(new DropToolBar(this)),
+	m_toolBar(nullptr),
 	m_playAction(nullptr),
 	m_recordAction(nullptr),
 	m_recordAccompanyAction(nullptr),

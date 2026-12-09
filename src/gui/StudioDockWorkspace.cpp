@@ -188,15 +188,14 @@ bool StudioDockWorkspace::registerPanel(
 		takePanelWidget(id);
 	}
 
-	// Clear Qt::Window flag on QMainWindow-derived Editor widgets so they embed
-	// cleanly inside QTabWidget without detaching as top-level windows.
-	if (content->isWindow())
-	{
-		content->setWindowFlags(Qt::Widget);
-	}
-	content->setAutoFillBackground(true);
+	// Ensure embedded panels NEVER carry Qt::Window or a stale native QWindow
+	// (Qt::WA_NativeWindow). On Qt 6 Wayland, a native child widget becomes a
+	// wl_subsurface whose child repaints stall until an external compositor redraw.
 	content->hide();
+	content->setAttribute(Qt::WA_NativeWindow, false);
 	content->setParent(m_hiddenHost, Qt::Widget);
+	content->setAttribute(Qt::WA_NativeWindow, false);
+	content->setAutoFillBackground(true);
 
 	PanelEntry entry;
 	entry.widget = content;

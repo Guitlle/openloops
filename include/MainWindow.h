@@ -263,7 +263,7 @@ private:
 	QStackedWidget* m_workspaceStack = nullptr;
 	StudioDockWorkspace* m_dockWorkspace = nullptr;
 	MovableQMdiArea * m_workspace;
-	bool m_dockedMode = true;
+	bool m_dockedMode = false;
 	bool m_finalized = false;
 	int m_floatingCascadeIndex = 0;
 	QHash<QWidget*, QPointer<SubWindow>> m_coreEditorSubWindows;

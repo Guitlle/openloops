@@ -629,13 +629,18 @@ void MainWindow::finalize()
 	addWindowedWidget(getGUI()->pianoRoll());
 	addWindowedWidget(getGUI()->songEditor());
 
+	const bool dockedPref = ConfigManager::inst()->value("ui", "dockedworkspace", "1").toInt() != 0;
+
 	getGUI()->automationEditor()->parentWidget()->hide();
 	getGUI()->patternEditor()->parentWidget()->move(610, 5);
 	getGUI()->patternEditor()->parentWidget()->hide();
 	getGUI()->pianoRoll()->parentWidget()->move(5, 5);
 	getGUI()->pianoRoll()->parentWidget()->hide();
 	getGUI()->songEditor()->parentWidget()->move(5, 5);
-	getGUI()->songEditor()->parentWidget()->show();
+	if (!dockedPref)
+	{
+		getGUI()->songEditor()->parentWidget()->show();
+	}
 
 	// reset window title every time we change the state of a subwindow to show the correct title
 	for( const QMdiSubWindow * subWindow : workspace()->subWindowList() )
@@ -644,7 +649,6 @@ void MainWindow::finalize()
 	}
 
 	m_finalized = true;
-	const bool dockedPref = ConfigManager::inst()->value("ui", "dockedworkspace", "1").toInt() != 0;
 	applyDockedWorkspaceMode(dockedPref, true);
 }
 
@@ -2150,6 +2154,10 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 			if (!spec.widget) { continue; }
 			if (auto* sub = qobject_cast<SubWindow*>(spec.widget->parentWidget()))
 			{
+				if (sub->isDetached())
+				{
+					sub->attach();
+				}
 				m_coreEditorSubWindows.insert(spec.widget, sub);
 				sub->setWidget(nullptr);
 				sub->hide();

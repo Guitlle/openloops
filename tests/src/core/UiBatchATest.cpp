@@ -350,9 +350,14 @@ private slots:
 		QVERIFY2(!ws->isWindow(), "Parented StudioDockWorkspace must not be a top-level Qt::Window");
 		QVERIFY2(ws->findChildren<QDockWidget*>().isEmpty(), "StudioDockWorkspace must not use QDockWidget");
 
-		// Mirror Editor (QMainWindow subclass) + standard QWidget panels
+		// Mirror Editor (QMainWindow subclass) + standard QWidget panels.
+		// Show fakeSongEditor as a top-level window first to simulate a previously
+		// detached window acquiring a native QWindow (Qt::WA_NativeWindow), and verify
+		// StudioDockWorkspace strips it cleanly so Wayland never creates a wl_subsurface.
 		auto* fakeSongEditor = new QMainWindow();
 		fakeSongEditor->setMinimumSize(160, 100);
+		fakeSongEditor->show();
+		QCoreApplication::processEvents();
 		auto* fakePiano = new QMainWindow();
 		fakePiano->setMinimumSize(160, 100);
 		auto* fakeMixer = new QLabel(QStringLiteral("Mixer"));
@@ -368,7 +373,11 @@ private slots:
 			StudioDockWorkspace::PanelId::Mixer, fakeMixer,
 			QStringLiteral("Mixer"), QStringLiteral("dock_mixer")));
 		QVERIFY(!fakeSongEditor->isWindow());
+		QVERIFY(!fakeSongEditor->testAttribute(Qt::WA_NativeWindow));
+		QVERIFY(fakeSongEditor->windowHandle() == nullptr);
 		QVERIFY(!fakePiano->isWindow());
+		QVERIFY(!fakePiano->testAttribute(Qt::WA_NativeWindow));
+		QVERIFY(fakePiano->windowHandle() == nullptr);
 		QVERIFY(fakeSongEditor->autoFillBackground());
 		QVERIFY(fakePiano->autoFillBackground());
 

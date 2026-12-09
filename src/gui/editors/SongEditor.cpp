@@ -57,6 +57,7 @@
 #include "Oscilloscope.h"
 #include "PianoRoll.h"
 #include "PositionLine.h"
+#include "StudioDockWorkspace.h"
 #include "SubWindow.h"
 #include "TextFloat.h"
 #include "TimeDisplayWidget.h"
@@ -1290,6 +1291,7 @@ void SongEditorWindow::syncEditMode(){
 
 void SongEditorWindow::resizeEvent(QResizeEvent *event)
 {
+	Editor::resizeEvent(event);
 	emit resized();
 }
 
@@ -1366,15 +1368,15 @@ void SongEditorWindow::adjustUiAfterProjectLoad()
 	// make sure to bring us to front as the song editor is the central
 	// widget in a song and when just opening a song in order to listen to
 	// it, it's very annoying to manually bring up the song editor each time
-	if (auto* sub = qobject_cast<SubWindow*>(parentWidget()))
+	auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr;
+	if (mw && mw->isDockedWorkspace() && mw->dockWorkspace())
+	{
+		mw->dockWorkspace()->showPanel(StudioDockWorkspace::PanelId::SongEditor);
+	}
+	else if (auto* sub = qobject_cast<SubWindow*>(parentWidget()))
 	{
 		getGUI()->mainWindow()->workspace()->setActiveSubWindow(sub);
 		connect(sub, SIGNAL(focusLost()), this, SLOT(lostFocus()), Qt::UniqueConnection);
-	}
-	else if (auto* parent = parentWidget())
-	{
-		parent->show();
-		parent->raise();
 	}
 	m_editor->scrolled(0);
 }
