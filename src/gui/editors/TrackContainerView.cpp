@@ -410,8 +410,16 @@ void TrackContainerView::dropEvent( QDropEvent * _de )
 	if( type == "instrument" )
 	{
 		auto it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, m_tc));
-		auto ilt = new InstrumentLoaderThread(this, it, value);
-		ilt->start();
+		if (value == "clapinstrument")
+		{
+			// Per CLAP spec, plugin create/init/activate/params/timer_support MUST run on the main GUI thread
+			it->loadInstrument(value, nullptr, true /* DnD */);
+		}
+		else
+		{
+			auto ilt = new InstrumentLoaderThread(this, it, value);
+			ilt->start();
+		}
 		//it->toggledInstrumentTrackButton( true );
 		_de->accept();
 	}

@@ -347,8 +347,16 @@ void PluginDescWidget::openInNewInstrumentTrack(QString value)
 {
 	TrackContainer* tc = Engine::getSong();
 	auto it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, tc));
-	auto ilt = new InstrumentLoaderThread(this, it, value);
-	ilt->start();
+	if (value == "clapinstrument")
+	{
+		// Per CLAP spec, plugin create/init/activate/params/timer_support MUST run on the main GUI thread
+		it->loadInstrument(value, &m_pluginKey, false);
+	}
+	else
+	{
+		auto ilt = new InstrumentLoaderThread(this, it, value);
+		ilt->start();
+	}
 }
 
 

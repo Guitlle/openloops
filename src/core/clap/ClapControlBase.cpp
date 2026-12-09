@@ -16,6 +16,9 @@
 #include <cmath>
 
 #include <QByteArray>
+#include <QCoreApplication>
+#include <QMetaObject>
+#include <QThread>
 
 #include "AudioEngine.h"
 #include "ClapManager.h"
@@ -39,6 +42,16 @@ ClapControlBase::~ClapControlBase() = default;
 
 void ClapControlBase::reload(double sampleRate, uint32_t framesPerPeriod)
 {
+	// Per CLAP spec, create/init/activate/params/timer_support must execute on the main thread
+	if (QCoreApplication* app = QCoreApplication::instance();
+		app && QThread::currentThread() != app->thread())
+	{
+		QMetaObject::invokeMethod(app, [this, sampleRate, framesPerPeriod]() {
+			reload(sampleRate, framesPerPeriod);
+		}, Qt::BlockingQueuedConnection);
+		return;
+	}
+
 	m_params.clear();
 	m_paramIndexById.clear();
 	m_instance.reset();
