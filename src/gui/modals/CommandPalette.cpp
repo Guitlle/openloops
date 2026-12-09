@@ -304,6 +304,24 @@ void CommandPalette::rebuildDefaultItems()
 			QStringLiteral("Alt+4"),
 			[mw]() { mw->applyWorkspaceLayout(MainWindow::WorkspaceLayout::Mix); }
 		});
+		items.push_back({
+			QStringLiteral("layout.reset"),
+			tr("Layout: Reset Workspace Layout"),
+			tr("Restore default Arrange docked split layout and clear saved dock arrangement"),
+			QStringLiteral("LAYOUT"),
+			QString(),
+			[mw]() { mw->resetWorkspaceLayout(); }
+		});
+		items.push_back({
+			QStringLiteral("layout.toggle_docked"),
+			mw->isDockedWorkspace()
+				? tr("Workspace Mode: Switch to Classic Floating MDI")
+				: tr("Workspace Mode: Switch to Docked & Tabbed Panels"),
+			tr("Toggle between dockable split/tabbed panels and classic MDI windows"),
+			QStringLiteral("LAYOUT"),
+			QString(),
+			[mw]() { mw->setDockedWorkspace(!mw->isDockedWorkspace()); }
+		});
 	}
 
 	// 2. OpenLoops Studio Tools

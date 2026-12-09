@@ -1265,3 +1265,92 @@ lmms--gui--LmmsPalette {
 	qproperty-highlight: #262b30;
 	qproperty-highlightedText: #d1d8e4;
 }
+
+/* OpenLoops Studio Dockable & Tabbed Workspace */
+
+QMainWindow#studioDockWorkspace {
+	background-color: #12161E;
+}
+
+QMainWindow#studioDockWorkspace::separator {
+	background-color: #1F2937;
+	width: 4px;
+	height: 4px;
+}
+
+QMainWindow#studioDockWorkspace::separator:hover {
+	background-color: #38BDF8;
+}
+
+QMainWindow#studioDockWorkspace QDockWidget {
+	color: #E2E8F0;
+	border: 1px solid #263042;
+	background-color: #161B24;
+}
+
+QFrame#openloopsDockTitleBar {
+	background-color: #18202C;
+	border-bottom: 1px solid #263042;
+}
+
+QFrame#openloopsDockAccent {
+	background-color: #38BDF8;
+	border-radius: 1px;
+}
+
+QLabel#openloopsDockTitle {
+	color: #CBD5E1;
+	font-size: 11px;
+	font-weight: 600;
+}
+
+QToolButton#openloopsDockBtn,
+QToolButton#openloopsDockCloseBtn {
+	background: transparent;
+	color: #94A3B8;
+	border: none;
+	border-radius: 3px;
+	font-size: 11px;
+	font-weight: 700;
+	padding: 0px;
+}
+
+QToolButton#openloopsDockBtn:hover {
+	background-color: #243247;
+	color: #38BDF8;
+}
+
+QToolButton#openloopsDockCloseBtn:hover {
+	background-color: #7F1D1D;
+	color: #FFFFFF;
+}
+
+QMainWindow#studioDockWorkspace > QTabBar {
+	background-color: #11151C;
+	qproperty-drawBase: 0;
+}
+
+QMainWindow#studioDockWorkspace > QTabBar::tab {
+	background-color: #161D28;
+	color: #94A3B8;
+	border: 1px solid #263042;
+	border-bottom: none;
+	border-top-left-radius: 4px;
+	border-top-right-radius: 4px;
+	padding: 4px 12px;
+	margin-right: 2px;
+	font-size: 11px;
+	font-weight: 600;
+}
+
+QMainWindow#studioDockWorkspace > QTabBar::tab:hover {
+	background-color: #1D2736;
+	color: #E2E8F0;
+}
+
+QMainWindow#studioDockWorkspace > QTabBar::tab:selected {
+	background-color: #1E293B;
+	color: #F8FAFC;
+	border-top: 2px solid #38BDF8;
+}
+

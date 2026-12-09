@@ -38,7 +38,8 @@ All notable changes in **OpenLoops Studio** (forked from LMMS `master` / post-`1
 ---
 
 ### Workflow, UI & Editor Upgrades
-* **Workspace Layout Presets (`MainWindow`):** 1-click tiled layouts in the toolbar and `View → Workspace Layout` (`Arrange` `Alt+1`, `Compose` `Alt+2`, `Beat` `Alt+3`, `Mix` `Alt+4`, plus `Free` manual mode) with automatic reflow on workspace resize.
+* **Dockable & Tabbed Studio Workspace (`StudioDockWorkspace`):** Native Qt 6 split-pane & tabbed workspace hosting all 7 core studio panels (`Song Editor`, `Mixer`, `Piano Roll`, `Pattern Editor`, `Automation Editor`, `Controller Rack`, `Project Notes`) with slim dark title bars, drag-to-split dividers, drag-to-tab stacks, float/undock multi-monitor support, automatic layout persistence across restarts, floating plugin/instrument UI windows on top, `Reset Workspace Layout`, and an optional fallback toggle to classic MDI mode.
+* **Workspace Layout Presets (`MainWindow`):** 1-click layouts in the toolbar and `View → Workspace Layout` (`Arrange` `Alt+1`, `Compose` `Alt+2` with tabbed `Piano Roll | Automation Editor`, `Beat` `Alt+3`, `Mix` `Alt+4`, plus `Free` custom mode).
 * **Quick Command Palette (`Ctrl+K`, `CommandPalette`):** Fuzzy-search launcher to add any built-in or CLAP instrument, insert any built-in or CLAP effect onto the active mixer channel, switch workspace layouts, open studio tools, or run transport/session actions.
 * **Live Session Telemetry Bar (`SessionTelemetryWidget`):** Compact toolbar strip showing clickable `Bars:Beats:Ticks` / `Min:Sec` position, Master Peak & click-to-reset Clip indicator, live full-graph DAG PDC latency pill, and live Recording/Armed status pill.
 * **OpenLoops Dark Theme Polish (`data/themes/default/style.css`):** Unified modern slate-dark surfaces (`#0f131a` / `#141922` / `#1b2230`) with cyan (`#38bdf8`) focus & active accents across toolbars, sidebar, menus, inputs, and subwindows.

@@ -14,6 +14,8 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QDockWidget>
+#include <QLabel>
 #include <QPixmap>
 #include <QRect>
 #include <QtTest>
@@ -27,6 +29,7 @@
 #include "SampleTrack.h"
 #include "SessionTelemetryWidget.h"
 #include "Song.h"
+#include "StudioDockWorkspace.h"
 
 using namespace lmms;
 using namespace lmms::gui;
@@ -189,6 +192,98 @@ private slots:
 		widget.adjustSize();
 		const QPixmap shot = widget.grab();
 		QVERIFY(!shot.isNull() && shot.width() >= 250 && shot.height() >= 24);
+	}
+
+	void testStudioDockWorkspaceSplitTabPresetsAndPersistence()
+	{
+		StudioDockWorkspace ws;
+		ws.resize(1200, 700);
+		ws.show();
+
+		auto makePanel = [](const char* name) {
+			auto* w = new QLabel(QString::fromLatin1(name));
+			w->setMinimumSize(120, 80);
+			return w;
+		};
+
+		auto* songW = makePanel("Song");
+		auto* mixerW = makePanel("Mixer");
+		auto* pianoW = makePanel("Piano");
+		auto* patternW = makePanel("Pattern");
+		auto* autoW = makePanel("Automation");
+		auto* ctrlW = makePanel("Controller");
+		auto* notesW = makePanel("Notes");
+
+		auto* songDock = ws.registerPanel(StudioDockWorkspace::PanelId::SongEditor, songW, QStringLiteral("Song Editor"), QStringLiteral("dock_song_editor"));
+		auto* mixerDock = ws.registerPanel(StudioDockWorkspace::PanelId::Mixer, mixerW, QStringLiteral("Mixer"), QStringLiteral("dock_mixer"));
+		auto* pianoDock = ws.registerPanel(StudioDockWorkspace::PanelId::PianoRoll, pianoW, QStringLiteral("Piano Roll"), QStringLiteral("dock_piano_roll"));
+		auto* patternDock = ws.registerPanel(StudioDockWorkspace::PanelId::PatternEditor, patternW, QStringLiteral("Pattern Editor"), QStringLiteral("dock_pattern_editor"));
+		auto* autoDock = ws.registerPanel(StudioDockWorkspace::PanelId::AutomationEditor, autoW, QStringLiteral("Automation Editor"), QStringLiteral("dock_automation_editor"));
+		auto* ctrlDock = ws.registerPanel(StudioDockWorkspace::PanelId::ControllerRack, ctrlW, QStringLiteral("Controller Rack"), QStringLiteral("dock_controller_rack"));
+		auto* notesDock = ws.registerPanel(StudioDockWorkspace::PanelId::ProjectNotes, notesW, QStringLiteral("Project Notes"), QStringLiteral("dock_project_notes"));
+
+		QVERIFY(songDock && mixerDock && pianoDock && patternDock && autoDock && ctrlDock && notesDock);
+		QCOMPARE(ws.dockForWidget(songW), songDock);
+
+		// 1. Arrange preset: Song top + Mixer bottom
+		ws.applyPreset(MainWindow::WorkspaceLayout::Arrange);
+		QCoreApplication::processEvents();
+		QCOMPARE(ws.visibleDockCount(), 2);
+		QVERIFY(!songDock->isHidden() && !mixerDock->isHidden());
+		QVERIFY(pianoDock->isHidden() && patternDock->isHidden() && autoDock->isHidden());
+		QVERIFY(songDock->geometry().bottom() <= mixerDock->geometry().top() + 12);
+		QVERIFY(songDock->height() > mixerDock->height());
+
+		// 2. Compose preset: Song left + (Piano Roll | Automation Editor) tabbed on right
+		ws.applyPreset(MainWindow::WorkspaceLayout::Compose);
+		QCoreApplication::processEvents();
+		QCOMPARE(ws.visibleDockCount(), 3);
+		QVERIFY(!songDock->isHidden() && !pianoDock->isHidden() && !autoDock->isHidden());
+		QVERIFY(mixerDock->isHidden());
+		QVERIFY(ws.tabifiedDockWidgets(pianoDock).contains(autoDock));
+		QVERIFY(songDock->geometry().right() <= pianoDock->geometry().left() + 12);
+
+		// Save Compose dock state for round-trip persistence verification
+		const QByteArray composeState = ws.saveDockState();
+		QVERIFY(!composeState.isEmpty());
+
+		// 3. Beat preset: Pattern top + Mixer bottom
+		ws.applyPreset(MainWindow::WorkspaceLayout::Beat);
+		QCoreApplication::processEvents();
+		QCOMPARE(ws.visibleDockCount(), 2);
+		QVERIFY(!patternDock->isHidden() && !mixerDock->isHidden());
+		QVERIFY(songDock->isHidden() && pianoDock->isHidden());
+
+		// 4. Mix preset: Compact Song top + taller Mixer bottom
+		ws.applyPreset(MainWindow::WorkspaceLayout::Mix);
+		QCoreApplication::processEvents();
+		QCOMPARE(ws.visibleDockCount(), 2);
+		QVERIFY(!songDock->isHidden() && !mixerDock->isHidden());
+		QVERIFY(mixerDock->height() > songDock->height());
+
+		// 5. Toggle panel show/hide
+		QVERIFY(notesDock->isHidden());
+		QVERIFY(ws.togglePanel(notesW));
+		QVERIFY(!notesDock->isHidden());
+		QVERIFY(ws.togglePanel(notesW));
+		QVERIFY(notesDock->isHidden());
+
+		// 6. Restore saved Compose state round-trip
+		QVERIFY(ws.restoreDockState(composeState));
+		QCoreApplication::processEvents();
+		QVERIFY(!songDock->isHidden() && !pianoDock->isHidden() && !autoDock->isHidden());
+		QVERIFY(patternDock->isHidden() && mixerDock->isHidden());
+		QVERIFY(ws.tabifiedDockWidgets(pianoDock).contains(autoDock));
+
+		// 7. Headless GUI render check
+		const QPixmap shot = ws.grab();
+		QVERIFY(!shot.isNull() && shot.width() == 1200 && shot.height() == 700);
+
+		// 8. Safe panel extraction (for switching back to Classic MDI mode)
+		QWidget* extracted = ws.takePanelWidget(StudioDockWorkspace::PanelId::ProjectNotes);
+		QCOMPARE(extracted, static_cast<QWidget*>(notesW));
+		QCOMPARE(ws.dockForWidget(notesW), nullptr);
+		delete extracted;
 	}
 };
 

@@ -124,15 +124,21 @@ Open via **`Tools → Content & Plugin Manager...`**:
 
 ---
 
-## 7. Workspace Layouts, Command Palette (`Ctrl+K`) & Live Telemetry
+## 7. Dockable & Tabbed Workspace, Layouts, Command Palette (`Ctrl+K`) & Live Telemetry
 
-* **Workspace Layout Presets:** Use the segmented toolbar switcher or **`View → Workspace Layout`** to tile your editors automatically (and auto-reflow when resizing the main window):
-  * **`Arrange` (`Alt+1`):** Song Editor (top) + Mixer (bottom)
-  * **`Compose` (`Alt+2`):** Song Editor (left) + Piano Roll (right)
-  * **`Beat` (`Alt+3`):** Pattern Editor (top) + Mixer (bottom)
-  * **`Mix` (`Alt+4`):** Compact Song timeline (top) + Full-height Mixer (bottom)
-  * **`Free`:** Manual overlapping window positioning
-* **Quick Command Palette (`Ctrl+K`):** Press `Ctrl+K` (or click **`Quick Ctrl+K`**) from anywhere to fuzzy-search and immediately add built-in or CLAP instruments, insert built-in or CLAP effects onto the active mixer channel, switch workspace layouts, open tools, or trigger transport/session commands.
+* **Dockable & Tabbed Studio Panels:** All 7 core studio editors (`Song Editor`, `Mixer`, `Piano Roll`, `Pattern Editor`, `Automation Editor`, `Controller Rack`, `Project Notes`) run inside a native split-pane & tabbed workspace by default:
+  * **Drag to Split:** Drag any panel's slim title bar to the top, bottom, left, or right edge of another panel to split the workspace with a draggable divider.
+  * **Drag to Tab:** Drop a panel onto the center of another panel to stack them with a clean top tab bar (for example, `Piano Roll | Automation Editor`).
+  * **Float / Multi-Monitor:** Drag a panel outside the workspace, click its title-bar float button (`⧉`), or double-click its title bar to undock it onto another monitor; double-click or drag it back to re-dock.
+  * **Floating Plugin & Instrument UIs:** Opening any instrument or effect window floats cleanly above your docked workspace and hides on close without disturbing your split layout.
+  * **Persistence & Reset:** Your custom dock layout saves automatically when exiting OpenLoops Studio and restores on next launch. Use **`View → Workspace Layout → Reset Workspace Layout`** (or `Ctrl+K → Reset Workspace Layout`) to restore the default `Arrange` layout, or uncheck **`Docked & Tabbed Panels`** anytime to switch back to classic MDI windows.
+* **Workspace Layout Presets:** Use the segmented toolbar switcher or **`View → Workspace Layout`** to apply a clean split/tab layout in one click:
+  * **`Arrange` (`Alt+1`):** Song Editor (top, 62%) + Mixer (bottom, 38%)
+  * **`Compose` (`Alt+2`):** Song Editor (left, 46%) + tabbed `Piano Roll | Automation Editor` (right, 54%)
+  * **`Beat` (`Alt+3`):** Pattern Editor (top, 54%) + Mixer (bottom, 46%)
+  * **`Mix` (`Alt+4`):** Compact Song timeline (top, 30%) + Full-height Mixer (bottom, 70%)
+  * **`Free`:** Keep your current custom split/tab arrangement untouched
+* **Quick Command Palette (`Ctrl+K`):** Press `Ctrl+K` (or click **`Quick Ctrl+K`**) from anywhere to fuzzy-search and immediately add built-in or CLAP instruments, insert built-in or CLAP effects onto the active mixer channel, switch or reset workspace layouts, open tools, or trigger transport/session commands.
 * **Live Session Telemetry Bar:** Right inside the top toolbar:
   * **Position Pill:** Click to switch between `Bars:Beats:Ticks` and `Min:Sec.ms`.
   * **Master Peak / Clip Pill:** Shows live peak hold in dBFS and latches red on `CLIP`; click to reset.

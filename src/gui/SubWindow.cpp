@@ -45,6 +45,8 @@
 #include <QWindow>
 
 #include "ConfigManager.h"
+#include "GuiApplication.h"
+#include "MainWindow.h"
 #include "embed.h"
 
 namespace lmms::gui
@@ -157,11 +159,21 @@ void SubWindow::changeEvent( QEvent *event )
 
 void SubWindow::setVisible(bool visible)
 {
+	if (!widget())
+	{
+		QMdiSubWindow::setVisible(visible);
+		return;
+	}
 	if (isDetached() || visible)
 	{
 		// When detached, top-level window is the child widget itself. (This is janky and is best changed at some point.)
 		// For that reason we forward show/hide to the child widget, and don't touch the hidden attached window frame.
 		widget()->setVisible(visible);
+		if (isDetached() && visible)
+		{
+			widget()->raise();
+			widget()->activateWindow();
+		}
 	}
 	if (!isDetached())
 	{
@@ -176,8 +188,12 @@ void SubWindow::setVisible(bool visible)
 
 void SubWindow::showEvent(QShowEvent* e)
 {
-	if (ConfigManager::inst()->value("ui", "detachbehavior", "show") == "detached") { detach(); }
-	if (isDetached())
+	const bool dockedWorkspace = getGUI() && getGUI()->mainWindow() && getGUI()->mainWindow()->isDockedWorkspace();
+	if (widget() && (dockedWorkspace || ConfigManager::inst()->value("ui", "detachbehavior", "show") == "detached"))
+	{
+		detach();
+	}
+	if (isDetached() && widget())
 	{
 		widget()->setWindowState((widget()->windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
 	}
@@ -204,7 +220,7 @@ void SubWindow::setDetachable(bool on)
 
 bool SubWindow::isDetached() const
 {
-	return widget()->windowFlags().testFlag(Qt::Window);
+	return widget() != nullptr && widget()->windowFlags().testFlag(Qt::Window);
 }
 
 
@@ -294,7 +310,7 @@ void SubWindow::setBorderColor( const QColor &c )
 
 void SubWindow::detach()
 {
-	if (!isDetachable() || isDetached()) { return; }
+	if (!widget() || !isDetachable() || isDetached()) { return; }
 
 	const auto pos = mapToGlobal(widget()->pos());
 	const bool shown = isVisible();
@@ -314,7 +330,7 @@ void SubWindow::detach()
 
 void SubWindow::attach()
 {
-	if (!isDetached()) { return; }
+	if (!widget() || !isDetached()) { return; }
 
 	const bool shown = widget()->isVisible();
 
@@ -554,6 +570,14 @@ bool SubWindow::eventFilter(QObject* obj, QEvent* event)
 		case QEvent::Close:
 			if (isDetached())
 			{
+				if (getGUI() && getGUI()->mainWindow() && getGUI()->mainWindow()->isDockedWorkspace())
+				{
+					// In Docked Workspace mode, keep plugin/instrument windows detached and hide on close
+					// instead of re-attaching into the hidden classic MDI area.
+					if (widget()) { widget()->hide(); }
+					event->ignore();
+					return true;
+				}
 				QString detachBehavior = ConfigManager::inst()->value("ui", "detachbehavior", "show");
 				if (detachBehavior == "show")
 				{

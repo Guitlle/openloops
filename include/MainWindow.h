@@ -26,6 +26,7 @@
 #define LMMS_GUI_MAIN_WINDOW_H
 
 #include <QBasicTimer>
+#include <QHash>
 #include <QTimer>
 #include <QList>
 #include <QMainWindow>
@@ -40,6 +41,7 @@ class QAction;
 class QDomElement;
 class QGridLayout;
 class QPushButton;
+class QStackedWidget;
 
 namespace lmms
 {
@@ -54,6 +56,7 @@ class CommandPalette;
 class GrooveDesignerDialog;
 class PluginView;
 class SessionTelemetryWidget;
+class StudioDockWorkspace;
 class SubWindow;
 class ToolButton;
 
@@ -82,6 +85,9 @@ public:
 	static WorkspaceLayoutRects computeWorkspaceLayoutRects(WorkspaceLayout layout, const QRect& bounds);
 
 	WorkspaceLayout activeWorkspaceLayout() const { return m_activeLayout; }
+
+	StudioDockWorkspace* dockWorkspace() const { return m_dockWorkspace; }
+	bool isDockedWorkspace() const { return m_dockedMode; }
 
 	QMdiArea* workspace()
 	{
@@ -190,6 +196,8 @@ public slots:
 	void showContentManager();
 	void showCommandPalette();
 	void applyWorkspaceLayout(WorkspaceLayout layout);
+	void setDockedWorkspace(bool enabled);
+	void resetWorkspaceLayout();
 	void aboutLMMS();
 	void help();
 	void toggleAutomationEditorWin();
@@ -226,6 +234,8 @@ private:
 	~MainWindow() override;
 
 	void finalize();
+	void applyDockedWorkspaceMode(bool enabled, bool fromStartup);
+	void saveDockedWorkspaceState();
 
 	void toggleWindow( QWidget *window, bool forceShow = false );
 
@@ -249,7 +259,13 @@ private:
 		int m_lastY;
 	};
 
+	QStackedWidget* m_workspaceStack = nullptr;
+	StudioDockWorkspace* m_dockWorkspace = nullptr;
 	MovableQMdiArea * m_workspace;
+	bool m_dockedMode = true;
+	bool m_finalized = false;
+	int m_floatingCascadeIndex = 0;
+	QHash<QWidget*, QPointer<SubWindow>> m_coreEditorSubWindows;
 
 	QWidget * m_toolBar;
 	QGridLayout * m_toolBarLayout;

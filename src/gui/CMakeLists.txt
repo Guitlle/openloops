@@ -41,6 +41,7 @@ SET(LMMS_SRCS
 	gui/SideBar.cpp
 	gui/SideBarWidget.cpp
 	gui/StringPairDrag.cpp
+	gui/StudioDockWorkspace.cpp
 	gui/SubWindow.cpp
 	gui/ToolPluginView.cpp
 

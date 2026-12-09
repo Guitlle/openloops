@@ -27,6 +27,7 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDesktopServices>
+#include <QDockWidget>
 #include <QDomElement>
 #include <QFileInfo>
 #include <QMdiArea>
@@ -35,6 +36,7 @@
 #include <QPushButton>
 #include <QShortcut>
 #include <QSplitter>
+#include <QStackedWidget>
 
 #include "AboutDialog.h"
 #include "AudioToolsDialog.h"
@@ -72,6 +74,7 @@
 #include "SetupDialog.h"
 #include "SideBar.h"
 #include "SongEditor.h"
+#include "StudioDockWorkspace.h"
 #include "SubWindow.h"
 #include "TemplatesMenu.h"
 #include "TextFloat.h"
@@ -162,7 +165,12 @@ MainWindow::MainWindow() :
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal, root_paths.join("*"), FileItem::defaultFilters(), title,
 		embed::getIconPixmap("computer").transformed(QTransform().rotate(90)), splitter, dirs_as_items));
 
-	m_workspace = new MovableQMdiArea(splitter);
+	m_workspaceStack = new QStackedWidget(splitter);
+	m_dockWorkspace = new StudioDockWorkspace(m_workspaceStack);
+	m_workspace = new MovableQMdiArea(m_workspaceStack);
+	m_workspaceStack->addWidget(m_dockWorkspace);
+	m_workspaceStack->addWidget(m_workspace);
+	m_workspaceStack->setCurrentWidget(m_workspace);
 
 	// Load background
 	emit initProgress(tr("Loading background picture"));
@@ -191,7 +199,7 @@ MainWindow::MainWindow() :
 	// the splitter to the "left" side, or the first widgets in their list
 	if (sideBarOnRight)
 	{
-		splitter->insertWidget(0, m_workspace);
+		splitter->insertWidget(0, m_workspaceStack);
 		hbox->insertWidget(0, splitter);
 	}
 
@@ -635,6 +643,10 @@ void MainWindow::finalize()
 	{
 		connect( subWindow, SIGNAL(windowStateChanged(Qt::WindowStates,Qt::WindowStates)), this, SLOT(resetWindowTitle()));
 	}
+
+	m_finalized = true;
+	const bool dockedPref = ConfigManager::inst()->value("ui", "dockedworkspace", "1").toInt() != 0;
+	applyDockedWorkspaceMode(dockedPref, true);
 }
 
 
@@ -686,6 +698,17 @@ SubWindow* MainWindow::addWindowedWidget(QWidget *w, Qt::WindowFlags windowFlags
 	}
 
 	m_workspace->addSubWindow(win);
+
+	if (m_finalized && m_dockedMode && w)
+	{
+		win->setDetached(true);
+		const QSize sz = w->sizeHint().isValid() ? w->sizeHint() : w->size();
+		const QPoint center = frameGeometry().isValid() ? frameGeometry().center() : QPoint(640, 380);
+		const int offset = (m_floatingCascadeIndex++ % 6) * 26;
+		w->move(std::max(24, center.x() - sz.width() / 2 + offset),
+			std::max(24, center.y() - sz.height() / 2 + offset));
+	}
+
 	return win;
 }
 
@@ -1079,9 +1102,41 @@ void MainWindow::help()
 
 void MainWindow::toggleWindow( QWidget *window, bool forceShow )
 {
+	if (!window) { return; }
+
+	if (m_dockedMode && m_dockWorkspace)
+	{
+		if (auto* dock = m_dockWorkspace->dockForWidget(window))
+		{
+			const bool wasVisible = !dock->isHidden();
+			m_dockWorkspace->togglePanel(window, forceShow);
+			if (wasVisible && dock->isHidden())
+			{
+				refocus();
+			}
+			return;
+		}
+	}
+
 	// All "windows" should be inside a SubWindow, because the use of activeSubWindow() depends on it
 	auto parent = dynamic_cast<QMdiSubWindow*>(window->parentWidget());
 	if (parent == nullptr) { return; }
+
+	if (auto* sub = qobject_cast<SubWindow*>(parent); sub && sub->isDetached())
+	{
+		if (forceShow || !window->isVisible())
+		{
+			window->show();
+			window->raise();
+			window->activateWindow();
+		}
+		else
+		{
+			window->hide();
+			refocus();
+		}
+		return;
+	}
 
 	if( forceShow ||
 		m_workspace->activeSubWindow() != parent ||
@@ -1124,12 +1179,13 @@ void MainWindow::toggleFullscreen()
 void MainWindow::refocus()
 {
 	const auto gui = getGUI();
+	if (!gui) { return; }
 
 	// Attempt to set the focus on the first of these editors that is not hidden...
 	for (auto editorParent : { gui->songEditor()->parentWidget(), gui->patternEditor()->parentWidget(),
 		gui->pianoRoll()->parentWidget(), gui->automationEditor()->parentWidget() })
 	{
-		if (!editorParent->isHidden())
+		if (editorParent && !editorParent->isHidden())
 		{
 			editorParent->setFocus();
 			return;
@@ -1248,6 +1304,13 @@ void MainWindow::updateViewMenu()
 	addLayoutAct(tr("Mix (Compact Song + Full Mixer)\tAlt+4"), WorkspaceLayout::Mix);
 	layoutMenu->addSeparator();
 	addLayoutAct(tr("Free (Manual Windows)"), WorkspaceLayout::Free);
+	layoutMenu->addSeparator();
+	auto* dockedModeAct = layoutMenu->addAction(tr("Docked && Tabbed Panels"), this, [this](bool checked) {
+		setDockedWorkspace(checked);
+	});
+	dockedModeAct->setCheckable(true);
+	dockedModeAct->setChecked(m_dockedMode);
+	layoutMenu->addAction(tr("Reset Workspace Layout"), this, &MainWindow::resetWorkspaceLayout);
 
 	m_viewMenu->addSeparator();
 	
@@ -1415,6 +1478,7 @@ void MainWindow::closeEvent( QCloseEvent * _ce )
 {
 	if( mayChangeProject(true) )
 	{
+		saveDockedWorkspaceState();
 		// delete recovery file
 		if( ConfigManager::inst()->
 				value( "ui", "enableautosave" ).toInt() )
@@ -1465,8 +1529,8 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 		return false;
 	};
 
-	// Reflow active tiled workspace layout on MDI workspace resize
-	if (watched == m_workspace && event->type() == QEvent::Resize && m_activeLayout != WorkspaceLayout::Free)
+	// Reflow active tiled workspace layout on MDI workspace resize (classic MDI mode only)
+	if (!m_dockedMode && watched == m_workspace && event->type() == QEvent::Resize && m_activeLayout != WorkspaceLayout::Free)
 	{
 		applyWorkspaceLayout(m_activeLayout);
 		return QObject::eventFilter(watched, event);
@@ -1958,7 +2022,19 @@ void MainWindow::applyWorkspaceLayout(WorkspaceLayout layout)
 		}
 	}
 
-	if (layout == WorkspaceLayout::Free || !m_workspace || !getGUI())
+	if (layout == WorkspaceLayout::Free || !getGUI())
+	{
+		return;
+	}
+
+	if (m_dockedMode && m_dockWorkspace)
+	{
+		m_dockWorkspace->applyPreset(layout);
+		saveDockedWorkspaceState();
+		return;
+	}
+
+	if (!m_workspace)
 	{
 		return;
 	}
@@ -1989,6 +2065,156 @@ void MainWindow::applyWorkspaceLayout(WorkspaceLayout layout)
 	if (getGUI()->automationEditor() && getGUI()->automationEditor()->parentWidget())
 	{
 		getGUI()->automationEditor()->parentWidget()->hide();
+	}
+}
+
+void MainWindow::setDockedWorkspace(bool enabled)
+{
+	ConfigManager::inst()->setValue("ui", "dockedworkspace", enabled ? "1" : "0");
+	if (m_dockedMode == enabled)
+	{
+		return;
+	}
+	applyDockedWorkspaceMode(enabled, false);
+}
+
+void MainWindow::resetWorkspaceLayout()
+{
+	ConfigManager::inst()->setValue("ui", "dockstate", "");
+	if (!m_dockedMode)
+	{
+		setDockedWorkspace(true);
+	}
+	applyWorkspaceLayout(WorkspaceLayout::Arrange);
+}
+
+void MainWindow::saveDockedWorkspaceState()
+{
+	if (!m_dockedMode || !m_dockWorkspace)
+	{
+		return;
+	}
+	const QByteArray state = m_dockWorkspace->saveDockState();
+	if (!state.isEmpty())
+	{
+		ConfigManager::inst()->setValue("ui", "dockstate", QString::fromLatin1(state.toBase64()));
+	}
+}
+
+void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
+{
+	auto* gui = getGUI();
+	if (!gui || !m_dockWorkspace || !m_workspaceStack)
+	{
+		m_dockedMode = enabled;
+		return;
+	}
+
+	struct PanelSpec
+	{
+		StudioDockWorkspace::PanelId id;
+		QWidget* widget;
+		QString title;
+		QString objectName;
+		const char* icon;
+	};
+
+	const PanelSpec specs[] = {
+		{StudioDockWorkspace::PanelId::SongEditor, gui->songEditor(), tr("Song Editor"), QStringLiteral("dock_song_editor"), "songeditor"},
+		{StudioDockWorkspace::PanelId::Mixer, gui->mixerView(), tr("Mixer"), QStringLiteral("dock_mixer"), "mixer"},
+		{StudioDockWorkspace::PanelId::PianoRoll, gui->pianoRoll(), tr("Piano Roll"), QStringLiteral("dock_piano_roll"), "piano"},
+		{StudioDockWorkspace::PanelId::PatternEditor, gui->patternEditor(), tr("Pattern Editor"), QStringLiteral("dock_pattern_editor"), "pattern_track"},
+		{StudioDockWorkspace::PanelId::AutomationEditor, gui->automationEditor(), tr("Automation Editor"), QStringLiteral("dock_automation_editor"), "automation"},
+		{StudioDockWorkspace::PanelId::ControllerRack, gui->getControllerRackView(), tr("Controller Rack"), QStringLiteral("dock_controller_rack"), "controller"},
+		{StudioDockWorkspace::PanelId::ProjectNotes, gui->getProjectNotes(), tr("Project Notes"), QStringLiteral("dock_project_notes"), "project_notes"}
+	};
+
+	if (enabled)
+	{
+		m_dockedMode = true;
+
+		for (const auto& spec : specs)
+		{
+			if (!spec.widget) { continue; }
+			if (auto* sub = qobject_cast<SubWindow*>(spec.widget->parentWidget()))
+			{
+				m_coreEditorSubWindows.insert(spec.widget, sub);
+				sub->setWidget(nullptr);
+				sub->hide();
+			}
+			if (!m_dockWorkspace->dockForWidget(spec.widget))
+			{
+				m_dockWorkspace->registerPanel(
+					spec.id,
+					spec.widget,
+					spec.title,
+					spec.objectName,
+					QIcon(embed::getIconPixmap(spec.icon)));
+			}
+		}
+
+		// Detach any non-core SubWindows (plugins/instruments/microtuner) so they float cleanly over docks
+		for (QMdiSubWindow* mdiWin : m_workspace->subWindowList())
+		{
+			if (auto* sub = qobject_cast<SubWindow*>(mdiWin);
+				sub && sub->widget() && !m_coreEditorSubWindows.contains(sub->widget()) && sub->isVisible())
+			{
+				sub->setDetached(true);
+			}
+		}
+
+		m_workspaceStack->setCurrentWidget(m_dockWorkspace);
+
+		const QByteArray savedState = QByteArray::fromBase64(
+			ConfigManager::inst()->value("ui", "dockstate").toLatin1());
+		if (!savedState.isEmpty() && m_dockWorkspace->restoreDockState(savedState)
+			&& m_dockWorkspace->visibleDockCount() > 0)
+		{
+			m_activeLayout = WorkspaceLayout::Free;
+			for (auto* btn : m_layoutButtons)
+			{
+				if (btn) { btn->setChecked(false); }
+			}
+		}
+		else
+		{
+			applyWorkspaceLayout(m_activeLayout == WorkspaceLayout::Free ? WorkspaceLayout::Arrange : m_activeLayout);
+		}
+	}
+	else
+	{
+		if (m_dockedMode && !fromStartup)
+		{
+			saveDockedWorkspaceState();
+		}
+		m_dockedMode = false;
+
+		for (const auto& spec : specs)
+		{
+			if (!spec.widget) { continue; }
+			QDockWidget* dock = m_dockWorkspace->dockForPanel(spec.id);
+			const bool wasVisible = dock && !dock->isHidden();
+			if (QWidget* w = m_dockWorkspace->takePanelWidget(spec.id))
+			{
+				if (SubWindow* sub = m_coreEditorSubWindows.value(w))
+				{
+					sub->setWidget(w);
+					w->show();
+					sub->setVisible(wasVisible);
+				}
+				else
+				{
+					auto* newSub = addWindowedWidget(w);
+					newSub->setVisible(wasVisible);
+				}
+			}
+		}
+
+		m_workspaceStack->setCurrentWidget(m_workspace);
+		if (!fromStartup && m_activeLayout != WorkspaceLayout::Free)
+		{
+			applyWorkspaceLayout(m_activeLayout);
+		}
 	}
 }
 

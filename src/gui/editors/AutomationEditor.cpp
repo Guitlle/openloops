@@ -2835,7 +2835,11 @@ void AutomationEditorWindow::dragEnterEvent( QDragEnterEvent *_dee )
 void AutomationEditorWindow::open(AutomationClip* clip)
 {
 	setCurrentClip(clip);
-	parentWidget()->show();
+	if (auto* parent = parentWidget())
+	{
+		parent->show();
+		parent->raise();
+	}
 	show();
 	setFocus();
 }

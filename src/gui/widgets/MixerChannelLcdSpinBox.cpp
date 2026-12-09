@@ -52,7 +52,11 @@ void MixerChannelLcdSpinBox::mouseDoubleClickEvent(QMouseEvent* event)
 
 	getGUI()->mixerView()->setCurrentMixerChannel(model()->value());
 
-	getGUI()->mixerView()->parentWidget()->show();
+	if (auto* parent = getGUI()->mixerView()->parentWidget())
+	{
+		parent->show();
+		parent->raise();
+	}
 	getGUI()->mixerView()->show();// show Mixer window
 	getGUI()->mixerView()->setFocus();// set focus to Mixer window
 	//engine::getMixerView()->raise();

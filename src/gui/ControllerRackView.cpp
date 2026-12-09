@@ -83,8 +83,9 @@ ControllerRackView::ControllerRackView()
 
 	SubWindow* subWin = getGUI()->mainWindow()->addWindowedWidget(this);
 
-	setFixedWidth(350);
+	setMinimumWidth(280);
 	setMinimumHeight(200);
+	resize(350, 240);
 
 	// No maximize button
 	Qt::WindowFlags flags = subWin->windowFlags();
