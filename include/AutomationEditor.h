@@ -28,6 +28,8 @@
 
 #include <QWidget>
 #include <array>
+#include <set>
+#include <vector>
 
 #include "AutomationClip.h"
 #include "ComboBoxModel.h"
@@ -40,6 +42,7 @@
 
 class QPushButton;
 class QScrollBar;
+class QToolButton;
 
 namespace lmms
 {
@@ -96,12 +99,22 @@ public:
 		Draw,
 		Erase,
 		DrawOutValues,
-		EditTangents
+		EditTangents,
+		Select
 	};
 
 public slots:
 	void update();
 	void updateAfterClipChange();
+	void applyShapePreset(lmms::AutomationClip::ShapeType shape, float cyclesPerBar = 1.0f);
+	void simplifyCurrentClip();
+	void openScaleRangeDialog();
+	void selectAllNodes();
+	void clearSelection();
+	void deleteSelectedNodes();
+	void copySelectedNodes();
+	void pasteClipboardNodes();
+	void duplicateSelectedNodes();
 
 
 protected:
@@ -191,8 +204,18 @@ private:
 		DrawLine,
 		MoveTangent,
 		ResetTangents,
-		EditCurveBend
+		EditCurveBend,
+		MarqueeSelect,
+		MoveSelection
 	} ;
+
+	struct CopiedNode
+	{
+		int relTick;
+		float inVal;
+		float outVal;
+		float bend;
+	};
 
 	// some constants...
 	static const int SCROLLBAR_SIZE = 12;
@@ -218,6 +241,7 @@ private:
 	QPixmap m_toolErase = embed::getIconPixmap("edit_erase");
 	QPixmap m_toolDrawOut = embed::getIconPixmap("edit_draw_outvalue");
 	QPixmap m_toolEditTangents = embed::getIconPixmap("edit_tangent");
+	QPixmap m_toolSelect = embed::getIconPixmap("edit_select");
 	QPixmap m_toolMove = embed::getIconPixmap("edit_move");
 	QPixmap m_toolYFlip = embed::getIconPixmap("flip_y");
 	QPixmap m_toolXFlip = embed::getIconPixmap("flip_x");
@@ -279,6 +303,18 @@ private:
 	float m_bendDragStartVal = 0.0f;
 	bool m_bendSegmentRising = true;
 	int m_hoveredBendPos = -1;
+
+	//! Multi-node selection, marquee & batch move/clipboard state
+	std::set<int> m_selectedNodes;
+	std::set<int> m_marqueeBaseSelection;
+	QPoint m_marqueeOrigin;
+	QPoint m_marqueeCurrent;
+	timeMap m_moveSelBaseTimeMap;
+	std::vector<int> m_moveSelOrigTicks;
+	int m_moveSelStartTick = 0;
+	float m_moveSelStartLevel = 0.0f;
+	std::vector<CopiedNode> m_clipboardNodes;
+	int m_clipboardSpan = 0;
 
 	EditMode m_editMode;
 
@@ -372,6 +408,7 @@ private:
 	QAction* m_eraseAction;
 	QAction* m_drawOutAction;
 	QAction* m_editTanAction;
+	QAction* m_selectAction;
 
 	QAction* m_discreteAction;
 	QAction* m_linearAction;
@@ -379,6 +416,9 @@ private:
 
 	QAction* m_flipYAction;
 	QAction* m_flipXAction;
+	QAction* m_scaleRangeAction;
+	QAction* m_simplifyAction;
+	QToolButton* m_shapesButton;
 
 	Knob * m_tensionKnob;
 

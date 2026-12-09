@@ -222,6 +222,131 @@ private slots:
 			delete track;
 		}
 	}
+
+	void testShapeGenerators()
+	{
+		AutomationClip clip(nullptr);
+
+		// RampUp across 1 bar (192 ticks)
+		clip.applyShape(AutomationClip::ShapeType::RampUp, 1.0f, 0.0f, 1.0f, 0, 192);
+		QCOMPARE(clip.progressionType(), AutomationClip::ProgressionType::Linear);
+		QCOMPARE(clip.getTimeMap().size(), 2);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(0)) - 0.0f) < 1e-5f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(96)) - 0.5f) < 1e-5f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(192)) - 1.0f) < 1e-5f);
+
+		// RampDown across 1 bar
+		clip.applyShape(AutomationClip::ShapeType::RampDown, 1.0f, 0.2f, 0.8f, 0, 192);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(0)) - 0.8f) < 1e-5f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(96)) - 0.5f) < 1e-5f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(192)) - 0.2f) < 1e-5f);
+
+		// SidechainPump (4 beats/bar => period 48 ticks) with curved recovery scoop
+		clip.applyShape(AutomationClip::ShapeType::SidechainPump, 4.0f, 0.0f, 1.0f, 0, 192);
+		QVERIFY(std::fabs(clip.curveBend(TimePos(0)) - (-0.55f)) < 1e-4f);
+		QVERIFY(std::fabs(clip.curveBend(TimePos(48)) - (-0.55f)) < 1e-4f);
+		// Negative bend bows curve UP => midpoint (tick 24) should be > 0.5
+		QVERIFY(clip.valueAt(TimePos(24)) > 0.65f);
+
+		// SineLfo (1 cycle/bar => valley at 0, peak at 96, valley at 192)
+		clip.applyShape(AutomationClip::ShapeType::SineLfo, 1.0f, 0.0f, 1.0f, 0, 192);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(0)) - 0.0f) < 1e-4f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(96)) - 1.0f) < 1e-3f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(192)) - 0.0f) < 1e-4f);
+
+		// TriangleLfo (1 cycle/bar => 3 clean nodes: 0, 96, 192)
+		clip.applyShape(AutomationClip::ShapeType::TriangleLfo, 1.0f, 0.0f, 1.0f, 0, 192);
+		QCOMPARE(clip.getTimeMap().size(), 3);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(48)) - 0.5f) < 1e-4f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(96)) - 1.0f) < 1e-4f);
+
+		// SquareLfo (1 cycle/bar => high first half, low second half)
+		clip.applyShape(AutomationClip::ShapeType::SquareLfo, 1.0f, 0.0f, 1.0f, 0, 192);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(24)) - 1.0f) < 1e-4f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(144)) - 0.0f) < 1e-4f);
+	}
+
+	void testSimplifyNodesRdp()
+	{
+		AutomationClip clip(nullptr);
+		clip.setProgressionType(AutomationClip::ProgressionType::Linear);
+
+		// Dense linear tent: 0->96 rising 0..1, 96->192 falling 1..0 (49 nodes total)
+		for (int t = 0; t <= 192; t += 4)
+		{
+			const float v = (t <= 96) ? (t / 96.0f) : ((192 - t) / 96.0f);
+			clip.putValue(TimePos(t), v, false, true);
+		}
+		QCOMPARE(clip.getTimeMap().size(), 49);
+
+		const int removed = clip.simplifyNodes(0.01f);
+		QCOMPARE(removed, 46);
+		QCOMPARE(clip.getTimeMap().size(), 3);
+		QVERIFY(clip.getTimeMap().contains(0));
+		QVERIFY(clip.getTimeMap().contains(96));
+		QVERIFY(clip.getTimeMap().contains(192));
+		QVERIFY(std::fabs(clip.valueAt(TimePos(48)) - 0.5f) < 1e-4f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(96)) - 1.0f) < 1e-4f);
+
+		// Bent nodes must be preserved by simplification
+		clip.setCurveBend(TimePos(0), -0.5f);
+		QCOMPARE(clip.simplifyNodes(0.05f), 0);
+		QVERIFY(std::fabs(clip.curveBend(TimePos(0)) - (-0.5f)) < 1e-4f);
+	}
+
+	void testScaleRange()
+	{
+		AutomationClip clip(nullptr);
+		clip.setProgressionType(AutomationClip::ProgressionType::Linear);
+		clip.putValue(TimePos(0), 0.0f, false, true);
+		clip.putValue(TimePos(96), 1.0f, false, true);
+		clip.putValue(TimePos(192), 0.5f, false, true);
+		clip.setCurveBend(TimePos(0), 0.4f);
+
+		// Full clip remap [0, 1] -> [0.2, 0.8]
+		clip.scaleRange(0.2f, 0.8f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(0)) - 0.2f) < 1e-4f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(96)) - 0.8f) < 1e-4f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(192)) - 0.5f) < 1e-4f);
+		QVERIFY(std::fabs(clip.curveBend(TimePos(0)) - 0.4f) < 1e-4f);
+
+		// Subset remap: only node at tick 96
+		clip.scaleRange(0.0f, 0.5f, {96});
+		QVERIFY(std::fabs(clip.valueAt(TimePos(0)) - 0.2f) < 1e-4f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(96)) - 0.4f) < 1e-4f);
+	}
+
+	void testBatchMoveAndDeleteNodes()
+	{
+		AutomationClip clip(nullptr);
+		clip.setProgressionType(AutomationClip::ProgressionType::Linear);
+		clip.putValue(TimePos(0), 0.1f, false, true);
+		clip.putValue(TimePos(48), 0.6f, false, true);
+		clip.putValue(TimePos(192), 0.9f, false, true);
+		clip.setCurveBend(TimePos(0), -0.4f);
+
+		// Move first two nodes by (+24 ticks, +0.2 value)
+		const auto moved = clip.moveNodes({0, 48}, 24, 0.2f);
+		QCOMPARE(moved.size(), size_t{2});
+		QVERIFY(clip.getTimeMap().contains(24));
+		QVERIFY(clip.getTimeMap().contains(72));
+		QVERIFY(clip.getTimeMap().contains(192));
+		QVERIFY(!clip.getTimeMap().contains(0));
+		QVERIFY(std::fabs(clip.valueAt(TimePos(24)) - 0.3f) < 1e-4f);
+		QVERIFY(std::fabs(clip.valueAt(TimePos(72)) - 0.8f) < 1e-4f);
+		QVERIFY(std::fabs(clip.curveBend(TimePos(24)) - (-0.4f)) < 1e-4f);
+
+		// Left-clamp preserves relative spacing (24, 72 shifted by -100 => 0, 48)
+		const auto clamped = clip.moveNodes({24, 72}, -100, 0.0f);
+		QCOMPARE(clamped.size(), size_t{2});
+		QVERIFY(clip.getTimeMap().contains(0));
+		QVERIFY(clip.getTimeMap().contains(48));
+
+		// Batch delete
+		clip.deleteNodes({0, 48});
+		QCOMPARE(clip.getTimeMap().size(), 1);
+		QVERIFY(clip.getTimeMap().contains(192));
+	}
 };
 
 QTEST_GUILESS_MAIN(AutomationOpsTest)

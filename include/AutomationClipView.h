@@ -60,6 +60,8 @@ protected slots:
 	void toggleRecording();
 	void flipY();
 	void flipX();
+	void simplifyPoints();
+	void scaleRange();
 
 protected:
 	void constructContextMenu( QMenu * ) override;
