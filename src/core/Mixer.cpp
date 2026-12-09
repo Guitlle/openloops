@@ -169,13 +169,29 @@ void MixerChannel::doProcessing()
 
 	if( m_muted == false )
 	{
+		// 1. Compensate direct-to-channel audio (tracks mixed via mixToChannel)
+		//    so it aligns with any delayed incoming mixer sends.
+		if (m_directPdcDelay.delaySamples() > 0
+			&& (m_buffer.hasAnySignal() || m_directPdcDelay.hasBufferedSignal()))
+		{
+			auto directBuf = m_buffer.interleavedBuffer().asSampleFrames();
+			m_directPdcDelay.process(directBuf.data(), directBuf.data(), fpp);
+			toPlanar(m_buffer.interleavedBuffer(), m_buffer.groupBuffers(0));
+			m_buffer.updateAllSilenceFlags();
+		}
+
 		for( MixerRoute * senderRoute : m_receives )
 		{
 			MixerChannel * sender = senderRoute->sender();
 			FloatModel * sendModel = senderRoute->amount();
 			if( ! sendModel ) qFatal( "Error: no send model found from %d to %d", senderRoute->senderIndex(), m_channelIndex );
 
-			if (sender->m_buffer.hasAnySignal() || sender->m_stillRunning)
+			const bool routeHasDelay = senderRoute->pdcDelaySamples() > 0;
+			const bool hasSignal = sender->m_buffer.hasAnySignal()
+				|| sender->m_stillRunning
+				|| senderRoute->pdcDelayLine().hasBufferedSignal();
+
+			if (hasSignal)
 			{
 				auto buffer = m_buffer.interleavedBuffer().asSampleFrames();
 
@@ -183,31 +199,49 @@ void MixerChannel::doProcessing()
 				ValueBuffer * sendBuf = sendModel->valueBuffer();
 				ValueBuffer * volBuf = sender->m_volumeModel.valueBuffer();
 
-				// mix it's output with this one's output
+				// mix its (PDC-compensated) output with this channel's buffer
 				auto ch_buf = sender->m_buffer.interleavedBuffer().asSampleFrames();
+				const SampleFrame* srcFrames = ch_buf.data();
+				if (routeHasDelay)
+				{
+					auto& scratch = senderRoute->pdcScratchBuffer();
+					if (static_cast<f_cnt_t>(scratch.size()) < fpp)
+					{
+						scratch.resize(static_cast<size_t>(fpp));
+					}
+					senderRoute->pdcDelayLine().process(ch_buf.data(), scratch.data(), fpp);
+					srcFrames = scratch.data();
+				}
 
 				// use sample-exact mixing if sample-exact values are available
 				if( ! volBuf && ! sendBuf ) // neither volume nor send has sample-exact data...
 				{
 					const float v = sender->m_volumeModel.value() * sendModel->value();
-					MixHelpers::addMultiplied(buffer.data(), ch_buf.data(), v, fpp);
+					MixHelpers::addMultiplied(buffer.data(), srcFrames, v, fpp);
 				}
 				else if( volBuf && sendBuf ) // both volume and send have sample-exact data
 				{
-					MixHelpers::addMultipliedByBuffers(buffer.data(), ch_buf.data(), volBuf, sendBuf, fpp);
+					MixHelpers::addMultipliedByBuffers(buffer.data(), srcFrames, volBuf, sendBuf, fpp);
 				}
 				else if( volBuf ) // volume has sample-exact data but send does not
 				{
 					const float v = sendModel->value();
-					MixHelpers::addMultipliedByBuffer(buffer.data(), ch_buf.data(), v, volBuf, fpp);
+					MixHelpers::addMultipliedByBuffer(buffer.data(), srcFrames, v, volBuf, fpp);
 				}
 				else // vice versa
 				{
 					const float v = sender->m_volumeModel.value();
-					MixHelpers::addMultipliedByBuffer(buffer.data(), ch_buf.data(), v, sendBuf, fpp);
+					MixHelpers::addMultipliedByBuffer(buffer.data(), srcFrames, v, sendBuf, fpp);
 				}
 				toPlanar(m_buffer.interleavedBuffer(), m_buffer.groupBuffers(0));
-				m_buffer.mixSilenceFlags(sender->m_buffer);
+				if (routeHasDelay)
+				{
+					m_buffer.updateAllSilenceFlags();
+				}
+				else
+				{
+					m_buffer.mixSilenceFlags(sender->m_buffer);
+				}
 			}
 		}
 
@@ -264,6 +298,8 @@ int Mixer::createChannel()
 	const int index = m_mixerChannels.size();
 	// create new channel
 	m_mixerChannels.push_back( new MixerChannel( index, this ) );
+	m_pdcInDegree.reserve(m_mixerChannels.size());
+	m_pdcTopoOrder.reserve(m_mixerChannels.size());
 
 	// reset channel state
 	clearChannel( index );
@@ -581,8 +617,84 @@ void Mixer::mixToChannel(const AudioBuffer& buffer, mix_ch_t dest)
 
 
 
+void Mixer::recalculateLatencyCompensation()
+{
+	const size_t n = m_mixerChannels.size();
+	if (n == 0) { return; }
+
+	const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+
+	m_pdcInDegree.assign(n, 0);
+	m_pdcTopoOrder.clear();
+
+	for (size_t i = 0; i < n; ++i)
+	{
+		m_pdcInDegree[i] = m_mixerChannels[i]->m_receives.size();
+		if (m_pdcInDegree[i] == 0)
+		{
+			m_pdcTopoOrder.push_back(i);
+		}
+	}
+
+	size_t head = 0;
+	while (head < m_pdcTopoOrder.size())
+	{
+		const size_t idx = m_pdcTopoOrder[head++];
+		MixerChannel* ch = m_mixerChannels[idx];
+		const bool chMuted = ch->m_muteModel.value();
+
+		// Highest arrival latency among all unmuted incoming routes
+		f_cnt_t inputArrival = 0;
+		for (const MixerRoute* route : ch->m_receives)
+		{
+			const MixerChannel* sender = route->sender();
+			if (!sender->m_muteModel.value())
+			{
+				inputArrival = std::max(inputArrival, sender->outputLatencySamples());
+			}
+		}
+
+		const f_cnt_t ownLatency = chMuted ? 0 : ch->m_fxChain.latencySamples();
+		const f_cnt_t effectiveArrival = chMuted ? 0 : inputArrival;
+		const f_cnt_t outputLatency = chMuted ? 0 : (effectiveArrival + ownLatency);
+
+		// Direct-to-channel tracks arrive at t=0, so delay them by effectiveArrival
+		ch->setLatencyInfo(effectiveArrival, outputLatency);
+
+		// Compensate each incoming route so every sender arrives simultaneously at effectiveArrival
+		for (MixerRoute* route : ch->m_receives)
+		{
+			const MixerChannel* sender = route->sender();
+			const f_cnt_t routeDelay = (chMuted || sender->m_muteModel.value())
+				? 0
+				: std::max<f_cnt_t>(0, effectiveArrival - sender->outputLatencySamples());
+			route->setPdcDelay(routeDelay, fpp);
+		}
+
+		// Enqueue downstream channels once all their senders have been resolved
+		for (const MixerRoute* sendRoute : ch->m_sends)
+		{
+			const int recIdx = sendRoute->receiverIndex();
+			if (recIdx >= 0 && static_cast<size_t>(recIdx) < n)
+			{
+				if (m_pdcInDegree[recIdx] > 0 && --m_pdcInDegree[recIdx] == 0)
+				{
+					m_pdcTopoOrder.push_back(static_cast<size_t>(recIdx));
+				}
+			}
+		}
+	}
+}
+
+f_cnt_t Mixer::totalLatencySamples() const
+{
+	return !m_mixerChannels.empty() ? m_mixerChannels[0]->outputLatencySamples() : 0;
+}
+
+
 void Mixer::prepareMasterMix()
 {
+	recalculateLatencyCompensation();
 	m_mixerChannels[0]->m_buffer.silenceAllChannels();
 }
 
@@ -691,6 +803,7 @@ void Mixer::clearChannel(mix_ch_t index)
 	ch->m_muteModel.setDisplayName( ch->m_name + ">" + tr( "Mute" ) );
 	ch->m_soloModel.setDisplayName( ch->m_name + ">" + tr( "Solo" ) );
 	ch->setColor(std::nullopt);
+	ch->setLatencyInfo(0, 0);
 
 	// send only to master
 	if( index > 0)

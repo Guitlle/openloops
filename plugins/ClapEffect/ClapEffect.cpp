@@ -185,6 +185,8 @@ ClapEffect::ClapEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* 
 	, m_controls(this, key ? key->attributes["id"] : QString())
 	, m_tmpOutput(Engine::audioEngine()->framesPerPeriod())
 {
+	const auto* inst = m_controls.clapInstance();
+	setOkay(inst != nullptr && inst->isValid());
 }
 
 Effect::ProcessStatus ClapEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)

@@ -223,4 +223,18 @@ void EffectChain::clear()
 	m_enabledModel.setValue( false );
 }
 
+f_cnt_t EffectChain::latencySamples() const
+{
+	if (!m_enabledModel.value()) { return 0; }
+	f_cnt_t total = 0;
+	for (const Effect* effect : m_effects)
+	{
+		if (effect && effect->isEnabled() && effect->isOkay() && !effect->dontRun())
+		{
+			total += std::max<f_cnt_t>(0, effect->latencySamples());
+		}
+	}
+	return total;
+}
+
 } // namespace lmms

@@ -26,6 +26,7 @@
 #define LMMS_MIXER_H
 
 #include "AudioBuffer.h"
+#include "DelayLine.h"
 #include "EffectChain.h"
 #include "JournallingObject.h"
 #include "MixerChannelLcdModel.h"
@@ -34,6 +35,7 @@
 
 #include <atomic>
 #include <optional>
+#include <vector>
 #include <QColor>
 
 namespace lmms
@@ -41,7 +43,7 @@ namespace lmms
 
 
 class MixerRoute;
-using MixerRouteVector = std::vector<MixerRoute*>;
+using MixerRouteVector = std::vector<MixerRoute *>;
 
 class MixerChannel : public ThreadableJob
 {
@@ -85,6 +87,17 @@ public:
 	auto color() const -> const std::optional<QColor>& { return m_color; }
 	void setColor(const std::optional<QColor>& color) { m_color = color; }
 
+	// Automatic DAG PDC metrics
+	f_cnt_t inputArrivalLatencySamples() const { return m_inputArrivalLatency; }
+	f_cnt_t outputLatencySamples() const { return m_outputLatency; }
+	f_cnt_t directPdcDelaySamples() const { return m_directPdcDelay.delaySamples(); }
+	void setLatencyInfo(f_cnt_t inputArrival, f_cnt_t outputLatency)
+	{
+		m_inputArrivalLatency = inputArrival;
+		m_outputLatency = outputLatency;
+		m_directPdcDelay.setDelay(inputArrival);
+	}
+
 	std::atomic_size_t m_dependenciesMet;
 	void incrementDeps();
 	void processed();
@@ -93,6 +106,9 @@ private:
 	void doProcessing() override;
 	int m_channelIndex;
 	std::optional<QColor> m_color;
+	f_cnt_t m_inputArrivalLatency = 0;
+	f_cnt_t m_outputLatency = 0;
+	DelayLine m_directPdcDelay;
 };
 
 class MixerRoute : public QObject
@@ -127,12 +143,26 @@ public:
 		return m_to;
 	}
 
+	f_cnt_t pdcDelaySamples() const { return m_pdcDelay.delaySamples(); }
+	void setPdcDelay(f_cnt_t samples, f_cnt_t maxFrames)
+	{
+		m_pdcDelay.setDelay(samples);
+		if (samples > 0 && static_cast<f_cnt_t>(m_pdcScratch.size()) < maxFrames)
+		{
+			m_pdcScratch.resize(static_cast<size_t>(maxFrames));
+		}
+	}
+	DelayLine& pdcDelayLine() { return m_pdcDelay; }
+	std::vector<SampleFrame>& pdcScratchBuffer() { return m_pdcScratch; }
+
 	void updateName();
 
 	private:
 		MixerChannel * m_from;
 		MixerChannel * m_to;
 		FloatModel m_amount;
+		DelayLine m_pdcDelay;
+		std::vector<SampleFrame> m_pdcScratch;
 };
 
 
@@ -147,6 +177,12 @@ public:
 
 	void prepareMasterMix();
 	void masterMix( SampleFrame* _buf );
+
+	//! Compute DAG-wide automatic Plugin Delay Compensation across all channels and routes.
+	void recalculateLatencyCompensation();
+
+	//! Total cumulative latency in samples at the Master output (channel 0).
+	f_cnt_t totalLatencySamples() const;
 
 	void saveSettings( QDomDocument & _doc, QDomElement & _parent ) override;
 	void loadSettings( const QDomElement & _this ) override;
@@ -232,6 +268,10 @@ private:
 	void allocateChannelsTo(int num);
 
 	int m_lastSoloed;
+
+	// Pre-reserved scratch buffers for RT-safe DAG topological sort in recalculateLatencyCompensation()
+	std::vector<size_t> m_pdcInDegree;
+	std::vector<size_t> m_pdcTopoOrder;
 } ;
 
 

@@ -171,6 +171,9 @@ public:
 
 	void removePlayHandlesOfTypes(Track * track, PlayHandle::Types types);
 
+	//! Reclaim PlayHandles retired on the real-time audio thread (no-op if called from the RT thread).
+	void reclaimRetiredPlayHandles();
+
 	AudioEngineProfiler& profiler()
 	{
 		return m_profiler;
@@ -380,6 +383,8 @@ private:
 	PlayHandleList m_playHandles;
 	// place where new playhandles are added temporarily
 	LocklessList<PlayHandle *> m_newPlayHandles;
+	LocklessList<PlayHandle *> m_retiredPlayHandles;
+	std::atomic<bool> m_hasRetiredPlayHandles{false};
 	ConstPlayHandleList m_playHandlesToRemove;
 
 	float m_masterGain;

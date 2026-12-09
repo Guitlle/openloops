@@ -123,6 +123,12 @@ public:
 		return isEnabled() && isAwake() && isOkay() && !dontRun();
 	}
 
+	//! Algorithmic / lookahead processing latency in samples (for automatic DAG PDC).
+	virtual f_cnt_t latencySamples() const
+	{
+		return 0;
+	}
+
 	inline TempoSyncKnobModel* autoQuitModel()
 	{
 		return &m_autoQuitModel;

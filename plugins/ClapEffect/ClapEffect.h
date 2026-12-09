@@ -74,6 +74,11 @@ public:
 
 	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
 	EffectControls* controls() override { return &m_controls; }
+	f_cnt_t latencySamples() const override
+	{
+		const auto* inst = m_controls.clapInstance();
+		return inst ? static_cast<f_cnt_t>(inst->latencySamples()) : 0;
+	}
 
 	ClapFxControls* clapControls() { return &m_controls; }
 	const ClapFxControls* clapControls() const { return &m_controls; }

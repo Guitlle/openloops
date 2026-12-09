@@ -37,6 +37,8 @@
 #include "NotePlayHandle.h"
 #include "ConfigManager.h"
 
+#include <QCoreApplication>
+#include <QTimer>
 #include <algorithm>
 
 // platform-specific audio-interface-classes
@@ -83,6 +85,7 @@ AudioEngine::AudioEngine(bool renderOnly)
 	, m_workers()
 	, m_numWorkers(QThread::idealThreadCount() - 1)
 	, m_newPlayHandles(PlayHandle::MaxNumber)
+	, m_retiredPlayHandles(PlayHandle::MaxNumber)
 	, m_masterGain(1.0f)
 	, m_audioDev(nullptr)
 	, m_oldAudioDev(nullptr)
@@ -113,6 +116,20 @@ AudioEngine::AudioEngine(bool renderOnly)
 		}
 		m_workers.push_back( wt );
 	}
+
+	// Periodically drain PlayHandles retired on the RT audio thread from the main event loop
+	if (QCoreApplication::instance() != nullptr)
+	{
+		auto* reclaimTimer = new QTimer(this);
+		reclaimTimer->setInterval(100);
+		connect(reclaimTimer, &QTimer::timeout, this, [this]() {
+			if (m_hasRetiredPlayHandles.exchange(false, std::memory_order_acq_rel))
+			{
+				reclaimRetiredPlayHandles();
+			}
+		});
+		reclaimTimer->start();
+	}
 }
 
 
@@ -135,6 +152,7 @@ AudioEngine::~AudioEngine()
 	delete m_midiClient;
 	delete m_audioDev;
 
+	reclaimRetiredPlayHandles();
 
 	for (const auto& input : m_inputBuffer)
 	{
@@ -223,7 +241,11 @@ void AudioEngine::renderStageNoteSetup()
 			{
 				NotePlayHandleManager::release((NotePlayHandle*)*it);
 			}
-			else delete *it;
+			else
+			{
+				m_retiredPlayHandles.push(*it);
+				m_hasRetiredPlayHandles.store(true, std::memory_order_release);
+			}
 			m_playHandles.erase(it);
 		}
 
@@ -286,7 +308,11 @@ void AudioEngine::renderStageEffects()
 			{
 				NotePlayHandleManager::release((NotePlayHandle*)*it);
 			}
-			else delete *it;
+			else
+			{
+				m_retiredPlayHandles.push(*it);
+				m_hasRetiredPlayHandles.store(true, std::memory_order_release);
+			}
 			it = m_playHandles.erase(it);
 		}
 		else
@@ -474,7 +500,15 @@ bool AudioEngine::addPlayHandle( PlayHandle* handle )
 	{
 		NotePlayHandleManager::release( (NotePlayHandle*)handle );
 	}
-	else delete handle;
+	else if (s_renderingThread)
+	{
+		m_retiredPlayHandles.push(handle);
+		m_hasRetiredPlayHandles.store(true, std::memory_order_release);
+	}
+	else
+	{
+		delete handle;
+	}
 
 	return false;
 }
@@ -524,6 +558,11 @@ void AudioEngine::removePlayHandle(PlayHandle * ph)
 			{
 				NotePlayHandleManager::release(dynamic_cast<NotePlayHandle*>(ph));
 			}
+			else if (s_renderingThread)
+			{
+				m_retiredPlayHandles.push(ph);
+				m_hasRetiredPlayHandles.store(true, std::memory_order_release);
+			}
 			else { delete ph; }
 		}
 	}
@@ -550,6 +589,11 @@ void AudioEngine::removePlayHandlesOfTypes(Track * track, PlayHandle::Types type
 			{
 				NotePlayHandleManager::release((NotePlayHandle*)*it);
 			}
+			else if (s_renderingThread)
+			{
+				m_retiredPlayHandles.push(*it);
+				m_hasRetiredPlayHandles.store(true, std::memory_order_release);
+			}
 			else delete *it;
 			it = m_playHandles.erase(it);
 		}
@@ -562,6 +606,19 @@ void AudioEngine::removePlayHandlesOfTypes(Track * track, PlayHandle::Types type
 }
 
 
+void AudioEngine::reclaimRetiredPlayHandles()
+{
+	if (s_renderingThread) { return; }
+	m_hasRetiredPlayHandles.store(false, std::memory_order_relaxed);
+	for (LocklessListElement* e = m_retiredPlayHandles.popList(); e; )
+	{
+		PlayHandle* ph = e->value;
+		LocklessListElement* next = e->next;
+		m_retiredPlayHandles.free(e);
+		delete ph;
+		e = next;
+	}
+}
 
 
 void AudioEngine::requestChangeInModel()
@@ -574,6 +631,10 @@ void AudioEngine::doneChangeInModel()
 {
 	if (s_renderingThread) { return; }
 	m_changeMutex.unlock();
+	if (m_hasRetiredPlayHandles.load(std::memory_order_acquire))
+	{
+		reclaimRetiredPlayHandles();
+	}
 }
 
 bool AudioEngine::isAudioDevNameValid(QString name)

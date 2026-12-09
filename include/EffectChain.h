@@ -65,6 +65,11 @@ public:
 	void moveUp( Effect * _effect );
 	bool processAudioBuffer(AudioBuffer& buffer);
 
+	//! Cumulative latency in samples of all enabled effects in this chain.
+	f_cnt_t latencySamples() const;
+	bool isEnabled() const { return m_enabledModel.value(); }
+	void setEnabled(bool enabled) { m_enabledModel.setValue(enabled); }
+
 	void clear();
 
 
