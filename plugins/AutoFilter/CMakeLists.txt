@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(autofilter
+	AutoFilterDsp.h
+	AutoFilterControls.cpp
+	AutoFilterEffect.cpp
+	AutoFilterView.cpp
+	MOCFILES
+	AutoFilterControls.h
+	AutoFilterView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

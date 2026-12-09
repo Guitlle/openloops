@@ -29,6 +29,8 @@ SET(LMMS_PLUGIN_LIST
 	Sf2Player
 	SlicerT
 	# Effects & Meters
+	AutoFilter
+	ChorusFlanger
 	Compressor
 	Delay
 	Dispersion

@@ -28,6 +28,8 @@
 #include "PluginFactory.h"
 #include "SampleFrame.h"
 
+#include "../../../plugins/AutoFilter/AutoFilterDsp.h"
+#include "../../../plugins/ChorusFlanger/ChorusFlangerDsp.h"
 #include "../../../plugins/Limiter/LimiterDsp.h"
 #include "../../../plugins/StereoUtility/StereoUtilityDsp.h"
 
@@ -179,6 +181,103 @@ private slots:
 		QVERIFY(util != nullptr);
 		QVERIFY(util->isOkay());
 		QCOMPARE(util->latencySamples(), f_cnt_t{0});
+
+		std::unique_ptr<Effect> flt(Effect::instantiate("autofilter", nullptr, nullptr));
+		QVERIFY(flt != nullptr);
+		QVERIFY(flt->isOkay());
+
+		std::unique_ptr<Effect> mod(Effect::instantiate("chorusflanger", nullptr, nullptr));
+		QVERIFY(mod != nullptr);
+		QVERIFY(mod->isOkay());
+	}
+
+	void autoFilterSvfStopbandAndModulation()
+	{
+		constexpr double sr = 48000.0;
+		constexpr int frames = 4096;
+
+		auto measureRms = [&](AutoFilterType type, float cutoffHz, float toneHz) -> double {
+			StereoAutoFilterDsp flt;
+			StereoAutoFilterDsp::Params p;
+			p.type = type;
+			p.cutoffHz = cutoffHz;
+			p.resonance = 0.2f;
+			std::vector<SampleFrame> buf(frames);
+			for (int i = 0; i < frames; ++i)
+			{
+				const float s = std::sin(2.0f * std::numbers::pi_v<float> * toneHz * i / static_cast<float>(sr));
+				buf[static_cast<size_t>(i)] = SampleFrame{s, s};
+			}
+			flt.processBlock(buf.data(), frames, sr, p);
+			double sumSq = 0.0;
+			for (int i = 1024; i < frames; ++i)
+			{
+				const float v = buf[static_cast<size_t>(i)][0];
+				if (!std::isfinite(v)) { return -1.0; }
+				sumSq += static_cast<double>(v) * static_cast<double>(v);
+			}
+			return std::sqrt(sumSq / (frames - 1024));
+		};
+
+		const double lpPass = measureRms(AutoFilterType::LowPass24, 500.0f, 150.0f);
+		const double lpStop = measureRms(AutoFilterType::LowPass24, 500.0f, 5000.0f);
+		QVERIFY(lpPass > 0.6);
+		QVERIFY2(lpStop >= 0.0 && lpStop < 0.02, qPrintable(QStringLiteral("LP24 stopband too loud: %1").arg(lpStop)));
+
+		const double hpPass = measureRms(AutoFilterType::HighPass24, 2000.0f, 8000.0f);
+		const double hpStop = measureRms(AutoFilterType::HighPass24, 2000.0f, 150.0f);
+		QVERIFY(hpPass > 0.6);
+		QVERIFY2(hpStop >= 0.0 && hpStop < 0.02, qPrintable(QStringLiteral("HP24 stopband too loud: %1").arg(hpStop)));
+
+		// Envelope follower + LFO modulation stays finite and moves effective cutoff
+		StereoAutoFilterDsp modFlt;
+		StereoAutoFilterDsp::Params mp;
+		mp.cutoffHz = 500.0f;
+		mp.envDepth = 0.8f;
+		mp.lfoRateHz = 4.0f;
+		mp.lfoDepth = 0.5f;
+		mp.driveDb = 6.0f;
+		std::vector<SampleFrame> buf(2048, SampleFrame{0.6f, 0.6f});
+		modFlt.processBlock(buf.data(), 2048, sr, mp);
+		QVERIFY(std::isfinite(modFlt.effectiveCutoffHz()));
+		QVERIFY(modFlt.effectiveCutoffHz() > 550.0f);
+	}
+
+	void chorusFlangerPhaserStereoAndStability()
+	{
+		constexpr double sr = 48000.0;
+		constexpr int frames = 4096;
+
+		for (ModulationMode mode : {ModulationMode::Chorus, ModulationMode::Flanger, ModulationMode::Phaser})
+		{
+			StereoChorusFlangerDsp dsp;
+			StereoChorusFlangerDsp::Params p;
+			p.mode = mode;
+			p.rateHz = 1.5f;
+			p.depth = 0.7f;
+			p.feedback = 0.5f;
+			p.stereoSpreadDeg = 120.0f;
+			p.mix = 0.6f;
+
+			std::vector<SampleFrame> buf(frames);
+			for (int i = 0; i < frames; ++i)
+			{
+				const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * 330.0f * i / static_cast<float>(sr));
+				buf[static_cast<size_t>(i)] = SampleFrame{s, s};
+			}
+			dsp.processBlock(buf.data(), frames, sr, p);
+
+			double diffEnergy = 0.0;
+			for (int i = 1024; i < frames; ++i)
+			{
+				QVERIFY(std::isfinite(buf[static_cast<size_t>(i)][0]));
+				QVERIFY(std::isfinite(buf[static_cast<size_t>(i)][1]));
+				const double d = buf[static_cast<size_t>(i)][0] - buf[static_cast<size_t>(i)][1];
+				diffEnergy += d * d;
+			}
+			// Stereo spread on mono input must generate real L/R stereo width!
+			QVERIFY2(diffEnergy > 1e-3, qPrintable(QStringLiteral("Mode %1 produced no stereo width").arg(static_cast<int>(mode))));
+		}
 	}
 };
 
