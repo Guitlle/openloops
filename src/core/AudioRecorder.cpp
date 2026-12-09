@@ -18,12 +18,16 @@
 #include <cmath>
 #include <cstring>
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QRegularExpression>
+#include <QThread>
+#include <QTimer>
 #include <sndfile.h>
 
+#include "AudioDevice.h"
 #include "AudioEngine.h"
 #include "AudioTools.h"
 #include "ConfigManager.h"
@@ -56,16 +60,21 @@ constexpr uint32_t kFramesPerOverviewBucket = 2048;
 AudioRecorder::AudioRecorder(QObject* parent)
 	: QObject(parent)
 	, m_diskRing(kDiskRingCapacity, SampleFrame{0.0f, 0.0f})
+	, m_retroRing(kRetroRingCapacity, SampleFrame{0.0f, 0.0f})
 	, m_monitorBuffer(MAXIMUM_BUFFER_SIZE, SampleFrame{0.0f, 0.0f})
 {
 	for (auto& b : m_liveBuckets)
 	{
 		b.store(0.0f, std::memory_order_relaxed);
 	}
+	m_transportPollTimer = new QTimer(this);
+	m_transportPollTimer->setInterval(15);
+	connect(m_transportPollTimer, &QTimer::timeout, this, &AudioRecorder::processPendingTransportEvents);
 }
 
 AudioRecorder::~AudioRecorder()
 {
+	if (m_transportPollTimer) { m_transportPollTimer->stop(); }
 	if (isRecording() || m_writerThread.joinable())
 	{
 		stopRecording(false);
@@ -126,6 +135,274 @@ float AudioRecorder::autoThresholdDb() const noexcept
 	return m_autoThresholdDb.load(std::memory_order_relaxed);
 }
 
+void AudioRecorder::setLatencyCompEnabled(bool enabled) noexcept
+{
+	m_latencyCompEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool AudioRecorder::isLatencyCompEnabled() const noexcept
+{
+	return m_latencyCompEnabled.load(std::memory_order_relaxed);
+}
+
+void AudioRecorder::setLatencyOffsetMs(float ms) noexcept
+{
+	m_latencyOffsetMs.store(std::clamp(ms, -200.0f, 200.0f), std::memory_order_relaxed);
+}
+
+float AudioRecorder::latencyOffsetMs() const noexcept
+{
+	return m_latencyOffsetMs.load(std::memory_order_relaxed);
+}
+
+f_cnt_t AudioRecorder::effectiveLatencyCompFrames(sample_rate_t sampleRate) const noexcept
+{
+	if (!m_latencyCompEnabled.load(std::memory_order_relaxed)) { return 0; }
+	const sample_rate_t sr = sampleRate > 0 ? sampleRate : 44100;
+	long long hwFrames = 0;
+	if (AudioEngine* ae = Engine::audioEngine())
+	{
+		if (ae->audioDev() && ae->audioDev()->supportsCapture())
+		{
+			// Standard full-duplex double-buffered round-trip latency
+			hwFrames = static_cast<long long>(ae->framesPerPeriod()) * 2LL;
+		}
+	}
+	const long long userFrames = std::llround(
+		static_cast<double>(m_latencyOffsetMs.load(std::memory_order_relaxed)) * 0.001 * static_cast<double>(sr));
+	return static_cast<f_cnt_t>(std::max<long long>(0LL, hwFrames + userFrames));
+}
+
+void AudioRecorder::setRetroCaptureEnabled(bool enabled) noexcept
+{
+	m_retroEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool AudioRecorder::isRetroCaptureEnabled() const noexcept
+{
+	return m_retroEnabled.load(std::memory_order_relaxed);
+}
+
+double AudioRecorder::retroAvailableSeconds() const noexcept
+{
+	const uint64_t written = m_retroWritePos.load(std::memory_order_acquire);
+	const uint64_t avail = std::min<uint64_t>(written, static_cast<uint64_t>(kRetroRingCapacity - 16384));
+	sample_rate_t sr = m_sampleRate > 0 ? m_sampleRate : 44100;
+	if (AudioEngine* ae = Engine::audioEngine(); ae && ae->inputSampleRate() > 0)
+	{
+		sr = ae->inputSampleRate();
+	}
+	return static_cast<double>(avail) / static_cast<double>(sr);
+}
+
+void AudioRecorder::clearRetroBuffer() noexcept
+{
+	m_retroWritePos.store(0, std::memory_order_release);
+}
+
+void AudioRecorder::setLoopAutoTakeLanes(bool enabled) noexcept
+{
+	m_loopAutoTakeLanes.store(enabled, std::memory_order_relaxed);
+}
+
+bool AudioRecorder::isLoopAutoTakeLanes() const noexcept
+{
+	return m_loopAutoTakeLanes.load(std::memory_order_relaxed);
+}
+
+void AudioRecorder::setPunchInOutEnabled(bool enabled) noexcept
+{
+	m_punchInOutEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool AudioRecorder::isPunchInOutEnabled() const noexcept
+{
+	return m_punchInOutEnabled.load(std::memory_order_relaxed);
+}
+
+void AudioRecorder::setPunchRange(const TimePos& inPos, const TimePos& outPos) noexcept
+{
+	m_configPunchInTick.store(static_cast<int>(inPos.getTicks()), std::memory_order_relaxed);
+	m_configPunchOutTick.store(static_cast<int>(outPos.getTicks()), std::memory_order_relaxed);
+}
+
+TimePos AudioRecorder::punchInPos() const noexcept
+{
+	const int t = m_configPunchInTick.load(std::memory_order_relaxed);
+	return t >= 0 ? TimePos(t) : TimePos(-1);
+}
+
+TimePos AudioRecorder::punchOutPos() const noexcept
+{
+	const int t = m_configPunchOutTick.load(std::memory_order_relaxed);
+	return t >= 0 ? TimePos(t) : TimePos(-1);
+}
+
+bool AudioRecorder::isWaitingForPunchIn() const noexcept
+{
+	return m_recording.load(std::memory_order_acquire)
+		&& m_punchWindowArmed.load(std::memory_order_acquire)
+		&& !m_punchActive.load(std::memory_order_acquire);
+}
+
+bool AudioRecorder::isPunchActive() const noexcept
+{
+	return m_recording.load(std::memory_order_acquire)
+		&& m_punchWindowArmed.load(std::memory_order_acquire)
+		&& m_punchActive.load(std::memory_order_acquire);
+}
+
+void AudioRecorder::armPunchWindow(
+	tick_t punchInTick, tick_t punchOutTick, bool stopOnPunchOut, tick_t initialPlayheadTick) noexcept
+{
+	if (punchOutTick <= punchInTick)
+	{
+		m_punchWindowArmed.store(false, std::memory_order_release);
+		m_punchActive.store(true, std::memory_order_release);
+		return;
+	}
+	m_activePunchInTick.store(static_cast<int>(punchInTick), std::memory_order_relaxed);
+	m_activePunchOutTick.store(static_cast<int>(punchOutTick), std::memory_order_relaxed);
+	m_stopOnPunchOut.store(stopOnPunchOut, std::memory_order_relaxed);
+	const bool inside = (initialPlayheadTick >= punchInTick && initialPlayheadTick < punchOutTick);
+	m_punchHasEntered.store(inside, std::memory_order_relaxed);
+	m_punchActive.store(inside, std::memory_order_release);
+	m_punchWindowArmed.store(true, std::memory_order_release);
+}
+
+void AudioRecorder::updateTransportTickRT(tick_t currentTick) noexcept
+{
+	if (!m_recording.load(std::memory_order_acquire)) { return; }
+	if (!m_punchWindowArmed.load(std::memory_order_acquire)) { return; }
+
+	const int inTick = m_activePunchInTick.load(std::memory_order_relaxed);
+	const int outTick = m_activePunchOutTick.load(std::memory_order_relaxed);
+	const int cur = static_cast<int>(currentTick);
+
+	if (cur >= inTick && cur < outTick)
+	{
+		m_punchHasEntered.store(true, std::memory_order_relaxed);
+		m_punchActive.store(true, std::memory_order_release);
+	}
+	else
+	{
+		const bool wasInside = m_punchActive.exchange(false, std::memory_order_acq_rel);
+		if (cur >= outTick && m_stopOnPunchOut.load(std::memory_order_relaxed)
+			&& (wasInside || m_punchHasEntered.load(std::memory_order_relaxed)))
+		{
+			m_pendingPunchStop.store(true, std::memory_order_release);
+		}
+	}
+}
+
+void AudioRecorder::notifyLoopWrapRT(tick_t loopBeginTick) noexcept
+{
+	if (!m_recording.load(std::memory_order_acquire)) { return; }
+	if (!m_loopAutoTakeLanes.load(std::memory_order_relaxed)) { return; }
+	if (m_framesRecorded.load(std::memory_order_relaxed) == 0) { return; }
+
+	// Mark the exact recorded frame boundary so main-thread split carries over zero-drop post-wrap frames to Take N+1
+	if (!m_pendingLoopSplit.load(std::memory_order_acquire))
+	{
+		m_pendingSplitTick.store(static_cast<int>(loopBeginTick), std::memory_order_relaxed);
+		m_pendingSplitFrame.store(m_framesRecorded.load(std::memory_order_relaxed), std::memory_order_relaxed);
+		m_pendingLoopSplit.store(true, std::memory_order_release);
+	}
+}
+
+RecordingResult AudioRecorder::dumpRetrospectiveCapture(
+	SampleTrack* targetTrack,
+	double maxSeconds,
+	const TimePos& startPos,
+	const QString& outputDir)
+{
+	RecordingResult res;
+	AudioEngine* ae = Engine::audioEngine();
+	const sample_rate_t sr = (ae && ae->inputSampleRate() > 0) ? ae->inputSampleRate() : (m_sampleRate > 0 ? m_sampleRate : 44100);
+	res.sampleRate = sr;
+	res.startPos = startPos;
+
+	// Copy from the rolling ringbuffer immediately before any disk/UI I/O so RT capture cannot lap our read window
+	const uint64_t w = m_retroWritePos.load(std::memory_order_acquire);
+	const uint64_t maxSafe = static_cast<uint64_t>(kRetroRingCapacity - 16384);
+	const uint64_t avail = std::min<uint64_t>(w, maxSafe);
+	const double clampedSec = std::clamp(maxSeconds, 0.05, 60.0);
+	const uint64_t want = std::min<uint64_t>(avail, static_cast<uint64_t>(std::llround(clampedSec * static_cast<double>(sr))));
+
+	if (want == 0)
+	{
+		res.ok = false;
+		res.error = QStringLiteral("Retrospective audio buffer is empty");
+		return res;
+	}
+
+	std::vector<SampleFrame> snapshot(static_cast<size_t>(want));
+	const uint64_t startIdx = w - want;
+	for (uint64_t i = 0; i < want; ++i)
+	{
+		snapshot[static_cast<size_t>(i)] = m_retroRing[static_cast<size_t>((startIdx + i) & kRetroRingMask)];
+	}
+
+	QString dir = outputDir;
+	if (dir.isEmpty())
+	{
+		dir = ConfigManager::inst()->workingDir() + QStringLiteral("/recordings");
+	}
+	if (!QDir().mkpath(dir))
+	{
+		res.ok = false;
+		res.error = QStringLiteral("Failed to create recordings directory");
+		return res;
+	}
+
+	SampleTrack* track = targetTrack;
+	if (!track)
+	{
+		if (Song* song = Engine::getSong())
+		{
+			track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+			if (track) { track->setName(QStringLiteral("Audio Capture")); }
+		}
+	}
+	res.track = track;
+
+	const QString stem = track ? sanitizeRecordingStem(track->name()) : QStringLiteral("retro_capture");
+	const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
+	const QString wavPath = QDir(dir).filePath(QStringLiteral("%1_retro_%2.wav").arg(stem).arg(stamp));
+
+	SF_INFO sfInfo{};
+	sfInfo.samplerate = sr;
+	sfInfo.channels = 2;
+	sfInfo.format = SF_FORMAT_WAV | SF_FORMAT_FLOAT;
+	const QByteArray encoded = QFile::encodeName(wavPath);
+	SNDFILE* sf = sf_open(encoded.constData(), SFM_WRITE, &sfInfo);
+	if (!sf)
+	{
+		res.ok = false;
+		res.error = QStringLiteral("Failed to open retrospective WAV for writing");
+		return res;
+	}
+	sf_writef_float(sf, reinterpret_cast<const float*>(snapshot.data()), static_cast<sf_count_t>(want));
+	sf_write_sync(sf);
+	sf_close(sf);
+
+	if (track)
+	{
+		if (auto* clip = dynamic_cast<SampleClip*>(track->createClip(startPos)))
+		{
+			clip->setSampleFile(wavPath);
+			clip->setDeclickMode(DeclickMode::Transient);
+			res.createdClip = clip;
+			if (Song* song = Engine::getSong()) { song->setModified(); }
+		}
+	}
+
+	res.ok = true;
+	res.wavPath = wavPath;
+	res.framesRecorded = static_cast<f_cnt_t>(want);
+	return res;
+}
+
 int AudioRecorder::countInBeatsRemaining() const noexcept
 {
 	if (!isRecording()) { return 0; }
@@ -181,6 +458,17 @@ bool AudioRecorder::startRecording(
 	sample_rate_t sampleRate,
 	const QString& outputDir)
 {
+	return startRecordingInternal(targetTrack, startPos, sampleRate, outputDir, nullptr);
+}
+
+bool AudioRecorder::startRecordingInternal(
+	SampleTrack* targetTrack,
+	const TimePos& startPos,
+	sample_rate_t sampleRate,
+	const QString& outputDir,
+	const std::vector<SampleFrame>* seedFrames,
+	bool isContinuationTake)
+{
 	if (isRecording()) { return false; }
 	if (m_writerThread.joinable()) { m_writerThread.join(); }
 
@@ -212,6 +500,13 @@ bool AudioRecorder::startRecording(
 		return false;
 	}
 
+	uint64_t initialFrames = 0;
+	if (seedFrames && !seedFrames->empty())
+	{
+		sf_writef_float(sf, reinterpret_cast<const float*>(seedFrames->data()), static_cast<sf_count_t>(seedFrames->size()));
+		initialFrames = static_cast<uint64_t>(seedFrames->size());
+	}
+
 	m_sndFile = sf;
 	m_wavPath = wavPath;
 	m_outputDir = dir;
@@ -220,7 +515,7 @@ bool AudioRecorder::startRecording(
 	m_targetTrack = targetTrack;
 
 	// Compute sample-exact count-in pre-roll duration from project tempo & time signature
-	const int ciBars = m_countInBars.load(std::memory_order_relaxed);
+	const int ciBars = isContinuationTake ? 0 : m_countInBars.load(std::memory_order_relaxed);
 	double bpm = 120.0;
 	int num = 4;
 	int den = 4;
@@ -237,11 +532,24 @@ bool AudioRecorder::startRecording(
 		? static_cast<uint64_t>(std::llround(static_cast<double>(ciBars) * beatsPerBar * framesPerBeat))
 		: 0;
 	m_countInRemainingFrames.store(ciFrames, std::memory_order_relaxed);
-	m_triggered.store(!m_autoThresholdEnabled.load(std::memory_order_relaxed), std::memory_order_relaxed);
+
+	const bool autoThresh = m_autoThresholdEnabled.load(std::memory_order_relaxed);
+	m_triggered.store(!autoThresh || initialFrames > 0 || isContinuationTake, std::memory_order_relaxed);
+	const uint64_t latSkip = (autoThresh || initialFrames > 0 || isContinuationTake)
+		? 0ULL
+		: static_cast<uint64_t>(effectiveLatencyCompFrames(sr));
+	m_latencySkipRemainingFrames.store(latSkip, std::memory_order_relaxed);
+
+	m_punchWindowArmed.store(false, std::memory_order_relaxed);
+	m_punchActive.store(true, std::memory_order_relaxed);
+	m_punchHasEntered.store(false, std::memory_order_relaxed);
+	m_stopOnPunchOut.store(false, std::memory_order_relaxed);
+	m_pendingLoopSplit.store(false, std::memory_order_relaxed);
+	m_pendingPunchStop.store(false, std::memory_order_relaxed);
 
 	m_ringWrite.store(0, std::memory_order_relaxed);
 	m_ringRead.store(0, std::memory_order_relaxed);
-	m_framesRecorded.store(0, std::memory_order_relaxed);
+	m_framesRecorded.store(initialFrames, std::memory_order_relaxed);
 	m_droppedFrames.store(0, std::memory_order_relaxed);
 	m_liveBucketPos.store(0, std::memory_order_relaxed);
 	m_currentBucketPeak = 0.0f;
@@ -255,11 +563,93 @@ bool AudioRecorder::startRecording(
 	m_writerThread = std::thread(&AudioRecorder::writerThreadLoop, this);
 	m_recording.store(true, std::memory_order_release);
 
+	if (m_transportPollTimer && QCoreApplication::instance() && QThread::currentThread() == this->thread())
+	{
+		m_transportPollTimer->start();
+	}
+
 	emit recordingStarted(m_wavPath);
 	return true;
 }
 
-RecordingResult AudioRecorder::splitTake(const TimePos& nextStartPos, bool mutePreviousClip)
+void AudioRecorder::processPendingTransportEvents()
+{
+	if (!isRecording()) { return; }
+
+	// 1. Auto Punch-Out completion: finalize clip cleanly and clear Song recording indicator (allowing post-roll playback)
+	if (m_pendingPunchStop.exchange(false, std::memory_order_acq_rel))
+	{
+		stopRecording(true);
+		if (Song* song = Engine::getSong())
+		{
+			song->clearRecordingFlag();
+		}
+		return;
+	}
+
+	// 2. Loop-Record Auto-Take Lanes: split take seamlessly at the exact RT loop-wrap frame boundary
+	if (m_pendingLoopSplit.exchange(false, std::memory_order_acq_rel))
+	{
+		const TimePos nextPos(m_pendingSplitTick.load(std::memory_order_relaxed));
+		const uint64_t splitFrame = m_pendingSplitFrame.load(std::memory_order_relaxed);
+
+		// Snapshot punch window state so looped punch-recording stays armed across takes
+		const bool keepPunch = m_punchWindowArmed.load(std::memory_order_relaxed);
+		const int pIn = m_activePunchInTick.load(std::memory_order_relaxed);
+		const int pOut = m_activePunchOutTick.load(std::memory_order_relaxed);
+		const bool stopOut = m_stopOnPunchOut.load(std::memory_order_relaxed);
+
+		SampleTrack* track = m_targetTrack.data();
+		const sample_rate_t sr = m_sampleRate;
+		const QString dir = m_outputDir;
+
+		// Stop current take WITHOUT creating clip yet so we can slice any post-wrap carryover frames cleanly
+		RecordingResult prev = stopRecording(false);
+		std::vector<SampleFrame> carryover;
+
+		if (prev.ok && !prev.wavPath.isEmpty())
+		{
+			if (splitFrame > 0 && static_cast<uint64_t>(prev.framesRecorded) > splitFrame)
+			{
+				if (auto fullBuf = SampleBuffer::fromFile(prev.wavPath); fullBuf && fullBuf->size() > splitFrame)
+				{
+					const size_t total = fullBuf->size();
+					const size_t cut = static_cast<size_t>(splitFrame);
+					carryover.assign(fullBuf->data() + cut, fullBuf->data() + total);
+					auto trimmedTake = AudioTools::crop(*fullBuf, 0, static_cast<f_cnt_t>(cut));
+					AudioTools::writeWavFile(*trimmedTake, prev.wavPath);
+					prev.framesRecorded = static_cast<f_cnt_t>(cut);
+				}
+			}
+
+			int assignedLane = 1;
+			if (track)
+			{
+				const int nextLane = track->numTakeLanes() + 1;
+				assignedLane = nextLane;
+				if (auto* clip = dynamic_cast<SampleClip*>(track->createClip(prev.startPos)))
+				{
+					clip->setSampleFile(prev.wavPath);
+					clip->setDeclickMode(DeclickMode::Transient);
+					clip->setTakeLane(nextLane);
+					track->setTakeLanesExpanded(true);
+					if (Song* song = Engine::getSong()) { song->setModified(); }
+				}
+			}
+
+			++m_takeNumber;
+			startRecordingInternal(track, nextPos, sr, dir, carryover.empty() ? nullptr : &carryover, true);
+
+			if (keepPunch)
+			{
+				armPunchWindow(pIn, pOut, stopOut, nextPos.getTicks());
+			}
+			emit takeAutoSplit(assignedLane, m_takeNumber);
+		}
+	}
+}
+
+RecordingResult AudioRecorder::splitTake(const TimePos& nextStartPos, bool mutePreviousClip, bool useTakeLanes)
 {
 	if (!isRecording())
 	{
@@ -274,21 +664,36 @@ RecordingResult AudioRecorder::splitTake(const TimePos& nextStartPos, bool muteP
 	const QString dir = m_outputDir;
 
 	RecordingResult prev = stopRecording(true);
-	if (mutePreviousClip && prev.createdClip)
+	if (prev.createdClip)
 	{
-		prev.createdClip->setMuted(true);
+		if (useTakeLanes && track)
+		{
+			if (prev.createdClip->takeLane() == 0)
+			{
+				const int nextLane = track->numTakeLanes() + 1;
+				prev.createdClip->setTakeLane(nextLane);
+			}
+			track->setTakeLanesExpanded(true);
+		}
+		else if (mutePreviousClip)
+		{
+			prev.createdClip->setMuted(true);
+		}
 	}
 
 	++m_takeNumber;
-	// Start next take immediately without re-triggering count-in pre-roll
-	const int savedCountIn = m_countInBars.exchange(0, std::memory_order_relaxed);
-	startRecording(track, nextStartPos, sr, dir);
-	m_countInBars.store(savedCountIn, std::memory_order_relaxed);
+	// Start next take immediately without re-triggering count-in or latency skip
+	startRecordingInternal(track, nextStartPos, sr, dir, nullptr, true);
 	return prev;
 }
 
 RecordingResult AudioRecorder::stopRecording(bool createClipOnTrack)
 {
+	if (m_transportPollTimer && QCoreApplication::instance() && QThread::currentThread() == this->thread())
+	{
+		m_transportPollTimer->stop();
+	}
+
 	RecordingResult res;
 	res.wavPath = m_wavPath;
 	res.sampleRate = m_sampleRate;
@@ -296,6 +701,17 @@ RecordingResult AudioRecorder::stopRecording(bool createClipOnTrack)
 	res.track = m_targetTrack.data();
 
 	const bool wasRecording = m_recording.exchange(false, std::memory_order_acq_rel);
+	m_punchWindowArmed.store(false, std::memory_order_release);
+	m_punchActive.store(true, std::memory_order_release);
+	m_pendingLoopSplit.store(false, std::memory_order_release);
+	m_pendingPunchStop.store(false, std::memory_order_release);
+
+	// Wait briefly for any in-flight RT captureBlock() to finish pushing to the SPSC ring before draining
+	for (int spin = 0; spin < 200 && m_captureDepth.load(std::memory_order_acquire) > 0; ++spin)
+	{
+		std::this_thread::yield();
+		if (spin > 32) { std::this_thread::sleep_for(std::chrono::microseconds(100)); }
+	}
 	m_writerStopRequested.store(true, std::memory_order_release);
 
 	if (m_writerThread.joinable())
@@ -335,11 +751,18 @@ RecordingResult AudioRecorder::stopRecording(bool createClipOnTrack)
 
 	if (createClipOnTrack && m_targetTrack)
 	{
+		const int existingTakeLanes = m_targetTrack->numTakeLanes();
 		auto* clip = dynamic_cast<SampleClip*>(m_targetTrack->createClip(m_startPos));
 		if (clip)
 		{
 			clip->setSampleFile(res.wavPath);
 			clip->setDeclickMode(DeclickMode::Transient);
+			// If this track already uses Take Lanes (multi-take recording), preserve the final take on the next Take Lane
+			if (existingTakeLanes > 0)
+			{
+				clip->setTakeLane(existingTakeLanes + 1);
+				m_targetTrack->setTakeLanesExpanded(true);
+			}
 			res.createdClip = clip;
 			if (Song* song = Engine::getSong())
 			{
@@ -355,6 +778,19 @@ RecordingResult AudioRecorder::stopRecording(bool createClipOnTrack)
 
 void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcept
 {
+	struct CaptureDepthGuard
+	{
+		std::atomic<uint32_t>& depth;
+		explicit CaptureDepthGuard(std::atomic<uint32_t>& d) noexcept : depth(d)
+		{
+			depth.fetch_add(1, std::memory_order_acq_rel);
+		}
+		~CaptureDepthGuard() noexcept
+		{
+			depth.fetch_sub(1, std::memory_order_release);
+		}
+	} depthGuard{m_captureDepth};
+
 	if (frames <= 0)
 	{
 		m_monitorFrames.store(0, std::memory_order_relaxed);
@@ -405,7 +841,25 @@ void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcep
 	atomicMaxFloat(m_inputPeakL, blockPeakL);
 	atomicMaxFloat(m_inputPeakR, blockPeakR);
 
+	// Always-listening lock-free retrospective rolling capture buffer
+	if (m_retroEnabled.load(std::memory_order_relaxed))
+	{
+		const uint64_t rw = m_retroWritePos.load(std::memory_order_relaxed);
+		for (f_cnt_t i = 0; i < count; ++i)
+		{
+			m_retroRing[static_cast<size_t>((rw + static_cast<uint64_t>(i)) & kRetroRingMask)] =
+				m_monitorBuffer[static_cast<size_t>(i)];
+		}
+		m_retroWritePos.store(rw + static_cast<uint64_t>(count), std::memory_order_release);
+	}
+
 	if (!m_recording.load(std::memory_order_acquire))
+	{
+		return;
+	}
+
+	// 0. Auto Punch-In / Punch-Out gate (live monitoring & retrospective buffer stay active during pre/post-roll)
+	if (!m_punchActive.load(std::memory_order_acquire))
 	{
 		return;
 	}
@@ -424,6 +878,20 @@ void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcep
 		}
 		startOffset = static_cast<size_t>(ciRem);
 		m_countInRemainingFrames.store(0, std::memory_order_relaxed);
+	}
+
+	// 2. Round-trip latency compensation skip (aligns recorded take sample 0 to the beat downbeat)
+	const uint64_t latRem = m_latencySkipRemainingFrames.load(std::memory_order_relaxed);
+	if (latRem > 0)
+	{
+		const size_t availAfterCi = totalCount - startOffset;
+		if (availAfterCi <= latRem)
+		{
+			m_latencySkipRemainingFrames.store(latRem - availAfterCi, std::memory_order_relaxed);
+			return;
+		}
+		startOffset += static_cast<size_t>(latRem);
+		m_latencySkipRemainingFrames.store(0, std::memory_order_relaxed);
 	}
 
 	// 2. Edison-style "On Input" threshold trigger

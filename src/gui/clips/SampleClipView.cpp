@@ -47,6 +47,7 @@
 #include "PathUtil.h"
 #include "SampleClip.h"
 #include "SampleThumbnailRenderer.h"
+#include "SampleTrack.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "Track.h"
@@ -257,6 +258,59 @@ void SampleClipView::constructContextMenu(QMenu* cm)
 	auto* uniqueAct = cm->addAction(tr("Make unique copy"), this, &SampleClipView::makeClipUnique);
 	uniqueAct->setEnabled(hasSample);
 
+	if (auto* st = dynamic_cast<SampleTrack*>(m_clip->getTrack()))
+	{
+		auto* xfAct = cm->addAction(tr("Auto-crossfade overlapping clips"), this, [st](bool checked) {
+			st->setAutoCrossfadeEnabled(checked);
+		});
+		xfAct->setCheckable(true);
+		xfAct->setChecked(st->autoCrossfadeEnabled());
+
+		auto* takeMenu = cm->addMenu(tr("Take Lanes & Comping"));
+		if (m_clip->takeLane() > 0 && hasSample)
+		{
+			takeMenu->addAction(tr("Comp full clip to Main Lane (Lane 0)"), this, [this, st]() {
+				st->compRegionFromTake(m_clip->takeLane(), m_clip->startPosition(), m_clip->endPosition());
+			});
+			const bool isSolo = (st->soloTakeLane() == m_clip->takeLane());
+			auto* soloAct = takeMenu->addAction(
+				isSolo ? tr("Clear Take Lane Solo") : tr("Solo Take Lane %1").arg(m_clip->takeLane()),
+				this, [this, st, isSolo]() {
+					st->setSoloTakeLane(isSolo ? -1 : m_clip->takeLane());
+				});
+			soloAct->setCheckable(true);
+			soloAct->setChecked(isSolo);
+			takeMenu->addSeparator();
+		}
+		else if (st->soloTakeLane() >= 0)
+		{
+			takeMenu->addAction(tr("Clear Take Lane Solo"), this, [st]() {
+				st->setSoloTakeLane(-1);
+			});
+			takeMenu->addSeparator();
+		}
+
+		auto* expAct = takeMenu->addAction(tr("Show Take Lanes"), this, [st](bool checked) {
+			st->setTakeLanesExpanded(checked);
+		});
+		expAct->setCheckable(true);
+		expAct->setChecked(st->takeLanesExpanded());
+		takeMenu->addSeparator();
+
+		const int maxLane = std::max(1, st->numTakeLanes()) + 1;
+		for (int l = 0; l <= std::min(maxLane, 8); ++l)
+		{
+			const QString lbl = (l == 0) ? tr("Move to Main Comp Lane (0)") : tr("Move to Take Lane %1").arg(l);
+			auto* mAct = takeMenu->addAction(lbl, this, [this, st, l]() {
+				m_clip->setTakeLane(l);
+				if (l > 0) { st->setTakeLanesExpanded(true); }
+				emit st->takeLanesChanged();
+			});
+			mAct->setCheckable(true);
+			mAct->setChecked(m_clip->takeLane() == l);
+		}
+	}
+
 	auto* resetAudioAct = cm->addAction(tr("Reset clip audio properties"), this, [this]() {
 		m_clip->resetAudioProperties();
 		update();
@@ -399,6 +453,17 @@ void SampleClipView::mousePressEvent( QMouseEvent * _me )
 			_me->accept();
 			return;
 		}
+		// Shift + Drag on a Take Lane clip swipe-comps that exact time range into Lane 0 (Main Comp Lane)
+		if ((_me->modifiers() & Qt::ShiftModifier) && m_clip->takeLane() > 0 && width() > 4)
+		{
+			m_audioDragMode = AudioDragMode::SwipeComp;
+			m_swipeStartX = std::clamp(pos.x(), 0, width());
+			m_swipeCurX = m_swipeStartX;
+			setCursor(Qt::IBeamCursor);
+			update();
+			_me->accept();
+			return;
+		}
 		// Alt + Drag slips audio content inside clip boundaries (FL Slip tool)
 		if (_me->modifiers() & Qt::AltModifier)
 		{
@@ -428,6 +493,13 @@ void SampleClipView::mouseMoveEvent(QMouseEvent* _me)
 	{
 		const QPoint pos = _me->position().toPoint();
 		const double durMs = clipDurationMs();
+		if (m_audioDragMode == AudioDragMode::SwipeComp && width() > 1)
+		{
+			m_swipeCurX = std::clamp(pos.x(), 0, width());
+			update();
+			_me->accept();
+			return;
+		}
 		if (m_audioDragMode == AudioDragMode::FadeIn && width() > 1)
 		{
 			const double frac = std::clamp(static_cast<double>(pos.x()) / static_cast<double>(width()), 0.0, 0.95);
@@ -486,8 +558,28 @@ void SampleClipView::mouseReleaseEvent(QMouseEvent *_me)
 {
 	if (m_audioDragMode != AudioDragMode::None)
 	{
+		const AudioDragMode finishedMode = m_audioDragMode;
 		m_audioDragMode = AudioDragMode::None;
 		setCursor(Qt::PointingHandCursor);
+
+		if (finishedMode == AudioDragMode::SwipeComp && width() > 2 && std::abs(m_swipeCurX - m_swipeStartX) >= 4)
+		{
+			if (auto* st = dynamic_cast<SampleTrack*>(m_clip->getTrack()))
+			{
+				const int x0 = std::min(m_swipeStartX, m_swipeCurX);
+				const int x1 = std::max(m_swipeStartX, m_swipeCurX);
+				const double f0 = static_cast<double>(x0) / static_cast<double>(width());
+				const double f1 = static_cast<double>(x1) / static_cast<double>(width());
+				const tick_t clipLen = std::max<tick_t>(1, m_clip->length().getTicks());
+				const tick_t t0 = m_clip->startPosition().getTicks() + static_cast<tick_t>(std::llround(f0 * clipLen));
+				const tick_t t1 = m_clip->startPosition().getTicks() + static_cast<tick_t>(std::llround(f1 * clipLen));
+				if (t1 > t0)
+				{
+					st->compRegionFromTake(m_clip->takeLane(), TimePos(t0), TimePos(t1));
+				}
+			}
+		}
+		update();
 		_me->accept();
 		return;
 	}
@@ -677,59 +769,95 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 		painter.save();
 		painter.setRenderHint(QPainter::Antialiasing, true);
 
-		if (durMs > 0.0 && m_clip->fadeInMs() > 0.0f)
+		const float effInMs = m_clip->effectiveFadeInMs();
+		const float effOutMs = m_clip->effectiveFadeOutMs();
+		const bool isAutoXfIn = m_clip->autoCrossfadeInMs() > m_clip->fadeInMs();
+		const bool isAutoXfOut = m_clip->autoCrossfadeOutMs() > m_clip->fadeOutMs();
+
+		if (durMs > 0.0 && effInMs > 0.0f)
 		{
-			const int fw = std::clamp(static_cast<int>(std::lround((m_clip->fadeInMs() / durMs) * w)), 0, w);
+			const int fw = std::clamp(static_cast<int>(std::lround((effInMs / durMs) * w)), 0, w);
 			if (fw > 1)
 			{
+				const FadeCurve useCurve = isAutoXfIn ? FadeCurve::Smooth : curve;
 				QPainterPath shade;
 				shade.moveTo(0, 0);
 				for (int x = 0; x <= fw; ++x)
 				{
 					const float t = static_cast<float>(x) / static_cast<float>(fw);
-					shade.lineTo(x, static_cast<double>(h) * (1.0 - evaluateFadeCurve(t, curve)));
+					shade.lineTo(x, static_cast<double>(h) * (1.0 - evaluateFadeCurve(t, useCurve)));
 				}
 				shade.lineTo(0, h);
 				shade.closeSubpath();
-				painter.fillPath(shade, QColor(0, 0, 0, 105));
-				painter.setPen(QPen(QColor(255, 210, 90, 210), 1.2));
+				painter.fillPath(shade, isAutoXfIn ? QColor(14, 165, 233, 70) : QColor(0, 0, 0, 105));
+				painter.setPen(QPen(isAutoXfIn ? QColor(56, 189, 248, 235) : QColor(255, 210, 90, 210), isAutoXfIn ? 1.5 : 1.2));
 				for (int x = 1; x <= fw; ++x)
 				{
 					const float t0 = static_cast<float>(x - 1) / static_cast<float>(fw);
 					const float t1 = static_cast<float>(x) / static_cast<float>(fw);
 					painter.drawLine(
-						QPointF(x - 1, h * (1.0 - evaluateFadeCurve(t0, curve))),
-						QPointF(x, h * (1.0 - evaluateFadeCurve(t1, curve))));
+						QPointF(x - 1, h * (1.0 - evaluateFadeCurve(t0, useCurve))),
+						QPointF(x, h * (1.0 - evaluateFadeCurve(t1, useCurve))));
 				}
 			}
 		}
 
-		if (durMs > 0.0 && m_clip->fadeOutMs() > 0.0f)
+		if (durMs > 0.0 && effOutMs > 0.0f)
 		{
-			const int fw = std::clamp(static_cast<int>(std::lround((m_clip->fadeOutMs() / durMs) * w)), 0, w);
+			const int fw = std::clamp(static_cast<int>(std::lround((effOutMs / durMs) * w)), 0, w);
 			if (fw > 1)
 			{
+				const FadeCurve useCurve = isAutoXfOut ? FadeCurve::Smooth : curve;
 				const int startX = w - fw;
 				QPainterPath shade;
 				shade.moveTo(w, 0);
 				for (int i = 0; i <= fw; ++i)
 				{
 					const float t = 1.0f - (static_cast<float>(i) / static_cast<float>(fw));
-					shade.lineTo(startX + i, static_cast<double>(h) * (1.0 - evaluateFadeCurve(t, curve)));
+					shade.lineTo(startX + i, static_cast<double>(h) * (1.0 - evaluateFadeCurve(t, useCurve)));
 				}
 				shade.lineTo(w, h);
 				shade.closeSubpath();
-				painter.fillPath(shade, QColor(0, 0, 0, 105));
-				painter.setPen(QPen(QColor(255, 210, 90, 210), 1.2));
+				painter.fillPath(shade, isAutoXfOut ? QColor(14, 165, 233, 70) : QColor(0, 0, 0, 105));
+				painter.setPen(QPen(isAutoXfOut ? QColor(56, 189, 248, 235) : QColor(255, 210, 90, 210), isAutoXfOut ? 1.5 : 1.2));
 				for (int i = 1; i <= fw; ++i)
 				{
 					const float t0 = 1.0f - (static_cast<float>(i - 1) / static_cast<float>(fw));
 					const float t1 = 1.0f - (static_cast<float>(i) / static_cast<float>(fw));
 					painter.drawLine(
-						QPointF(startX + i - 1, h * (1.0 - evaluateFadeCurve(t0, curve))),
-						QPointF(startX + i, h * (1.0 - evaluateFadeCurve(t1, curve))));
+						QPointF(startX + i - 1, h * (1.0 - evaluateFadeCurve(t0, useCurve))),
+						QPointF(startX + i, h * (1.0 - evaluateFadeCurve(t1, useCurve))));
 				}
 			}
+		}
+
+		// Take Lane badge & active Swipe Comp highlight
+		if (m_clip->takeLane() > 0)
+		{
+			const auto* st = dynamic_cast<const SampleTrack*>(m_clip->getTrack());
+			const bool isSolo = st && st->soloTakeLane() == m_clip->takeLane();
+			const QString badge = isSolo
+				? QStringLiteral("T%1 SOLO").arg(m_clip->takeLane())
+				: QStringLiteral("T%1").arg(m_clip->takeLane());
+			const int bw = isSolo ? 44 : 20;
+			painter.setPen(Qt::NoPen);
+			painter.setBrush(isSolo ? QColor(34, 197, 94, 220) : QColor(2, 132, 199, 210));
+			painter.drawRoundedRect(w - bw - 3, h - 14, bw, 12, 3, 3);
+			painter.setPen(QColor(248, 250, 252));
+			QFont f = painter.font();
+			f.setPixelSize(9);
+			f.setBold(true);
+			painter.setFont(f);
+			painter.drawText(QRect(w - bw - 3, h - 14, bw, 12), Qt::AlignCenter, badge);
+		}
+
+		if (m_audioDragMode == AudioDragMode::SwipeComp)
+		{
+			const int sx = std::min(m_swipeStartX, m_swipeCurX);
+			const int ex = std::max(m_swipeStartX, m_swipeCurX);
+			painter.fillRect(sx, 0, std::max(2, ex - sx), h, QColor(56, 189, 248, 95));
+			painter.setPen(QPen(QColor(56, 189, 248), 1.5));
+			painter.drawRect(sx, 1, std::max(2, ex - sx), h - 2);
 		}
 
 		if (underMouse() || m_audioDragMode != AudioDragMode::None)

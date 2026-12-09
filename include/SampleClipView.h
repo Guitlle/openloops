@@ -82,7 +82,8 @@ private:
 		FadeIn,
 		FadeOut,
 		Gain,
-		Slip
+		Slip,
+		SwipeComp
 	};
 
 	QRect fadeInHandleRect() const;
@@ -104,6 +105,8 @@ private:
 	QPoint m_audioDragStartPos;
 	float m_audioDragInitialValue = 0.0f;
 	TimePos m_audioDragInitialOffset{0};
+	int m_swipeStartX = 0;
+	int m_swipeCurX = 0;
 } ;
 
 

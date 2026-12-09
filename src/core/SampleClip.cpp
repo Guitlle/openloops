@@ -87,6 +87,7 @@ SampleClip::SampleClip(const SampleClip& orig) :
 	m_pitchSemitones(orig.m_pitchSemitones),
 	m_fadeInMs(orig.m_fadeInMs),
 	m_fadeOutMs(orig.m_fadeOutMs),
+	m_takeLane(orig.m_takeLane),
 	m_fadeCurve(orig.m_fadeCurve),
 	m_declickMode(orig.m_declickMode),
 	m_invertPhase(orig.m_invertPhase),
@@ -141,6 +142,10 @@ SampleClip::~SampleClip()
 void SampleClip::changeLength( const TimePos & _length )
 {
 	Clip::changeLength(std::max(static_cast<int>(_length), 1));
+	if (auto* sampletrack = dynamic_cast<SampleTrack*>(getTrack()))
+	{
+		sampletrack->updateAutoCrossfades();
+	}
 }
 
 
@@ -207,9 +212,12 @@ void SampleClip::setSampleFile(const QString& sf)
 		// Keep the trim of a manually resized clip
 		if (getAutoResize()) { setStartTimeOffset(0); }
 
-		m_sample = Sample{std::move(buffer)};
-		applySampleProperties();
-		m_sampleThumbnailCache = std::move(thumbnailCache);
+		{
+			const auto guard = Engine::audioEngine()->requestChangesGuard();
+			m_sample = Sample{std::move(buffer)};
+			applySampleProperties();
+			m_sampleThumbnailCache = std::move(thumbnailCache);
+		}
 		updateLength();
 
 		fileChanged(m_sample.sampleFile());
@@ -331,13 +339,46 @@ void SampleClip::applySampleProperties()
 	const float freq = static_cast<float>(DefaultBaseFreq * std::pow(2.0, -static_cast<double>(m_pitchSemitones) / 12.0));
 	m_sample.setFrequency(freq);
 	const double sr = m_sample.sampleRate() > 0 ? static_cast<double>(m_sample.sampleRate()) : 44100.0;
-	m_sample.setFadeInFrames(static_cast<int>(std::lround(std::max(0.0f, m_fadeInMs) * 0.001 * sr)));
-	m_sample.setFadeOutFrames(static_cast<int>(std::lround(std::max(0.0f, m_fadeOutMs) * 0.001 * sr)));
-	m_sample.setFadeCurve(m_fadeCurve);
+	const float effInMs = std::max(0.0f, effectiveFadeInMs());
+	const float effOutMs = std::max(0.0f, effectiveFadeOutMs());
+	m_sample.setFadeInFrames(static_cast<int>(std::lround(effInMs * 0.001 * sr)));
+	m_sample.setFadeOutFrames(static_cast<int>(std::lround(effOutMs * 0.001 * sr)));
+	// Equal-power / smooth S-curve crossfade when auto-crossfading overlapping clips
+	const bool hasAutoXf = m_autoCrossfadeInMs > 0.0f || m_autoCrossfadeOutMs > 0.0f;
+	m_sample.setFadeCurve(hasAutoXf ? FadeCurve::Smooth : m_fadeCurve);
 	m_sample.setDeclickMode(m_declickMode);
 	m_sample.setInvertPhase(m_invertPhase);
 	m_sample.setSwapStereo(m_swapStereo);
 	m_sample.setMonoSum(m_monoSum);
+}
+
+void SampleClip::setAutoCrossfadeMs(float inMs, float outMs)
+{
+	const float cIn = std::clamp(inMs, 0.0f, 60000.0f);
+	const float cOut = std::clamp(outMs, 0.0f, 60000.0f);
+	if (std::abs(m_autoCrossfadeInMs - cIn) < 1e-2f && std::abs(m_autoCrossfadeOutMs - cOut) < 1e-2f)
+	{
+		return;
+	}
+	m_autoCrossfadeInMs = cIn;
+	m_autoCrossfadeOutMs = cOut;
+	applySampleProperties();
+	emit sampleChanged();
+}
+
+void SampleClip::setTakeLane(int lane)
+{
+	const int clamped = std::clamp(lane, 0, 32);
+	if (m_takeLane == clamped) { return; }
+	m_takeLane = clamped;
+	emit takeLaneChanged(clamped);
+	emit sampleChanged();
+	if (auto* st = dynamic_cast<SampleTrack*>(getTrack()))
+	{
+		st->updateAutoCrossfades();
+		emit st->takeLanesChanged();
+	}
+	if (Song* song = Engine::getSong()) { song->setModified(); }
 }
 
 void SampleClip::setGainDb(float db)
@@ -385,7 +426,7 @@ void SampleClip::setFadeCurve(FadeCurve curve)
 {
 	if (m_fadeCurve == curve) { return; }
 	m_fadeCurve = curve;
-	m_sample.setFadeCurve(curve);
+	applySampleProperties();
 	emit sampleChanged();
 	if (Song* song = Engine::getSong()) { song->setModified(); }
 }
@@ -516,6 +557,7 @@ void SampleClip::saveSettings( QDomDocument & _doc, QDomElement & _this )
 	if (m_invertPhase) { _this.setAttribute("invert_phase", "1"); }
 	if (m_swapStereo) { _this.setAttribute("swap_stereo", "1"); }
 	if (m_monoSum) { _this.setAttribute("mono_sum", "1"); }
+	if (m_takeLane > 0) { _this.setAttribute("take_lane", m_takeLane); }
 
 	if (m_nameSet) // Only if it's changed from the filename
 	{
@@ -553,6 +595,7 @@ void SampleClip::loadSettings( const QDomElement & _this )
 	m_pitchSemitones = std::clamp(_this.attribute("pitch_st", "0").toFloat(), -24.0f, 24.0f);
 	m_fadeInMs = std::clamp(_this.attribute("fade_in_ms", "0").toFloat(), 0.0f, 60000.0f);
 	m_fadeOutMs = std::clamp(_this.attribute("fade_out_ms", "0").toFloat(), 0.0f, 60000.0f);
+	m_takeLane = std::clamp(_this.attribute("take_lane", "0").toInt(), 0, 32);
 	m_fadeCurve = static_cast<FadeCurve>(std::clamp(_this.attribute("fade_curve", "1").toInt(), 0, 2));
 	m_declickMode = static_cast<DeclickMode>(std::clamp(_this.attribute("declick_mode", "0").toInt(), 0, 3));
 	m_invertPhase = _this.attribute("invert_phase", "0").toInt() != 0;

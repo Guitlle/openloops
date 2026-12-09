@@ -20,6 +20,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include "AudioDevice.h"
 #include "AudioEngine.h"
 #include "AudioRecorder.h"
 #include "Engine.h"
@@ -40,6 +41,19 @@ private slots:
 	{
 		qputenv("OPENLOOPS_DISABLE_RPC", "1");
 		Engine::init(true);
+		// Stop background AudioDummy polling thread so manual renderNextPeriod() calls are 100% deterministic
+		if (auto* dev = Engine::audioEngine()->audioDev())
+		{
+			dev->stopProcessing();
+		}
+	}
+
+	void cleanup()
+	{
+		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder() && ae->audioRecorder()->isRecording())
+		{
+			ae->audioRecorder()->stopRecording(false);
+		}
 	}
 
 	void cleanupTestCase()
@@ -272,6 +286,233 @@ private slots:
 		QVERIFY(ciRes.ok);
 		QCOMPARE(ciRes.framesRecorded, f_cnt_t{1000});
 		rec->setCountInBars(0);
+	}
+
+	void latencyCompensationAndRetrospectiveCapture()
+	{
+		QTemporaryDir tmpDir;
+		QVERIFY(tmpDir.isValid());
+
+		AudioEngine* ae = Engine::audioEngine();
+		AudioRecorder* rec = ae->audioRecorder();
+		Song* song = Engine::getSong();
+		auto* track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(track != nullptr);
+		track->setName("Retro & Latency Track");
+
+		// 1. Retrospective Audio Capture ("Always-Listening" while NOT recording!)
+		rec->clearRetroBuffer();
+		rec->setRetroCaptureEnabled(true);
+		QVERIFY(!rec->isRecording());
+
+		std::vector<SampleFrame> jamBlock(1024, SampleFrame{0.35f, -0.35f});
+		for (int i = 0; i < 4; ++i)
+		{
+			rec->captureBlock(jamBlock.data(), 1024);
+		}
+		QVERIFY(rec->retroAvailableSeconds() > 0.05);
+
+		RecordingResult retroRes = rec->dumpRetrospectiveCapture(track, 10.0, TimePos(0), tmpDir.path());
+		QVERIFY2(retroRes.ok, qPrintable(retroRes.error));
+		QCOMPARE(retroRes.framesRecorded, f_cnt_t{4096});
+		QVERIFY(QFileInfo::exists(retroRes.wavPath));
+		QVERIFY(retroRes.createdClip != nullptr);
+
+		// 2. Round-Trip Latency Compensation: 10 ms @ 48 kHz = 480 frames skipped cleanly before capturing
+		rec->setLatencyCompEnabled(true);
+		rec->setLatencyOffsetMs(10.0f);
+		QCOMPARE(rec->effectiveLatencyCompFrames(48000), f_cnt_t{480});
+
+		QVERIFY(rec->startRecording(track, TimePos(0), 48000, tmpDir.path()));
+		std::vector<SampleFrame> block(1000, SampleFrame{0.25f, 0.25f});
+		rec->captureBlock(block.data(), 1000);
+		QCOMPARE(rec->framesRecorded(), f_cnt_t{520}); // 1000 - 480 latency comp frames!
+
+		// 3. splitTake with useTakeLanes = true places takes into Take Lanes 1..N
+		RecordingResult splitRes = rec->splitTake(TimePos(0), false, true);
+		QVERIFY(splitRes.ok);
+		QVERIFY(splitRes.createdClip != nullptr);
+		QCOMPARE(splitRes.createdClip->takeLane(), 1);
+		QVERIFY(track->takeLanesExpanded());
+
+		rec->stopRecording(false);
+		rec->setLatencyOffsetMs(0.0f);
+	}
+
+	void auditRegressionsCountInTakeLanesAndStaleHandle()
+	{
+		QTemporaryDir tmpDir;
+		QVERIFY(tmpDir.isValid());
+
+		AudioEngine* ae = Engine::audioEngine();
+		AudioRecorder* rec = ae->audioRecorder();
+		Song* song = Engine::getSong();
+		QVERIFY(ae && rec && song);
+
+		// 1. Multi-take splitTake(..., true) + final stopRecording(true) assigns sequential lanes 1, 2, 3 (no skipped lanes)
+		auto* takeTrack = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(takeTrack != nullptr);
+		takeTrack->setName("Sequential Takes");
+		rec->setCountInBars(0);
+		rec->setAutoThresholdEnabled(false);
+		rec->setLatencyCompEnabled(false);
+
+		std::vector<SampleFrame> blk(512, SampleFrame{0.3f, 0.3f});
+		QVERIFY(rec->startRecording(takeTrack, TimePos(0), 48000, tmpDir.path()));
+		rec->captureBlock(blk.data(), 512);
+		RecordingResult t1 = rec->splitTake(TimePos(0), false, true);
+		QVERIFY(t1.ok && t1.createdClip != nullptr);
+		QCOMPARE(t1.createdClip->takeLane(), 1);
+
+		rec->captureBlock(blk.data(), 512);
+		RecordingResult t2 = rec->splitTake(TimePos(0), false, true);
+		QVERIFY(t2.ok && t2.createdClip != nullptr);
+		QCOMPARE(t2.createdClip->takeLane(), 2);
+
+		rec->captureBlock(blk.data(), 512);
+		RecordingResult t3 = rec->stopRecording(true);
+		QVERIFY(t3.ok && t3.createdClip != nullptr);
+		QCOMPARE(t3.createdClip->takeLane(), 3);
+		QCOMPARE(takeTrack->numTakeLanes(), 3);
+
+		// 2. Song::playAndRecord() count-in alignment:
+		//    - Starting at bar 2 with 1-bar count-in rolls playhead back to bar 1 so recording punches in at bar 2
+		for (Track* t : song->tracks())
+		{
+			if (auto* st = dynamic_cast<SampleTrack*>(t)) { st->setRecordArmed(false); }
+		}
+		auto* ciTrack = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		ciTrack->setRecordArmed(true);
+		rec->setCountInBars(1);
+		song->setPlayPos(2 * DefaultTicksPerBar, Song::PlayMode::Song);
+		song->playAndRecord();
+		QVERIFY(song->isRecording());
+		QVERIFY(rec->isRecording());
+		QCOMPARE(song->getPlayPos(Song::PlayMode::Song).getTicks(), DefaultTicksPerBar);
+		RecordingResult stopped1 = rec->stopRecording(false);
+		QCOMPARE(stopped1.startPos.getTicks(), 2 * DefaultTicksPerBar);
+		song->stop();
+
+		//    - Starting at bar 0 with 1-bar count-in places clip at bar 1 (matching bars played after count-in)
+		song->setPlayPos(0, Song::PlayMode::Song);
+		song->playAndRecord();
+		QVERIFY(rec->isRecording());
+		RecordingResult stopped2 = rec->stopRecording(false);
+		QCOMPARE(stopped2.startPos.getTicks(), DefaultTicksPerBar);
+		song->stop();
+		rec->setCountInBars(0);
+		rec->setLatencyCompEnabled(true);
+
+		// 3. AudioEngine::removePlayHandle must NOT crash if given a stale/unregistered handle pointer
+		auto* dummyPtr = reinterpret_cast<PlayHandle*>(static_cast<uintptr_t>(0x1234));
+		ae->removePlayHandle(nullptr);
+		ae->removePlayHandle(dummyPtr);
+	}
+
+	void loopRecordAutoTakeLanesAndAutoPunchInOut()
+	{
+		QTemporaryDir tmpDir;
+		QVERIFY(tmpDir.isValid());
+
+		AudioEngine* ae = Engine::audioEngine();
+		AudioRecorder* rec = ae->audioRecorder();
+		Song* song = Engine::getSong();
+		QVERIFY(ae && rec && song);
+
+		// 1. Loop-Record Auto-Take Lanes with zero-drop post-wrap carryover slicing
+		auto* loopTrack = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(loopTrack != nullptr);
+		loopTrack->setName("Loop Auto Takes");
+		rec->setCountInBars(0);
+		rec->setAutoThresholdEnabled(false);
+		rec->setLatencyCompEnabled(false);
+		rec->setLoopAutoTakeLanes(true);
+
+		QVERIFY(rec->startRecording(loopTrack, TimePos(0), 48000, tmpDir.path()));
+
+		// Cycle 1: 1024 frames of +0.25f before wrap, then RT loop wrap occurs, then 256 carryover frames of -0.45f arrive before main thread polls
+		std::vector<SampleFrame> take1Blk(1024, SampleFrame{0.25f, 0.25f});
+		std::vector<SampleFrame> take2Carry(256, SampleFrame{-0.45f, -0.45f});
+		rec->captureBlock(take1Blk.data(), 1024);
+		rec->notifyLoopWrapRT(0);
+		rec->captureBlock(take2Carry.data(), 256);
+
+		// Main thread processes pending loop split -> Take 1 gets exact 1024 frames on Lane 1, Take 2 starts seeded with the 256 carryover frames!
+		rec->processPendingTransportEvents();
+		QVERIFY(rec->isRecording());
+		QCOMPARE(loopTrack->numTakeLanes(), 1);
+		QCOMPARE(rec->framesRecorded(), f_cnt_t{256});
+
+		// Feed rest of Take 2 (768 frames) and stop -> Lane 2 has exact 1024 frames starting with -0.45f!
+		std::vector<SampleFrame> take2Rest(768, SampleFrame{-0.45f, -0.45f});
+		rec->captureBlock(take2Rest.data(), 768);
+		RecordingResult finalTake = rec->stopRecording(true);
+		QVERIFY(finalTake.ok);
+		QCOMPARE(finalTake.framesRecorded, f_cnt_t{1024});
+		QVERIFY(finalTake.createdClip != nullptr);
+		QCOMPARE(finalTake.createdClip->takeLane(), 2);
+		QCOMPARE(loopTrack->numTakeLanes(), 2);
+
+		// Verify Take 1 was cleanly sliced to exact 1024 frames (+0.25f) and Take 2 starts with the carried-over -0.45f!
+		auto* clip1 = dynamic_cast<SampleClip*>(loopTrack->getClip(0));
+		QVERIFY(clip1 != nullptr);
+		QCOMPARE(clip1->sample().sampleSize(), f_cnt_t{1024});
+		QVERIFY(std::abs(clip1->sample().buffer().data()[1023][0] - 0.25f) < 1e-4f);
+		QVERIFY(std::abs(finalTake.createdClip->sample().buffer().data()[0][0] - (-0.45f)) < 1e-4f);
+
+		// 2. Auto Punch-In / Punch-Out with Pre-Roll:
+		//    Punch window [Bar 1, Bar 2) while playhead starts at Bar 0 (pre-roll).
+		for (Track* t : song->tracks())
+		{
+			if (auto* st = dynamic_cast<SampleTrack*>(t)) { st->setRecordArmed(false); }
+		}
+		auto* punchTrack = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		punchTrack->setName("Auto Punch Track");
+		punchTrack->setRecordArmed(true);
+
+		song->getTimeline(Song::PlayMode::Song).setLoopEnabled(false);
+		rec->setPunchInOutEnabled(true);
+		rec->setPunchRange(TimePos(DefaultTicksPerBar), TimePos(2 * DefaultTicksPerBar));
+		song->setPlayPos(0, Song::PlayMode::Song);
+		song->playAndRecord();
+
+		QVERIFY(rec->isRecording());
+		QVERIFY(rec->isWaitingForPunchIn());
+		QVERIFY(!rec->isPunchActive());
+
+		// During pre-roll (tick < Bar 1): captured blocks must NOT be written to disk!
+		std::vector<SampleFrame> preRollBlk(512, SampleFrame{0.1f, 0.1f});
+		rec->updateTransportTickRT(DefaultTicksPerBar / 2);
+		rec->captureBlock(preRollBlk.data(), 512);
+		QCOMPARE(rec->framesRecorded(), f_cnt_t{0});
+
+		// Cross punch-in (Bar 1): recording punches in!
+		std::vector<SampleFrame> punchBlk(512, SampleFrame{0.6f, 0.6f});
+		rec->updateTransportTickRT(DefaultTicksPerBar);
+		QVERIFY(rec->isPunchActive());
+		QVERIFY(!rec->isWaitingForPunchIn());
+		rec->captureBlock(punchBlk.data(), 512);
+		QCOMPARE(rec->framesRecorded(), f_cnt_t{512});
+
+		// Cross punch-out (Bar 2): gates off capture and triggers automatic punch-out finalization!
+		rec->updateTransportTickRT(2 * DefaultTicksPerBar);
+		QVERIFY(!rec->isPunchActive());
+		rec->captureBlock(preRollBlk.data(), 512);
+		QCOMPARE(rec->framesRecorded(), f_cnt_t{512}); // post-roll audio ignored!
+
+		rec->processPendingTransportEvents();
+		QVERIFY(!rec->isRecording());
+		QVERIFY(!song->isRecording());
+		QCOMPARE(punchTrack->numOfClips(), 1);
+		auto* punchedClip = dynamic_cast<SampleClip*>(punchTrack->getClip(0));
+		QVERIFY(punchedClip != nullptr);
+		QCOMPARE(punchedClip->startPosition().getTicks(), DefaultTicksPerBar);
+		QCOMPARE(punchedClip->sample().sampleSize(), f_cnt_t{512});
+
+		song->stop();
+		rec->setPunchInOutEnabled(false);
+		rec->setPunchRange(TimePos(-1), TimePos(-1));
+		rec->setLatencyCompEnabled(true);
 	}
 };
 

@@ -104,6 +104,7 @@ public:
 	auto monoSum() const -> bool { return m_monoSum.load(std::memory_order_relaxed); }
 	auto fadeInFrames() const -> int { return m_fadeInFrames.load(std::memory_order_relaxed); }
 	auto fadeOutFrames() const -> int { return m_fadeOutFrames.load(std::memory_order_relaxed); }
+	auto fadeStartFrame() const -> int { return m_fadeStartFrame.load(std::memory_order_relaxed); }
 	auto fadeCurve() const -> FadeCurve { return static_cast<FadeCurve>(m_fadeCurve.load(std::memory_order_relaxed)); }
 	auto declickMode() const -> DeclickMode { return static_cast<DeclickMode>(m_declickMode.load(std::memory_order_relaxed)); }
 
@@ -120,6 +121,8 @@ public:
 	void setMonoSum(bool mono) { m_monoSum.store(mono, std::memory_order_relaxed); }
 	void setFadeInFrames(int frames) { m_fadeInFrames.store(std::max(0, frames), std::memory_order_relaxed); }
 	void setFadeOutFrames(int frames) { m_fadeOutFrames.store(std::max(0, frames), std::memory_order_relaxed); }
+	//! Clip boundary frame where fade-in begins (-1 defaults to startFrame() for standalone/selection audition).
+	void setFadeStartFrame(int frame) { m_fadeStartFrame.store(frame, std::memory_order_relaxed); }
 	void setFadeCurve(FadeCurve curve) { m_fadeCurve.store(static_cast<int>(curve), std::memory_order_relaxed); }
 	void setDeclickMode(DeclickMode mode) { m_declickMode.store(static_cast<int>(mode), std::memory_order_relaxed); }
 
@@ -138,6 +141,7 @@ private:
 	std::atomic<bool> m_monoSum = false;
 	std::atomic<int> m_fadeInFrames = 0;
 	std::atomic<int> m_fadeOutFrames = 0;
+	std::atomic<int> m_fadeStartFrame = -1;
 	std::atomic<int> m_fadeCurve = static_cast<int>(FadeCurve::Smooth);
 	std::atomic<int> m_declickMode = static_cast<int>(DeclickMode::None);
 };

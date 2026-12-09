@@ -303,15 +303,31 @@ void Song::processNextBuffer()
 					timeline.loopBegin().getTicks(), timeline.loopEnd().getTicks());
 
 				// Loop if necessary, and decrement the remaining loops if we did
-				if (enforceLoop(timeline.loopBegin(), timeline.loopEnd())
-					&& m_loopRenderRemaining > 1)
+				const bool didLoopWrap = enforceLoop(timeline.loopBegin(), timeline.loopEnd());
+				if (didLoopWrap && m_loopRenderRemaining > 1)
 				{
 					m_loopRenderRemaining--;
+				}
+				if (didLoopWrap && m_playMode == PlayMode::Song && m_recording)
+				{
+					if (AudioRecorder* rec = Engine::audioEngine()->audioRecorder(); rec && rec->isRecording())
+					{
+						rec->notifyLoopWrapRT(timeline.loopBegin().getTicks());
+					}
 				}
 			}
 			else
 			{
 				m_vstSyncController.stopCycle();
+			}
+
+			// Lock-free RT punch-in/out tick tracking during live audio recording
+			if (m_playMode == PlayMode::Song && m_recording)
+			{
+				if (AudioRecorder* rec = Engine::audioEngine()->audioRecorder(); rec && rec->isRecording())
+				{
+					rec->updateTransportTickRT(getPlayPos().getTicks());
+				}
 			}
 		}
 
@@ -562,16 +578,88 @@ void Song::playAndRecord()
 	}
 
 	const TimePos recStartPos = getPlayPos(PlayMode::Song);
+	TimePos clipStartPos = recStartPos;
+	AudioRecorder* rec = Engine::audioEngine()->audioRecorder();
+	const auto& timeline = getTimeline(PlayMode::Song);
+	const bool loopOn = timeline.loopEnabled();
+	const int ciBars = rec ? rec->countInBars() : 0;
+
+	bool armPunch = false;
+	tick_t punchIn = 0;
+	tick_t punchOut = 0;
+
+	if (rec && rec->isPunchInOutEnabled())
+	{
+		// Use explicit punch range if valid, else default to Song loop markers [loopBegin, loopEnd)
+		const tick_t cfgIn = rec->punchInPos().getTicks();
+		const tick_t cfgOut = rec->punchOutPos().getTicks();
+		if (cfgOut > cfgIn && cfgIn >= 0)
+		{
+			punchIn = cfgIn;
+			punchOut = cfgOut;
+		}
+		else if (timeline.loopEnd().getTicks() > timeline.loopBegin().getTicks())
+		{
+			punchIn = timeline.loopBegin().getTicks();
+			punchOut = timeline.loopEnd().getTicks();
+		}
+
+		if (punchOut > punchIn)
+		{
+			armPunch = true;
+			clipStartPos = TimePos(punchIn);
+			if (recStartPos.getTicks() >= punchIn)
+			{
+				// Roll back playhead by countInBars (if set) for natural pre-roll before punch-in
+				const tick_t preRoll = ciBars > 0 ? static_cast<tick_t>(ciBars) * TimePos::ticksPerBar() : 0;
+				const tick_t targetTick = std::max<tick_t>(0, punchIn - preRoll);
+				setPlayPos(targetTick, PlayMode::Song);
+			}
+		}
+	}
+
+	if (!armPunch && ciBars > 0)
+	{
+		const tick_t ciTicks = static_cast<tick_t>(ciBars) * TimePos::ticksPerBar();
+		if (recStartPos.getTicks() >= ciTicks)
+		{
+			// True DAW pre-roll: roll playhead back by ciBars so recording punches in right at recStartPos
+			setPlayPos(recStartPos.getTicks() - ciTicks, PlayMode::Song);
+			clipStartPos = recStartPos;
+		}
+		else
+		{
+			// Near song start (cannot seek negative ticks): audio recorded after count-in lands at recStartPos + ciTicks
+			clipStartPos = TimePos(recStartPos.getTicks() + ciTicks);
+		}
+	}
+
 	playSong();
 	m_recording = true;
 
-	if (AudioRecorder* rec = Engine::audioEngine()->audioRecorder())
+	if (rec && !rec->isRecording())
 	{
-		if (!rec->isRecording())
+		if (armPunch)
 		{
-			rec->startRecording(armedTrack, recStartPos, Engine::audioEngine()->inputSampleRate());
+			// Punch window itself gates capture at punchIn -> suppress timer count-in so audio starts sample-accurately on punchIn
+			const int savedCi = rec->countInBars();
+			rec->setCountInBars(0);
+			rec->startRecording(armedTrack, clipStartPos, Engine::audioEngine()->inputSampleRate());
+			rec->setCountInBars(savedCi);
+			rec->armPunchWindow(punchIn, punchOut, !loopOn, getPlayPos(PlayMode::Song).getTicks());
+		}
+		else
+		{
+			rec->startRecording(armedTrack, clipStartPos, Engine::audioEngine()->inputSampleRate());
 		}
 	}
+	emit playbackStateChanged();
+}
+
+void Song::clearRecordingFlag()
+{
+	if (!m_recording) { return; }
+	m_recording = false;
 	emit playbackStateChanged();
 }
 

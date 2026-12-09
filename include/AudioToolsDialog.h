@@ -18,6 +18,7 @@
 #include <QPointer>
 #include <QTimer>
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -108,6 +109,7 @@ private:
 	QPointer<SampleClip> m_targetClip;
 	std::shared_ptr<const SampleBuffer> m_standaloneBuffer;
 	SamplePlayHandle* m_previewHandle = nullptr;
+	std::shared_ptr<std::atomic<bool>> m_previewAlive;
 	bool m_updatingControls = false;
 
 	// Live Recorder section
@@ -118,6 +120,11 @@ private:
 	QComboBox* m_countInCombo = nullptr;
 	QCheckBox* m_autoThreshCheck = nullptr;
 	QDoubleSpinBox* m_autoThreshSpin = nullptr;
+	QCheckBox* m_latencyCompCheck = nullptr;
+	QDoubleSpinBox* m_latencyOffsetSpin = nullptr;
+	QCheckBox* m_loopAutoTakesCheck = nullptr;
+	QCheckBox* m_punchInOutCheck = nullptr;
+	QPushButton* m_dumpRetroBtn = nullptr;
 	QCheckBox* m_monitorCheck = nullptr;
 	QPushButton* m_recordBtn = nullptr;
 	QPushButton* m_splitTakeBtn = nullptr;

@@ -43,7 +43,9 @@ Plugin::Descriptor PLUGIN_EXPORT noisegate_plugin_descriptor =
 NoiseGateEffect::NoiseGateEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key)
 	: Effect(&noisegate_plugin_descriptor, parent, key)
 	, m_controls(this)
-	, m_sidechainInput(static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()), SampleFrame{0.0f, 0.0f})
+	, m_sidechainInput(
+		std::max<size_t>(static_cast<size_t>(MAXIMUM_BUFFER_SIZE), static_cast<size_t>(Engine::audioEngine()->framesPerPeriod())),
+		SampleFrame{0.0f, 0.0f})
 {
 }
 
@@ -51,28 +53,29 @@ Effect::ProcessStatus NoiseGateEffect::processAudioBufferImpl(AudioBuffer& inOut
 {
 	const f_cnt_t frames = inOut.frames();
 	SampleFrame* mainBuf = inOut.interleavedBuffer().asSampleFrames().data();
+	const bool extSc = m_controls.extSidechainModel().value();
+	const bool hasAnyInput = inOut.hasSignal(0b1111);
 
-	if (m_controls.extSidechainModel().value() && inOut.groupCount() > 1)
+	if (extSc && inOut.groupCount() > 1)
 	{
 		const auto scGroup = inOut.groupBuffers(1);
 		if (scGroup.channels() >= 2)
 		{
-			if (static_cast<size_t>(frames) > m_sidechainInput.size())
-			{
-				m_sidechainInput.resize(static_cast<size_t>(frames));
-			}
+			const f_cnt_t count = std::min<f_cnt_t>(frames, static_cast<f_cnt_t>(m_sidechainInput.size()));
 			const float* scL = scGroup.buffer(0).data();
 			const float* scR = scGroup.buffer(1).data();
-			for (f_cnt_t f = 0; f < frames; ++f)
+			for (f_cnt_t f = 0; f < count; ++f)
 			{
 				m_sidechainInput[static_cast<size_t>(f)][0] = scL[f];
 				m_sidechainInput[static_cast<size_t>(f)][1] = scR[f];
 			}
-			return processWithSidechain(mainBuf, m_sidechainInput.data(), frames);
+			processWithSidechain(mainBuf, m_sidechainInput.data(), count);
+			return ProcessStatus::Continue;
 		}
 	}
 
-	return processWithSidechain(mainBuf, nullptr, frames);
+	processWithSidechain(mainBuf, nullptr, frames);
+	return (hasAnyInput || extSc) ? ProcessStatus::Continue : ProcessStatus::ContinueIfNotQuiet;
 }
 
 Effect::ProcessStatus NoiseGateEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
@@ -97,7 +100,7 @@ Effect::ProcessStatus NoiseGateEffect::processWithSidechain(
 	m_dsp.processBlock(buf, sidechain, static_cast<int>(frames),
 		static_cast<double>(Engine::audioEngine()->outputSampleRate()), p);
 
-	return ProcessStatus::ContinueIfNotQuiet;
+	return m_controls.extSidechainModel().value() ? ProcessStatus::Continue : ProcessStatus::ContinueIfNotQuiet;
 }
 
 extern "C"

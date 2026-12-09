@@ -22,6 +22,7 @@
 #include <QTest>
 
 #include "AudioBuffer.h"
+#include "ConfigManager.h"
 #include "Effect.h"
 #include "EffectControls.h"
 #include "Engine.h"
@@ -30,10 +31,12 @@
 
 #include "../../../plugins/AutoFilter/AutoFilterDsp.h"
 #include "../../../plugins/ChorusFlanger/ChorusFlangerDsp.h"
+#include "../../../plugins/DeEsser/DeEsserDsp.h"
 #include "../../../plugins/Limiter/LimiterDsp.h"
 #include "../../../plugins/NoiseGate/NoiseGateDsp.h"
 #include "../../../plugins/StereoUtility/StereoUtilityDsp.h"
 #include "../../../plugins/TransientShaper/TransientShaperDsp.h"
+#include "../../../plugins/Tuner/TunerDsp.h"
 
 using namespace lmms;
 
@@ -199,6 +202,11 @@ private slots:
 		std::unique_ptr<Effect> ts(Effect::instantiate("transientshaper", nullptr, nullptr));
 		QVERIFY(ts != nullptr);
 		QVERIFY(ts->isOkay());
+
+		std::unique_ptr<Effect> tuner(Effect::instantiate("tuner", nullptr, nullptr));
+		QVERIFY(tuner != nullptr);
+		QVERIFY(tuner->isOkay());
+		QCOMPARE(tuner->latencySamples(), f_cnt_t{0});
 	}
 
 	void autoFilterSvfStopbandAndModulation()
@@ -446,6 +454,220 @@ private slots:
 		}
 		QVERIFY2(maxMonoErr < 1e-4, qPrintable(QStringLiteral("Widener altered mono sum by %1").arg(maxMonoErr)));
 		QVERIFY2(maxSide > 0.1, qPrintable(QStringLiteral("Widener produced insufficient side (%1)").arg(maxSide)));
+	}
+
+	void tunerPitchDetectionReferenceAndMute()
+	{
+		constexpr double sr = 48000.0;
+		constexpr int frames = 4096;
+
+		auto makeTone = [&](float hz, float amp = 0.5f) {
+			std::vector<SampleFrame> b(frames);
+			for (int i = 0; i < frames; ++i)
+			{
+				const float s = amp * std::sin(2.0f * std::numbers::pi_v<float> * hz * i / static_cast<float>(sr));
+				b[static_cast<size_t>(i)] = SampleFrame{s, s};
+			}
+			return b;
+		};
+
+		StereoTunerDsp tuner;
+		StereoTunerDsp::Params p;
+		p.referenceA4Hz = 440.0f;
+		p.gateDb = -45.0f;
+		p.muteOutput = false;
+
+		// 1. A4 = 440 Hz -> MIDI 69, within +-2 cents, pass-through audio untouched
+		auto a4 = makeTone(440.0f);
+		const float origSample = a4[100][0];
+		tuner.processBlock(a4.data(), frames, sr, p);
+		QVERIFY(tuner.hasValidPitch());
+		QCOMPARE(tuner.detectedMidiNote(), 69);
+		QVERIFY2(std::abs(tuner.centsOffset()) < 2.0f, qPrintable(QStringLiteral("A4 cents=%1").arg(tuner.centsOffset())));
+		QVERIFY(std::abs(a4[100][0] - origSample) < 1e-6f);
+
+		// 2. Low Guitar E2 = 82.407 Hz -> MIDI 40, within +-3 cents
+		tuner.reset();
+		auto e2 = makeTone(82.407f);
+		tuner.processBlock(e2.data(), frames, sr, p);
+		QVERIFY(tuner.hasValidPitch());
+		QCOMPARE(tuner.detectedMidiNote(), 40);
+		QVERIFY2(std::abs(tuner.centsOffset()) < 3.0f, qPrintable(QStringLiteral("E2 cents=%1").arg(tuner.centsOffset())));
+
+		// 3. A4 = 432 Hz reference calibration + silent mute mode
+		tuner.reset();
+		p.referenceA4Hz = 432.0f;
+		p.muteOutput = true;
+		auto a432 = makeTone(432.0f);
+		tuner.processBlock(a432.data(), frames, sr, p);
+		QVERIFY(tuner.hasValidPitch());
+		QCOMPARE(tuner.detectedMidiNote(), 69);
+		QVERIFY2(std::abs(tuner.centsOffset()) < 2.0f, qPrintable(QStringLiteral("A432 cents=%1").arg(tuner.centsOffset())));
+		QCOMPARE(a432[500][0], 0.0f);
+		QCOMPARE(a432[500][1], 0.0f);
+	}
+
+	void tunerSilentMuteNeverAutoQuitsAndNoiseGateAuxSidechain()
+	{
+		// Explicitly enable Effect auto-quit so this test catches any ContinueIfNotQuiet regression
+		const QString prevAutoQuit = ConfigManager::inst()->value("ui", "disableautoquit", "1");
+		ConfigManager::inst()->setValue("ui", "disableautoquit", "0");
+
+		// 1. TunerEffect with muteOutput=true must NOT auto-quit even after >1s of zeroed output
+		std::unique_ptr<Effect> tuner(Effect::instantiate("tuner", nullptr, nullptr));
+		QVERIFY(tuner != nullptr);
+		QVERIFY(tuner->autoQuitEnabled());
+		tuner->autoQuitModel()->setValue(100.0f); // Fast 100 ms auto-quit window so any bug triggers immediately
+
+		// Enable mute_out via XML settings restore (same path as saved project/UI)
+		QDomDocument doc;
+		QDomElement elem = doc.createElement("tunercontrols");
+		elem.setAttribute("ref_a4", "440");
+		elem.setAttribute("gate_db", "-45");
+		elem.setAttribute("mute_out", "1");
+		tuner->controls()->restoreState(elem);
+
+		constexpr f_cnt_t fpp = 256;
+		AudioBuffer ab(fpp, 2);
+		ab.allocateInterleavedBuffer();
+		const double sr = static_cast<double>(Engine::audioEngine()->outputSampleRate());
+
+		// Run 200 blocks (~1.06s @ 48 kHz >> 100 ms auto-quit) of 440 Hz tone
+		int phaseIdx = 0;
+		bool stillRunning = false;
+		for (int b = 0; b < 200; ++b)
+		{
+			auto frames = ab.interleavedBuffer().asSampleFrames();
+			for (f_cnt_t i = 0; i < fpp; ++i, ++phaseIdx)
+			{
+				const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * 440.0f * phaseIdx / static_cast<float>(sr));
+				frames[i] = SampleFrame{s, s};
+			}
+			toPlanar(ab.interleavedBuffer(), ab.groupBuffers(0));
+			ab.updateAllSilenceFlags();
+			stillRunning = tuner->processAudioBuffer(ab);
+		}
+		QVERIFY2(tuner->isAwake() && stillRunning, "TunerEffect erroneously auto-quit during silent tuning mute mode!");
+		QCOMPARE(ab.interleavedBuffer().asSampleFrames()[10][0], 0.0f);
+
+		// 2. NoiseGateEffect with external Aux 3/4 sidechain stays awake across long closed periods without RT resize
+		std::unique_ptr<Effect> gate(Effect::instantiate("noisegate", nullptr, nullptr));
+		QVERIFY(gate != nullptr);
+		QVERIFY(gate->autoQuitEnabled());
+		gate->autoQuitModel()->setValue(100.0f);
+
+		QDomElement gateElem = doc.createElement("noisegatecontrols");
+		gateElem.setAttribute("threshold", "-20");
+		gateElem.setAttribute("floor", "-80");
+		gateElem.setAttribute("ext_sidechain", "1");
+		gate->controls()->restoreState(gateElem);
+
+		AudioBuffer scAb(fpp, 4, 2, std::pmr::get_default_resource(), [](group_cnt_t, AudioBuffer::ChannelGroup&) -> ch_cnt_t { return 2; });
+		scAb.allocateInterleavedBuffer();
+		bool gateRunning = false;
+		for (int b = 0; b < 200; ++b)
+		{
+			auto frames = scAb.interleavedBuffer().asSampleFrames();
+			auto scGrp = scAb.groupBuffers(1);
+			for (f_cnt_t i = 0; i < fpp; ++i)
+			{
+				frames[i] = SampleFrame{0.4f, 0.4f};
+				scGrp.buffer(0)[i] = 0.0f;
+				scGrp.buffer(1)[i] = 0.0f;
+			}
+			toPlanar(scAb.interleavedBuffer(), scAb.groupBuffers(0));
+			scAb.updateAllSilenceFlags();
+			gateRunning = gate->processAudioBuffer(scAb);
+		}
+		ConfigManager::inst()->setValue("ui", "disableautoquit", prevAutoQuit);
+		QVERIFY2(gate->isAwake() && gateRunning, "NoiseGateEffect erroneously auto-quit while closed under Aux 3/4 external sidechain!");
+	}
+
+	void deEsserSplitBandSuppressionTransparencyAndListen()
+	{
+		// 1. Plugin instantiation & zero latency
+		std::unique_ptr<Effect> fx(Effect::instantiate("deesser", nullptr, nullptr));
+		QVERIFY(fx != nullptr);
+		QVERIFY(fx->isOkay());
+		QCOMPARE(fx->latencySamples(), f_cnt_t{0});
+
+		constexpr double sr = 48000.0;
+		constexpr int frames = 4096;
+		StereoDeEsserDsp deesser;
+		StereoDeEsserDsp::Params p;
+		p.frequencyHz = 7000.0f;
+		p.bandwidthQ = 2.5f;
+		p.thresholdDb = -24.0f;
+		p.maxRangeDb = 16.0f;
+		p.releaseMs = 40.0f;
+		p.mode = DeEsserMode::SplitBand;
+		p.listen = false;
+
+		// 2. Bit-transparent when sibilance is below threshold (low vocal fundamental at 250 Hz)
+		std::vector<SampleFrame> lowVocal(frames);
+		std::vector<SampleFrame> origLow(frames);
+		for (int i = 0; i < frames; ++i)
+		{
+			const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * 250.0f * i / static_cast<float>(sr));
+			lowVocal[static_cast<size_t>(i)] = SampleFrame{s, s};
+			origLow[static_cast<size_t>(i)] = SampleFrame{s, s};
+		}
+		deesser.processBlock(lowVocal.data(), frames, sr, p);
+		float maxLowErr = 0.0f;
+		for (int i = 512; i < frames; ++i)
+		{
+			maxLowErr = std::max(maxLowErr, std::abs(lowVocal[static_cast<size_t>(i)][0] - origLow[static_cast<size_t>(i)][0]));
+		}
+		QVERIFY2(maxLowErr < 1e-4f, qPrintable(QStringLiteral("DeEsser altered low vocal fundamental by %1").arg(maxLowErr)));
+
+		// 3. Split-Band heavily attenuates 7 kHz sibilant burst (> 8 dB) while preserving 250 Hz fundamental (< 0.5 dB change)
+		deesser.reset();
+		std::vector<SampleFrame> mixBuf(frames);
+		for (int i = 0; i < frames; ++i)
+		{
+			const float low = 0.35f * std::sin(2.0f * std::numbers::pi_v<float> * 250.0f * i / static_cast<float>(sr));
+			const float sib = 0.50f * std::sin(2.0f * std::numbers::pi_v<float> * 7000.0f * i / static_cast<float>(sr));
+			mixBuf[static_cast<size_t>(i)] = SampleFrame{low + sib, low + sib};
+		}
+		deesser.processBlock(mixBuf.data(), frames, sr, p);
+		QVERIFY2(deesser.gainReductionDb() > 8.0f,
+			qPrintable(QStringLiteral("Expected > 8 dB sibilance GR, got %1 dB").arg(deesser.gainReductionDb())));
+
+		// Measure 250 Hz and 7000 Hz amplitudes via Goertzel/DFT projection over steady-state tail
+		auto measureToneAmp = [&](float hz) -> double {
+			double re = 0.0, im = 0.0;
+			const int start = 1024;
+			const int count = frames - start;
+			for (int i = start; i < frames; ++i)
+			{
+				const double ang = 2.0 * std::numbers::pi * static_cast<double>(hz) * i / sr;
+				const double s = mixBuf[static_cast<size_t>(i)][0];
+				re += s * std::cos(ang);
+				im += s * std::sin(ang);
+			}
+			return 2.0 * std::hypot(re, im) / static_cast<double>(count);
+		};
+		const double out250 = measureToneAmp(250.0f);
+		const double out7k = measureToneAmp(7000.0f);
+		QVERIFY2(std::abs(out250 - 0.35) < 0.03,
+			qPrintable(QStringLiteral("Split-Band damaged 250 Hz fundamental: got %1 vs 0.35").arg(out250)));
+		QVERIFY2(out7k < 0.20,
+			qPrintable(QStringLiteral("Split-Band failed to tame 7 kHz sibilance: got %1 vs 0.50").arg(out7k)));
+
+		// 4. Listen mode solos the sibilance band (passes 7 kHz, strongly rejects 250 Hz)
+		deesser.reset();
+		p.listen = true;
+		for (int i = 0; i < frames; ++i)
+		{
+			const float low = 0.35f * std::sin(2.0f * std::numbers::pi_v<float> * 250.0f * i / static_cast<float>(sr));
+			const float sib = 0.50f * std::sin(2.0f * std::numbers::pi_v<float> * 7000.0f * i / static_cast<float>(sr));
+			mixBuf[static_cast<size_t>(i)] = SampleFrame{low + sib, low + sib};
+		}
+		deesser.processBlock(mixBuf.data(), frames, sr, p);
+		const double listen250 = measureToneAmp(250.0f);
+		const double listen7k = measureToneAmp(7000.0f);
+		QVERIFY2(listen7k > 0.40 && listen250 < 0.03,
+			qPrintable(QStringLiteral("Listen mode isolation failed: 7k=%1, 250=%2").arg(listen7k).arg(listen250)));
 	}
 };
 

@@ -67,6 +67,10 @@ SamplePlayHandle::SamplePlayHandle( SampleClip* clip ) :
 
 SamplePlayHandle::~SamplePlayHandle()
 {
+	if (m_aliveToken)
+	{
+		m_aliveToken->store(false, std::memory_order_release);
+	}
 	if(m_ownAudioBusHandle)
 	{
 		delete audioBusHandle();

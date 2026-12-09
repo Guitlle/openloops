@@ -26,6 +26,9 @@
 #ifndef LMMS_SAMPLE_PLAY_HANDLE_H
 #define LMMS_SAMPLE_PLAY_HANDLE_H
 
+#include <atomic>
+#include <memory>
+
 #include "Sample.h"
 #include "PlayHandle.h"
 
@@ -72,6 +75,12 @@ public:
 		m_patternTrack = pt;
 	}
 
+	//! Optional atomic liveness token cleared in ~SamplePlayHandle() to prevent stale pointer removal.
+	void setAliveToken(std::shared_ptr<std::atomic<bool>> token)
+	{
+		m_aliveToken = std::move(token);
+	}
+
 private:
 	Sample::PlaybackState m_state;
 	f_cnt_t m_frame = 0;
@@ -80,6 +89,7 @@ private:
 	PatternTrack* m_patternTrack = nullptr;
 	bool m_doneMayReturnTrue = true;
 	bool m_ownAudioBusHandle = false;
+	std::shared_ptr<std::atomic<bool>> m_aliveToken;
 } ;
 
 

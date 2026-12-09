@@ -31,6 +31,7 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include "ClipView.h"
 #include "ConfigManager.h"
 #include "DeprecationHelper.h"
 #include "MainWindow.h"
@@ -130,6 +131,22 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	});
 	m_monitorButton->show();
 
+	m_takeLanesButton = new QToolButton(getTrackSettingsWidget());
+	m_takeLanesButton->setText(tr("T"));
+	m_takeLanesButton->setCheckable(true);
+	m_takeLanesButton->setChecked(_t->takeLanesExpanded());
+	m_takeLanesButton->setFixedSize(18, 18);
+	m_takeLanesButton->setToolTip(tr("Expand/collapse Take Lanes for swipe comping (Shift+Drag on takes)"));
+	m_takeLanesButton->setStyleSheet(QStringLiteral(
+		"QToolButton { background: #2a2e35; color: #9ea6b2; border: 1px solid #404752; border-radius: 3px; font-weight: bold; font-size: 10px; padding: 0px; }"
+		"QToolButton:hover { border-color: #38bdf8; color: #ffffff; }"
+		"QToolButton:checked { background: #0284c7; color: #ffffff; border-color: #38bdf8; }"));
+	connect(m_takeLanesButton, &QToolButton::toggled, this, [this](bool checked) {
+		if (auto* st = model()) { st->setTakeLanesExpanded(checked); }
+	});
+	connect(_t, &SampleTrack::takeLanesChanged, this, &SampleTrackView::updateTakeLanesLayout);
+	m_takeLanesButton->show();
+
 	auto masterLayout = new QVBoxLayout(getTrackSettingsWidget());
 	masterLayout->setContentsMargins(0, 1, 0, 0);
 	auto layout = new QHBoxLayout();
@@ -138,6 +155,7 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	layout->addWidget(m_tlb);
 	layout->addWidget(m_armButton);
 	layout->addWidget(m_monitorButton);
+	layout->addWidget(m_takeLanesButton);
 	layout->addWidget(m_mixerChannelNumber);
 	layout->addWidget(m_activityIndicator);
 	layout->addWidget(m_volumeKnob);
@@ -147,12 +165,14 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	masterLayout->addSpacerItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding));
 
 	connect(_t, SIGNAL(playingChanged()), this, SLOT(updateIndicator()));
+	connect(_t, &Track::clipAdded, this, [this](Clip*) { updateTakeLanesLayout(); }, Qt::QueuedConnection);
 	connect(getGUI()->mainWindow(), &MainWindow::periodicUpdate, this, &SampleTrackView::corruptStateUpdate);
 
 	setModel( _t );
 
 	m_window = new SampleTrackWindow(this);
 	m_window->toggleVisibility(false);
+	updateTakeLanesLayout();
 }
 
 
@@ -306,6 +326,54 @@ void SampleTrackView::corruptStateUpdate()
 		m_activityIndicator->setState(FadeButton::State::Normal);
 		m_activityIndicator->setToolTip(QString{});
 	}
+}
+
+void SampleTrackView::updateTakeLanesLayout()
+{
+	auto* st = model();
+	if (!st) { return; }
+
+	const int takeCount = st->numTakeLanes();
+	const bool expanded = st->takeLanesExpanded() && takeCount > 0;
+	if (m_takeLanesButton && m_takeLanesButton->isChecked() != st->takeLanesExpanded())
+	{
+		QSignalBlocker b(m_takeLanesButton);
+		m_takeLanesButton->setChecked(st->takeLanesExpanded());
+	}
+
+	constexpr int kLaneHeight = 32;
+	const int targetHeight = expanded ? kLaneHeight * (1 + takeCount) : kLaneHeight;
+	if (height() != targetHeight)
+	{
+		setFixedHeight(targetHeight);
+		getTrackContentWidget()->setFixedHeight(targetHeight);
+		getTrackSettingsWidget()->setFixedHeight(targetHeight);
+	}
+
+	for (ClipView* cv : getTrackContentWidget()->findChildren<ClipView*>())
+	{
+		auto* sc = dynamic_cast<SampleClip*>(cv->getClip());
+		if (!sc) { continue; }
+		const int lane = sc->takeLane();
+		if (lane == 0)
+		{
+			cv->setVisible(true);
+			cv->move(cv->x(), 1);
+			cv->setFixedHeight(kLaneHeight - 2);
+		}
+		else if (expanded)
+		{
+			cv->setVisible(true);
+			cv->move(cv->x(), lane * kLaneHeight + 1);
+			cv->setFixedHeight(kLaneHeight - 2);
+		}
+		else
+		{
+			cv->setVisible(false);
+		}
+		cv->update();
+	}
+	update();
 }
 
 

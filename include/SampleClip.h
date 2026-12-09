@@ -88,6 +88,7 @@ public:
 
 	QString getName() const;
 	const QString& getNameRef() const;
+	void setName(const QString& name);
 
 	SampleClip* clone() override
 	{
@@ -106,6 +107,18 @@ public:
 
 	float fadeOutMs() const noexcept { return m_fadeOutMs; }
 	void setFadeOutMs(float ms);
+
+	//! Computed automatic crossfade durations (ms) from overlapping clips on the same SampleTrack/lane.
+	float autoCrossfadeInMs() const noexcept { return m_autoCrossfadeInMs; }
+	float autoCrossfadeOutMs() const noexcept { return m_autoCrossfadeOutMs; }
+	void setAutoCrossfadeMs(float inMs, float outMs);
+
+	float effectiveFadeInMs() const noexcept { return std::max(m_fadeInMs, m_autoCrossfadeInMs); }
+	float effectiveFadeOutMs() const noexcept { return std::max(m_fadeOutMs, m_autoCrossfadeOutMs); }
+
+	//! Take lane index: 0 = Main Comp Lane, 1..N = Take Lanes for swipe comping.
+	int takeLane() const noexcept { return m_takeLane; }
+	void setTakeLane(int lane);
 
 	FadeCurve fadeCurve() const noexcept { return m_fadeCurve; }
 	void setFadeCurve(FadeCurve curve);
@@ -151,6 +164,9 @@ private:
 	float m_pitchSemitones = 0.0f;
 	float m_fadeInMs = 0.0f;
 	float m_fadeOutMs = 0.0f;
+	float m_autoCrossfadeInMs = 0.0f;
+	float m_autoCrossfadeOutMs = 0.0f;
+	int m_takeLane = 0;
 	FadeCurve m_fadeCurve = FadeCurve::Smooth;
 	DeclickMode m_declickMode = DeclickMode::None;
 	bool m_invertPhase = false;
@@ -164,13 +180,13 @@ private:
 	friend class gui::SampleClipView;
 
 	void resetName();
-	void setName(const QString& name);
 	void fileChanged(const QString& fileName);
 
 
 signals:
 	void sampleChanged();
 	void wasReversed();
+	void takeLaneChanged(int lane);
 } ;
 
 
