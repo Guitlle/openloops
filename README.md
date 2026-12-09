@@ -6,7 +6,7 @@
 
 ## Vision
 
-OpenLoops aims to be a fast, modern, scriptable open-source successor to FL Studio's pattern/Piano Roll workflow:
+OpenLoops aims to be a fast, modern, scriptable open-source evolution of LMMS's pattern-based and Piano Roll workflow:
 
 1. **Lean Qt 6 / C++20 Core:** Strips ~70k+ LOC of legacy plugins, bundled LADSPA suites, Qt 5 compatibility, Wine/VST2 bridges, and redundant submodules from LMMS `master` so the core DAW stays fast to build and easy to refactor.
 2. **Native CLAP Hosting & Content Manager:** Built-in CLAP instrument & effect hosting (`ClapInstrument`, `ClapEffect`) with lock-free RT event queues, sample-accurate automation, polyphonic note expressions, multi-bus sidechaining, and a manifest-driven **Content & Plugin Manager** (`Tools → Content & Plugin Manager...`) for starter SoundFonts and open CLAP plugins.
@@ -53,7 +53,7 @@ With OpenLoops Studio running, control the session from any terminal or script (
 
 * **`v0.1.0-alpha.1` (Released on `main`):** Lean Qt 6 fork, native **CLAP** host (lock-free RT queues, sample-accurate automation, polyphonic note expressions, multi-bus sidechaining), 8-band **Visual Parametric EQ** with off-RT-thread FFT spectrum, **Content & Plugin Manager**, **Rhythm & Groove Designer**, non-destructive **Track Freeze / Bounce-in-Place**, **`openloops-rpc` + `openloops-cli` + Python SDK**, full-graph **DAG PDC**, RT-safe `PlayHandle` retirement, and **`AsyncAudioJob`** bounce seam (16/16 CTest suites green, 0 compiler warnings).
 * **`v0.1.0-alpha.2`:** VST3 host adapter, Clang `-DWANT_RTSAN=ON` CI verification, and GPU-accelerated Piano Roll / waveform polish.
-* **`v0.2.0-alpha.1`:** Self-contained `.olp` project bundles, lock-free Playlist audio recording, and FL-grade Piano Roll upgrades.
+* **`v0.2.0-alpha.1`:** Self-contained `.olp` project bundles, lock-free Playlist audio recording, and modern Piano Roll workflow upgrades.
 
 ## License & Attribution
 

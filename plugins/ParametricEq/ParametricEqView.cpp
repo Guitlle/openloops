@@ -349,7 +349,7 @@ void ParametricEqCanvas::paintEvent(QPaintEvent*)
 		drawSpectrum(m_postSmoothed, QColor(34, 211, 238, 85), QColor(56, 232, 255, 170));
 	}
 
-	// 5. Selected Band individual curve fill (visual clarity like Pro-Q / Fruity PEQ2)
+	// 5. Selected Band individual curve fill
 	const double zeroY = gainToY(0.0);
 	const int steps = std::max(120, static_cast<int>(plotRect.width() / 2.0));
 
