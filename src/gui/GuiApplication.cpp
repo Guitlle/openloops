@@ -40,13 +40,19 @@
 #include "ProjectNotes.h"
 #include "SongEditor.h"
 
+#include <cmath>
+
 #include <QApplication>
 #include <QDebug>
 #include <QDir>
 #include <QtGlobal>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLinearGradient>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPixmap>
 #include <QSplashScreen>
 #include <QSocketNotifier>
 
@@ -120,20 +126,90 @@ GuiApplication::GuiApplication()
 	QApplication::setAttribute(Qt::AA_DontShowIconsInMenus, true);
 #endif
 
-	// Show splash screen
-	QSplashScreen splashScreen( embed::getIconPixmap( "splash" ) );
-	splashScreen.setFixedSize(splashScreen.pixmap().size());
+	// Render modern OpenLoops Studio splash screen
+	QPixmap splashPixmap(540, 240);
+	splashPixmap.fill(Qt::transparent);
+	{
+		QPainter p(&splashPixmap);
+		p.setRenderHint(QPainter::Antialiasing, true);
+
+		QLinearGradient bg(0, 0, 540, 240);
+		bg.setColorAt(0.0, QColor(15, 20, 28));
+		bg.setColorAt(1.0, QColor(23, 32, 48));
+		p.fillRect(splashPixmap.rect(), bg);
+
+		// Subtle studio grid lines
+		p.setPen(QPen(QColor(40, 52, 72, 110), 1.0));
+		for (int x = 36; x < 540; x += 36) { p.drawLine(x, 0, x, 240); }
+		for (int y = 36; y < 240; y += 36) { p.drawLine(0, y, 540, y); }
+
+		// Decorative cyan waveform accent across the lower half
+		QPainterPath wave;
+		for (int x = 0; x <= 540; x += 4)
+		{
+			const double t = static_cast<double>(x) / 540.0;
+			const double env = std::sin(t * 3.14159265);
+			const double y = 164.0 - env * (20.0 * std::sin(t * 18.0) + 10.0 * std::cos(t * 7.0));
+			if (x == 0) { wave.moveTo(x, y); }
+			else { wave.lineTo(x, y); }
+		}
+		p.setPen(QPen(QColor(56, 189, 248, 55), 6.0));
+		p.drawPath(wave);
+		p.setPen(QPen(QColor(56, 189, 248, 190), 2.0));
+		p.drawPath(wave);
+
+		// Loop ring emblem
+		p.setPen(QPen(QColor(56, 189, 248), 3.5));
+		p.setBrush(Qt::NoBrush);
+		p.drawEllipse(QPointF(54, 72), 20, 20);
+		p.setPen(QPen(QColor(249, 200, 70), 3.5));
+		p.drawEllipse(QPointF(72, 72), 20, 20);
+
+		// Title & subtitle
+		QFont titleFont = p.font();
+		titleFont.setPointSize(24);
+		titleFont.setBold(true);
+		p.setFont(titleFont);
+		p.setPen(QColor(241, 245, 249));
+		p.drawText(QRect(110, 42, 410, 44), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("OpenLoops Studio"));
+
+		QFont subFont = p.font();
+		subFont.setPointSize(10);
+		subFont.setBold(false);
+		p.setFont(subFont);
+		p.setPen(QColor(148, 163, 184));
+		p.drawText(QRect(112, 84, 410, 24), Qt::AlignLeft | Qt::AlignVCenter,
+			QStringLiteral("Lean Qt 6 · Native CLAP · Scriptable Pattern DAW"));
+
+		QFont attrFont = p.font();
+		attrFont.setPointSize(8);
+		p.setFont(attrFont);
+		p.setPen(QColor(100, 116, 139));
+		p.drawText(QRect(112, 108, 410, 20), Qt::AlignLeft | Qt::AlignVCenter,
+			QStringLiteral("Forked from LMMS · GPL-2.0-or-later"));
+
+		// Outer border
+		p.setPen(QPen(QColor(51, 65, 85), 2.0));
+		p.setBrush(Qt::NoBrush);
+		p.drawRect(splashPixmap.rect().adjusted(1, 1, -1, -1));
+	}
+
+	QSplashScreen splashScreen(splashPixmap);
+	splashScreen.setFixedSize(splashPixmap.size());
 	splashScreen.show();
 
 	QHBoxLayout layout;
 	layout.setAlignment(Qt::AlignBottom);
+	layout.setContentsMargins(14, 0, 14, 10);
 	splashScreen.setLayout(&layout);
 
 	// Create a left-aligned label for loading progress 
 	// & a right-aligned label for version info
 	QLabel loadingProgressLabel;
 	m_loadingProgressLabel = &loadingProgressLabel;
-	QLabel versionLabel(MainWindow::tr( "Version %1" ).arg( LMMS_VERSION ));
+	loadingProgressLabel.setStyleSheet(QStringLiteral("color: #CBD5E1; background: transparent;"));
+	QLabel versionLabel(MainWindow::tr("Version %1").arg(LMMS_VERSION));
+	versionLabel.setStyleSheet(QStringLiteral("color: #38BDF8; font-weight: bold; background: transparent;"));
 
 	loadingProgressLabel.setAlignment(Qt::AlignLeft);
 	versionLabel.setAlignment(Qt::AlignRight);

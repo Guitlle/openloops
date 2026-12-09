@@ -32,6 +32,7 @@
 #include <QMdiArea>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QShortcut>
 #include <QSplitter>
 
@@ -269,6 +270,13 @@ void MainWindow::finalize()
 	resetWindowTitle();
 	setWindowIcon( embed::getIconPixmap( "icon_small" ) );
 
+#ifndef LMMS_BUILD_APPLE
+	// Ensure the top menu bar is always visible inside the main window on Linux desktops
+	// (prevents KDE Plasma 6 / plasma-integration Global Menu from hiding the in-window bar).
+	menuBar()->setNativeMenuBar(false);
+	menuBar()->setVisible(true);
+#endif
+
 	auto addAction = [this](QMenu* menu, std::string_view icon, const QString& text,
 		const QKeySequence& shortcut, auto(MainWindow::* slot)()) -> QAction*
 	{
@@ -280,8 +288,8 @@ void MainWindow::finalize()
 	};
 
 	// project-popup-menu
-	auto project_menu = new QMenu(this);
-	menuBar()->addMenu( project_menu )->setText( tr( "&File" ) );
+	auto project_menu = new QMenu(tr("&File"), this);
+	menuBar()->addMenu(project_menu);
 
 	addAction(project_menu, "project_new", tr("&New"),
 		QKeySequence::New, &MainWindow::createNewProject);
@@ -325,8 +333,8 @@ void MainWindow::finalize()
 	project_menu->addAction(embed::getIconPixmap("exit"), tr("&Quit"),
 		qApp, SLOT(closeAllWindows()))->setShortcut(keySequence(Qt::CTRL, Qt::Key_Q));
 
-	auto edit_menu = new QMenu(this);
-	menuBar()->addMenu( edit_menu )->setText( tr( "&Edit" ) );
+	auto edit_menu = new QMenu(tr("&Edit"), this);
+	menuBar()->addMenu(edit_menu);
 
 	m_undoAction = addAction(edit_menu, "edit_undo", tr("Undo"),
 		QKeySequence::Undo, &MainWindow::undo);
@@ -345,8 +353,8 @@ void MainWindow::finalize()
 
 	connect(edit_menu, SIGNAL(aboutToShow()), this, SLOT(updateUndoRedoButtons()));
 
-	m_viewMenu = new QMenu( this );
-	menuBar()->addMenu( m_viewMenu )->setText( tr( "&View" ) );
+	m_viewMenu = new QMenu(tr("&View"), this);
+	menuBar()->addMenu(m_viewMenu);
 	connect( m_viewMenu, SIGNAL(aboutToShow()),
 		 this, SLOT(updateViewMenu()));
 	connect( m_viewMenu, SIGNAL(triggered(QAction*)), this,
@@ -354,7 +362,7 @@ void MainWindow::finalize()
 	updateViewMenu();
 
 
-	m_toolsMenu = new QMenu( this );
+	m_toolsMenu = new QMenu(tr("&Tools"), this);
 	for( const Plugin::Descriptor* desc : getPluginFactory()->descriptors(Plugin::Type::Tool) )
 	{
 		m_toolsMenu->addAction( desc->logo->pixmap(), desc->displayName );
@@ -365,26 +373,26 @@ void MainWindow::finalize()
 	{
 		m_toolsMenu->addSeparator();
 	}
-	m_toolsMenu->addAction(
-		tr("Rhythm & Groove Designer..."),
-		this, [this]() {
-			GrooveDesignerDialog dlg(this);
-			dlg.exec();
-		});
-	m_toolsMenu->addAction(
-		tr("Content & Plugin Manager..."),
-		this, [this]() {
-			ContentManagerDialog dlg(this);
-			dlg.exec();
-		});
-	menuBar()->addMenu( m_toolsMenu )->setText( tr( "&Tools" ) );
+	auto openGrooveDesigner = [this]() {
+		GrooveDesignerDialog dlg(this);
+		dlg.exec();
+	};
+	auto openContentManager = [this]() {
+		ContentManagerDialog dlg(this);
+		dlg.exec();
+	};
+	auto* grooveAct = m_toolsMenu->addAction(tr("Rhythm & Groove Designer..."), this, openGrooveDesigner);
+	grooveAct->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_G));
+	auto* contentAct = m_toolsMenu->addAction(tr("Content & Plugin Manager..."), this, openContentManager);
+	contentAct->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_P));
+	menuBar()->addMenu(m_toolsMenu);
 	connect( m_toolsMenu, SIGNAL(triggered(QAction*)),
 				this, SLOT(showTool(QAction*)));
 
 
 	// help-popup-menu
-	auto help_menu = new QMenu(this);
-	menuBar()->addMenu( help_menu )->setText( tr( "&Help" ) );
+	auto help_menu = new QMenu(tr("&Help"), this);
+	menuBar()->addMenu(help_menu);
 	// May use offline help
 	if( true )
 	{
@@ -480,6 +488,28 @@ void MainWindow::finalize()
 	m_toolBarLayout->addWidget( mixer_window, 1, 5 );
 	m_toolBarLayout->addWidget( controllers_window, 1, 6 );
 	m_toolBarLayout->addWidget( project_notes_window, 1, 7 );
+
+	// Quick-access OpenLoops Studio buttons on the top toolbar
+	const QString quickBtnStyle = QStringLiteral(
+		"QPushButton { background: #1E293B; color: #E2E8F0; border: 1px solid #334155; "
+		"border-radius: 4px; padding: 2px 9px; font-size: 11px; font-weight: 600; }"
+		"QPushButton:hover { background: #263549; border-color: #38BDF8; color: #FFFFFF; }"
+		"QPushButton:pressed { background: #0EA5E9; color: #0F172A; }");
+	auto* grooveBtn = new QPushButton(tr("Groove Designer"), m_toolBar);
+	grooveBtn->setToolTip(tr("Open Rhythm & Groove Designer (Ctrl+Shift+G)"));
+	grooveBtn->setStyleSheet(quickBtnStyle);
+	grooveBtn->setFixedHeight(26);
+	connect(grooveBtn, &QPushButton::clicked, this, openGrooveDesigner);
+
+	auto* contentBtn = new QPushButton(tr("Plugins & Content"), m_toolBar);
+	contentBtn->setToolTip(tr("Open Content & Plugin Manager (Ctrl+Shift+P)"));
+	contentBtn->setStyleSheet(quickBtnStyle);
+	contentBtn->setFixedHeight(26);
+	connect(contentBtn, &QPushButton::clicked, this, openContentManager);
+
+	addSpacingToToolBar(10);
+	const int olToolsCol = addWidgetToToolBar(grooveBtn, 0);
+	addWidgetToToolBar(contentBtn, 1, olToolsCol);
 	m_toolBarLayout->setColumnStretch( 100, 1 );
 
 	// setup-dialog opened before?
