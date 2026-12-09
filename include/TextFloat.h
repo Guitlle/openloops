@@ -63,9 +63,9 @@ protected:
 private:
 	TextFloat(const QString & title, const QString & text, const QPixmap & pixmap);
 
-	QLabel * m_pixmapLabel;
-	QLabel * m_titleLabel;
-	QLabel * m_textLabel;
+	QLabel * m_pixmapLabel = nullptr;
+	QLabel * m_titleLabel = nullptr;
+	QLabel * m_textLabel = nullptr;
 
 };
 

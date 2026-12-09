@@ -63,7 +63,6 @@ TextFloat::TextFloat(const QString & title, const QString & text, const QPixmap 
 	{
 		setAttribute(Qt::WA_TransparentForMouseEvents, true);
 		setAutoFillBackground(true);
-		hide();
 	}
 
 	QHBoxLayout * mainLayout = new QHBoxLayout();
@@ -91,6 +90,11 @@ TextFloat::TextFloat(const QString & title, const QString & text, const QPixmap 
 	setTitle(title);
 	setText(text);
 	setPixmap(pixmap);
+
+	if (useInWindowOverlay())
+	{
+		QWidget::hide();
+	}
 }
 
 void TextFloat::setTitle(const QString & title)

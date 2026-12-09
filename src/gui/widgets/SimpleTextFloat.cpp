@@ -57,7 +57,6 @@ SimpleTextFloat::SimpleTextFloat() :
 	if (useInWindowOverlay())
 	{
 		setAutoFillBackground(true);
-		hide();
 	}
 
 	QHBoxLayout * layout = new QHBoxLayout(this);
@@ -74,6 +73,11 @@ SimpleTextFloat::SimpleTextFloat() :
 	m_hideTimer = new QTimer(this);
 	m_hideTimer->setSingleShot(true);
 	QObject::connect(m_hideTimer, &QTimer::timeout, this, &SimpleTextFloat::hide);
+
+	if (useInWindowOverlay())
+	{
+		QWidget::hide();
+	}
 }
 
 void SimpleTextFloat::setText(const QString & text)
@@ -146,8 +150,8 @@ void SimpleTextFloat::show()
 void SimpleTextFloat::hide()
 {
 	m_source = nullptr;
-	m_showTimer->stop();
-	m_hideTimer->stop();
+	if (m_showTimer) { m_showTimer->stop(); }
+	if (m_hideTimer) { m_hideTimer->stop(); }
 	QWidget::hide();
 }
 

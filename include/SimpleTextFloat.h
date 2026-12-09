@@ -63,9 +63,9 @@ public:
 	void setSource(const QObject* source) { m_source = source; }
 
 private:
-	QLabel * m_textLabel;
-	QTimer * m_showTimer;
-	QTimer * m_hideTimer;
+	QLabel * m_textLabel = nullptr;
+	QTimer * m_showTimer = nullptr;
+	QTimer * m_hideTimer = nullptr;
 
 	//! Which object is currently controlling this text float
 	const QObject* m_source = nullptr;

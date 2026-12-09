@@ -32,8 +32,10 @@
 #include "PluginFactory.h"
 #include "SampleTrack.h"
 #include "SessionTelemetryWidget.h"
+#include "SimpleTextFloat.h"
 #include "Song.h"
 #include "StudioDockWorkspace.h"
+#include "TextFloat.h"
 
 using namespace lmms;
 using namespace lmms::gui;
@@ -433,6 +435,32 @@ private slots:
 		QCOMPARE(rack.deviceCount(), 0);
 
 		delete synthWidget;
+	}
+
+	void testSimpleTextFloatAndTextFloatSafety()
+	{
+		QWidget host;
+		host.resize(640, 480);
+		auto* anchor = new QLabel(QStringLiteral("Knob"), &host);
+		anchor->setGeometry(100, 100, 40, 40);
+		host.show();
+
+		SimpleTextFloat stf;
+		stf.setText(QStringLiteral("Volume: 80%"));
+		stf.moveGlobal(anchor, QPoint(anchor->width() + 2, 0));
+		stf.showWithDelay(0, 200);
+		QVERIFY(stf.isVisible());
+		stf.hide();
+		QVERIFY(!stf.isVisible());
+
+		TextFloat tf;
+		tf.setTitle(QStringLiteral("Master volume"));
+		tf.setText(QStringLiteral("100%"));
+		tf.moveGlobal(anchor, QPoint(anchor->width() + 2, 0));
+		tf.setVisibilityTimeOut(200);
+		QVERIFY(tf.isVisible());
+		tf.hide();
+		QVERIFY(!tf.isVisible());
 	}
 };
 
