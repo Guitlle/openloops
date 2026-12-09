@@ -12,10 +12,10 @@ OpenLoops aims to be a fast, modern, scriptable open-source successor to FL Stud
 4. **Rhythm & Groove Designer:** GarageBand-style 2D X/Y Feel Pad (`Tools → Rhythm & Groove Designer...`) with 5 starter styles (`house`, `hiphop`, `trap`, `rock`, `breakbeat`), live preview, swing, humanization, and bar-end fills writing editable MIDI clips.
 5. **Scriptability & CLI (`openloops-rpc`, `openloops-cli`, Python SDK):** Local JSON-RPC 2.0 server, zero-dependency FoxDot-style Python live-coding SDK (`python/openloops.py`), and `openloops-cli` for direct terminal scripting and external AI/automation tooling — with zero AI or Python runtime bloat inside the C++ DAW binary.
 
-## Curated Built-in Plugins (24)
+## Curated Built-in Plugins (25)
 
 * **Instruments (8):** `AudioFileProcessor` (Sampler), `SlicerT` (Slicer), `TripleOscillator`, `Kicker`, `Sf2Player`, `Lb302`, `Monstro`, `ClapInstrument`
-* **Effects & Meters (12):** `Eq`, `Compressor`, `LOMM`, `ReverbSC`, `Delay`, `SlewDistortion`, `FrequencyShifter`, `Dispersion`, `PeakControllerEffect`, `Oscilloscope`, `SpectrumAnalyzer`, `ClapEffect`
+* **Effects & Meters (13):** `ParametricEq` (8-band Visual Parametric EQ), `Eq`, `Compressor`, `LOMM`, `ReverbSC`, `Delay`, `SlewDistortion`, `FrequencyShifter`, `Dispersion`, `PeakControllerEffect`, `Oscilloscope`, `SpectrumAnalyzer`, `ClapEffect`
 * **I/O & Open Formats (4):** `MidiImport`, `MidiExport`, `Lv2Instrument`, `Lv2Effect`
 
 ## Building & Testing (Qt 6 + C++20)

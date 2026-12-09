@@ -36,6 +36,7 @@ SET(LMMS_PLUGIN_LIST
 	FrequencyShifter
 	LOMM
 	Oscilloscope
+	ParametricEq
 	PeakControllerEffect
 	ReverbSC
 	SlewDistortion

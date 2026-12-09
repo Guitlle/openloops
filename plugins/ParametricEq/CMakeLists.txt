@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(parametriceq
+	ParametricEqBiquad.h
+	ParametricEqControls.cpp
+	ParametricEqEffect.cpp
+	ParametricEqView.cpp
+	MOCFILES
+	ParametricEqControls.h
+	ParametricEqView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

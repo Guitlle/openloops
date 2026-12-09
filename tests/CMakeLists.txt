@@ -13,6 +13,7 @@ set(LMMS_TESTS
 	src/core/GrooveGeneratorTest.cpp
 	src/core/MathTest.cpp
 	src/core/MixerPdcTest.cpp
+	src/core/ParametricEqTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/RelativePathsTest.cpp
 	src/core/RpcServerTest.cpp
@@ -59,6 +60,8 @@ add_dependencies(ClapHostTest openloops_test_clap)
 add_dependencies(ContentManagerTest openloops_test_clap)
 add_dependencies(MixerPdcTest openloops_test_clap clapeffect clapinstrument)
 set_target_properties(MixerPdcTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(ParametricEqTest parametriceq)
+set_target_properties(ParametricEqTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(RpcServerTest openloops_test_clap clapinstrument tripleoscillator)
 set_target_properties(RpcServerTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(TrackFreezeTest openloops_test_clap clapinstrument)
