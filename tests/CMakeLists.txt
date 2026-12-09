@@ -17,6 +17,7 @@ set(LMMS_TESTS
 	src/core/RelativePathsTest.cpp
 	src/core/RpcServerTest.cpp
 	src/core/TimelineTest.cpp
+	src/core/TrackFreezeTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
@@ -60,3 +61,5 @@ add_dependencies(MixerPdcTest openloops_test_clap clapeffect clapinstrument)
 set_target_properties(MixerPdcTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(RpcServerTest openloops_test_clap clapinstrument tripleoscillator)
 set_target_properties(RpcServerTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(TrackFreezeTest openloops_test_clap clapinstrument)
+set_target_properties(TrackFreezeTest PROPERTIES ENABLE_EXPORTS ON)

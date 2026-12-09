@@ -35,6 +35,7 @@
 #include "PluginFactory.h"
 #include "Song.h"
 #include "Track.h"
+#include "TrackFreezer.h"
 #include "lmmsversion.h"
 
 namespace lmms
@@ -252,6 +253,18 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
 		return makeResult(id, res);
 	}
+	if (method == "freeze_track")
+	{
+		const QJsonObject res = handleFreezeTrack(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "unfreeze_track")
+	{
+		const QJsonObject res = handleUnfreezeTrack(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }
@@ -294,6 +307,7 @@ QJsonObject OpenLoopsRpcServer::handleGetState(const QJsonObject&)
 			obj["volume"] = it->volumeModel()->value();
 			obj["pan"] = it->panningModel()->value();
 			obj["muted"] = it->isMuted();
+			obj["frozen"] = TrackFreezer::isFrozen(it);
 			obj["mixer_channel"] = it->mixerChannelModel()->value();
 			tracks.append(obj);
 		}
@@ -844,6 +858,67 @@ QJsonObject OpenLoopsRpcServer::handleListPlugins(const QJsonObject&)
 	res["builtin_instruments"] = builtinInst;
 	res["clap_instruments"] = clapInst;
 	res["clap_effects"] = clapFx;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleFreezeTrack(const QJsonObject& params)
+{
+	auto* track = findInstrumentTrack(params.value("track"));
+	if (!track)
+	{
+		QJsonObject err;
+		err["_error"] = QStringLiteral("Track not found");
+		return err;
+	}
+
+	TrackFreezer::FreezeOptions opts;
+	opts.outputDir = params.value("output_dir").toString();
+	opts.tailSeconds = static_cast<float>(params.value("tail_seconds").toDouble(0.5));
+	opts.bars = params.value("bars").toInt(0);
+	opts.includeMixerFx = params.value("include_mixer_fx").toBool(true);
+
+	const auto fr = TrackFreezer::freezeTrack(track, opts);
+	if (!fr.ok)
+	{
+		QJsonObject err;
+		err["_error"] = fr.error;
+		return err;
+	}
+
+	QJsonObject res;
+	res["track"] = track->name();
+	res["frozen_track"] = fr.frozenTrackName;
+	res["wav_path"] = fr.wavPath;
+	res["rendered_frames"] = fr.renderedFrames;
+	res["sample_rate"] = static_cast<int>(fr.sampleRate);
+	res["peak_amplitude"] = static_cast<double>(fr.peakAmplitude);
+	res["mixer_channel"] = fr.mixerChannel;
+	res["frozen"] = true;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleUnfreezeTrack(const QJsonObject& params)
+{
+	auto* track = findInstrumentTrack(params.value("track"));
+	if (!track)
+	{
+		QJsonObject err;
+		err["_error"] = QStringLiteral("Track not found");
+		return err;
+	}
+
+	const bool removeFile = params.value("remove_file").toBool(false);
+	if (!TrackFreezer::unfreezeTrack(track, removeFile))
+	{
+		QJsonObject err;
+		err["_error"] = QStringLiteral("Track is not currently frozen");
+		return err;
+	}
+
+	QJsonObject res;
+	res["track"] = track->name();
+	res["frozen"] = false;
+	res["muted"] = track->isMuted();
 	return res;
 }
 

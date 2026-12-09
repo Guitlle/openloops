@@ -78,6 +78,8 @@ private:
 	QJsonObject handleListGrooveStyles(const QJsonObject& params);
 	QJsonObject handleGenerateGroove(const QJsonObject& params);
 	QJsonObject handleListPlugins(const QJsonObject& params);
+	QJsonObject handleFreezeTrack(const QJsonObject& params);
+	QJsonObject handleUnfreezeTrack(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef) const;
 	QList<AutomatableModel*> collectTrackParams(InstrumentTrack* track) const;

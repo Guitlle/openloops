@@ -150,6 +150,17 @@ def build_parser() -> argparse.ArgumentParser:
     mute_grp.add_argument("--unmute", action="store_true", help="Unmute track")
     p_tmix.add_argument("--channel", type=int, default=None, help="Destination mixer channel index")
 
+    p_tfrz = track_sub.add_parser("freeze", help="Non-destructively bounce an instrument track to a frozen audio clip")
+    p_tfrz.add_argument("track", help="Track name")
+    p_tfrz.add_argument("--tail", type=float, default=0.5, help="Extra reverb/release tail in seconds (default 0.5)")
+    p_tfrz.add_argument("--bars", type=int, default=0, help="Explicit render length in bars (0 = auto from clips)")
+    p_tfrz.add_argument("--pre-mixer", action="store_true", help="Render pre-mixer and keep mixer channel FX live")
+    p_tfrz.add_argument("--output-dir", default="", help="Optional directory for frozen WAV output")
+
+    p_tufrz = track_sub.add_parser("unfreeze", help="Remove frozen audio track and unmute original instrument track")
+    p_tufrz.add_argument("track", help="Track name")
+    p_tufrz.add_argument("--remove-file", action="store_true", help="Also delete the frozen WAV file from disk")
+
     # pattern
     p_pat = sub.add_parser("pattern", help="Write a rhythmic/melodic loop into a track MidiClip")
     p_pat.add_argument("track", help="Track name")
@@ -249,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
                     "total_latency_ms": pdc.get("total_latency_ms", 0.0),
                 }}
                 def _show_status(d: dict) -> None:
-                    play_str = "PLAYING" if d.get("playing") else "STOPPED"
+                    play_str = "PLAYING" if d.get("is_playing", d.get("playing")) else "STOPPED"
                     p = d["pdc"]
                     print(f"OpenLoops Studio | {play_str} | {d.get('bpm')} BPM | "
                           f"PDC: {p['total_latency_samples']} samples ({p['total_latency_ms']:.2f} ms)")
@@ -258,7 +269,8 @@ def main(argv: list[str] | None = None) -> int:
                         print("  (no tracks)")
                     for idx, t in enumerate(tracks):
                         mute = " [MUTE]" if t.get("muted") else ""
-                        print(f"  [{idx}] {t['name']} ({t.get('instrument', '?')}) -> ch {t.get('mixer_channel', 0)}{mute}")
+                        frz = " [FROZEN]" if t.get("frozen") else ""
+                        print(f"  [{idx}] {t['name']} ({t.get('instrument', '?')}) -> ch {t.get('mixer_channel', 0)}{mute}{frz}")
                 _emit(combined, as_json=as_json, human_fn=_show_status)
 
             elif args.cmd == "bpm":
@@ -309,6 +321,23 @@ def main(argv: list[str] | None = None) -> int:
                     _emit(res, as_json=as_json, human_fn=lambda d: print(
                         f"Track '{d['track']}': vol={d['volume']:.1f} pan={d['pan']:.1f} "
                         f"ch={d['mixer_channel']} muted={d['muted']}"
+                    ))
+                elif args.track_cmd == "freeze":
+                    res = TrackProxy(studio, args.track).freeze(
+                        tail_seconds=args.tail,
+                        bars=args.bars,
+                        include_mixer_fx=not args.pre_mixer,
+                        output_dir=args.output_dir,
+                    )
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Frozen '{d['track']}' -> '{d['frozen_track']}' "
+                        f"({d['rendered_frames']} frames @ {d['sample_rate']} Hz, "
+                        f"peak={d['peak_amplitude']:.3f}) [{d['wav_path']}]"
+                    ))
+                elif args.track_cmd == "unfreeze":
+                    res = TrackProxy(studio, args.track).unfreeze(remove_file=args.remove_file)
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Unfroze '{d['track']}' (muted={d['muted']})"
                     ))
 
             elif args.cmd == "pattern":

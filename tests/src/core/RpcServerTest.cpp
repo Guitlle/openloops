@@ -19,6 +19,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QtTest>
 
@@ -252,9 +253,27 @@ print("PYTHON_LIVE_CODING_OK")
 		QVERIFY(o14.contains("126 BPM"));
 		QVERIFY(o14.contains("CliBass"));
 
-		auto [c15, o15] = runCli({"rpc", "ping"});
+		// 5. track freeze + status [FROZEN] + track unfreeze
+		QTemporaryDir frzDir;
+		QVERIFY(frzDir.isValid());
+		auto [c15, o15] = runCli({"--json", "track", "freeze", "CliBass",
+			"--bars", "1", "--tail", "0.1", "--output-dir", frzDir.path()});
 		QVERIFY2(c15 == 0, qPrintable(o15));
-		QVERIFY(QJsonDocument::fromJson(o15.toUtf8()).object().value("pong").toBool());
+		const QJsonObject frzObj = QJsonDocument::fromJson(o15.toUtf8()).object();
+		QVERIFY(frzObj.value("frozen").toBool());
+		QVERIFY(frzObj.value("peak_amplitude").toDouble() > 0.05);
+
+		auto [c16, o16] = runCli({"status"});
+		QVERIFY2(c16 == 0, qPrintable(o16));
+		QVERIFY(o16.contains("[FROZEN]"));
+
+		auto [c17, o17] = runCli({"--json", "track", "unfreeze", "CliBass", "--remove-file"});
+		QVERIFY2(c17 == 0, qPrintable(o17));
+		QVERIFY(!QJsonDocument::fromJson(o17.toUtf8()).object().value("frozen").toBool());
+
+		auto [c18, o18] = runCli({"rpc", "ping"});
+		QVERIFY2(c18 == 0, qPrintable(o18));
+		QVERIFY(QJsonDocument::fromJson(o18.toUtf8()).object().value("pong").toBool());
 	}
 };
 

@@ -39,6 +39,7 @@
 #include "ConfigManager.h"
 #include "embed.h"
 #include "Engine.h"
+#include "InstrumentTrack.h"
 #include "InstrumentTrackView.h"
 #include "lmms_math.h"
 #include "KeyboardShortcuts.h"
@@ -46,6 +47,7 @@
 #include "StringPairDrag.h"
 #include "Track.h"
 #include "TrackContainerView.h"
+#include "TrackFreezer.h"
 #include "TrackGrip.h"
 #include "TrackView.h"
 
@@ -262,6 +264,40 @@ void TrackOperationsWidget::updateMenu()
 
 	if (auto trackView = dynamic_cast<InstrumentTrackView*>(m_trackView))
 	{
+		if (auto* instTrack = dynamic_cast<InstrumentTrack*>(m_trackView->getTrack());
+			instTrack && instTrack->trackContainer() == Engine::getSong())
+		{
+			toMenu->addSeparator();
+			if (TrackFreezer::isFrozen(instTrack))
+			{
+				toMenu->addAction(tr("Unfreeze track"), this, [this, instTrack]() {
+					if (!TrackFreezer::unfreezeTrack(instTrack))
+					{
+						QMessageBox::warning(this, tr("Unfreeze Track"),
+							tr("Could not unfreeze track \"%1\".").arg(instTrack->name()));
+					}
+				});
+				toMenu->addAction(tr("Re-freeze track (bounce to audio)"), this, [this, instTrack]() {
+					const auto res = TrackFreezer::freezeTrack(instTrack);
+					if (!res.ok)
+					{
+						QMessageBox::warning(this, tr("Freeze Track"),
+							tr("Failed to freeze track \"%1\": %2").arg(instTrack->name(), res.error));
+					}
+				});
+			}
+			else
+			{
+				toMenu->addAction(tr("Freeze track (bounce to audio)"), this, [this, instTrack]() {
+					const auto res = TrackFreezer::freezeTrack(instTrack);
+					if (!res.ok)
+					{
+						QMessageBox::warning(this, tr("Freeze Track"),
+							tr("Failed to freeze track \"%1\": %2").arg(instTrack->name(), res.error));
+					}
+				});
+			}
+		}
 		toMenu->addSeparator();
 		toMenu->addMenu(trackView->midiMenu());
 	}

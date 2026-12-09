@@ -260,6 +260,32 @@ class TrackProxy:
             payload["swing"] = float(swing)
         return self._studio.call("generate_groove", payload)
 
+    def freeze(
+        self,
+        *,
+        tail_seconds: float = 0.5,
+        bars: int = 0,
+        include_mixer_fx: bool = True,
+        output_dir: str = "",
+    ) -> dict:
+        """Non-destructively bounce this instrument track to a frozen SampleTrack WAV clip."""
+        payload: dict = {
+            "track": self.name,
+            "tail_seconds": float(tail_seconds),
+            "bars": int(bars),
+            "include_mixer_fx": bool(include_mixer_fx),
+        }
+        if output_dir:
+            payload["output_dir"] = output_dir
+        return self._studio.call("freeze_track", payload)
+
+    def unfreeze(self, *, remove_file: bool = False) -> dict:
+        """Remove the frozen companion SampleTrack and unmute this instrument track."""
+        return self._studio.call("unfreeze_track", {
+            "track": self.name,
+            "remove_file": bool(remove_file),
+        })
+
 
 class Studio:
     """Connection to a running OpenLoops Studio instance via local JSON-RPC."""
