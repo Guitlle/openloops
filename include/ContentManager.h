@@ -1,0 +1,111 @@
+/*
+ * ContentManager.h - Manifest-driven SoundFont, CLAP plugin & sample pack installer
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#ifndef OPENLOOPS_CONTENT_MANAGER_H
+#define OPENLOOPS_CONTENT_MANAGER_H
+
+#include <QHash>
+#include <QNetworkAccessManager>
+#include <QObject>
+#include <QString>
+#include <QUrl>
+#include <QVector>
+
+#include "lmms_export.h"
+
+namespace lmms
+{
+
+struct LMMS_EXPORT ContentItem
+{
+	QString id;
+	QString name;
+	QString category; // "soundfont", "clap_plugin", "sample_pack"
+	QString version;
+	QString license;
+	QString description;
+	QString homepage;
+	double sizeMb = 0.0;
+	QString downloadUrl;
+	QString sha256;
+	QString installFilename;
+	bool setAsDefault = false;
+
+	bool hasDirectDownload() const { return !downloadUrl.isEmpty(); }
+};
+
+struct LMMS_EXPORT InstalledContentRecord
+{
+	QString id;
+	QString version;
+	QString category;
+	QString installedPath;
+	QString installedAt;
+};
+
+class LMMS_EXPORT ContentManager : public QObject
+{
+	Q_OBJECT
+public:
+	explicit ContentManager(const QString& baseDir = QString(), QObject* parent = nullptr);
+	~ContentManager() override = default;
+
+	static QString defaultBaseDir();
+	static QString currentPlatformKey();
+
+	QString baseDir() const { return m_baseDir; }
+	QString soundfontDir() const;
+	QString clapDir() const;
+	QString samplePackDir() const;
+	QString targetDirForCategory(const QString& category) const;
+
+	// Catalog loading
+	bool loadCatalogFromFile(const QString& jsonFilePath);
+	bool loadCatalogFromJson(const QByteArray& jsonBytes);
+	void refreshCatalogFromUrl(const QUrl& url);
+
+	const QVector<ContentItem>& items() const { return m_items; }
+	const ContentItem* findItem(const QString& id) const;
+
+	// Installation state
+	bool isInstalled(const QString& id) const;
+	QString installedPath(const QString& id) const;
+	QHash<QString, InstalledContentRecord> installedRecords() const { return m_installed; }
+
+	// Install / Uninstall
+	bool installItem(const QString& id);
+	bool uninstallItem(const QString& id);
+
+signals:
+	void catalogLoaded(int itemCount);
+	void catalogLoadFailed(const QString& error);
+	void downloadProgress(const QString& itemId, qint64 bytesReceived, qint64 bytesTotal);
+	void installFinished(const QString& itemId, const QString& installedPath);
+	void installFailed(const QString& itemId, const QString& error);
+	void itemUninstalled(const QString& itemId);
+
+private:
+	void loadInstalledRegistry();
+	void saveInstalledRegistry() const;
+	void applyPostInstallHooks(const ContentItem& item, const QString& destPath);
+	static QString computeSha256Hex(const QString& filePath);
+
+	QString m_baseDir;
+	QVector<ContentItem> m_items;
+	QHash<QString, InstalledContentRecord> m_installed;
+	QNetworkAccessManager m_nam;
+};
+
+} // namespace lmms
+
+#endif // OPENLOOPS_CONTENT_MANAGER_H

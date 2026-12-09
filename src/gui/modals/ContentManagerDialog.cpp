@@ -1,0 +1,188 @@
+/*
+ * ContentManagerDialog.cpp - In-app SoundFont, CLAP plugin & content installer UI
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include "ContentManagerDialog.h"
+
+#include <QCoreApplication>
+#include <QDesktopServices>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QPushButton>
+#include <QUrl>
+#include <QVBoxLayout>
+
+namespace lmms::gui
+{
+
+ContentManagerDialog::ContentManagerDialog(QWidget* parent)
+	: QDialog(parent)
+{
+	setWindowTitle(tr("OpenLoops Content & Plugin Manager"));
+	resize(780, 480);
+
+	auto* root = new QVBoxLayout(this);
+
+	auto* topBar = new QHBoxLayout();
+	m_categoryFilter = new QComboBox(this);
+	m_categoryFilter->addItem(tr("All Categories"), "");
+	m_categoryFilter->addItem(tr("SoundFonts"), "soundfont");
+	m_categoryFilter->addItem(tr("CLAP Plugins"), "clap_plugin");
+	m_categoryFilter->addItem(tr("Sample Packs"), "sample_pack");
+	topBar->addWidget(m_categoryFilter);
+
+	m_searchBox = new QLineEdit(this);
+	m_searchBox->setPlaceholderText(tr("Filter SoundFonts, CLAP synths, effects..."));
+	topBar->addWidget(m_searchBox, 1);
+	root->addLayout(topBar);
+
+	m_table = new QTableWidget(this);
+	m_table->setColumnCount(5);
+	m_table->setHorizontalHeaderLabels({
+		tr("Name"), tr("Category"), tr("License"), tr("Size"), tr("Action")
+	});
+	m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+	m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+	m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+	m_table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+	m_table->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+	m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+	m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+	m_table->verticalHeader()->setVisible(false);
+	root->addWidget(m_table, 1);
+
+	m_progressBar = new QProgressBar(this);
+	m_progressBar->setVisible(false);
+	root->addWidget(m_progressBar);
+
+	auto* bottomBar = new QHBoxLayout();
+	m_statusLabel = new QLabel(tr("Install directory: %1").arg(m_manager.baseDir()), this);
+	bottomBar->addWidget(m_statusLabel, 1);
+	auto* closeBtn = new QPushButton(tr("Close"), this);
+	connect(closeBtn, &QPushButton::clicked, this, &QDialog::accept);
+	bottomBar->addWidget(closeBtn);
+	root->addLayout(bottomBar);
+
+	connect(m_categoryFilter, QOverload<int>::of(&QComboBox::currentIndexChanged),
+		this, &ContentManagerDialog::populateTable);
+	connect(m_searchBox, &QLineEdit::textChanged,
+		this, &ContentManagerDialog::populateTable);
+
+	connect(&m_manager, &ContentManager::catalogLoaded, this, &ContentManagerDialog::populateTable);
+	connect(&m_manager, &ContentManager::downloadProgress, this, &ContentManagerDialog::onDownloadProgress);
+	connect(&m_manager, &ContentManager::installFinished, this, &ContentManagerDialog::onInstallFinished);
+	connect(&m_manager, &ContentManager::installFailed, this, &ContentManagerDialog::onInstallFailed);
+	connect(&m_manager, &ContentManager::itemUninstalled, this, &ContentManagerDialog::populateTable);
+
+	loadDefaultCatalog();
+}
+
+void ContentManagerDialog::loadDefaultCatalog()
+{
+	const QString appDir = QCoreApplication::applicationDirPath();
+	const QStringList candidates = {
+		appDir + "/../data/content/catalog.json",
+		appDir + "/data/content/catalog.json",
+		m_manager.baseDir() + "/catalog.json"
+	};
+	for (const QString& path : candidates)
+	{
+		if (QFileInfo::exists(path))
+		{
+			m_manager.loadCatalogFromFile(path);
+			return;
+		}
+	}
+	m_statusLabel->setText(tr("Starter catalog not found."));
+}
+
+void ContentManagerDialog::populateTable()
+{
+	const QString cat = m_categoryFilter->currentData().toString();
+	const QString query = m_searchBox->text().trimmed().toLower();
+
+	m_table->setRowCount(0);
+	for (const ContentItem& item : m_manager.items())
+	{
+		if (!cat.isEmpty() && item.category != cat) { continue; }
+		if (!query.isEmpty()
+			&& !item.name.toLower().contains(query)
+			&& !item.description.toLower().contains(query))
+		{
+			continue;
+		}
+
+		const int row = m_table->rowCount();
+		m_table->insertRow(row);
+
+		auto* nameCell = new QTableWidgetItem(item.name);
+		nameCell->setToolTip(item.description);
+		m_table->setItem(row, 0, nameCell);
+		m_table->setItem(row, 1, new QTableWidgetItem(item.category));
+		m_table->setItem(row, 2, new QTableWidgetItem(item.license));
+		m_table->setItem(row, 3, new QTableWidgetItem(QString::number(item.sizeMb, 'f', 1) + " MB"));
+
+		const bool installed = m_manager.isInstalled(item.id);
+		auto* btn = new QPushButton(this);
+		if (installed)
+		{
+			btn->setText(tr("Uninstall"));
+			connect(btn, &QPushButton::clicked, this, [this, id = item.id]() {
+				m_manager.uninstallItem(id);
+			});
+		}
+		else if (item.hasDirectDownload())
+		{
+			btn->setText(tr("Install"));
+			connect(btn, &QPushButton::clicked, this, [this, id = item.id, name = item.name]() {
+				m_statusLabel->setText(tr("Downloading %1...").arg(name));
+				m_progressBar->setVisible(true);
+				m_progressBar->setRange(0, 0);
+				m_manager.installItem(id);
+			});
+		}
+		else
+		{
+			btn->setText(tr("Get Online"));
+			connect(btn, &QPushButton::clicked, this, [url = item.homepage]() {
+				QDesktopServices::openUrl(QUrl(url));
+			});
+		}
+		m_table->setCellWidget(row, 4, btn);
+	}
+}
+
+void ContentManagerDialog::onDownloadProgress(const QString&, qint64 received, qint64 total)
+{
+	m_progressBar->setVisible(true);
+	if (total > 0)
+	{
+		m_progressBar->setRange(0, 100);
+		m_progressBar->setValue(static_cast<int>((received * 100) / total));
+	}
+}
+
+void ContentManagerDialog::onInstallFinished(const QString& itemId, const QString& path)
+{
+	m_progressBar->setVisible(false);
+	m_statusLabel->setText(tr("Installed %1 to %2").arg(itemId, path));
+	populateTable();
+}
+
+void ContentManagerDialog::onInstallFailed(const QString& itemId, const QString& error)
+{
+	m_progressBar->setVisible(false);
+	m_statusLabel->setText(tr("Failed to install %1: %2").arg(itemId, error));
+}
+
+} // namespace lmms::gui

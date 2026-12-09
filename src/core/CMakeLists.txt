@@ -16,6 +16,7 @@ set(LMMS_SRCS
 	core/Clipboard.cpp
 	core/ComboBoxModel.cpp
 	core/ConfigManager.cpp
+	core/ContentManager.cpp
 	core/Controller.cpp
 	core/ControllerConnection.cpp
 	core/DataFile.cpp

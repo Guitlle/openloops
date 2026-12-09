@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "catalog_name": "OpenLoops Studio Starter Catalog",
+  "items": [
+    {
+      "id": "soundfont.musescore_general_sf3",
+      "name": "MuseScore General (SF3)",
+      "category": "soundfont",
+      "version": "0.2.0",
+      "license": "MIT",
+      "size_mb": 38.0,
+      "description": "Full General MIDI SoundFont bank (pianos, strings, guitars, synths, drum kits) compressed in SF3 format for FluidSynth / Sf2Player.",
+      "homepage": "https://musescore.org/en/handbook/4/soundfonts-and-sfz-files",
+      "install_filename": "MuseScore_General.sf3",
+      "set_as_default": true,
+      "platform_urls": {
+        "any": "https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf3"
+      },
+      "sha256": ""
+    },
+    {
+      "id": "soundfont.generaluser_gs",
+      "name": "GeneralUser GS v2",
+      "category": "soundfont",
+      "version": "2.0.2",
+      "license": "GeneralUser GS License (Permissive)",
+      "size_mb": 31.0,
+      "description": "Compact, expressive Roland GS / General MIDI SoundFont by S. Christian Collins (261 presets + 13 drum kits).",
+      "homepage": "https://schristiancollins.com/generaluser.php",
+      "install_filename": "GeneralUser-GS.sf2",
+      "set_as_default": false,
+      "platform_urls": {
+        "any": ""
+      },
+      "sha256": ""
+    },
+    {
+      "id": "clap.surge_xt",
+      "name": "Surge XT",
+      "category": "clap_plugin",
+      "version": "1.3.4",
+      "license": "GPL-3.0",
+      "size_mb": 95.0,
+      "description": "Flagship open-source hybrid synthesizer (subtractive, wavetable, FM, physical modeling, 2,700+ presets) with native CLAP polyphonic modulation.",
+      "homepage": "https://surge-synthesizer.github.io/",
+      "install_filename": "Surge XT.clap",
+      "platform_urls": {
+        "any": ""
+      },
+      "sha256": ""
+    },
+    {
+      "id": "clap.ob_xf",
+      "name": "OB-Xf",
+      "category": "clap_plugin",
+      "version": "1.0.0",
+      "license": "GPL-3.0",
+      "size_mb": 18.0,
+      "description": "Open-source Oberheim OB-X analog synthesizer emulation maintained by the Surge Synth Team.",
+      "homepage": "https://github.com/surge-synthesizer/OB-Xf",
+      "install_filename": "OB-Xf.clap",
+      "platform_urls": {
+        "any": ""
+      },
+      "sha256": ""
+    },
+    {
+      "id": "clap.odin2",
+      "name": "Odin 2",
+      "category": "clap_plugin",
+      "version": "2.4.0",
+      "license": "GPL-3.0",
+      "size_mb": 25.0,
+      "description": "24-voice polyphonic hybrid synthesizer featuring analog, wavetable, FM, chiptune, and custom drawable oscillators.",
+      "homepage": "https://thewavewarden.com/pages/odin-2",
+      "install_filename": "Odin2.clap",
+      "platform_urls": {
+        "any": ""
+      },
+      "sha256": ""
+    },
+    {
+      "id": "clap.dexed",
+      "name": "Dexed",
+      "category": "clap_plugin",
+      "version": "0.9.8",
+      "license": "GPL-3.0",
+      "size_mb": 12.0,
+      "description": "Faithful 6-operator Yamaha DX7 FM synthesizer supporting classic DX7 SysEx patch banks and native CLAP.",
+      "homepage": "https://asb2m10.github.io/dexed/",
+      "install_filename": "Dexed.clap",
+      "platform_urls": {
+        "any": ""
+      },
+      "sha256": ""
+    },
+    {
+      "id": "clap.dragonfly_reverb",
+      "name": "Dragonfly Reverb",
+      "category": "clap_plugin",
+      "version": "3.2.10",
+      "license": "GPL-3.0",
+      "size_mb": 8.0,
+      "description": "Open-source concert hall, room, plate, and early-reflections reverb suite.",
+      "homepage": "https://michaelwillis.github.io/dragonfly-reverb/",
+      "install_filename": "DragonflyHallReverb.clap",
+      "platform_urls": {
+        "any": ""
+      },
+      "sha256": ""
+    },
+    {
+      "id": "clap.airwindows_consolidated",
+      "name": "Airwindows Consolidated",
+      "category": "clap_plugin",
+      "version": "1.0.0",
+      "license": "MIT",
+      "size_mb": 14.0,
+      "description": "300+ minimalist open-source mixing, tape saturation, console emulation, and mastering effects in a single CLAP plugin.",
+      "homepage": "https://github.com/baconpaul/airwin2rack",
+      "install_filename": "Airwindows Consolidated.clap",
+      "platform_urls": {
+        "any": ""
+      },
+      "sha256": ""
+    }
+  ]
+}

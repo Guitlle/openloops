@@ -77,6 +77,7 @@ SET(LMMS_SRCS
 	gui/menus/TemplatesMenu.cpp
 
 	gui/modals/AboutDialog.cpp
+	gui/modals/ContentManagerDialog.cpp
 	gui/modals/ColorChooser.cpp
 	gui/modals/ControllerConnectionDialog.cpp
 	gui/modals/EffectSelectDialog.cpp

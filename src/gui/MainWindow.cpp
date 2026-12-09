@@ -36,6 +36,7 @@
 #include <QSplitter>
 
 #include "AboutDialog.h"
+#include "ContentManagerDialog.h"
 #include "AutomationEditor.h"
 #include "ControllerRackView.h"
 #include "DeprecationHelper.h"
@@ -359,12 +360,19 @@ void MainWindow::finalize()
 		m_tools.push_back( ToolPlugin::instantiate( desc->name, /*this*/nullptr )
 						   ->createView(this) );
 	}
-	if( !m_toolsMenu->isEmpty() )
+	if (!m_tools.isEmpty())
 	{
-		menuBar()->addMenu( m_toolsMenu )->setText( tr( "&Tools" ) );
-		connect( m_toolsMenu, SIGNAL(triggered(QAction*)),
-					this, SLOT(showTool(QAction*)));
+		m_toolsMenu->addSeparator();
 	}
+	m_toolsMenu->addAction(
+		tr("Content & Plugin Manager..."),
+		this, [this]() {
+			ContentManagerDialog dlg(this);
+			dlg.exec();
+		});
+	menuBar()->addMenu( m_toolsMenu )->setText( tr( "&Tools" ) );
+	connect( m_toolsMenu, SIGNAL(triggered(QAction*)),
+				this, SLOT(showTool(QAction*)));
 
 
 	// help-popup-menu
@@ -1374,7 +1382,9 @@ void MainWindow::timerEvent( QTimerEvent * _te)
 
 void MainWindow::showTool( QAction * _idx )
 {
-	PluginView * p = m_tools[m_toolsMenu->actions().indexOf( _idx )];
+	const int idx = m_toolsMenu->actions().indexOf( _idx );
+	if (idx < 0 || idx >= m_tools.size()) { return; }
+	PluginView * p = m_tools[idx];
 	p->show();
 	p->parentWidget()->show();
 	p->setFocus();

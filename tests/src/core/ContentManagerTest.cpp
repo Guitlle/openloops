@@ -1,0 +1,199 @@
+/*
+ * ContentManagerTest.cpp - End-to-end tests for OpenLoops Content & Plugin Manager
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QUrl>
+#include <QtTest>
+
+#include "ClapManager.h"
+#include "ConfigManager.h"
+#include "ContentManager.h"
+#include "Engine.h"
+
+using namespace lmms;
+
+namespace
+{
+
+QString sha256File(const QString& path)
+{
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly)) { return {}; }
+	QCryptographicHash h(QCryptographicHash::Sha256);
+	h.addData(&f);
+	return QString::fromLatin1(h.result().toHex()).toLower();
+}
+
+} // namespace
+
+class ContentManagerTest : public QObject
+{
+	Q_OBJECT
+
+private slots:
+	void initTestCase()
+	{
+		qputenv("OPENLOOPS_DISABLE_RPC", "1");
+		Engine::init(true);
+	}
+
+	void cleanupTestCase()
+	{
+		Engine::destroy();
+	}
+
+	void loadStarterCatalogFile()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		ContentManager mgr(tmp.path());
+		QVERIFY(mgr.loadCatalogFromFile(QStringLiteral(OPENLOOPS_CATALOG_PATH)));
+		QVERIFY(mgr.items().size() >= 6);
+
+		const ContentItem* sf = mgr.findItem("soundfont.musescore_general_sf3");
+		QVERIFY(sf != nullptr);
+		QCOMPARE(sf->category, QString("soundfont"));
+		QCOMPARE(sf->license, QString("MIT"));
+		QVERIFY(sf->setAsDefault);
+
+		const ContentItem* surge = mgr.findItem("clap.surge_xt");
+		QVERIFY(surge != nullptr);
+		QCOMPARE(surge->category, QString("clap_plugin"));
+		QCOMPARE(surge->license, QString("GPL-3.0"));
+	}
+
+	void installSoundFontClapVerifySha256AndUninstall()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		// 1. Prepare a local fake SF3 file to test SoundFont install + default auto-config
+		const QString srcSfPath = tmp.path() + "/src_demo.sf3";
+		{
+			QFile sf(srcSfPath);
+			QVERIFY(sf.open(QIODevice::WriteOnly));
+			sf.write("RIFF_FAKE_SF3_SOUNDFONT_DATA_FOR_OPENLOOPS_TEST");
+		}
+		const QString sfSha = sha256File(srcSfPath);
+		QCOMPARE(sfSha.size(), 64);
+
+		// 2. Use our real compiled .clap test binary!
+		const QString srcClapPath = QCoreApplication::applicationDirPath() + "/clap_test_plugins/openloops_test_clap.clap";
+		QVERIFY(QFileInfo::exists(srcClapPath));
+		const QString clapSha = sha256File(srcClapPath);
+		QCOMPARE(clapSha.size(), 64);
+
+		// Build test catalog JSON with 3 entries (valid SF3, valid real CLAP, tampered SHA-256)
+		QJsonArray items;
+		items.append(QJsonObject{
+			{"id", "test.sf3"},
+			{"name", "Test General SF3"},
+			{"category", "soundfont"},
+			{"version", "1.0.0"},
+			{"license", "MIT"},
+			{"install_filename", "Test_General.sf3"},
+			{"set_as_default", true},
+			{"platform_urls", QJsonObject{{"any", QUrl::fromLocalFile(srcSfPath).toString()}}},
+			{"sha256", sfSha}
+		});
+		items.append(QJsonObject{
+			{"id", "test.clap"},
+			{"name", "Test CLAP Synth"},
+			{"category", "clap_plugin"},
+			{"version", "1.0.0"},
+			{"license", "MIT"},
+			{"install_filename", "installed_test.clap"},
+			{"platform_urls", QJsonObject{{"any", QUrl::fromLocalFile(srcClapPath).toString()}}},
+			{"sha256", clapSha}
+		});
+		items.append(QJsonObject{
+			{"id", "test.tampered"},
+			{"name", "Tampered File"},
+			{"category", "sample_pack"},
+			{"version", "1.0.0"},
+			{"license", "CC0"},
+			{"install_filename", "bad.bin"},
+			{"platform_urls", QJsonObject{{"any", QUrl::fromLocalFile(srcSfPath).toString()}}},
+			{"sha256", "0000000000000000000000000000000000000000000000000000000000000000"}
+		});
+
+		const QByteArray catalogJson = QJsonDocument(QJsonObject{{"items", items}}).toJson();
+
+		const QString installRoot = tmp.path() + "/openloops_data";
+		ContentManager mgr(installRoot);
+		QVERIFY(mgr.loadCatalogFromJson(catalogJson));
+
+		// Test 1: Install SoundFont -> file exists, installed.json persisted, ConfigManager default updated
+		{
+			QSignalSpy okSpy(&mgr, &ContentManager::installFinished);
+			QSignalSpy failSpy(&mgr, &ContentManager::installFailed);
+			QVERIFY(mgr.installItem("test.sf3"));
+			QVERIFY(okSpy.wait(5000));
+			QCOMPARE(failSpy.count(), 0);
+			QVERIFY(mgr.isInstalled("test.sf3"));
+			const QString dest = mgr.installedPath("test.sf3");
+			QVERIFY(QFileInfo::exists(dest));
+			QCOMPARE(ConfigManager::inst()->sf2File(), dest);
+		}
+
+		// Test 2: Install real CLAP binary -> ClapManager auto-scans it and can instantiate synth immediately
+		{
+			Engine::getClapManager()->clear();
+			QSignalSpy okSpy(&mgr, &ContentManager::installFinished);
+			QSignalSpy failSpy(&mgr, &ContentManager::installFailed);
+			QVERIFY(mgr.installItem("test.clap"));
+			QVERIFY(okSpy.wait(5000));
+			QCOMPARE(failSpy.count(), 0);
+			QVERIFY(mgr.isInstalled("test.clap"));
+
+			const auto* synthInfo = Engine::getClapManager()->getPluginInfo("org.openloops.test.sine_synth");
+			QVERIFY(synthInfo != nullptr);
+			auto inst = Engine::getClapManager()->createInstance("org.openloops.test.sine_synth");
+			QVERIFY(inst != nullptr && inst->isValid());
+		}
+
+		// Test 3: Tampered checksum is rejected cleanly without leaving partial files
+		{
+			QSignalSpy failSpy(&mgr, &ContentManager::installFailed);
+			QVERIFY(mgr.installItem("test.tampered"));
+			QVERIFY(failSpy.wait(5000));
+			QVERIFY(!mgr.isInstalled("test.tampered"));
+			QVERIFY(!QFileInfo::exists(mgr.samplePackDir() + "/bad.bin"));
+			QVERIFY(!QFileInfo::exists(mgr.samplePackDir() + "/bad.bin.part"));
+		}
+
+		// Test 4: Registry persists across new ContentManager instances & uninstall removes file
+		{
+			ContentManager mgrReloaded(installRoot);
+			QVERIFY(mgrReloaded.isInstalled("test.sf3"));
+			QVERIFY(mgrReloaded.isInstalled("test.clap"));
+
+			const QString sfInstalled = mgrReloaded.installedPath("test.sf3");
+			QVERIFY(mgrReloaded.uninstallItem("test.sf3"));
+			QVERIFY(!mgrReloaded.isInstalled("test.sf3"));
+			QVERIFY(!QFileInfo::exists(sfInstalled));
+		}
+	}
+};
+
+QTEST_MAIN(ContentManagerTest)
+#include "ContentManagerTest.moc"
