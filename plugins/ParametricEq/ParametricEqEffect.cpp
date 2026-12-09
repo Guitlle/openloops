@@ -65,23 +65,29 @@ Effect::ProcessStatus ParametricEqEffect::processImpl(SampleFrame* buf, const f_
 		m_preTap.pushStereo(buf, static_cast<int>(frames));
 	}
 
-	// Update and apply all 8 stereo biquad bands
+	// Update and apply all 8 stereo biquad bands (skip disabled or flat 0 dB gain-based bands)
 	for (int i = 0; i < ParametricEqControls::kNumBands; ++i)
 	{
 		const auto& bm = m_controls.band(i);
 		const bool enabled = bm.enabled->value();
 		const auto type = static_cast<EqBandType>(std::clamp(bm.type->value(), 0, 6));
-		const double freq = static_cast<double>(bm.freq->value());
 		const double gain = static_cast<double>(bm.gain->value());
+		const bool effectivelyActive = enabled && (!eqBandUsesGain(type) || std::abs(gain) > 1e-4);
+
+		auto& dsp = m_bands[static_cast<size_t>(i)];
+		if (!effectivelyActive)
+		{
+			if (dsp.isEnabled()) { dsp.reset(); }
+			dsp.configure(false, type, sr, static_cast<double>(bm.freq->value()), gain, static_cast<double>(bm.q->value()), 1);
+			continue;
+		}
+
+		const double freq = static_cast<double>(bm.freq->value());
 		const double q = static_cast<double>(bm.q->value());
 		const int stages = (bm.slope->value() > 0) ? 2 : 1;
 
-		auto& dsp = m_bands[static_cast<size_t>(i)];
-		dsp.configure(enabled, type, sr, freq, gain, q, stages);
-		if (enabled)
-		{
-			dsp.processBlock(buf, static_cast<int>(frames));
-		}
+		dsp.configure(true, type, sr, freq, gain, q, stages);
+		dsp.processBlock(buf, static_cast<int>(frames));
 	}
 
 	// Apply master output gain

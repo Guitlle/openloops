@@ -36,12 +36,12 @@ struct BandDefault
 
 constexpr std::array<BandDefault, ParametricEqControls::kNumBands> kDefaults = {{
 	{false, EqBandType::HighPass,  30.0f,    0.0f, 0.707f, 0},
-	{true,  EqBandType::LowShelf,  80.0f,    0.0f, 0.707f, 0},
-	{true,  EqBandType::Bell,      220.0f,   0.0f, 1.0f,   0},
-	{true,  EqBandType::Bell,      650.0f,   0.0f, 1.0f,   0},
-	{true,  EqBandType::Bell,      1600.0f,  0.0f, 1.0f,   0},
-	{true,  EqBandType::Bell,      4200.0f,  0.0f, 1.0f,   0},
-	{true,  EqBandType::HighShelf, 10000.0f, 0.0f, 0.707f, 0},
+	{false, EqBandType::LowShelf,  80.0f,    0.0f, 0.707f, 0},
+	{false, EqBandType::Bell,      220.0f,   0.0f, 1.0f,   0},
+	{false, EqBandType::Bell,      650.0f,   0.0f, 1.0f,   0},
+	{false, EqBandType::Bell,      1600.0f,  0.0f, 1.0f,   0},
+	{false, EqBandType::Bell,      4200.0f,  0.0f, 1.0f,   0},
+	{false, EqBandType::HighShelf, 10000.0f, 0.0f, 0.707f, 0},
 	{false, EqBandType::LowPass,   18000.0f, 0.0f, 0.707f, 0},
 }};
 
