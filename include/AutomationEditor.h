@@ -190,7 +190,8 @@ private:
 		ResetOutValues,
 		DrawLine,
 		MoveTangent,
-		ResetTangents
+		ResetTangents,
+		EditCurveBend
 	} ;
 
 	// some constants...
@@ -272,6 +273,13 @@ private:
 	//! Whether the tangent being dragged is the InTangent or OutTangent
 	bool m_draggedOutTangent;
 
+	//! Per-segment curve bend drag & hover state (Linear progression)
+	int m_bendNodePos = -1;
+	int m_bendDragStartY = 0;
+	float m_bendDragStartVal = 0.0f;
+	bool m_bendSegmentRising = true;
+	int m_hoveredBendPos = -1;
+
 	EditMode m_editMode;
 
 	bool m_mouseDownLeft;
@@ -283,6 +291,8 @@ private:
 	void drawCross(QPainter & p );
 	void drawAutomationPoint( QPainter & p, timeMap::iterator it );
 	void drawAutomationTangents(QPainter& p, timeMap::iterator it);
+	void drawCurveBendHandle(QPainter& p, timeMap::iterator it, timeMap::iterator nit);
+	int getBendHandleAt(int x, int y, int r = 7);
 	bool inPatternEditor();
 
 	QColor m_barLineColor;

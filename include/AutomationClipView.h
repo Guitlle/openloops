@@ -63,20 +63,55 @@ protected slots:
 
 protected:
 	void constructContextMenu( QMenu * ) override;
+	void contextMenuEvent(QContextMenuEvent* cme) override;
+	void mousePressEvent(QMouseEvent* me) override;
+	void mouseMoveEvent(QMouseEvent* me) override;
+	void mouseReleaseEvent(QMouseEvent* me) override;
 	void mouseDoubleClickEvent(QMouseEvent * me ) override;
+	void leaveEvent(QEvent* event) override;
 	void paintEvent( QPaintEvent * pe ) override;
 	void dragEnterEvent( QDragEnterEvent * _dee ) override;
 	void dropEvent( QDropEvent * _de ) override;
 
 
 private:
+	enum class InlineMode
+	{
+		None,
+		DragNode,
+		DragBend
+	};
+
+	static constexpr int kHeaderHeight = 14;
+
 	AutomationClip * m_clip;
 	QPixmap m_paintPixmap;
 	
 	QStaticText m_staticTextName;
 
+	InlineMode m_inlineMode = InlineMode::None;
+	bool m_isHovered = false;
+	int m_hoveredNodePos = -1;
+	int m_hoveredBendPos = -1;
+	int m_dragNodePos = -1;
+	int m_bendNodePos = -1;
+	int m_bendDragStartY = 0;
+	float m_bendDragStartVal = 0.0f;
+	bool m_bendSegmentRising = true;
+
 	//! @brief Preserves the auto points over different scale
 	void scaleTimemapToFit( float oldMin, float oldMax );
+
+	bool canInlineEdit() const;
+	float effectivePixelsPerBar() const;
+	float tickToX(int tick) const;
+	int xToTick(float x) const;
+	float valueToY(float val) const;
+	float yToValue(float y) const;
+	float nodeDisplayX(int tick) const;
+	int findNodeAt(const QPoint& pos, int radius = 6) const;
+	int findBendHandleAt(const QPoint& pos, int radius = 6) const;
+	void paintInlineOverlay(QPainter& painter);
 	
 	bool isResizableBeforeStart() override { return false; }
 } ;

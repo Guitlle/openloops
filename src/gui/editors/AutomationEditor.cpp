@@ -292,6 +292,7 @@ void AutomationEditor::keyPressEvent(QKeyEvent * ke )
 
 void AutomationEditor::leaveEvent(QEvent * e )
 {
+	m_hoveredBendPos = -1;
 	while (QApplication::overrideCursor() != nullptr)
 	{
 		QApplication::restoreOverrideCursor();
@@ -471,8 +472,31 @@ void AutomationEditor::mousePressEvent( QMouseEvent* mouseEvent )
 						// Changes the action to drawing a line of nodes
 						m_action = Action::DrawLine;
 					}
-					else // No shift, we are just creating/moving nodes
+					else // No shift, we are just creating/moving nodes or bending curves
 					{
+						// Check for a per-segment midpoint bend handle first when not directly clicking a node
+						if (clickedNode == tm.end())
+						{
+							const int bendPos = getBendHandleAt(pos.x(), pos.y());
+							if (bendPos >= 0)
+							{
+								auto bit = tm.find(bendPos);
+								auto bnit = (bit != tm.end()) ? std::next(bit) : tm.end();
+								if (bit != tm.end() && bnit != tm.end())
+								{
+									m_bendNodePos = bendPos;
+									m_bendDragStartY = pos.y();
+									m_bendDragStartVal = bit.value().getCurveBend();
+									m_bendSegmentRising = (INVAL(bnit) >= OUTVAL(bit));
+									m_action = Action::EditCurveBend;
+									QApplication::setOverrideCursor(QCursor(Qt::SizeVerCursor));
+									Engine::getSong()->setModified();
+									update();
+									return;
+								}
+							}
+						}
+
 						// Starts actually moving/dragging the node
 						TimePos newTime = m_clip->setDragValue(
 							// The TimePos of either the clicked node or a new one
@@ -671,6 +695,19 @@ void AutomationEditor::mouseDoubleClickEvent(QMouseEvent * mouseEvent)
 	switch (m_editMode)
 	{
 		case EditMode::Draw:
+			if (clickedNode == m_clip->getTimeMap().end())
+			{
+				const int bendPos = getBendHandleAt(pos.x(), pos.y());
+				if (bendPos >= 0)
+				{
+					m_clip->addJournalCheckPoint();
+					m_clip->setCurveBend(TimePos(bendPos), 0.0f);
+					Engine::getSong()->setModified();
+					update();
+					return;
+				}
+			}
+			[[fallthrough]];
 		case EditMode::DrawOutValues:
 			if (fineTuneValue(clickedNode, isOutVal)) { update(); }
 			break;
@@ -708,6 +745,7 @@ void AutomationEditor::mouseReleaseEvent(QMouseEvent * mouseEvent )
 		QApplication::restoreOverrideCursor();
 	}
 
+	m_bendNodePos = -1;
 	m_action = Action::None;
 
 	if (mustRepaint) { repaint(); }
@@ -740,10 +778,19 @@ void AutomationEditor::mouseMoveEvent(QMouseEvent * mouseEvent )
 		{
 			case EditMode::Draw:
 			{
-				// We are dragging a node
+				// We are dragging a node or bending a curve segment
 				if (m_mouseDownLeft)
 				{
-					if (m_action == Action::MoveValue)
+					if (m_action == Action::EditCurveBend && m_bendNodePos >= 0)
+					{
+						const float sensitivity = (mouseEvent->modifiers() & Qt::ControlModifier) ? 240.0f : 80.0f;
+						const float deltaY = static_cast<float>(pos.y() - m_bendDragStartY);
+						const float signedDelta = m_bendSegmentRising ? (deltaY / sensitivity) : (-deltaY / sensitivity);
+						const float newBend = std::clamp(m_bendDragStartVal + signedDelta, -1.0f, 1.0f);
+						m_clip->setCurveBend(TimePos(m_bendNodePos), newBend);
+						Engine::getSong()->setModified();
+					}
+					else if (m_action == Action::MoveValue)
 					{
 						// When we clicked the node, we might have clicked slightly off
 						// so we account for that offset for a smooth drag
@@ -787,6 +834,10 @@ void AutomationEditor::mouseMoveEvent(QMouseEvent * mouseEvent )
 
 						Engine::getSong()->setModified();
 					}
+				}
+				else
+				{
+					m_hoveredBendPos = getBendHandleAt(pos.x(), pos.y());
 				}
 			break;
 			}
@@ -944,7 +995,19 @@ inline void AutomationEditor::drawCross( QPainter & p )
 		mouse_pos.y() >= 0 &&
 		mouse_pos.y() <= height() - SCROLLBAR_SIZE )
 	{
-		QToolTip::showText( tt_pos, QString::number( scaledLevel ), this );
+		if (m_action == Action::EditCurveBend && m_bendNodePos >= 0)
+		{
+			const float bend = m_clip->curveBend(TimePos(m_bendNodePos));
+			const int pct = static_cast<int>(std::lround(bend * 100.0f));
+			const QString tip = (pct == 0)
+				? tr("Curve: Linear")
+				: tr("Curve: %1%2%").arg(pct > 0 ? "+" : "").arg(pct);
+			QToolTip::showText(tt_pos, tip, this);
+		}
+		else
+		{
+			QToolTip::showText( tt_pos, QString::number( scaledLevel ), this );
+		}
 	}
 }
 
@@ -1008,6 +1071,79 @@ inline void AutomationEditor::drawAutomationTangents(QPainter& p, timeMap::itera
 	p.drawLine(x, y, tx, ty);
 	p.setBrush(QBrush(m_nodeTangentLineColor.darker(200)));
 	p.drawEllipse(tx - 3, ty - 3, 6, 6);
+}
+
+
+int AutomationEditor::getBendHandleAt(int x, int y, int r)
+{
+	if (!validClip() || m_clip->progressionType() != AutomationClip::ProgressionType::Linear)
+	{
+		return -1;
+	}
+
+	const float range = std::max(1.0f, std::fabs(m_maxLevel - m_minLevel));
+	timeMap& tm = m_clip->getTimeMap();
+	for (auto it = tm.begin(); it != tm.end(); ++it)
+	{
+		const auto nit = std::next(it);
+		if (nit == tm.end()) { break; }
+
+		const float x0 = static_cast<float>(xCoordOfTick(POS(it)));
+		const float x1 = static_cast<float>(xCoordOfTick(POS(nit)));
+		if (x1 - x0 < 16.0f) { continue; }
+
+		const float v0 = OUTVAL(it);
+		const float v1 = INVAL(nit);
+		if (std::fabs(v1 - v0) <= 1e-5f * range) { continue; }
+
+		const float pExp = std::pow(4.0f, it.value().getCurveBend());
+		const float midVal = v0 + (v1 - v0) * std::pow(0.5f, pExp);
+		const float midX = 0.5f * (x0 + x1);
+		const float midY = yCoordOfLevel(midVal);
+
+		if (std::hypot(static_cast<float>(x) - midX, static_cast<float>(y) - midY) <= static_cast<float>(r))
+		{
+			return POS(it);
+		}
+	}
+	return -1;
+}
+
+
+void AutomationEditor::drawCurveBendHandle(QPainter& p, timeMap::iterator it, timeMap::iterator nit)
+{
+	if (m_clip->progressionType() != AutomationClip::ProgressionType::Linear)
+	{
+		return;
+	}
+
+	const float x0 = static_cast<float>(xCoordOfTick(POS(it)));
+	const float x1 = static_cast<float>(xCoordOfTick(POS(nit)));
+	if (x1 - x0 < 16.0f) { return; }
+
+	const float range = std::max(1.0f, std::fabs(m_maxLevel - m_minLevel));
+	const float v0 = OUTVAL(it);
+	const float v1 = INVAL(nit);
+	if (std::fabs(v1 - v0) <= 1e-5f * range) { return; }
+
+	const float bend = it.value().getCurveBend();
+	const float pExp = std::pow(4.0f, bend);
+	const float midVal = v0 + (v1 - v0) * std::pow(0.5f, pExp);
+	const float midX = 0.5f * (x0 + x1);
+	const float midY = yCoordOfLevel(midVal);
+
+	const bool active = (m_action == Action::EditCurveBend && m_bendNodePos == POS(it));
+	const bool hovered = (m_hoveredBendPos == POS(it));
+	const float radius = (active || hovered) ? 5.5f : 4.0f;
+
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing, true);
+	const QColor ringColor = (active || hovered) ? QColor(110, 240, 255) : QColor(56, 217, 245);
+	const QColor fillColor = (std::fabs(bend) > 1e-3f) ? QColor(32, 152, 181, 220) : QColor(20, 40, 52, 220);
+	p.setPen(QPen(ringColor, (active || hovered) ? 1.8 : 1.3));
+	p.setBrush(fillColor);
+	p.drawEllipse(QPointF(midX, midY), radius, radius);
+	p.restore();
 }
 
 void AutomationEditor::setGhostMidiClip(MidiClip* newMidiClip)
@@ -1333,20 +1469,30 @@ void AutomationEditor::paintEvent(QPaintEvent * pe )
 
 			p.setRenderHints(QPainter::Antialiasing, true);
 			QPainterPath path;
+			QPainterPath strokePath;
 			path.moveTo(QPointF(xCoordOfTick(POS(it)), yCoordOfLevel(0)));
+			strokePath.moveTo(QPointF(xCoordOfTick(POS(it)), yCoordOfLevel(values[0])));
 			for (int i = 0; i < POS(nit) - POS(it); ++i)
 			{
-				path.lineTo(QPointF(xCoordOfTick(POS(it) + i), yCoordOfLevel(values[i])));
+				const QPointF pt(xCoordOfTick(POS(it) + i), yCoordOfLevel(values[i]));
+				path.lineTo(pt);
+				if (i > 0) { strokePath.lineTo(pt); }
 			}
-			path.lineTo(QPointF(xCoordOfTick(POS(nit)), yCoordOfLevel(nextValue)));
+			const QPointF endPt(xCoordOfTick(POS(nit)), yCoordOfLevel(nextValue));
+			path.lineTo(endPt);
+			strokePath.lineTo(endPt);
 			path.lineTo(QPointF(xCoordOfTick(POS(nit)), yCoordOfLevel(0)));
 			path.lineTo(QPointF(xCoordOfTick(POS(it)), yCoordOfLevel(0)));
 			p.fillPath(path, m_graphColor);
+			p.setPen(QPen(m_graphColor.color().lighter(145), 1.5));
+			p.drawPath(strokePath);
 			p.setRenderHints(QPainter::Antialiasing, false);
 			delete[] values;
 
 			// Draw circle
 			drawAutomationPoint(p, it);
+			// Draw midpoint bend handle for Linear progression segments
+			drawCurveBendHandle(p, it, nit);
 			// Draw tangents if necessary (only for manually edited tangents)
 			if (m_clip->canEditTangents() && LOCKEDTAN(it)) { drawAutomationTangents(p, it); }
 
@@ -1389,6 +1535,7 @@ void AutomationEditor::paintEvent(QPaintEvent * pe )
 	case EditMode::Draw: {
 		if (m_action == Action::EraseValues) { cursor = &m_toolErase; }
 		else if (m_action == Action::MoveValue) { cursor = &m_toolMove; }
+		else if (m_action == Action::EditCurveBend) { cursor = nullptr; }
 		else
 		{
 			cursor = &m_toolDraw;

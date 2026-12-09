@@ -8,6 +8,7 @@ set(LMMS_TESTS
 	src/core/AsyncJobTest.cpp
 	src/core/AudioBufferTest.cpp
 	src/core/AutomatableModelTest.cpp
+	src/core/AutomationOpsTest.cpp
 	src/core/ClapHostTest.cpp
 	src/core/ContentManagerTest.cpp
 	src/core/GrooveGeneratorTest.cpp
@@ -58,6 +59,7 @@ foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)
 	)
 endforeach()
 
+add_dependencies(AutomationOpsTest openloops_test_clap)
 add_dependencies(ClapHostTest openloops_test_clap)
 add_dependencies(ContentManagerTest openloops_test_clap)
 add_dependencies(GrooveGeneratorTest audiofileprocessor)

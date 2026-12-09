@@ -237,6 +237,16 @@ public:
 
 	void clearObjects() { m_objects.clear(); }
 
+	//! @brief Sets per-segment curve bend for the node at nodePos in [-1.0, +1.0]
+	void setCurveBend(const TimePos& nodePos, float bend);
+	float curveBend(const TimePos& nodePos) const;
+
+	//! @brief 1-click factory: creates a named AutomationTrack + Linear AutomationClip linked to model
+	static AutomationClip* createAutomationClipForModel(
+		AutomatableModel* model,
+		TimePos startPos = TimePos(0),
+		TimePos length = TimePos(4, 0));
+
 public slots:
 	void clear();
 	void objectDestroyed( lmms::jo_id_t );
@@ -281,6 +291,7 @@ private:
 	bool m_dragLockedTan; // If the dragged node has it's tangents locked
 	float m_dragInTan; // The dragged node's inTangent
 	float m_dragOutTan; // The dragged node's outTangent
+	float m_dragCurveBend{0.0f}; // Preserved outgoing curve bend during drag
 
 	bool m_isRecording;
 	float m_lastRecordedValue;
