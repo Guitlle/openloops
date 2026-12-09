@@ -27,7 +27,6 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDesktopServices>
-#include <QDockWidget>
 #include <QDomElement>
 #include <QFileInfo>
 #include <QMdiArea>
@@ -74,7 +73,6 @@
 #include "SetupDialog.h"
 #include "SideBar.h"
 #include "SongEditor.h"
-#include "DeviceRackDock.h"
 #include "StudioDockWorkspace.h"
 #include "SubWindow.h"
 #include "TemplatesMenu.h"
@@ -168,18 +166,6 @@ MainWindow::MainWindow() :
 
 	m_workspaceStack = new QStackedWidget(splitter);
 	m_dockWorkspace = new StudioDockWorkspace(m_workspaceStack);
-	m_deviceRackDock = new DeviceRackDock(this);
-	m_deviceRackDock->hide();
-	connect(m_deviceRackDock, &DeviceRackDock::toggleDockPositionRequested, this, [this]() {
-		if (m_dockWorkspace)
-		{
-			m_dockWorkspace->togglePanelDockArea(
-				StudioDockWorkspace::PanelId::DeviceRack,
-				Qt::RightDockWidgetArea,
-				Qt::BottomDockWidgetArea);
-			saveDockedWorkspaceState();
-		}
-	});
 	m_workspace = new MovableQMdiArea(m_workspaceStack);
 	m_workspaceStack->addWidget(m_dockWorkspace);
 	m_workspaceStack->addWidget(m_workspace);
@@ -1117,18 +1103,15 @@ void MainWindow::toggleWindow( QWidget *window, bool forceShow )
 {
 	if (!window) { return; }
 
-	if (m_dockedMode && m_dockWorkspace)
+	if (m_dockedMode && m_dockWorkspace && m_dockWorkspace->hasPanel(window))
 	{
-		if (auto* dock = m_dockWorkspace->dockForWidget(window))
+		const bool wasVisible = m_dockWorkspace->isPanelVisible(window);
+		m_dockWorkspace->togglePanel(window, forceShow);
+		if (wasVisible && !m_dockWorkspace->isPanelVisible(window))
 		{
-			const bool wasVisible = !dock->isHidden();
-			m_dockWorkspace->togglePanel(window, forceShow);
-			if (wasVisible && dock->isHidden())
-			{
-				refocus();
-			}
-			return;
+			refocus();
 		}
+		return;
 	}
 
 	// All "windows" should be inside a SubWindow, because the use of activeSubWindow() depends on it
@@ -2059,16 +2042,6 @@ void MainWindow::applyWorkspaceLayout(WorkspaceLayout layout)
 	if (m_dockedMode && m_dockWorkspace)
 	{
 		m_dockWorkspace->applyPreset(layout);
-		if (m_deviceRackDock)
-		{
-			if (QDockWidget* devDock = m_dockWorkspace->dockForPanel(StudioDockWorkspace::PanelId::DeviceRack))
-			{
-				const Qt::DockWidgetArea area = m_dockWorkspace->dockWidgetArea(devDock);
-				m_deviceRackDock->setOrientation(
-					(area == Qt::BottomDockWidgetArea || area == Qt::TopDockWidgetArea)
-						? Qt::Horizontal : Qt::Vertical);
-			}
-		}
 		saveDockedWorkspaceState();
 		return;
 	}
@@ -2140,14 +2113,6 @@ void MainWindow::saveDockedWorkspaceState()
 	}
 }
 
-void MainWindow::showDeviceRackDock()
-{
-	if (m_dockedMode && m_dockWorkspace)
-	{
-		m_dockWorkspace->showPanel(StudioDockWorkspace::PanelId::DeviceRack);
-	}
-}
-
 void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 {
 	auto* gui = getGUI();
@@ -2189,7 +2154,7 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 				sub->setWidget(nullptr);
 				sub->hide();
 			}
-			if (!m_dockWorkspace->dockForWidget(spec.widget))
+			if (!m_dockWorkspace->hasPanel(spec.widget))
 			{
 				m_dockWorkspace->registerPanel(
 					spec.id,
@@ -2200,27 +2165,8 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 			}
 		}
 
-		if (m_deviceRackDock && !m_dockWorkspace->dockForWidget(m_deviceRackDock))
-		{
-			if (QDockWidget* devDock = m_dockWorkspace->registerPanel(
-					StudioDockWorkspace::PanelId::DeviceRack,
-					m_deviceRackDock,
-					tr("Devices"),
-					QStringLiteral("dock_device_rack"),
-					QIcon(embed::getIconPixmap("instrument_track"))))
-			{
-				auto syncOrient = [this](Qt::DockWidgetArea area) {
-					if (!m_deviceRackDock) { return; }
-					const bool horizontal = (area == Qt::BottomDockWidgetArea || area == Qt::TopDockWidgetArea);
-					m_deviceRackDock->setOrientation(horizontal ? Qt::Horizontal : Qt::Vertical);
-				};
-				connect(devDock, &QDockWidget::dockLocationChanged, m_deviceRackDock, syncOrient);
-				syncOrient(m_dockWorkspace->dockWidgetArea(devDock));
-			}
-		}
-
 		// Detach all non-core SubWindows (plugins/instruments/microtuner/tools, visible or hidden)
-		// so they float cleanly above the docked workspace when shown.
+		// so they float cleanly above the tabbed workspace when shown.
 		for (QMdiSubWindow* mdiWin : m_workspace->subWindowList())
 		{
 			if (auto* sub = qobject_cast<SubWindow*>(mdiWin);
@@ -2247,17 +2193,6 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 		{
 			applyWorkspaceLayout(m_activeLayout == WorkspaceLayout::Free ? WorkspaceLayout::Arrange : m_activeLayout);
 		}
-
-		if (m_deviceRackDock)
-		{
-			if (QDockWidget* devDock = m_dockWorkspace->dockForPanel(StudioDockWorkspace::PanelId::DeviceRack))
-			{
-				const Qt::DockWidgetArea area = m_dockWorkspace->dockWidgetArea(devDock);
-				m_deviceRackDock->setOrientation(
-					(area == Qt::BottomDockWidgetArea || area == Qt::TopDockWidgetArea)
-						? Qt::Horizontal : Qt::Vertical);
-			}
-		}
 	}
 	else
 	{
@@ -2267,21 +2202,10 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 		}
 		m_dockedMode = false;
 
-		if (m_deviceRackDock)
-		{
-			m_deviceRackDock->restoreAllToSubWindows(true);
-			if (QWidget* taken = m_dockWorkspace->takePanelWidget(StudioDockWorkspace::PanelId::DeviceRack))
-			{
-				taken->setParent(this, Qt::Widget);
-				taken->hide();
-			}
-		}
-
 		for (const auto& spec : specs)
 		{
 			if (!spec.widget) { continue; }
-			QDockWidget* dock = m_dockWorkspace->dockForPanel(spec.id);
-			const bool wasVisible = dock && !dock->isHidden();
+			const bool wasVisible = m_dockWorkspace->isPanelVisible(spec.id);
 			if (QWidget* w = m_dockWorkspace->takePanelWidget(spec.id))
 			{
 				if (SubWindow* sub = m_coreEditorSubWindows.value(w))

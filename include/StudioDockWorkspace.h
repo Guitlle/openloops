@@ -1,5 +1,5 @@
 /*
- * StudioDockWorkspace.h - Native dockable & tabbed studio workspace container
+ * StudioDockWorkspace.h - Splitter & tabbed studio workspace container
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -22,19 +22,24 @@
 #include <QByteArray>
 #include <QHash>
 #include <QIcon>
-#include <QMainWindow>
+#include <QPointer>
 #include <QString>
+#include <QWidget>
 #include <array>
 
 #include "MainWindow.h"
 #include "lmms_export.h"
 
-class QDockWidget;
+class QLabel;
+class QPoint;
+class QSplitter;
+class QStackedWidget;
+class QTabWidget;
 
 namespace lmms::gui
 {
 
-class LMMS_EXPORT StudioDockWorkspace : public QMainWindow
+class LMMS_EXPORT StudioDockWorkspace : public QWidget
 {
 	Q_OBJECT
 public:
@@ -47,16 +52,24 @@ public:
 		AutomationEditor,
 		ControllerRack,
 		ProjectNotes,
-		DeviceRack,
 		Count
 	};
 
-	static constexpr int kStateVersion = 3;
+	enum class Pane : int
+	{
+		Hidden = 0,
+		Left,
+		Right,
+		Bottom
+	};
+
+	static constexpr quint32 kStateMagic = 0x4F4C5753u; // "OLWS"
+	static constexpr int kStateVersion = 4;
 
 	explicit StudioDockWorkspace(QWidget* parent = nullptr);
 	~StudioDockWorkspace() override = default;
 
-	QDockWidget* registerPanel(
+	bool registerPanel(
 		PanelId id,
 		QWidget* content,
 		const QString& title,
@@ -65,16 +78,16 @@ public:
 
 	QWidget* takePanelWidget(PanelId id);
 
-	QDockWidget* dockForPanel(PanelId id) const;
-	QDockWidget* dockForWidget(const QWidget* content) const;
+	bool hasPanel(const QWidget* content) const;
+	bool isPanelVisible(PanelId id) const;
+	bool isPanelVisible(const QWidget* content) const;
+	Pane panelPane(PanelId id) const;
+	QTabWidget* paneWidget(Pane pane) const;
 
 	void applyPreset(MainWindow::WorkspaceLayout layout);
 	bool togglePanel(QWidget* content, bool forceShow = false);
 	void showPanel(PanelId id);
-
-	void movePanelToArea(PanelId id, Qt::DockWidgetArea area);
-	void tabPanelWith(PanelId id, PanelId target);
-	void togglePanelDockArea(PanelId id, Qt::DockWidgetArea primary, Qt::DockWidgetArea alternate);
+	void movePanelToPane(PanelId id, Pane pane);
 
 	QByteArray saveDockState() const;
 	bool restoreDockState(const QByteArray& state);
@@ -82,23 +95,35 @@ public:
 	int visibleDockCount() const;
 	int dockedVisibleCount() const;
 
-protected:
-	bool eventFilter(QObject* watched, QEvent* event) override;
-	void paintEvent(QPaintEvent* event) override;
-
-private slots:
-	void onDockTabChanged(int index);
-
 private:
-	bool isActiveTab(QDockWidget* dock) const;
-	void resetAllDocksForPreset();
-	void attachHiddenTab(QDockWidget* anchor, QDockWidget* hiddenDock);
-	void syncDockTabBars();
-	void repaintDock(QDockWidget* dock) const;
+	struct PanelEntry
+	{
+		QPointer<QWidget> widget;
+		QString title;
+		QString objectName;
+		QIcon icon;
+		Pane pane = Pane::Hidden;
+		Pane preferredPane = Pane::Left;
+	};
 
-	std::array<QDockWidget*, static_cast<size_t>(PanelId::Count)> m_docks{};
+	static Pane defaultPaneForPanel(PanelId id);
+	QTabWidget* createPaneTabWidget(Pane pane);
+	void placePanelInPane(PanelId id, Pane pane, bool makeActive, bool adjustSplitters);
+	void updatePaneVisibility();
+	void showPaneContextMenu(Pane pane, const QPoint& globalPos, int tabIndex);
+	PanelId panelIdForWidget(const QWidget* content) const;
+
+	QStackedWidget* m_stack = nullptr;
+	QSplitter* m_vSplitter = nullptr;
+	QSplitter* m_hSplitter = nullptr;
+	QTabWidget* m_leftTabs = nullptr;
+	QTabWidget* m_rightTabs = nullptr;
+	QTabWidget* m_bottomTabs = nullptr;
+	QLabel* m_emptyState = nullptr;
+	QWidget* m_hiddenHost = nullptr;
+
+	std::array<PanelEntry, static_cast<size_t>(PanelId::Count)> m_panels{};
 	QHash<const QWidget*, PanelId> m_contentToPanel;
-	bool m_suppressAutoRaise = false;
 };
 
 } // namespace lmms::gui

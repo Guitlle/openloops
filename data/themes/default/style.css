@@ -1266,125 +1266,84 @@ lmms--gui--LmmsPalette {
 	qproperty-highlightedText: #d1d8e4;
 }
 
-/* OpenLoops Studio Dockable & Tabbed Workspace */
+/* OpenLoops Studio Splitter & Tabbed Workspace */
 
-QMainWindow#studioDockWorkspace {
+QWidget#studioDockWorkspace {
 	background-color: #12161E;
 }
 
-QMainWindow#studioDockWorkspace::separator {
-	background-color: #1F2937;
-	width: 4px;
-	height: 4px;
+QLabel#studioWorkspaceEmptyState {
+	color: #64748B;
+	font-size: 13px;
+	font-weight: 500;
 }
 
-QMainWindow#studioDockWorkspace::separator:hover {
+QSplitter#studioWorkspaceSplitter::handle {
+	background-color: #1E293B;
+}
+
+QSplitter#studioWorkspaceSplitter::handle:horizontal {
+	width: 6px;
+	border-left: 1px solid #0F172A;
+	border-right: 1px solid #334155;
+}
+
+QSplitter#studioWorkspaceSplitter::handle:vertical {
+	height: 6px;
+	border-top: 1px solid #0F172A;
+	border-bottom: 1px solid #334155;
+}
+
+QSplitter#studioWorkspaceSplitter::handle:hover {
 	background-color: #38BDF8;
 }
 
-QMainWindow#studioDockWorkspace QDockWidget {
-	color: #E2E8F0;
+QTabWidget#studioPaneTabs::pane {
 	border: 1px solid #263042;
+	border-top: 1px solid #334155;
 	background-color: #161B24;
 }
 
-QFrame#openloopsDockTitleBar {
-	background-color: #18202C;
-	border-bottom: 1px solid #263042;
-}
-
-QFrame#openloopsDockAccent {
-	background-color: #38BDF8;
-	border-radius: 1px;
-}
-
-QLabel#openloopsDockTitle {
-	color: #CBD5E1;
-	font-size: 11px;
-	font-weight: 600;
-}
-
-QToolButton#openloopsDockBtn,
-QToolButton#openloopsDockCloseBtn {
-	background: transparent;
-	color: #94A3B8;
-	border: none;
-	border-radius: 3px;
-	font-size: 11px;
-	font-weight: 700;
-	padding: 0px;
-}
-
-QToolButton#openloopsDockBtn:hover {
-	background-color: #243247;
-	color: #38BDF8;
-}
-
-QToolButton#openloopsDockCloseBtn:hover {
-	background-color: #7F1D1D;
-	color: #FFFFFF;
-}
-
-QMainWindow#studioDockWorkspace > QTabBar {
+QTabWidget#studioPaneTabs > QTabBar {
 	background-color: #11151C;
 	qproperty-drawBase: 0;
 }
 
-QMainWindow#studioDockWorkspace > QTabBar::tab {
+QTabWidget#studioPaneTabs > QTabBar::tab {
 	background-color: #161D28;
 	color: #94A3B8;
 	border: 1px solid #263042;
 	border-bottom: none;
 	border-top-left-radius: 4px;
 	border-top-right-radius: 4px;
-	padding: 4px 12px;
+	padding: 5px 12px;
 	margin-right: 2px;
 	font-size: 11px;
 	font-weight: 600;
 }
 
-QMainWindow#studioDockWorkspace > QTabBar::tab:hover {
+QTabWidget#studioPaneTabs > QTabBar::tab:hover {
 	background-color: #1D2736;
 	color: #E2E8F0;
 }
 
-QMainWindow#studioDockWorkspace > QTabBar::tab:selected {
+QTabWidget#studioPaneTabs > QTabBar::tab:selected {
 	background-color: #1E293B;
 	color: #F8FAFC;
 	border-top: 2px solid #38BDF8;
 }
 
-QFrame#openloopsDeviceRackHeader {
-	background-color: #141A24;
-	border-bottom: 1px solid #263042;
-}
-
-QLabel#openloopsDeviceRackTitle {
-	color: #CBD5E1;
-	font-size: 11px;
+QToolButton#studioPaneMenuBtn {
+	background: transparent;
+	color: #94A3B8;
+	border: none;
+	border-radius: 3px;
+	font-size: 13px;
 	font-weight: 700;
+	padding: 0px;
 }
 
-QWidget#openloopsDeviceRackHost {
-	background-color: #11151C;
+QToolButton#studioPaneMenuBtn:hover {
+	background-color: #243247;
+	color: #38BDF8;
 }
-
-QLabel#openloopsDeviceRackEmpty {
-	color: #64748B;
-	font-size: 11px;
-}
-
-QFrame#openloopsDeviceCard {
-	background-color: #18202C;
-	border: 1px solid #2A3548;
-	border-radius: 4px;
-}
-
-QFrame#openloopsDeviceCardBar {
-	background-color: #1E293B;
-	border-bottom: 1px solid #2A3548;
-	border-top-left-radius: 3px;
-	border-top-right-radius: 3px;
-}
-
-

@@ -30,7 +30,6 @@
 #include <QPainter>
 
 #include "EffectView.h"
-#include "DeviceRackDock.h"
 #include "DummyEffect.h"
 #include "CaptionMenu.h"
 #include "embed.h"
@@ -110,10 +109,6 @@ EffectView::EffectView( Effect * _model, QWidget * _parent ) :
 
 EffectView::~EffectView()
 {
-	if (m_controlView && getGUI() && getGUI()->mainWindow() && getGUI()->mainWindow()->deviceRackDock())
-	{
-		getGUI()->mainWindow()->deviceRackDock()->detachDevice(m_controlView);
-	}
 	delete m_subWindow;
 }
 
@@ -124,39 +119,6 @@ void EffectView::editControls()
 {
 	if (m_subWindow && m_controlView)
 	{
-		auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr;
-		if (mw && mw->isDockedWorkspace() && mw->deviceRackDock())
-		{
-			auto* rack = mw->deviceRackDock();
-			if (rack->containsDevice(m_controlView))
-			{
-				rack->closeDevice(m_controlView);
-				effect()->controls()->setViewVisible(false);
-			}
-			else if (m_controlView->isVisible())
-			{
-				m_subWindow->hide();
-				m_controlView->hide();
-				effect()->controls()->setViewVisible(false);
-			}
-			else
-			{
-				rack->openDevice(
-					m_controlView,
-					qobject_cast<SubWindow*>(m_subWindow),
-					model() ? model()->displayName() : tr("Effect Controls"),
-					[this]() {
-						if (effect() && effect()->controls())
-						{
-							effect()->controls()->setViewVisible(false);
-						}
-					});
-				mw->showDeviceRackDock();
-				effect()->controls()->setViewVisible(true);
-			}
-			return;
-		}
-
 		if (!m_controlView->isVisible())
 		{
 			m_subWindow->show();

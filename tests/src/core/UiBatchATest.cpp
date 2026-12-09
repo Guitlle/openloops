@@ -19,13 +19,14 @@
 #include <QMainWindow>
 #include <QPixmap>
 #include <QRect>
+#include <QSplitter>
 #include <QStackedWidget>
 #include <QTabBar>
+#include <QTabWidget>
 #include <QtTest>
 
 #include "CommandPalette.h"
 #include "ConfigManager.h"
-#include "DeviceRackDock.h"
 #include "Engine.h"
 #include "MainWindow.h"
 #include "Mixer.h"
@@ -206,6 +207,10 @@ private slots:
 		ws.resize(1200, 700);
 		ws.show();
 
+		// Pure QSplitter + QTabWidget workspace: must contain zero QDockWidgets
+		QVERIFY(ws.findChildren<QDockWidget*>().isEmpty());
+		QVERIFY(ws.findChildren<QSplitter*>().size() == 2);
+
 		auto makePanel = [](const char* name) {
 			auto* w = new QLabel(QString::fromLatin1(name));
 			w->setMinimumSize(120, 80);
@@ -219,119 +224,113 @@ private slots:
 		auto* autoW = makePanel("Automation");
 		auto* ctrlW = makePanel("Controller");
 		auto* notesW = makePanel("Notes");
-		auto* devRack = new DeviceRackDock();
 
-		auto* songDock = ws.registerPanel(StudioDockWorkspace::PanelId::SongEditor, songW, QStringLiteral("Song Editor"), QStringLiteral("dock_song_editor"));
-		auto* mixerDock = ws.registerPanel(StudioDockWorkspace::PanelId::Mixer, mixerW, QStringLiteral("Mixer"), QStringLiteral("dock_mixer"));
-		auto* pianoDock = ws.registerPanel(StudioDockWorkspace::PanelId::PianoRoll, pianoW, QStringLiteral("Piano Roll"), QStringLiteral("dock_piano_roll"));
-		auto* patternDock = ws.registerPanel(StudioDockWorkspace::PanelId::PatternEditor, patternW, QStringLiteral("Pattern Editor"), QStringLiteral("dock_pattern_editor"));
-		auto* autoDock = ws.registerPanel(StudioDockWorkspace::PanelId::AutomationEditor, autoW, QStringLiteral("Automation Editor"), QStringLiteral("dock_automation_editor"));
-		auto* ctrlDock = ws.registerPanel(StudioDockWorkspace::PanelId::ControllerRack, ctrlW, QStringLiteral("Controller Rack"), QStringLiteral("dock_controller_rack"));
-		auto* notesDock = ws.registerPanel(StudioDockWorkspace::PanelId::ProjectNotes, notesW, QStringLiteral("Project Notes"), QStringLiteral("dock_project_notes"));
-		auto* devDock = ws.registerPanel(StudioDockWorkspace::PanelId::DeviceRack, devRack, QStringLiteral("Devices"), QStringLiteral("dock_device_rack"));
+		QVERIFY(ws.registerPanel(StudioDockWorkspace::PanelId::SongEditor, songW, QStringLiteral("Song Editor"), QStringLiteral("dock_song_editor")));
+		QVERIFY(ws.registerPanel(StudioDockWorkspace::PanelId::Mixer, mixerW, QStringLiteral("Mixer"), QStringLiteral("dock_mixer")));
+		QVERIFY(ws.registerPanel(StudioDockWorkspace::PanelId::PianoRoll, pianoW, QStringLiteral("Piano Roll"), QStringLiteral("dock_piano_roll")));
+		QVERIFY(ws.registerPanel(StudioDockWorkspace::PanelId::PatternEditor, patternW, QStringLiteral("Pattern Editor"), QStringLiteral("dock_pattern_editor")));
+		QVERIFY(ws.registerPanel(StudioDockWorkspace::PanelId::AutomationEditor, autoW, QStringLiteral("Automation Editor"), QStringLiteral("dock_automation_editor")));
+		QVERIFY(ws.registerPanel(StudioDockWorkspace::PanelId::ControllerRack, ctrlW, QStringLiteral("Controller Rack"), QStringLiteral("dock_controller_rack")));
+		QVERIFY(ws.registerPanel(StudioDockWorkspace::PanelId::ProjectNotes, notesW, QStringLiteral("Project Notes"), QStringLiteral("dock_project_notes")));
 
-		QVERIFY(songDock && mixerDock && pianoDock && patternDock && autoDock && ctrlDock && notesDock && devDock);
-		QCOMPARE(ws.dockForWidget(songW), songDock);
+		QVERIFY(ws.hasPanel(songW));
+		QVERIFY(ws.hasPanel(mixerW));
 
-		// 1. Arrange preset: 3-column layout: Song | (Piano Roll / Pattern) | (Devices / Mixer)
+		auto* leftPane = ws.paneWidget(StudioDockWorkspace::Pane::Left);
+		auto* rightPane = ws.paneWidget(StudioDockWorkspace::Pane::Right);
+		auto* bottomPane = ws.paneWidget(StudioDockWorkspace::Pane::Bottom);
+		QVERIFY(leftPane && rightPane && bottomPane);
+
+		// All pane tab widgets must be movable, closable, and never squish tab labels
+		for (QTabWidget* pane : {leftPane, rightPane, bottomPane})
+		{
+			QVERIFY(pane->isMovable());
+			QVERIFY(pane->tabsClosable());
+			QCOMPARE(pane->elideMode(), Qt::ElideNone);
+		}
+
+		// 1. Arrange preset: Song left + (Piano Roll [active] | Pattern Editor | Automation Editor) right, Mixer hidden
 		ws.applyPreset(MainWindow::WorkspaceLayout::Arrange);
 		QCoreApplication::processEvents();
-		QCOMPARE(ws.visibleDockCount(), 5);
-		QVERIFY(!songDock->isHidden() && !pianoDock->isHidden() && !patternDock->isHidden());
-		QVERIFY(!devDock->isHidden() && !mixerDock->isHidden());
-		QVERIFY(autoDock->isHidden() && ctrlDock->isHidden() && notesDock->isHidden());
-		QVERIFY(ws.tabifiedDockWidgets(pianoDock).contains(patternDock));
-		QVERIFY(ws.tabifiedDockWidgets(devDock).contains(mixerDock));
-		QVERIFY(songDock->geometry().right() <= pianoDock->geometry().left() + 16);
-		QVERIFY(pianoDock->geometry().right() <= devDock->geometry().left() + 16);
+		QCOMPARE(ws.visibleDockCount(), 4);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::SongEditor), StudioDockWorkspace::Pane::Left);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::PianoRoll), StudioDockWorkspace::Pane::Right);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::PatternEditor), StudioDockWorkspace::Pane::Right);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::AutomationEditor), StudioDockWorkspace::Pane::Right);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::Mixer), StudioDockWorkspace::Pane::Hidden);
+		QCOMPARE(rightPane->currentWidget(), static_cast<QWidget*>(pianoW));
+		QVERIFY(leftPane->isVisible() && rightPane->isVisible() && !bottomPane->isVisible());
+		QVERIFY(leftPane->geometry().right() <= rightPane->geometry().left() + 16);
 
-		// Dock tab bars must be movable so tabs can be reordered directly
-		const auto arrangeBars = ws.findChildren<QTabBar*>(QString(), Qt::FindDirectChildrenOnly);
-		bool foundVisibleBar = false;
-		for (QTabBar* bar : arrangeBars)
-		{
-			if (bar->isVisible() && bar->count() >= 2)
-			{
-				foundVisibleBar = true;
-				QVERIFY(bar->isMovable());
-			}
-		}
-		QVERIFY(foundVisibleBar);
-
-		// 2. Compose preset: Song left + (Piano Roll | Automation Editor) tabbed on right
+		// 2. Compose preset: Song left + (Piano Roll [active] | Automation Editor) right
 		ws.applyPreset(MainWindow::WorkspaceLayout::Compose);
 		QCoreApplication::processEvents();
 		QCOMPARE(ws.visibleDockCount(), 3);
-		QVERIFY(!songDock->isHidden() && !pianoDock->isHidden() && !autoDock->isHidden());
-		QVERIFY(mixerDock->isHidden() && devDock->isHidden());
-		QVERIFY(ws.tabifiedDockWidgets(pianoDock).contains(autoDock));
-		QVERIFY(songDock->geometry().right() <= pianoDock->geometry().left() + 16);
+		QVERIFY(ws.isPanelVisible(songW) && ws.isPanelVisible(pianoW) && ws.isPanelVisible(autoW));
+		QVERIFY(!ws.isPanelVisible(patternW) && !ws.isPanelVisible(mixerW));
+		QCOMPARE(rightPane->currentWidget(), static_cast<QWidget*>(pianoW));
+		QVERIFY(leftPane->geometry().right() <= rightPane->geometry().left() + 16);
 
-		// Save Compose dock state for round-trip persistence verification
+		// Save Compose state for round-trip persistence verification
 		const QByteArray composeState = ws.saveDockState();
 		QVERIFY(!composeState.isEmpty());
 
-		// 3. Beat preset: Pattern left + (Devices | Mixer) right
+		// 3. Beat preset: Pattern left + (Song [active] | Mixer) right
 		ws.applyPreset(MainWindow::WorkspaceLayout::Beat);
 		QCoreApplication::processEvents();
 		QCOMPARE(ws.visibleDockCount(), 3);
-		QVERIFY(!patternDock->isHidden() && !devDock->isHidden() && !mixerDock->isHidden());
-		QVERIFY(songDock->isHidden() && pianoDock->isHidden());
-		QVERIFY(patternDock->geometry().right() <= devDock->geometry().left() + 16);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::PatternEditor), StudioDockWorkspace::Pane::Left);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::SongEditor), StudioDockWorkspace::Pane::Right);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::Mixer), StudioDockWorkspace::Pane::Right);
+		QCOMPARE(rightPane->currentWidget(), static_cast<QWidget*>(songW));
+		QVERIFY(leftPane->geometry().right() <= rightPane->geometry().left() + 16);
 
-		// 4. Mix preset: Compact Song top + taller (Mixer | Devices) bottom
+		// 4. Mix preset: Compact Song top + taller full-width Mixer bottom
 		ws.applyPreset(MainWindow::WorkspaceLayout::Mix);
 		QCoreApplication::processEvents();
-		QCOMPARE(ws.visibleDockCount(), 3);
-		QVERIFY(!songDock->isHidden() && !mixerDock->isHidden() && !devDock->isHidden());
-		QVERIFY(mixerDock->height() > songDock->height());
+		QCOMPARE(ws.visibleDockCount(), 2);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::SongEditor), StudioDockWorkspace::Pane::Left);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::Mixer), StudioDockWorkspace::Pane::Bottom);
+		QVERIFY(leftPane->isVisible() && !rightPane->isVisible() && bottomPane->isVisible());
+		QVERIFY(bottomPane->height() > leftPane->height());
 
-		// 5. Toggle panel show/hide
-		QVERIFY(notesDock->isHidden());
+		// 5. Toggle panel show/hide + pane move & auto-collapse
+		QVERIFY(!ws.isPanelVisible(notesW));
 		QVERIFY(ws.togglePanel(notesW));
-		QVERIFY(!notesDock->isHidden());
+		QVERIFY(ws.isPanelVisible(notesW));
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::ProjectNotes), StudioDockWorkspace::Pane::Right);
+		QVERIFY(rightPane->isVisible());
+		ws.movePanelToPane(StudioDockWorkspace::PanelId::ProjectNotes, StudioDockWorkspace::Pane::Bottom);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::ProjectNotes), StudioDockWorkspace::Pane::Bottom);
+		QVERIFY(!rightPane->isVisible()); // empty right pane auto-collapsed
 		QVERIFY(ws.togglePanel(notesW));
-		QVERIFY(notesDock->isHidden());
+		QVERIFY(!ws.isPanelVisible(notesW));
 
-		// 6. Wayland-safe dock placement helper: flip Devices between Right and Bottom
-		ws.togglePanelDockArea(StudioDockWorkspace::PanelId::DeviceRack, Qt::RightDockWidgetArea, Qt::BottomDockWidgetArea);
-		QCoreApplication::processEvents();
-		QCOMPARE(ws.dockWidgetArea(devDock), Qt::RightDockWidgetArea);
-		ws.togglePanelDockArea(StudioDockWorkspace::PanelId::DeviceRack, Qt::RightDockWidgetArea, Qt::BottomDockWidgetArea);
-		QCoreApplication::processEvents();
-		QCOMPARE(ws.dockWidgetArea(devDock), Qt::BottomDockWidgetArea);
-
-		// 7. Restore saved Compose state round-trip
+		// 6. Restore saved Compose state round-trip
 		QVERIFY(ws.restoreDockState(composeState));
 		QCoreApplication::processEvents();
-		QVERIFY(!songDock->isHidden() && !pianoDock->isHidden() && !autoDock->isHidden());
-		QVERIFY(patternDock->isHidden() && mixerDock->isHidden());
-		QVERIFY(ws.tabifiedDockWidgets(pianoDock).contains(autoDock));
+		QCOMPARE(ws.visibleDockCount(), 3);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::SongEditor), StudioDockWorkspace::Pane::Left);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::PianoRoll), StudioDockWorkspace::Pane::Right);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::AutomationEditor), StudioDockWorkspace::Pane::Right);
+		QCOMPARE(rightPane->currentWidget(), static_cast<QWidget*>(pianoW));
+		QVERIFY(!bottomPane->isVisible());
 
-		// Regression check: hiding & re-showing the workspace must NOT scramble active tab order
+		// Regression check: hiding & re-showing the workspace must preserve active tab
 		ws.hide();
 		QCoreApplication::processEvents();
 		ws.show();
 		QCoreApplication::processEvents();
-		QVERIFY(!pianoDock->isHidden() && !autoDock->isHidden());
-		QVERIFY(ws.tabifiedDockWidgets(pianoDock).contains(autoDock));
-		const auto tabBars = ws.findChildren<QTabBar*>(QString(), Qt::FindDirectChildrenOnly);
-		for (QTabBar* bar : tabBars)
-		{
-			if (bar->isVisible() && bar->count() >= 2)
-			{
-				QCOMPARE(bar->tabText(bar->currentIndex()), QStringLiteral("Piano Roll"));
-			}
-		}
+		QCOMPARE(rightPane->currentWidget(), static_cast<QWidget*>(pianoW));
 
-		// 8. Headless GUI render check
+		// 7. Headless GUI render check
 		const QPixmap shot = ws.grab();
 		QVERIFY(!shot.isNull() && shot.width() == 1200 && shot.height() == 700);
 
-		// 9. Safe panel extraction (for switching back to Classic MDI mode)
+		// 8. Safe panel extraction (for switching back to Classic MDI mode)
 		QWidget* extracted = ws.takePanelWidget(StudioDockWorkspace::PanelId::ProjectNotes);
 		QCOMPARE(extracted, static_cast<QWidget*>(notesW));
-		QCOMPARE(ws.dockForWidget(notesW), nullptr);
+		QVERIFY(!ws.hasPanel(notesW));
 		delete extracted;
 	}
 
@@ -347,94 +346,46 @@ private slots:
 		stack->addWidget(ws);
 		stack->setCurrentWidget(ws);
 
-		// Must stay embedded (not a separate top-level Qt::Window) and must NOT enable GroupedDragging
-		QVERIFY2(!ws->isWindow(), "Parented StudioDockWorkspace must not remain a top-level Qt::Window");
-		QVERIFY2(!(ws->dockOptions() & QMainWindow::GroupedDragging),
-			"GroupedDragging must be disabled to avoid Qt 6 QDockWidgetGroupWindow crashes");
+		// Must stay a plain embedded QWidget (never a top-level window, zero QDockWidgets)
+		QVERIFY2(!ws->isWindow(), "Parented StudioDockWorkspace must not be a top-level Qt::Window");
+		QVERIFY2(ws->findChildren<QDockWidget*>().isEmpty(), "StudioDockWorkspace must not use QDockWidget");
 
 		// Mirror Editor (QMainWindow subclass) + standard QWidget panels
 		auto* fakeSongEditor = new QMainWindow();
 		fakeSongEditor->setMinimumSize(160, 100);
+		auto* fakePiano = new QMainWindow();
+		fakePiano->setMinimumSize(160, 100);
 		auto* fakeMixer = new QLabel(QStringLiteral("Mixer"));
 		fakeMixer->setMinimumSize(160, 100);
 
-		QDockWidget* songDock = ws->registerPanel(
+		QVERIFY(ws->registerPanel(
 			StudioDockWorkspace::PanelId::SongEditor, fakeSongEditor,
-			QStringLiteral("Song Editor"), QStringLiteral("dock_song_editor"));
-		QDockWidget* mixerDock = ws->registerPanel(
+			QStringLiteral("Song Editor"), QStringLiteral("dock_song_editor")));
+		QVERIFY(ws->registerPanel(
+			StudioDockWorkspace::PanelId::PianoRoll, fakePiano,
+			QStringLiteral("Piano Roll"), QStringLiteral("dock_piano_roll")));
+		QVERIFY(ws->registerPanel(
 			StudioDockWorkspace::PanelId::Mixer, fakeMixer,
-			QStringLiteral("Mixer"), QStringLiteral("dock_mixer"));
-		QVERIFY(songDock && mixerDock);
+			QStringLiteral("Mixer"), QStringLiteral("dock_mixer")));
 		QVERIFY(!fakeSongEditor->isWindow());
-		QVERIFY(songDock->autoFillBackground());
+		QVERIFY(!fakePiano->isWindow());
 		QVERIFY(fakeSongEditor->autoFillBackground());
+		QVERIFY(fakePiano->autoFillBackground());
 
 		ws->applyPreset(MainWindow::WorkspaceLayout::Arrange);
 		host.show();
 		QCoreApplication::processEvents();
 
 		QVERIFY(!ws->isWindow());
-		QVERIFY(!songDock->isFloating() && !mixerDock->isFloating());
 		QCOMPARE(ws->visibleDockCount(), 2);
 		QCOMPARE(ws->dockedVisibleCount(), 2);
 		QVERIFY(ws->width() >= 1000 && ws->height() >= 600);
 
-		// Floating a dock reduces dockedVisibleCount while keeping visibleDockCount unchanged
-		mixerDock->setFloating(true);
-		QCoreApplication::processEvents();
-		QCOMPARE(ws->visibleDockCount(), 2);
-		QCOMPARE(ws->dockedVisibleCount(), 1);
-		mixerDock->setFloating(false);
-		QCoreApplication::processEvents();
-		QCOMPARE(ws->dockedVisibleCount(), 2);
-
-		// Legacy v1/v2 states (from pre-fix broken layouts) must be rejected cleanly
-		const QByteArray legacyV1 = ws->saveState(1);
-		const QByteArray legacyV2 = ws->saveState(2);
-		QVERIFY(!legacyV1.isEmpty() && !legacyV2.isEmpty());
-		QVERIFY(!ws->restoreDockState(legacyV1));
-		QVERIFY(!ws->restoreDockState(legacyV2));
-	}
-
-	void testDeviceRackDockLifecycleAndOrientation()
-	{
-		DeviceRackDock rack;
-		rack.resize(360, 500);
-		rack.show();
-
-		QCOMPARE(rack.deviceCount(), 0);
-		QCOMPARE(rack.orientation(), Qt::Vertical);
-
-		bool closedCbFired = false;
-		auto* synthWidget = new QLabel(QStringLiteral("TripleOscillator"));
-		auto* fxWidget = new QLabel(QStringLiteral("Parametric EQ"));
-
-		rack.openDevice(synthWidget, nullptr, QStringLiteral("TripleOscillator"), [&]() {
-			closedCbFired = true;
-		});
-		rack.openDevice(fxWidget, nullptr, QStringLiteral("Parametric EQ"));
-		QCOMPARE(rack.deviceCount(), 2);
-		QVERIFY(rack.containsDevice(synthWidget));
-		QVERIFY(rack.containsDevice(fxWidget));
-
-		// Flip between horizontal (bottom dock) and vertical (right dock)
-		rack.setOrientation(Qt::Horizontal);
-		QCOMPARE(rack.orientation(), Qt::Horizontal);
-		rack.setOrientation(Qt::Vertical);
-		QCOMPARE(rack.orientation(), Qt::Vertical);
-
-		// Close device fires callback and removes card cleanly
-		rack.closeDevice(synthWidget);
-		QVERIFY(closedCbFired);
-		QCOMPARE(rack.deviceCount(), 1);
-		QVERIFY(!rack.containsDevice(synthWidget));
-
-		// Deleting a docked widget auto-cleans its card without crashing
-		delete fxWidget;
-		QCoreApplication::processEvents();
-		QCOMPARE(rack.deviceCount(), 0);
-
-		delete synthWidget;
+		// Legacy QMainWindow::saveState(1/2/3) blobs must be rejected cleanly
+		QVERIFY(!ws->restoreDockState(host.saveState(1)));
+		QVERIFY(!ws->restoreDockState(host.saveState(2)));
+		QVERIFY(!ws->restoreDockState(host.saveState(3)));
+		QVERIFY(!ws->restoreDockState(QByteArray("corrupt-state")));
 	}
 
 	void testSimpleTextFloatAndTextFloatSafety()

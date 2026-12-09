@@ -1,5 +1,5 @@
 /*
- * StudioDockWorkspace.cpp - Native dockable & tabbed studio workspace container
+ * StudioDockWorkspace.cpp - Splitter & tabbed studio workspace container
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -18,23 +18,18 @@
 
 #include "StudioDockWorkspace.h"
 
-#include <QApplication>
-#include <QContextMenuEvent>
-#include <QDockWidget>
-#include <QEvent>
-#include <QFrame>
-#include <QGuiApplication>
-#include <QHBoxLayout>
+#include <QDataStream>
+#include <QIODevice>
 #include <QLabel>
 #include <QMenu>
-#include <QMouseEvent>
-#include <QPainter>
-#include <QScrollArea>
+#include <QSplitter>
+#include <QStackedWidget>
 #include <QTabBar>
-#include <QTimer>
+#include <QTabWidget>
 #include <QToolButton>
-#include <QWindow>
+#include <QVBoxLayout>
 #include <algorithm>
+#include <vector>
 
 namespace lmms::gui
 {
@@ -42,237 +37,140 @@ namespace lmms::gui
 namespace
 {
 
-bool isWaylandSession()
+constexpr int kSplitterHandleWidth = 6;
+
+bool isVisiblePane(StudioDockWorkspace::Pane pane)
 {
-	return QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
+	return pane == StudioDockWorkspace::Pane::Left
+		|| pane == StudioDockWorkspace::Pane::Right
+		|| pane == StudioDockWorkspace::Pane::Bottom;
 }
-
-class DockTitleBar final : public QFrame
-{
-public:
-	DockTitleBar(
-		StudioDockWorkspace* workspace,
-		StudioDockWorkspace::PanelId panelId,
-		QDockWidget* dock,
-		const QString& title,
-		const QIcon& icon)
-		: QFrame(dock)
-		, m_workspace(workspace)
-		, m_panelId(panelId)
-		, m_dock(dock)
-	{
-		setObjectName(QStringLiteral("openloopsDockTitleBar"));
-		setFixedHeight(24);
-		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-
-		auto* layout = new QHBoxLayout(this);
-		layout->setContentsMargins(8, 0, 4, 0);
-		layout->setSpacing(6);
-
-		auto* accent = new QFrame(this);
-		accent->setObjectName(QStringLiteral("openloopsDockAccent"));
-		accent->setFixedSize(3, 12);
-		layout->addWidget(accent);
-
-		if (!icon.isNull())
-		{
-			auto* iconLbl = new QLabel(this);
-			iconLbl->setPixmap(icon.pixmap(14, 14));
-			iconLbl->setFixedSize(14, 14);
-			iconLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
-			layout->addWidget(iconLbl);
-		}
-
-		m_titleLabel = new QLabel(title, this);
-		m_titleLabel->setObjectName(QStringLiteral("openloopsDockTitle"));
-		m_titleLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
-		layout->addWidget(m_titleLabel, 1);
-
-		// Wayland-safe dock placement menu (Move Left/Right/Top/Bottom, Tab with..., Float/Dock)
-		m_menuBtn = new QToolButton(this);
-		m_menuBtn->setObjectName(QStringLiteral("openloopsDockBtn"));
-		m_menuBtn->setAutoRaise(true);
-		m_menuBtn->setFixedSize(18, 18);
-		m_menuBtn->setFocusPolicy(Qt::NoFocus);
-		m_menuBtn->setText(QStringLiteral("⋮"));
-		m_menuBtn->setToolTip(QObject::tr("Move or tab panel (Left / Right / Top / Bottom)"));
-		connect(m_menuBtn, &QToolButton::clicked, this, [this]() {
-			showPlacementMenu(m_menuBtn->mapToGlobal(QPoint(0, m_menuBtn->height())));
-		});
-		layout->addWidget(m_menuBtn);
-
-		m_floatBtn = new QToolButton(this);
-		m_floatBtn->setObjectName(QStringLiteral("openloopsDockBtn"));
-		m_floatBtn->setAutoRaise(true);
-		m_floatBtn->setFixedSize(18, 18);
-		m_floatBtn->setFocusPolicy(Qt::NoFocus);
-		m_floatBtn->setText(QStringLiteral("⧉"));
-		m_floatBtn->setToolTip(QObject::tr("Float / Dock panel (or double-click title bar)"));
-		connect(m_floatBtn, &QToolButton::clicked, dock, [dock]() {
-			dock->setFloating(!dock->isFloating());
-		});
-		layout->addWidget(m_floatBtn);
-
-		m_closeBtn = new QToolButton(this);
-		m_closeBtn->setObjectName(QStringLiteral("openloopsDockCloseBtn"));
-		m_closeBtn->setAutoRaise(true);
-		m_closeBtn->setFixedSize(18, 18);
-		m_closeBtn->setFocusPolicy(Qt::NoFocus);
-		m_closeBtn->setText(QStringLiteral("×"));
-		m_closeBtn->setToolTip(QObject::tr("Hide panel"));
-		connect(m_closeBtn, &QToolButton::clicked, dock, &QDockWidget::close);
-		layout->addWidget(m_closeBtn);
-
-		connect(dock, &QDockWidget::windowTitleChanged, m_titleLabel, &QLabel::setText);
-		connect(dock, &QDockWidget::topLevelChanged, this, [this](bool floating) {
-			m_floatBtn->setText(floating ? QStringLiteral("⊞") : QStringLiteral("⧉"));
-		});
-	}
-
-protected:
-	void contextMenuEvent(QContextMenuEvent* event) override
-	{
-		showPlacementMenu(event->globalPos());
-		event->accept();
-	}
-
-	void mousePressEvent(QMouseEvent* event) override
-	{
-		// On Wayland, client-side QDockWidget drag calls grabMouse() and QWidget::move(),
-		// which Wayland rejects for non-popup windows. Use native compositor startSystemMove()
-		// when dragging an already-floating panel, while preserving double-click to re-dock.
-		if (event->button() == Qt::LeftButton && m_dock && m_dock->isFloating() && isWaylandSession())
-		{
-			m_dragStartPos = event->pos();
-			m_waylandMovePending = true;
-			event->accept();
-			return;
-		}
-		QFrame::mousePressEvent(event);
-	}
-
-	void mouseMoveEvent(QMouseEvent* event) override
-	{
-		if (m_waylandMovePending && m_dock && m_dock->isFloating() && (event->buttons() & Qt::LeftButton))
-		{
-			if ((event->pos() - m_dragStartPos).manhattanLength() >= QApplication::startDragDistance())
-			{
-				m_waylandMovePending = false;
-				if (QWindow* wh = m_dock->windowHandle())
-				{
-					wh->startSystemMove();
-				}
-			}
-			event->accept();
-			return;
-		}
-		QFrame::mouseMoveEvent(event);
-	}
-
-	void mouseReleaseEvent(QMouseEvent* event) override
-	{
-		if (m_waylandMovePending)
-		{
-			m_waylandMovePending = false;
-			event->accept();
-			return;
-		}
-		QFrame::mouseReleaseEvent(event);
-	}
-
-	void mouseDoubleClickEvent(QMouseEvent* event) override
-	{
-		if (event->button() == Qt::LeftButton && m_dock)
-		{
-			m_waylandMovePending = false;
-			m_dock->setFloating(!m_dock->isFloating());
-			event->accept();
-			return;
-		}
-		QFrame::mouseDoubleClickEvent(event);
-	}
-
-private:
-	void showPlacementMenu(const QPoint& globalPos)
-	{
-		if (!m_workspace || !m_dock) { return; }
-
-		QMenu menu(this);
-		menu.addAction(QObject::tr("Move to Left"), [this]() {
-			m_workspace->movePanelToArea(m_panelId, Qt::LeftDockWidgetArea);
-		});
-		menu.addAction(QObject::tr("Move to Right"), [this]() {
-			m_workspace->movePanelToArea(m_panelId, Qt::RightDockWidgetArea);
-		});
-		menu.addAction(QObject::tr("Move to Top"), [this]() {
-			m_workspace->movePanelToArea(m_panelId, Qt::TopDockWidgetArea);
-		});
-		menu.addAction(QObject::tr("Move to Bottom"), [this]() {
-			m_workspace->movePanelToArea(m_panelId, Qt::BottomDockWidgetArea);
-		});
-
-		auto* tabMenu = menu.addMenu(QObject::tr("Tab with"));
-		int tabTargets = 0;
-		for (int i = 0; i < static_cast<int>(StudioDockWorkspace::PanelId::Count); ++i)
-		{
-			const auto targetId = static_cast<StudioDockWorkspace::PanelId>(i);
-			if (targetId == m_panelId) { continue; }
-			QDockWidget* targetDock = m_workspace->dockForPanel(targetId);
-			if (!targetDock || targetDock->isHidden() || targetDock->isFloating()) { continue; }
-			tabMenu->addAction(targetDock->windowTitle(), [this, targetId]() {
-				m_workspace->tabPanelWith(m_panelId, targetId);
-			});
-			++tabTargets;
-		}
-		if (tabTargets == 0)
-		{
-			tabMenu->setEnabled(false);
-		}
-
-		menu.addSeparator();
-		menu.addAction(
-			m_dock->isFloating() ? QObject::tr("Dock into Workspace") : QObject::tr("Float as Window"),
-			[this]() { m_dock->setFloating(!m_dock->isFloating()); });
-		menu.addAction(QObject::tr("Hide Panel"), m_dock, &QDockWidget::close);
-		menu.exec(globalPos);
-	}
-
-	StudioDockWorkspace* m_workspace = nullptr;
-	StudioDockWorkspace::PanelId m_panelId = StudioDockWorkspace::PanelId::SongEditor;
-	QDockWidget* m_dock = nullptr;
-	QLabel* m_titleLabel = nullptr;
-	QToolButton* m_menuBtn = nullptr;
-	QToolButton* m_floatBtn = nullptr;
-	QToolButton* m_closeBtn = nullptr;
-	QPoint m_dragStartPos;
-	bool m_waylandMovePending = false;
-};
 
 } // namespace
 
 StudioDockWorkspace::StudioDockWorkspace(QWidget* parent)
-	: QMainWindow(parent, Qt::Widget)
+	: QWidget(parent)
 {
-	// QMainWindow's constructor unconditionally ORs Qt::Window into window flags.
-	// Reset to Qt::Widget when parented so this container stays embedded inside
-	// MainWindow's workspace stack instead of detaching as a separate top-level window.
-	if (parent)
-	{
-		setWindowFlags(Qt::Widget);
-	}
 	setObjectName(QStringLiteral("studioDockWorkspace"));
-	setCentralWidget(nullptr);
-	// Avoid QMainWindow::GroupedDragging: Qt 6's QDockWidgetGroupWindow triggers
-	// use-after-free crashes when tearing or re-docking tabs, especially under Wayland.
-	setDockOptions(
-		QMainWindow::AllowNestedDocks |
-		QMainWindow::AllowTabbedDocks |
-		QMainWindow::AnimatedDocks);
-	setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
-	setAnimated(true);
+	setAutoFillBackground(true);
+
+	auto* rootLayout = new QVBoxLayout(this);
+	rootLayout->setContentsMargins(0, 0, 0, 0);
+	rootLayout->setSpacing(0);
+
+	m_stack = new QStackedWidget(this);
+	rootLayout->addWidget(m_stack);
+
+	m_vSplitter = new QSplitter(Qt::Vertical, m_stack);
+	m_vSplitter->setObjectName(QStringLiteral("studioWorkspaceSplitter"));
+	m_vSplitter->setHandleWidth(kSplitterHandleWidth);
+	m_vSplitter->setOpaqueResize(true);
+	m_vSplitter->setChildrenCollapsible(false);
+
+	m_hSplitter = new QSplitter(Qt::Horizontal, m_vSplitter);
+	m_hSplitter->setObjectName(QStringLiteral("studioWorkspaceSplitter"));
+	m_hSplitter->setHandleWidth(kSplitterHandleWidth);
+	m_hSplitter->setOpaqueResize(true);
+	m_hSplitter->setChildrenCollapsible(false);
+
+	m_leftTabs = createPaneTabWidget(Pane::Left);
+	m_rightTabs = createPaneTabWidget(Pane::Right);
+	m_bottomTabs = createPaneTabWidget(Pane::Bottom);
+
+	m_hSplitter->addWidget(m_leftTabs);
+	m_hSplitter->addWidget(m_rightTabs);
+	m_vSplitter->addWidget(m_hSplitter);
+	m_vSplitter->addWidget(m_bottomTabs);
+
+	m_emptyState = new QLabel(
+		tr("All studio panels are hidden.\nUse Alt+1..4 (Arrange / Compose / Beat / Mix) or Ctrl+1..7 to open panels."),
+		m_stack);
+	m_emptyState->setObjectName(QStringLiteral("studioWorkspaceEmptyState"));
+	m_emptyState->setAlignment(Qt::AlignCenter);
+
+	m_stack->addWidget(m_vSplitter);
+	m_stack->addWidget(m_emptyState);
+	m_stack->setCurrentWidget(m_emptyState);
+
+	m_hiddenHost = new QWidget(this);
+	m_hiddenHost->setObjectName(QStringLiteral("studioHiddenPanelHost"));
+	m_hiddenHost->hide();
+
+	updatePaneVisibility();
 }
 
-QDockWidget* StudioDockWorkspace::registerPanel(
+StudioDockWorkspace::Pane StudioDockWorkspace::defaultPaneForPanel(PanelId id)
+{
+	switch (id)
+	{
+		case PanelId::SongEditor:
+			return Pane::Left;
+		case PanelId::Mixer:
+		case PanelId::ControllerRack:
+			return Pane::Bottom;
+		case PanelId::PianoRoll:
+		case PanelId::PatternEditor:
+		case PanelId::AutomationEditor:
+		case PanelId::ProjectNotes:
+		case PanelId::Count:
+			return Pane::Right;
+	}
+	return Pane::Right;
+}
+
+QTabWidget* StudioDockWorkspace::createPaneTabWidget(Pane pane)
+{
+	auto* tabs = new QTabWidget(this);
+	tabs->setObjectName(QStringLiteral("studioPaneTabs"));
+	tabs->setDocumentMode(true);
+	tabs->setMovable(true);
+	tabs->setTabsClosable(true);
+	tabs->setElideMode(Qt::ElideNone);
+	tabs->setUsesScrollButtons(true);
+	tabs->setAutoFillBackground(true);
+
+	if (QTabBar* bar = tabs->tabBar())
+	{
+		bar->setExpanding(false);
+		bar->setContextMenuPolicy(Qt::CustomContextMenu);
+		connect(bar, &QTabBar::customContextMenuRequested, this, [this, pane, bar](const QPoint& pos) {
+			const int tabIdx = bar->tabAt(pos);
+			showPaneContextMenu(pane, bar->mapToGlobal(pos), tabIdx);
+		});
+	}
+
+	auto* menuBtn = new QToolButton(tabs);
+	menuBtn->setObjectName(QStringLiteral("studioPaneMenuBtn"));
+	menuBtn->setText(QStringLiteral("⋮"));
+	menuBtn->setAutoRaise(true);
+	menuBtn->setFixedSize(24, 24);
+	menuBtn->setFocusPolicy(Qt::NoFocus);
+	menuBtn->setToolTip(tr("Move active panel or open hidden panels"));
+	connect(menuBtn, &QToolButton::clicked, this, [this, pane, tabs, menuBtn]() {
+		showPaneContextMenu(pane, menuBtn->mapToGlobal(QPoint(0, menuBtn->height())), tabs->currentIndex());
+	});
+	tabs->setCornerWidget(menuBtn, Qt::TopRightCorner);
+
+	connect(tabs, &QTabWidget::tabCloseRequested, this, [this, tabs](int index) {
+		QWidget* w = tabs->widget(index);
+		const PanelId id = panelIdForWidget(w);
+		if (id != PanelId::Count)
+		{
+			placePanelInPane(id, Pane::Hidden, false, false);
+		}
+	});
+
+	connect(tabs, &QTabWidget::currentChanged, this, [tabs](int index) {
+		if (QWidget* w = tabs->widget(index))
+		{
+			w->update();
+		}
+	});
+
+	return tabs;
+}
+
+bool StudioDockWorkspace::registerPanel(
 	PanelId id,
 	QWidget* content,
 	const QString& title,
@@ -280,178 +178,217 @@ QDockWidget* StudioDockWorkspace::registerPanel(
 	const QIcon& icon)
 {
 	const auto idx = static_cast<size_t>(id);
-	if (idx >= m_docks.size() || !content)
+	if (idx >= m_panels.size() || !content)
 	{
-		return nullptr;
+		return false;
 	}
 
-	if (m_docks[idx])
+	if (m_panels[idx].widget)
 	{
 		takePanelWidget(id);
 	}
 
-	auto* dock = new QDockWidget(title, this);
-	dock->setObjectName(objectName);
-	dock->setAllowedAreas(Qt::AllDockWidgetAreas);
-	dock->setFeatures(
-		QDockWidget::DockWidgetMovable |
-		QDockWidget::DockWidgetFloatable |
-		QDockWidget::DockWidgetClosable);
-	dock->setAutoFillBackground(true);
-	dock->setTitleBarWidget(new DockTitleBar(this, id, dock, title, icon));
-	dock->setWidget(content);
+	// Clear Qt::Window flag on QMainWindow-derived Editor widgets so they embed
+	// cleanly inside QTabWidget without detaching as top-level windows.
 	if (content->isWindow())
 	{
 		content->setWindowFlags(Qt::Widget);
 	}
 	content->setAutoFillBackground(true);
-	content->setVisible(true);
+	content->hide();
+	content->setParent(m_hiddenHost, Qt::Widget);
 
-	dock->installEventFilter(this);
-	content->installEventFilter(this);
+	PanelEntry entry;
+	entry.widget = content;
+	entry.title = title;
+	entry.objectName = objectName;
+	entry.icon = icon;
+	entry.pane = Pane::Hidden;
+	entry.preferredPane = defaultPaneForPanel(id);
 
-	connect(dock, &QDockWidget::visibilityChanged, this, [this, dock](bool visible) {
-		if (visible)
-		{
-			repaintDock(dock);
-		}
-		syncDockTabBars();
-		update();
-	});
-	connect(dock, &QDockWidget::dockLocationChanged, this, [this]() {
-		syncDockTabBars();
-	});
-
-	m_docks[idx] = dock;
+	m_panels[idx] = std::move(entry);
 	m_contentToPanel.insert(content, id);
-
-	addDockWidget(Qt::TopDockWidgetArea, dock);
-	syncDockTabBars();
-	return dock;
+	updatePaneVisibility();
+	return true;
 }
 
 QWidget* StudioDockWorkspace::takePanelWidget(PanelId id)
 {
 	const auto idx = static_cast<size_t>(id);
-	if (idx >= m_docks.size() || !m_docks[idx])
+	if (idx >= m_panels.size() || !m_panels[idx].widget)
 	{
 		return nullptr;
 	}
 
-	QDockWidget* dock = m_docks[idx];
-	QWidget* content = dock->widget();
-	if (content)
+	QWidget* content = m_panels[idx].widget;
+	if (QTabWidget* tabs = paneWidget(m_panels[idx].pane))
 	{
-		content->removeEventFilter(this);
-		m_contentToPanel.remove(content);
-		dock->setWidget(nullptr);
-		content->setParent(nullptr);
+		const int tabIdx = tabs->indexOf(content);
+		if (tabIdx >= 0)
+		{
+			tabs->removeTab(tabIdx);
+		}
 	}
-	dock->removeEventFilter(this);
-	removeDockWidget(dock);
-	dock->deleteLater();
-	m_docks[idx] = nullptr;
+
+	m_contentToPanel.remove(content);
+	m_panels[idx] = PanelEntry{};
+	content->setParent(nullptr);
+	updatePaneVisibility();
 	return content;
 }
 
-QDockWidget* StudioDockWorkspace::dockForPanel(PanelId id) const
+bool StudioDockWorkspace::hasPanel(const QWidget* content) const
 {
-	const auto idx = static_cast<size_t>(id);
-	if (idx >= m_docks.size())
-	{
-		return nullptr;
-	}
-	return m_docks[idx];
+	return panelIdForWidget(content) != PanelId::Count;
 }
 
-QDockWidget* StudioDockWorkspace::dockForWidget(const QWidget* content) const
+bool StudioDockWorkspace::isPanelVisible(PanelId id) const
 {
-	if (!content) { return nullptr; }
+	const auto idx = static_cast<size_t>(id);
+	if (idx >= m_panels.size() || !m_panels[idx].widget)
+	{
+		return false;
+	}
+	return isVisiblePane(m_panels[idx].pane);
+}
+
+bool StudioDockWorkspace::isPanelVisible(const QWidget* content) const
+{
+	const PanelId id = panelIdForWidget(content);
+	return id != PanelId::Count && isPanelVisible(id);
+}
+
+StudioDockWorkspace::Pane StudioDockWorkspace::panelPane(PanelId id) const
+{
+	const auto idx = static_cast<size_t>(id);
+	if (idx >= m_panels.size() || !m_panels[idx].widget)
+	{
+		return Pane::Hidden;
+	}
+	return m_panels[idx].pane;
+}
+
+QTabWidget* StudioDockWorkspace::paneWidget(Pane pane) const
+{
+	switch (pane)
+	{
+		case Pane::Left:
+			return m_leftTabs;
+		case Pane::Right:
+			return m_rightTabs;
+		case Pane::Bottom:
+			return m_bottomTabs;
+		case Pane::Hidden:
+			return nullptr;
+	}
+	return nullptr;
+}
+
+StudioDockWorkspace::PanelId StudioDockWorkspace::panelIdForWidget(const QWidget* content) const
+{
+	if (!content) { return PanelId::Count; }
 	const auto it = m_contentToPanel.constFind(content);
 	if (it == m_contentToPanel.constEnd())
 	{
-		return nullptr;
+		return PanelId::Count;
 	}
-	return dockForPanel(it.value());
+	return it.value();
 }
 
-void StudioDockWorkspace::repaintDock(QDockWidget* dock) const
+void StudioDockWorkspace::placePanelInPane(PanelId id, Pane pane, bool makeActive, bool adjustSplitters)
 {
-	if (!dock || dock->isHidden()) { return; }
-	dock->update();
-	if (QWidget* w = dock->widget())
+	const auto idx = static_cast<size_t>(id);
+	if (idx >= m_panels.size() || !m_panels[idx].widget)
 	{
-		w->update();
-		const auto scrolls = w->findChildren<QScrollArea*>();
-		for (QScrollArea* sa : scrolls)
+		return;
+	}
+
+	PanelEntry& entry = m_panels[idx];
+	QWidget* w = entry.widget;
+
+	const bool wasLeftEmpty = m_leftTabs->count() == 0;
+	const bool wasRightEmpty = m_rightTabs->count() == 0;
+	const bool wasBottomEmpty = m_bottomTabs->count() == 0;
+
+	if (entry.pane == pane)
+	{
+		if (QTabWidget* tabs = paneWidget(pane); tabs && makeActive)
 		{
-			if (sa && sa->viewport())
-			{
-				sa->viewport()->update();
-			}
+			tabs->setCurrentWidget(w);
+			w->update();
+		}
+		return;
+	}
+
+	// Remove from old pane
+	if (QTabWidget* oldTabs = paneWidget(entry.pane))
+	{
+		const int oldIdx = oldTabs->indexOf(w);
+		if (oldIdx >= 0)
+		{
+			oldTabs->removeTab(oldIdx);
 		}
 	}
-}
 
-void StudioDockWorkspace::onDockTabChanged(int index)
-{
-	auto* bar = qobject_cast<QTabBar*>(sender());
-	if (!bar || index < 0 || index >= bar->count()) { return; }
-	const QString title = bar->tabText(index);
-	for (QDockWidget* dock : m_docks)
-	{
-		if (dock && !dock->isHidden() && dock->windowTitle() == title)
-		{
-			repaintDock(dock);
-			QTimer::singleShot(0, dock, [this, dock]() {
-				repaintDock(dock);
-			});
-			break;
-		}
-	}
-}
+	entry.pane = pane;
 
-void StudioDockWorkspace::syncDockTabBars()
-{
-	const auto tabBars = findChildren<QTabBar*>(QString(), Qt::FindDirectChildrenOnly);
-	for (QTabBar* bar : tabBars)
+	if (pane == Pane::Hidden)
 	{
-		if (!bar) { continue; }
-		if (!bar->isMovable())
-		{
-			bar->setMovable(true);
-		}
-		connect(bar, &QTabBar::currentChanged, this, &StudioDockWorkspace::onDockTabChanged, Qt::UniqueConnection);
-	}
-}
-
-void StudioDockWorkspace::resetAllDocksForPreset()
-{
-	for (QDockWidget* dock : m_docks)
-	{
-		if (!dock) { continue; }
-		if (dock->isFloating())
-		{
-			dock->setFloating(false);
-		}
-		removeDockWidget(dock);
-		dock->hide();
-	}
-}
-
-void StudioDockWorkspace::attachHiddenTab(QDockWidget* anchor, QDockWidget* hiddenDock)
-{
-	if (!hiddenDock) { return; }
-	if (anchor)
-	{
-		addDockWidget(dockWidgetArea(anchor), hiddenDock);
-		tabifyDockWidget(anchor, hiddenDock);
+		w->hide();
+		w->setParent(m_hiddenHost, Qt::Widget);
 	}
 	else
 	{
-		addDockWidget(Qt::RightDockWidgetArea, hiddenDock);
+		entry.preferredPane = pane;
+		if (w->isWindow())
+		{
+			w->setWindowFlags(Qt::Widget);
+		}
+		QTabWidget* targetTabs = paneWidget(pane);
+		const int newIdx = targetTabs->addTab(w, entry.icon, entry.title);
+		if (makeActive)
+		{
+			targetTabs->setCurrentIndex(newIdx);
+		}
 	}
-	hiddenDock->hide();
+
+	updatePaneVisibility();
+
+	if (adjustSplitters)
+	{
+		const int totalW = std::max(width(), 1200);
+		const int totalH = std::max(height(), 700);
+
+		if ((pane == Pane::Left && wasLeftEmpty && m_rightTabs->count() > 0)
+			|| (pane == Pane::Right && wasRightEmpty && m_leftTabs->count() > 0))
+		{
+			const int leftW = static_cast<int>(totalW * 0.50);
+			m_hSplitter->setSizes({leftW, totalW - leftW});
+		}
+		if (pane == Pane::Bottom && wasBottomEmpty && (m_leftTabs->count() > 0 || m_rightTabs->count() > 0))
+		{
+			const int topH = static_cast<int>(totalH * 0.62);
+			m_vSplitter->setSizes({topH, totalH - topH});
+		}
+	}
+}
+
+void StudioDockWorkspace::updatePaneVisibility()
+{
+	const bool hasLeft = m_leftTabs && m_leftTabs->count() > 0;
+	const bool hasRight = m_rightTabs && m_rightTabs->count() > 0;
+	const bool hasTop = hasLeft || hasRight;
+	const bool hasBottom = m_bottomTabs && m_bottomTabs->count() > 0;
+
+	if (m_leftTabs) { m_leftTabs->setVisible(hasLeft); }
+	if (m_rightTabs) { m_rightTabs->setVisible(hasRight); }
+	if (m_hSplitter) { m_hSplitter->setVisible(hasTop); }
+	if (m_bottomTabs) { m_bottomTabs->setVisible(hasBottom); }
+
+	if (m_stack)
+	{
+		m_stack->setCurrentWidget((hasTop || hasBottom) ? static_cast<QWidget*>(m_vSplitter) : static_cast<QWidget*>(m_emptyState));
+	}
 }
 
 void StudioDockWorkspace::applyPreset(MainWindow::WorkspaceLayout layout)
@@ -461,403 +398,238 @@ void StudioDockWorkspace::applyPreset(MainWindow::WorkspaceLayout layout)
 		return;
 	}
 
-	const bool prevSuppress = m_suppressAutoRaise;
-	m_suppressAutoRaise = true;
-
-	QDockWidget* song = dockForPanel(PanelId::SongEditor);
-	QDockWidget* mixer = dockForPanel(PanelId::Mixer);
-	QDockWidget* piano = dockForPanel(PanelId::PianoRoll);
-	QDockWidget* pattern = dockForPanel(PanelId::PatternEditor);
-	QDockWidget* automation = dockForPanel(PanelId::AutomationEditor);
-	QDockWidget* controller = dockForPanel(PanelId::ControllerRack);
-	QDockWidget* notes = dockForPanel(PanelId::ProjectNotes);
-	QDockWidget* devices = dockForPanel(PanelId::DeviceRack);
-
-	resetAllDocksForPreset();
+	// Hide all panels first so tab order and pane assignments are deterministic
+	for (int i = 0; i < static_cast<int>(PanelId::Count); ++i)
+	{
+		const auto id = static_cast<PanelId>(i);
+		placePanelInPane(id, Pane::Hidden, false, false);
+		m_panels[static_cast<size_t>(i)].preferredPane = defaultPaneForPanel(id);
+	}
 
 	const int totalW = std::max(width(), 1200);
 	const int totalH = std::max(height(), 700);
 
-	auto showDock = [](QDockWidget* dock) {
-		if (!dock) { return; }
-		dock->show();
-		if (dock->widget()) { dock->widget()->show(); }
+	auto place = [this](PanelId id, Pane pane, bool makeActive = false) {
+		placePanelInPane(id, pane, makeActive, false);
 	};
 
 	switch (layout)
 	{
 		case MainWindow::WorkspaceLayout::Arrange:
 		{
-			// 3-column studio default (perform all splits BEFORE tabifying):
-			//   Left:   Song Editor (~40%)
-			//   Center: Piano Roll | Pattern Editor | Automation (tabbed, ~34%)
-			//   Right:  Devices (Instruments & FX) | Mixer (tabbed side panel, ~26%)
-			QDockWidget* centerAnchor = piano ? piano : pattern;
-			QDockWidget* rightAnchor = devices ? devices : mixer;
-
-			if (song)
+			// Ultrawide-friendly studio default:
+			//   Left (~52%):  Song Editor
+			//   Right (~48%): Piano Roll (active) | Pattern Editor | Automation Editor
+			//   Hidden (Ctrl+5..7 to toggle): Mixer (Bottom), Controller Rack (Bottom), Project Notes (Right)
+			place(PanelId::SongEditor, Pane::Left, true);
+			place(PanelId::PianoRoll, Pane::Right, true);
+			place(PanelId::PatternEditor, Pane::Right, false);
+			place(PanelId::AutomationEditor, Pane::Right, false);
+			if (m_panels[static_cast<size_t>(PanelId::PianoRoll)].widget)
 			{
-				addDockWidget(Qt::LeftDockWidgetArea, song);
-				showDock(song);
+				m_rightTabs->setCurrentWidget(m_panels[static_cast<size_t>(PanelId::PianoRoll)].widget);
 			}
-			if (centerAnchor)
-			{
-				if (song)
-				{
-					splitDockWidget(song, centerAnchor, Qt::Horizontal);
-				}
-				else
-				{
-					addDockWidget(Qt::RightDockWidgetArea, centerAnchor);
-				}
-				showDock(centerAnchor);
-			}
-			if (rightAnchor)
-			{
-				addDockWidget(Qt::RightDockWidgetArea, rightAnchor);
-				showDock(rightAnchor);
-			}
-
-			// Now tabify secondary panels onto their column anchors
-			if (pattern && pattern != centerAnchor)
-			{
-				addDockWidget(dockWidgetArea(centerAnchor), pattern);
-				tabifyDockWidget(centerAnchor, pattern);
-				showDock(pattern);
-			}
-			if (automation)
-			{
-				attachHiddenTab(centerAnchor ? centerAnchor : song, automation);
-			}
-			if (mixer && mixer != rightAnchor)
-			{
-				addDockWidget(Qt::RightDockWidgetArea, mixer);
-				tabifyDockWidget(rightAnchor, mixer);
-				showDock(mixer);
-			}
-
-			attachHiddenTab(rightAnchor ? rightAnchor : song, controller);
-			attachHiddenTab(rightAnchor ? rightAnchor : song, notes);
-
-			if (song && centerAnchor && rightAnchor)
-			{
-				const int songW = static_cast<int>(totalW * 0.40);
-				const int centerW = static_cast<int>(totalW * 0.34);
-				const int rightW = totalW - songW - centerW;
-				resizeDocks({song, centerAnchor, rightAnchor}, {songW, centerW, rightW}, Qt::Horizontal);
-			}
-			else if (song && centerAnchor)
-			{
-				const int songW = static_cast<int>(totalW * 0.52);
-				resizeDocks({song, centerAnchor}, {songW, totalW - songW}, Qt::Horizontal);
-			}
-
-			if (song) { song->raise(); }
-			if (centerAnchor) { centerAnchor->raise(); }
-			if (rightAnchor) { rightAnchor->raise(); }
+			updatePaneVisibility();
+			const int leftW = static_cast<int>(totalW * 0.52);
+			m_hSplitter->setSizes({leftW, totalW - leftW});
 			break;
 		}
 		case MainWindow::WorkspaceLayout::Compose:
 		{
-			if (song)
+			// Left (~46%): Song Editor | Right (~54%): Piano Roll (active) | Automation Editor
+			place(PanelId::SongEditor, Pane::Left, true);
+			place(PanelId::PianoRoll, Pane::Right, true);
+			place(PanelId::AutomationEditor, Pane::Right, false);
+			if (m_panels[static_cast<size_t>(PanelId::PianoRoll)].widget)
 			{
-				addDockWidget(Qt::LeftDockWidgetArea, song);
-				showDock(song);
+				m_rightTabs->setCurrentWidget(m_panels[static_cast<size_t>(PanelId::PianoRoll)].widget);
 			}
-			if (piano)
-			{
-				addDockWidget(Qt::RightDockWidgetArea, piano);
-				showDock(piano);
-			}
-			if (automation)
-			{
-				addDockWidget(Qt::RightDockWidgetArea, automation);
-				if (piano)
-				{
-					tabifyDockWidget(piano, automation);
-				}
-				showDock(automation);
-			}
-
-			attachHiddenTab(piano ? piano : song, pattern);
-			attachHiddenTab(piano ? piano : song, devices);
-			if (mixer)
-			{
-				addDockWidget(Qt::BottomDockWidgetArea, mixer);
-				mixer->hide();
-			}
-			attachHiddenTab(mixer ? mixer : song, controller);
-			attachHiddenTab(mixer ? mixer : song, notes);
-
-			if (song && piano)
-			{
-				const int songW = static_cast<int>(totalW * 0.46);
-				resizeDocks({song, piano}, {songW, totalW - songW}, Qt::Horizontal);
-			}
-			if (song) { song->raise(); }
-			if (piano) { piano->raise(); }
+			updatePaneVisibility();
+			const int leftW = static_cast<int>(totalW * 0.46);
+			m_hSplitter->setSizes({leftW, totalW - leftW});
 			break;
 		}
 		case MainWindow::WorkspaceLayout::Beat:
 		{
-			// Pattern Editor on the left (crisp half-width proportion) + Devices | Mixer side panel on right
-			if (pattern)
+			// Left (~55%): Pattern Editor (compact beat proportions)
+			// Right (~45%): Song Editor (active) | Mixer
+			place(PanelId::PatternEditor, Pane::Left, true);
+			place(PanelId::SongEditor, Pane::Right, true);
+			place(PanelId::Mixer, Pane::Right, false);
+			if (m_panels[static_cast<size_t>(PanelId::SongEditor)].widget)
 			{
-				addDockWidget(Qt::LeftDockWidgetArea, pattern);
-				showDock(pattern);
+				m_rightTabs->setCurrentWidget(m_panels[static_cast<size_t>(PanelId::SongEditor)].widget);
 			}
-			QDockWidget* rightAnchor = devices ? devices : mixer;
-			if (rightAnchor)
-			{
-				addDockWidget(Qt::RightDockWidgetArea, rightAnchor);
-				showDock(rightAnchor);
-			}
-			if (mixer && mixer != rightAnchor)
-			{
-				addDockWidget(Qt::RightDockWidgetArea, mixer);
-				tabifyDockWidget(rightAnchor, mixer);
-				showDock(mixer);
-			}
-
-			attachHiddenTab(pattern, song);
-			attachHiddenTab(pattern, piano);
-			attachHiddenTab(pattern, automation);
-			attachHiddenTab(rightAnchor ? rightAnchor : pattern, controller);
-			attachHiddenTab(rightAnchor ? rightAnchor : pattern, notes);
-
-			if (pattern && rightAnchor)
-			{
-				const int patW = static_cast<int>(totalW * 0.56);
-				resizeDocks({pattern, rightAnchor}, {patW, totalW - patW}, Qt::Horizontal);
-			}
-			if (pattern) { pattern->raise(); }
-			if (rightAnchor) { rightAnchor->raise(); }
+			updatePaneVisibility();
+			const int leftW = static_cast<int>(totalW * 0.55);
+			m_hSplitter->setSizes({leftW, totalW - leftW});
 			break;
 		}
 		case MainWindow::WorkspaceLayout::Mix:
 		{
-			// Compact Song Editor on top + wide full-console Mixer (tabbed with Devices) on bottom
-			if (song)
-			{
-				addDockWidget(Qt::TopDockWidgetArea, song);
-				showDock(song);
-			}
-			if (mixer)
-			{
-				addDockWidget(Qt::BottomDockWidgetArea, mixer);
-				showDock(mixer);
-			}
-			if (devices)
-			{
-				addDockWidget(Qt::BottomDockWidgetArea, devices);
-				if (mixer)
-				{
-					tabifyDockWidget(mixer, devices);
-				}
-				showDock(devices);
-			}
-
-			attachHiddenTab(song, pattern);
-			attachHiddenTab(song, piano);
-			attachHiddenTab(song, automation);
-			attachHiddenTab(mixer ? mixer : song, controller);
-			attachHiddenTab(mixer ? mixer : song, notes);
-
-			if (song && mixer)
-			{
-				const int songH = static_cast<int>(totalH * 0.30);
-				resizeDocks({song, mixer}, {songH, totalH - songH}, Qt::Vertical);
-			}
-			if (song) { song->raise(); }
-			if (mixer) { mixer->raise(); }
+			// Top (~32%): Song Editor (full width)
+			// Bottom (~68%): Mixer (full-width console)
+			place(PanelId::SongEditor, Pane::Left, true);
+			place(PanelId::Mixer, Pane::Bottom, true);
+			updatePaneVisibility();
+			const int topH = static_cast<int>(totalH * 0.32);
+			m_vSplitter->setSizes({topH, totalH - topH});
 			break;
 		}
 		case MainWindow::WorkspaceLayout::Free:
 			break;
 	}
 
-	m_suppressAutoRaise = prevSuppress;
-	syncDockTabBars();
-	for (QDockWidget* dock : m_docks)
-	{
-		if (dock && !dock->isHidden())
-		{
-			repaintDock(dock);
-		}
-	}
 	update();
-}
-
-void StudioDockWorkspace::movePanelToArea(PanelId id, Qt::DockWidgetArea area)
-{
-	QDockWidget* dock = dockForPanel(id);
-	if (!dock) { return; }
-
-	const bool prevSuppress = m_suppressAutoRaise;
-	m_suppressAutoRaise = true;
-
-	if (dock->isFloating())
-	{
-		dock->setFloating(false);
-	}
-	removeDockWidget(dock);
-	addDockWidget(area, dock);
-	dock->show();
-	dock->raise();
-	if (dock->widget()) { dock->widget()->show(); }
-
-	// Give reasonable initial size when moving to Right/Left/Bottom/Top
-	const int totalW = std::max(width(), 1200);
-	const int totalH = std::max(height(), 700);
-	if (area == Qt::BottomDockWidgetArea || area == Qt::TopDockWidgetArea)
-	{
-		resizeDocks({dock}, {static_cast<int>(totalH * 0.32)}, Qt::Vertical);
-	}
-	else if (area == Qt::LeftDockWidgetArea || area == Qt::RightDockWidgetArea)
-	{
-		resizeDocks({dock}, {static_cast<int>(totalW * 0.28)}, Qt::Horizontal);
-	}
-
-	m_suppressAutoRaise = prevSuppress;
-	syncDockTabBars();
-	repaintDock(dock);
-	update();
-}
-
-void StudioDockWorkspace::tabPanelWith(PanelId id, PanelId target)
-{
-	QDockWidget* dock = dockForPanel(id);
-	QDockWidget* anchor = dockForPanel(target);
-	if (!dock || !anchor || dock == anchor) { return; }
-
-	const bool prevSuppress = m_suppressAutoRaise;
-	m_suppressAutoRaise = true;
-
-	if (dock->isFloating())
-	{
-		dock->setFloating(false);
-	}
-	removeDockWidget(dock);
-	addDockWidget(dockWidgetArea(anchor), dock);
-	tabifyDockWidget(anchor, dock);
-	dock->show();
-	dock->raise();
-	if (dock->widget()) { dock->widget()->show(); }
-
-	m_suppressAutoRaise = prevSuppress;
-	syncDockTabBars();
-	repaintDock(dock);
-	update();
-}
-
-void StudioDockWorkspace::togglePanelDockArea(
-	PanelId id,
-	Qt::DockWidgetArea primary,
-	Qt::DockWidgetArea alternate)
-{
-	QDockWidget* dock = dockForPanel(id);
-	if (!dock) { return; }
-
-	const Qt::DockWidgetArea current = dockWidgetArea(dock);
-	const Qt::DockWidgetArea target = (current == alternate) ? primary : alternate;
-	movePanelToArea(id, target);
-}
-
-bool StudioDockWorkspace::isActiveTab(QDockWidget* dock) const
-{
-	if (!dock) { return false; }
-	const auto peers = tabifiedDockWidgets(dock);
-	bool anyPeerVisible = false;
-	for (QDockWidget* peer : peers)
-	{
-		if (peer && !peer->isHidden())
-		{
-			anyPeerVisible = true;
-			break;
-		}
-	}
-	if (!anyPeerVisible)
-	{
-		return true;
-	}
-
-	// Check QMainWindow's internal dock QTabBar matching this dock's title
-	const QString title = dock->windowTitle();
-	const auto tabBars = findChildren<QTabBar*>(QString(), Qt::FindDirectChildrenOnly);
-	for (QTabBar* bar : tabBars)
-	{
-		if (!bar || !bar->isVisible()) { continue; }
-		for (int i = 0; i < bar->count(); ++i)
-		{
-			if (bar->tabText(i) == title)
-			{
-				return bar->currentIndex() == i;
-			}
-		}
-	}
-
-	return !dock->visibleRegion().isEmpty();
 }
 
 bool StudioDockWorkspace::togglePanel(QWidget* content, bool forceShow)
 {
-	QDockWidget* dock = dockForWidget(content);
-	if (!dock)
+	const PanelId id = panelIdForWidget(content);
+	if (id == PanelId::Count)
 	{
 		return false;
 	}
 
-	if (forceShow || dock->isHidden() || !isActiveTab(dock))
+	const PanelEntry& entry = m_panels[static_cast<size_t>(id)];
+	if (!entry.widget)
 	{
-		dock->show();
-		dock->raise();
-		if (dock->isFloating())
-		{
-			dock->activateWindow();
-		}
-		content->show();
-		if (content->isEnabled())
-		{
-			content->setFocus();
-		}
-		repaintDock(dock);
-	}
-	else
-	{
-		dock->hide();
+		return false;
 	}
 
-	syncDockTabBars();
-	update();
+	if (entry.pane == Pane::Hidden)
+	{
+		const Pane target = isVisiblePane(entry.preferredPane) ? entry.preferredPane : defaultPaneForPanel(id);
+		placePanelInPane(id, target, true, true);
+		return true;
+	}
+
+	QTabWidget* tabs = paneWidget(entry.pane);
+	if (forceShow || (tabs && tabs->currentWidget() != entry.widget))
+	{
+		if (tabs)
+		{
+			tabs->setCurrentWidget(entry.widget);
+			entry.widget->update();
+		}
+		return true;
+	}
+
+	placePanelInPane(id, Pane::Hidden, false, false);
 	return true;
 }
 
 void StudioDockWorkspace::showPanel(PanelId id)
 {
-	QDockWidget* dock = dockForPanel(id);
-	if (!dock) { return; }
-	dock->show();
-	dock->raise();
-	if (dock->isFloating())
+	const auto idx = static_cast<size_t>(id);
+	if (idx >= m_panels.size() || !m_panels[idx].widget)
 	{
-		dock->activateWindow();
+		return;
 	}
-	if (dock->widget())
+	const PanelEntry& entry = m_panels[idx];
+	const Pane target = isVisiblePane(entry.pane)
+		? entry.pane
+		: (isVisiblePane(entry.preferredPane) ? entry.preferredPane : defaultPaneForPanel(id));
+	placePanelInPane(id, target, true, true);
+}
+
+void StudioDockWorkspace::movePanelToPane(PanelId id, Pane pane)
+{
+	placePanelInPane(id, pane, pane != Pane::Hidden, true);
+}
+
+void StudioDockWorkspace::showPaneContextMenu(Pane pane, const QPoint& globalPos, int tabIndex)
+{
+	QTabWidget* tabs = paneWidget(pane);
+	if (!tabs) { return; }
+
+	QMenu menu(this);
+
+	PanelId targetId = PanelId::Count;
+	if (tabIndex >= 0 && tabIndex < tabs->count())
 	{
-		dock->widget()->show();
-		if (dock->widget()->isEnabled())
-		{
-			dock->widget()->setFocus();
-		}
+		targetId = panelIdForWidget(tabs->widget(tabIndex));
 	}
-	syncDockTabBars();
-	repaintDock(dock);
-	update();
+
+	if (targetId != PanelId::Count)
+	{
+		auto* moveLeft = menu.addAction(tr("Move to Left Pane"), [this, targetId]() {
+			movePanelToPane(targetId, Pane::Left);
+		});
+		moveLeft->setEnabled(pane != Pane::Left);
+
+		auto* moveRight = menu.addAction(tr("Move to Right Pane"), [this, targetId]() {
+			movePanelToPane(targetId, Pane::Right);
+		});
+		moveRight->setEnabled(pane != Pane::Right);
+
+		auto* moveBottom = menu.addAction(tr("Move to Bottom Pane"), [this, targetId]() {
+			movePanelToPane(targetId, Pane::Bottom);
+		});
+		moveBottom->setEnabled(pane != Pane::Bottom);
+
+		menu.addSeparator();
+		menu.addAction(tr("Hide Panel"), [this, targetId]() {
+			movePanelToPane(targetId, Pane::Hidden);
+		});
+		menu.addSeparator();
+	}
+
+	auto* openMenu = menu.addMenu(tr("Open Panel in This Pane"));
+	int hiddenCount = 0;
+	for (int i = 0; i < static_cast<int>(PanelId::Count); ++i)
+	{
+		const auto id = static_cast<PanelId>(i);
+		const PanelEntry& entry = m_panels[static_cast<size_t>(i)];
+		if (!entry.widget || isVisiblePane(entry.pane)) { continue; }
+		openMenu->addAction(entry.icon, entry.title, [this, id, pane]() {
+			movePanelToPane(id, pane);
+		});
+		++hiddenCount;
+	}
+	if (hiddenCount == 0)
+	{
+		openMenu->setEnabled(false);
+	}
+
+	menu.exec(globalPos);
 }
 
 QByteArray StudioDockWorkspace::saveDockState() const
 {
-	return saveState(kStateVersion);
+	QByteArray out;
+	QDataStream ds(&out, QIODevice::WriteOnly);
+	ds.setVersion(QDataStream::Qt_6_0);
+
+	ds << kStateMagic << static_cast<qint32>(kStateVersion);
+
+	const Pane panes[] = {Pane::Left, Pane::Right, Pane::Bottom};
+	for (Pane pane : panes)
+	{
+		QTabWidget* tabs = paneWidget(pane);
+		const int count = tabs ? tabs->count() : 0;
+		const PanelId activeId = (tabs && tabs->currentWidget())
+			? panelIdForWidget(tabs->currentWidget())
+			: PanelId::Count;
+		const qint32 activeRaw = (activeId == PanelId::Count) ? -1 : static_cast<qint32>(activeId);
+
+		ds << static_cast<qint32>(count) << activeRaw;
+		for (int i = 0; i < count; ++i)
+		{
+			const PanelId id = panelIdForWidget(tabs->widget(i));
+			ds << static_cast<qint32>(id == PanelId::Count ? -1 : static_cast<int>(id));
+		}
+	}
+
+	for (int i = 0; i < static_cast<int>(PanelId::Count); ++i)
+	{
+		ds << static_cast<qint32>(m_panels[static_cast<size_t>(i)].preferredPane);
+	}
+
+	ds << (m_hSplitter ? m_hSplitter->saveState() : QByteArray());
+	ds << (m_vSplitter ? m_vSplitter->saveState() : QByteArray());
+
+	return out;
 }
 
 bool StudioDockWorkspace::restoreDockState(const QByteArray& state)
@@ -866,32 +638,126 @@ bool StudioDockWorkspace::restoreDockState(const QByteArray& state)
 	{
 		return false;
 	}
-	const bool prevSuppress = m_suppressAutoRaise;
-	m_suppressAutoRaise = true;
-	const bool ok = restoreState(state, kStateVersion);
-	if (ok)
+
+	QDataStream ds(state);
+	ds.setVersion(QDataStream::Qt_6_0);
+
+	quint32 magic = 0;
+	qint32 version = 0;
+	ds >> magic >> version;
+	if (ds.status() != QDataStream::Ok || magic != kStateMagic || version != kStateVersion)
 	{
-		for (QDockWidget* dock : m_docks)
+		return false;
+	}
+
+	struct SavedPane
+	{
+		std::vector<PanelId> tabs;
+		PanelId active = PanelId::Count;
+	};
+
+	std::array<SavedPane, 3> savedPanes;
+	std::array<bool, static_cast<size_t>(PanelId::Count)> seen{};
+
+	for (size_t p = 0; p < savedPanes.size(); ++p)
+	{
+		qint32 count = 0;
+		qint32 activeRaw = -1;
+		ds >> count >> activeRaw;
+		if (ds.status() != QDataStream::Ok || count < 0 || count > static_cast<qint32>(PanelId::Count))
 		{
-			if (dock && !dock->isHidden() && dock->widget())
+			return false;
+		}
+		if (activeRaw >= 0 && activeRaw < static_cast<qint32>(PanelId::Count))
+		{
+			savedPanes[p].active = static_cast<PanelId>(activeRaw);
+		}
+		for (qint32 i = 0; i < count; ++i)
+		{
+			qint32 idRaw = -1;
+			ds >> idRaw;
+			if (ds.status() != QDataStream::Ok)
 			{
-				dock->widget()->show();
-				repaintDock(dock);
+				return false;
+			}
+			if (idRaw < 0 || idRaw >= static_cast<qint32>(PanelId::Count))
+			{
+				continue;
+			}
+			const auto id = static_cast<PanelId>(idRaw);
+			if (!seen[static_cast<size_t>(id)])
+			{
+				seen[static_cast<size_t>(id)] = true;
+				savedPanes[p].tabs.push_back(id);
 			}
 		}
-		syncDockTabBars();
-		update();
 	}
-	m_suppressAutoRaise = prevSuppress;
-	return ok;
+
+	std::array<Pane, static_cast<size_t>(PanelId::Count)> savedPreferred{};
+	for (size_t i = 0; i < savedPreferred.size(); ++i)
+	{
+		qint32 prefRaw = static_cast<qint32>(Pane::Right);
+		ds >> prefRaw;
+		if (ds.status() != QDataStream::Ok)
+		{
+			return false;
+		}
+		const auto pref = static_cast<Pane>(prefRaw);
+		savedPreferred[i] = isVisiblePane(pref) ? pref : defaultPaneForPanel(static_cast<PanelId>(i));
+	}
+
+	QByteArray hState;
+	QByteArray vState;
+	ds >> hState >> vState;
+	if (ds.status() != QDataStream::Ok)
+	{
+		return false;
+	}
+
+	// Apply validated state
+	for (int i = 0; i < static_cast<int>(PanelId::Count); ++i)
+	{
+		placePanelInPane(static_cast<PanelId>(i), Pane::Hidden, false, false);
+		m_panels[static_cast<size_t>(i)].preferredPane = savedPreferred[static_cast<size_t>(i)];
+	}
+
+	const Pane panes[] = {Pane::Left, Pane::Right, Pane::Bottom};
+	for (size_t p = 0; p < savedPanes.size(); ++p)
+	{
+		for (PanelId id : savedPanes[p].tabs)
+		{
+			placePanelInPane(id, panes[p], false, false);
+		}
+		if (savedPanes[p].active != PanelId::Count)
+		{
+			QWidget* activeW = m_panels[static_cast<size_t>(savedPanes[p].active)].widget;
+			if (QTabWidget* tabs = paneWidget(panes[p]); tabs && activeW && tabs->indexOf(activeW) >= 0)
+			{
+				tabs->setCurrentWidget(activeW);
+			}
+		}
+	}
+
+	updatePaneVisibility();
+	if (m_hSplitter && !hState.isEmpty())
+	{
+		m_hSplitter->restoreState(hState);
+	}
+	if (m_vSplitter && !vState.isEmpty())
+	{
+		m_vSplitter->restoreState(vState);
+	}
+
+	update();
+	return visibleDockCount() > 0;
 }
 
 int StudioDockWorkspace::visibleDockCount() const
 {
 	int count = 0;
-	for (QDockWidget* dock : m_docks)
+	for (const PanelEntry& entry : m_panels)
 	{
-		if (dock && !dock->isHidden())
+		if (entry.widget && isVisiblePane(entry.pane))
 		{
 			++count;
 		}
@@ -901,79 +767,7 @@ int StudioDockWorkspace::visibleDockCount() const
 
 int StudioDockWorkspace::dockedVisibleCount() const
 {
-	int count = 0;
-	for (QDockWidget* dock : m_docks)
-	{
-		if (dock && !dock->isHidden() && !dock->isFloating())
-		{
-			++count;
-		}
-	}
-	return count;
-}
-
-bool StudioDockWorkspace::eventFilter(QObject* watched, QEvent* event)
-{
-	if (event->type() == QEvent::Show)
-	{
-		if (!m_suppressAutoRaise && !event->spontaneous() && isVisible())
-		{
-			if (auto* dock = qobject_cast<QDockWidget*>(watched))
-			{
-				if (!dock->isFloating())
-				{
-					dock->raise();
-				}
-				if (dock->widget()) { dock->widget()->show(); }
-				repaintDock(dock);
-				syncDockTabBars();
-			}
-		}
-	}
-	else if (event->type() == QEvent::ZOrderChange)
-	{
-		if (auto* dock = qobject_cast<QDockWidget*>(watched))
-		{
-			if (!dock->isHidden() && !dock->isFloating())
-			{
-				repaintDock(dock);
-			}
-		}
-	}
-	else if (event->type() == QEvent::FocusIn)
-	{
-		if (!m_suppressAutoRaise)
-		{
-			if (auto* w = qobject_cast<QWidget*>(watched))
-			{
-				if (QDockWidget* dock = dockForWidget(w); dock && !dock->isHidden() && !dock->isFloating())
-				{
-					dock->raise();
-					repaintDock(dock);
-				}
-			}
-		}
-	}
-	return QMainWindow::eventFilter(watched, event);
-}
-
-void StudioDockWorkspace::paintEvent(QPaintEvent* event)
-{
-	QMainWindow::paintEvent(event);
-
-	if (dockedVisibleCount() == 0)
-	{
-		QPainter p(this);
-		p.fillRect(rect(), QColor(18, 22, 30));
-		p.setPen(QColor(148, 163, 184));
-		QFont f = font();
-		f.setPointSize(11);
-		p.setFont(f);
-		p.drawText(
-			rect().adjusted(24, 24, -24, -24),
-			Qt::AlignCenter | Qt::TextWordWrap,
-			tr("No studio panels open.\n\nPress Alt+1..4 for a Workspace Layout, Ctrl+1..7 to open a panel, or Ctrl+K for Command Palette."));
-	}
+	return visibleDockCount();
 }
 
 } // namespace lmms::gui

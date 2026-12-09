@@ -28,7 +28,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QTimer>
-#include <algorithm>
 
 #include "GuiApplication.h"
 #include "MainWindow.h"
@@ -39,7 +38,7 @@ namespace lmms::gui
 namespace
 {
 
-bool useInWindowOverlay()
+bool isWaylandPlatform()
 {
 	return QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
 }
@@ -48,16 +47,10 @@ bool useInWindowOverlay()
 
 
 SimpleTextFloat::SimpleTextFloat() :
-	QWidget(
-		getGUI() ? getGUI()->mainWindow() : nullptr,
-		useInWindowOverlay() ? Qt::Widget : Qt::ToolTip)
+	QWidget(getGUI() ? getGUI()->mainWindow() : nullptr, Qt::ToolTip)
 {
 	setAttribute(Qt::WA_TransparentForMouseEvents, true);
 	setAttribute(Qt::WA_ShowWithoutActivating, true);
-	if (useInWindowOverlay())
-	{
-		setAutoFillBackground(true);
-	}
 
 	QHBoxLayout * layout = new QHBoxLayout(this);
 	layout->setContentsMargins(3, 3, 3, 3);
@@ -73,11 +66,6 @@ SimpleTextFloat::SimpleTextFloat() :
 	m_hideTimer = new QTimer(this);
 	m_hideTimer->setSingleShot(true);
 	QObject::connect(m_hideTimer, &QTimer::timeout, this, &SimpleTextFloat::hide);
-
-	if (useInWindowOverlay())
-	{
-		QWidget::hide();
-	}
 }
 
 void SimpleTextFloat::setText(const QString & text)
@@ -92,32 +80,12 @@ void SimpleTextFloat::moveGlobal(QWidget * w, const QPoint & offset)
 	{
 		return;
 	}
-
-	if (useInWindowOverlay())
+	// On Wayland, moving an already-visible Qt::ToolTip xdg_popup on every mouse-move
+	// recreates the popup surface and can stall active drags; update text in place instead.
+	if (isWaylandPlatform() && isVisible())
 	{
-		QWidget* topWin = w->window();
-		if (!topWin && getGUI())
-		{
-			topWin = getGUI()->mainWindow();
-		}
-		if (topWin)
-		{
-			if (parentWidget() != topWin || isWindow())
-			{
-				setParent(topWin, Qt::Widget);
-			}
-			adjustSize();
-			QPoint localPos = w->mapTo(topWin, offset);
-			const int maxX = std::max(4, topWin->width() - width() - 4);
-			const int maxY = std::max(4, topWin->height() - height() - 4);
-			localPos.setX(std::clamp(localPos.x(), 4, maxX));
-			localPos.setY(std::clamp(localPos.y(), 4, maxY));
-			move(localPos);
-			raise();
-			return;
-		}
+		return;
 	}
-
 	move(w->mapToGlobal(QPoint(0, 0)) + offset);
 }
 
@@ -141,10 +109,6 @@ void SimpleTextFloat::showWithDelay(int msecBeforeDisplay, int msecDisplayTime)
 void SimpleTextFloat::show()
 {
 	QWidget::show();
-	if (useInWindowOverlay())
-	{
-		raise();
-	}
 }
 
 void SimpleTextFloat::hide()
