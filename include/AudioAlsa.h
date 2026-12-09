@@ -33,6 +33,9 @@
 #define ALSA_PCM_NEW_HW_PARAMS_API
 
 #include <alsa/asoundlib.h>
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include <QThread>
 
 #include "AudioDevice.h"
@@ -77,6 +80,10 @@ public:
 			"ALSA (Advanced Linux Sound Architecture)" );
 	}
 
+	QStringList availableCaptureDevices() const override;
+	QString currentCaptureDevice() const override;
+	bool setCaptureDevice(const QString& deviceName, QString* errorOut = nullptr) override;
+
 	static QString probeDevice();
 
 	//! @brief Creates a list of all available devices.
@@ -99,6 +106,11 @@ private:
 	int setSWParams();
 	int handleError( int _err );
 
+	bool openCaptureDevice(const QString& deviceName, QString* errorOut);
+	void startCaptureThread();
+	void stopCaptureThread();
+	void closeCaptureDevice();
+	void captureThreadLoop();
 
 	snd_pcm_t * m_handle;
 
@@ -107,6 +119,15 @@ private:
 
 	snd_pcm_hw_params_t * m_hwParams;
 	snd_pcm_sw_params_t * m_swParams;
+
+	std::mutex m_captureMutex;
+	snd_pcm_t* m_captureHandle = nullptr;
+	unsigned int m_captureChannels = 2;
+	bool m_captureIsFloat = true;
+	snd_pcm_uframes_t m_capturePeriodSize = 256;
+	QString m_currentInputDevice;
+	std::atomic<bool> m_captureRunning{false};
+	std::thread m_captureThread;
 } ;
 
 } // namespace lmms

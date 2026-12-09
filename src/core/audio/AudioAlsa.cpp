@@ -27,6 +27,9 @@
 
 #ifdef LMMS_HAVE_ALSA
 
+#include <algorithm>
+#include <chrono>
+
 #include "AudioEngine.h"
 #include "ConfigManager.h"
 #include "LmmsCommonMacros.h"
@@ -90,6 +93,13 @@ AudioAlsa::AudioAlsa( bool & _success_ful, AudioEngine*  _audioEngine ) :
 	}
 	delete[] ufds;
 	_success_ful = true;
+
+	// Best-effort live audio capture setup (independent of playback)
+	const QString savedInput = ConfigManager::inst()->value("audioalsa", "inputdevice");
+	if (!openCaptureDevice(savedInput, nullptr) && !savedInput.isEmpty())
+	{
+		openCaptureDevice(QString(), nullptr);
+	}
 }
 
 
@@ -97,6 +107,8 @@ AudioAlsa::AudioAlsa( bool & _success_ful, AudioEngine*  _audioEngine ) :
 
 AudioAlsa::~AudioAlsa()
 {
+	closeCaptureDevice();
+
 	if( m_handle != nullptr )
 	{
 		snd_pcm_close( m_handle );
@@ -110,6 +122,275 @@ AudioAlsa::~AudioAlsa()
 	if( m_swParams != nullptr )
 	{
 		snd_pcm_sw_params_free( m_swParams );
+	}
+}
+
+QStringList AudioAlsa::availableCaptureDevices() const
+{
+	QStringList preferred;
+	QStringList others;
+	char** hints = nullptr;
+	if (snd_device_name_hint(-1, "pcm", (void***)&hints) != 0 || !hints)
+	{
+		return {QStringLiteral("default")};
+	}
+
+	for (char** n = hints; *n != nullptr; ++n)
+	{
+		char* name = snd_device_name_get_hint(*n, "NAME");
+		char* ioid = snd_device_name_get_hint(*n, "IOID");
+		if (name)
+		{
+			const QString devName = QString::fromUtf8(name);
+			const bool isOutputOnly = (ioid != nullptr && QString::fromUtf8(ioid) == QLatin1String("Output"));
+			if (!isOutputOnly && devName != QLatin1String("null")
+				&& !devName.startsWith(QLatin1String("hdmi:"))
+				&& !devName.startsWith(QLatin1String("surround")))
+			{
+				if (devName == QLatin1String("pipewire")
+					|| devName == QLatin1String("default")
+					|| devName == QLatin1String("pulse"))
+				{
+					if (!preferred.contains(devName)) { preferred.append(devName); }
+				}
+				else if (!others.contains(devName))
+				{
+					others.append(devName);
+				}
+			}
+		}
+		free(name);
+		free(ioid);
+	}
+	snd_device_name_free_hint((void**)hints);
+
+	preferred.append(others);
+	return preferred;
+}
+
+QString AudioAlsa::currentCaptureDevice() const
+{
+	return m_currentInputDevice;
+}
+
+bool AudioAlsa::setCaptureDevice(const QString& deviceName, QString* errorOut)
+{
+	std::lock_guard<std::mutex> lock(m_captureMutex);
+	ConfigManager::inst()->setValue("audioalsa", "inputdevice", deviceName);
+	if (!openCaptureDevice(deviceName, errorOut))
+	{
+		return false;
+	}
+	if (AudioDevice::isRunning())
+	{
+		startCaptureThread();
+	}
+	return true;
+}
+
+bool AudioAlsa::openCaptureDevice(const QString& deviceName, QString* errorOut)
+{
+	closeCaptureDevice();
+
+	const QString targetName = deviceName.isEmpty() ? QStringLiteral("default") : deviceName;
+	const QByteArray encoded = targetName.toUtf8();
+	snd_pcm_t* cap = nullptr;
+	int err = snd_pcm_open(&cap, encoded.constData(), SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK);
+	if (err < 0)
+	{
+		if (errorOut) { *errorOut = QString::fromUtf8(snd_strerror(err)); }
+		return false;
+	}
+
+	snd_pcm_hw_params_t* hw = nullptr;
+	snd_pcm_hw_params_malloc(&hw);
+	auto fail = [&](int code) {
+		if (hw) { snd_pcm_hw_params_free(hw); }
+		if (cap) { snd_pcm_close(cap); }
+		if (errorOut) { *errorOut = QString::fromUtf8(snd_strerror(code)); }
+		return false;
+	};
+
+	if ((err = snd_pcm_hw_params_any(cap, hw)) < 0) { return fail(err); }
+	if ((err = snd_pcm_hw_params_set_access(cap, hw, SND_PCM_ACCESS_RW_INTERLEAVED)) < 0) { return fail(err); }
+
+	bool isFloat = true;
+	if (snd_pcm_hw_params_set_format(cap, hw, SND_PCM_FORMAT_FLOAT) < 0)
+	{
+		isFloat = false;
+		if ((err = snd_pcm_hw_params_set_format(cap, hw, SND_PCM_FORMAT_S16_LE)) < 0)
+		{
+			return fail(err);
+		}
+	}
+
+	unsigned int capCh = 2;
+	if (snd_pcm_hw_params_set_channels(cap, hw, capCh) < 0)
+	{
+		capCh = 1;
+		if ((err = snd_pcm_hw_params_set_channels(cap, hw, capCh)) < 0)
+		{
+			return fail(err);
+		}
+	}
+
+	unsigned int rate = static_cast<unsigned int>(sampleRate());
+	if ((err = snd_pcm_hw_params_set_rate_near(cap, hw, &rate, nullptr)) < 0) { return fail(err); }
+
+	snd_pcm_uframes_t period = static_cast<snd_pcm_uframes_t>(audioEngine()->framesPerPeriod());
+	snd_pcm_hw_params_set_period_size_near(cap, hw, &period, nullptr);
+	snd_pcm_uframes_t bufSize = period * 4;
+	snd_pcm_hw_params_set_buffer_size_near(cap, hw, &bufSize);
+
+	if ((err = snd_pcm_hw_params(cap, hw)) < 0) { return fail(err); }
+	snd_pcm_hw_params_free(hw);
+
+	if ((err = snd_pcm_prepare(cap)) < 0)
+	{
+		snd_pcm_close(cap);
+		if (errorOut) { *errorOut = QString::fromUtf8(snd_strerror(err)); }
+		return false;
+	}
+
+	m_captureHandle = cap;
+	m_captureChannels = capCh;
+	m_captureIsFloat = isFloat;
+	m_capturePeriodSize = std::max<snd_pcm_uframes_t>(32, period);
+	m_currentInputDevice = deviceName;
+	m_supportsCapture = true;
+	return true;
+}
+
+void AudioAlsa::startCaptureThread()
+{
+	if (!m_captureHandle || m_captureRunning.load(std::memory_order_acquire))
+	{
+		return;
+	}
+	if (m_captureThread.joinable())
+	{
+		m_captureThread.join();
+	}
+	snd_pcm_prepare(m_captureHandle);
+	snd_pcm_start(m_captureHandle);
+	m_captureRunning.store(true, std::memory_order_release);
+	m_captureThread = std::thread(&AudioAlsa::captureThreadLoop, this);
+}
+
+void AudioAlsa::stopCaptureThread()
+{
+	m_captureRunning.store(false, std::memory_order_release);
+	if (m_captureThread.joinable())
+	{
+		m_captureThread.join();
+	}
+}
+
+void AudioAlsa::closeCaptureDevice()
+{
+	stopCaptureThread();
+	if (m_captureHandle)
+	{
+		snd_pcm_close(m_captureHandle);
+		m_captureHandle = nullptr;
+	}
+	m_supportsCapture = false;
+}
+
+void AudioAlsa::captureThreadLoop()
+{
+	const snd_pcm_uframes_t period = m_capturePeriodSize;
+	const unsigned int ch = m_captureChannels;
+	std::vector<float> floatBuf(m_captureIsFloat ? period * ch : 0);
+	std::vector<int16_t> s16Buf(m_captureIsFloat ? 0 : period * ch);
+	std::vector<SampleFrame> frameBuf(period);
+
+	while (m_captureRunning.load(std::memory_order_acquire))
+	{
+		const int waitRc = snd_pcm_wait(m_captureHandle, 40);
+		if (!m_captureRunning.load(std::memory_order_acquire)) { break; }
+		if (waitRc == 0) { continue; }
+		if (waitRc < 0)
+		{
+			if (waitRc == -EPIPE)
+			{
+				snd_pcm_prepare(m_captureHandle);
+				snd_pcm_start(m_captureHandle);
+				continue;
+			}
+			if (waitRc == -EINTR) { continue; }
+			break;
+		}
+
+		snd_pcm_sframes_t readFrames = m_captureIsFloat
+			? snd_pcm_readi(m_captureHandle, floatBuf.data(), period)
+			: snd_pcm_readi(m_captureHandle, s16Buf.data(), period);
+
+		if (readFrames == -EAGAIN) { continue; }
+		if (readFrames == -EPIPE)
+		{
+			snd_pcm_prepare(m_captureHandle);
+			snd_pcm_start(m_captureHandle);
+			continue;
+		}
+#ifdef ESTRPIPE
+		if (readFrames == -ESTRPIPE)
+		{
+			while (m_captureRunning.load(std::memory_order_acquire)
+				&& snd_pcm_resume(m_captureHandle) == -EAGAIN)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			}
+			snd_pcm_prepare(m_captureHandle);
+			snd_pcm_start(m_captureHandle);
+			continue;
+		}
+#endif
+		if (readFrames <= 0) { continue; }
+
+		const auto n = static_cast<size_t>(std::min<snd_pcm_sframes_t>(readFrames, static_cast<snd_pcm_sframes_t>(period)));
+		if (m_captureIsFloat)
+		{
+			if (ch >= 2)
+			{
+				for (size_t i = 0; i < n; ++i)
+				{
+					frameBuf[i][0] = floatBuf[i * ch];
+					frameBuf[i][1] = floatBuf[i * ch + 1];
+				}
+			}
+			else
+			{
+				for (size_t i = 0; i < n; ++i)
+				{
+					frameBuf[i][0] = floatBuf[i];
+					frameBuf[i][1] = floatBuf[i];
+				}
+			}
+		}
+		else
+		{
+			constexpr float kInvS16 = 1.0f / 32768.0f;
+			if (ch >= 2)
+			{
+				for (size_t i = 0; i < n; ++i)
+				{
+					frameBuf[i][0] = static_cast<float>(s16Buf[i * ch]) * kInvS16;
+					frameBuf[i][1] = static_cast<float>(s16Buf[i * ch + 1]) * kInvS16;
+				}
+			}
+			else
+			{
+				for (size_t i = 0; i < n; ++i)
+				{
+					const float s = static_cast<float>(s16Buf[i]) * kInvS16;
+					frameBuf[i][0] = s;
+					frameBuf[i][1] = s;
+				}
+			}
+		}
+
+		audioEngine()->pushInputFrames(frameBuf.data(), static_cast<f_cnt_t>(n));
 	}
 }
 
@@ -211,6 +492,8 @@ int AudioAlsa::handleError( int _err )
 void AudioAlsa::startProcessingImpl()
 {
 	start(QThread::HighPriority);
+	std::lock_guard<std::mutex> lock(m_captureMutex);
+	startCaptureThread();
 }
 
 
@@ -218,6 +501,10 @@ void AudioAlsa::startProcessingImpl()
 
 void AudioAlsa::stopProcessingImpl()
 {
+	{
+		std::lock_guard<std::mutex> lock(m_captureMutex);
+		stopCaptureThread();
+	}
 	stopProcessingThread( this );
 }
 

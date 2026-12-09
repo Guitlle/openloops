@@ -692,7 +692,7 @@ void AudioToolsDialog::buildUi()
 	// ------------------------------------------------------------------
 	// 2. Waveform Editor (Mini-Edison)
 	// ------------------------------------------------------------------
-	auto* waveGroup = new QGroupBox(tr("Waveform & Audio Clip Editor"), this);
+	auto* waveGroup = new QGroupBox(tr("Waveform && Audio Clip Editor"), this);
 	auto* waveVBox = new QVBoxLayout(waveGroup);
 	waveVBox->setSpacing(6);
 
@@ -748,7 +748,7 @@ void AudioToolsDialog::buildUi()
 	auto* fadeInBtn = new QPushButton(tr("Fade In Sel"), waveGroup);
 	auto* fadeOutBtn = new QPushButton(tr("Fade Out Sel"), waveGroup);
 	auto* revSelBtn = new QPushButton(tr("Reverse Sel"), waveGroup);
-	auto* analyzeBtn = new QPushButton(tr("Detect Pitch & BPM"), waveGroup);
+	auto* analyzeBtn = new QPushButton(tr("Detect Pitch && BPM"), waveGroup);
 	analyzeBtn->setStyleSheet(QStringLiteral("QPushButton { background: #1e3a5f; border-color: #38bdf8; color: #e0f2fe; }"));
 
 	toolsRow1->addWidget(normBtn);
@@ -1066,10 +1066,10 @@ void AudioToolsDialog::refreshInputDevices()
 
 	if (!canSwitch)
 	{
-		m_inputDeviceCombo->addItem(tr("No capture on %1 — switch to SDL / JACK / PortAudio in Settings").arg(ae->audioDevName()));
+		m_inputDeviceCombo->addItem(tr("No capture on %1 — switch to ALSA / SDL / JACK / PortAudio in Settings").arg(ae->audioDevName()));
 		m_inputDeviceCombo->setEnabled(false);
 		m_captureStatusLabel->setStyleSheet(QStringLiteral("color: #fbbf24; font-size: 11px;"));
-		m_captureStatusLabel->setText(tr("No Capture Backend (%1 — switch to SDL / JACK / PortAudio)").arg(ae->audioDevName()));
+		m_captureStatusLabel->setText(tr("No Capture Backend (%1 — switch to ALSA / SDL / JACK / PortAudio)").arg(ae->audioDevName()));
 		return;
 	}
 
