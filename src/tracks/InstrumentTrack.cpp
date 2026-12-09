@@ -746,13 +746,25 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 		// ...and set our index to zero
 		auto nit = notes.begin();
 
+		const bool isPatternBeatClip = (_clip_num >= 0
+			&& trackContainer() == Engine::patternStore()
+			&& c->type() == MidiClip::Type::BeatClip);
+		const tick_t clipEndTick = isPatternBeatClip
+			? std::max<tick_t>(1, c->stepLoopTicks())
+			: static_cast<tick_t>(c->length() - c->startTimeOffset());
+		const float swingPct = isPatternBeatClip ? Engine::patternStore()->swingPercent() : 0.0f;
+		const tick_t stepSpan = isPatternBeatClip ? c->stepSpanTicks() : 0;
+		const tick_t swingDelayTicks = (swingPct > 0.0f && stepSpan > 1)
+			? static_cast<tick_t>(std::lround((static_cast<double>(swingPct) / 100.0) * (static_cast<double>(stepSpan) / 3.0)))
+			: 0;
+
 		// very effective algorithm for playing notes that are
 		// posated within the current sample-frame
 
 		if( cur_start > 0 )
 		{
-			// skip notes which end before start-bar
-			while( nit != notes.end() && ( *nit )->endPos() < cur_start )
+			// skip notes which end before start-bar (account for swing delay on step notes)
+			while( nit != notes.end() && ( *nit )->endPos() + swingDelayTicks < cur_start )
 			{
 				++nit;
 			}
@@ -767,20 +779,30 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 		};
 		std::vector<PendingSlide> pendingSlides;
 
-		while (nit != notes.end() && (*nit)->pos() < c->length() - c->startTimeOffset())
+		while (nit != notes.end() && (*nit)->pos() < clipEndTick)
 		{
 			const auto currentNote = *nit;
+			tick_t effectivePos = currentNote->pos();
+			if (isPatternBeatClip && swingDelayTicks > 0 && currentNote->type() == Note::Type::Step)
+			{
+				const int stepIdx = c->stepIndexForTick(currentNote->pos());
+				if (stepIdx >= 0 && (stepIdx & 1) == 1)
+				{
+					effectivePos = std::min<tick_t>(effectivePos + swingDelayTicks, clipEndTick - 1);
+				}
+			}
+
 			// Skip any notes not at the current time pos or not overlapping with the start.
-			if (!(currentNote->pos() == cur_start
-				|| (cur_start == -c->startTimeOffset() && (*nit)->pos() < cur_start && (*nit)->endPos() > cur_start)))
+			if (!(effectivePos == cur_start
+				|| (cur_start == -c->startTimeOffset() && effectivePos < cur_start && (*nit)->endPos() > cur_start)))
 			{
 				++nit;
 				continue;
 			}
 
 			// Calculate the overlap of the note over the clip end.
-			const auto noteOverlap = std::max(0, currentNote->endPos() - (c->length() - c->startTimeOffset()));
-			const int remainingTicks = std::max(1, static_cast<int>(currentNote->endPos() - cur_start - noteOverlap));
+			const auto noteOverlap = std::max<tick_t>(0, (effectivePos + currentNote->length()) - clipEndTick);
+			const int remainingTicks = std::max(1, static_cast<int>((effectivePos + currentNote->length()) - cur_start - noteOverlap));
 
 			if (currentNote->isSlide())
 			{
