@@ -1,0 +1,159 @@
+# OpenLoops Studio — CLI, JSON-RPC 2.0 & Python SDK Reference
+
+OpenLoops Studio embeds a lightweight local Unix-domain **JSON-RPC 2.0** server (`OpenLoopsRpcServer`) — keeping zero Python or AI runtime bloat inside the C++ DAW binary while enabling full terminal scripting, live coding, and external tooling.
+
+* **Socket location:** `$TMPDIR/openloops-rpc` (override via `OPENLOOPS_RPC_SOCKET` or `--socket <path>`; disable in headless tests with `OPENLOOPS_DISABLE_RPC=1`).
+* **Dependencies:** Python 3.10+ standard library only (`python/openloops.py` and `python/openloops_cli.py`, symlinked at repo root as `./openloops-cli`).
+
+---
+
+## 1. Quick Start (`openloops-cli`)
+
+Pass `--json` before any subcommand for machine-readable output.
+
+```bash
+# Check connection & session state
+./openloops-cli ping
+./openloops-cli status
+./openloops-cli bpm 126
+./openloops-cli plugins
+
+# Build a groove + bassline
+./openloops-cli track add Drums drumrack
+./openloops-cli groove apply Drums hiphop --complexity 0.65 --intensity 0.8 --swing 0.25 --bars 4
+./openloops-cli track add Bass lb302
+./openloops-cli pattern Bass --notes F2,Ab2,Bb2,C3 --euclid 7,16 --bars 2
+./openloops-cli set Bass cutoff=0.45 res=0.6
+
+# Route Drums (ch 1) -> Bass (ch 2) Aux 3/4 sidechain and inspect PDC
+./openloops-cli mixer add Drums
+./openloops-cli mixer add Bass
+./openloops-cli track mix Drums --channel 1
+./openloops-cli track mix Bass --channel 2
+./openloops-cli mixer sidechain 1 2 --amount 1.0
+./openloops-cli pdc --json
+
+# Start playback
+./openloops-cli play
+```
+
+---
+
+## 2. Complete `openloops-cli` Command Reference
+
+### Global Flags
+| Flag | Description |
+| :--- | :--- |
+| `--socket <name\|path>` | RPC socket name or absolute path (default `$OPENLOOPS_RPC_SOCKET` or `openloops-rpc`) |
+| `--timeout <sec>` | RPC socket timeout in seconds (default `5.0`) |
+| `--json` | Output structured JSON instead of human-readable text |
+
+### Session & Transport
+| Command | Description |
+| :--- | :--- |
+| `ping` | Verify connectivity and OpenLoops Studio version |
+| `status` | Show transport state, BPM, tracks (`[MUTE]`, `[FROZEN]`), and total Master PDC |
+| `bpm [value]` | Get current BPM or set new project tempo |
+| `play` / `stop` | Start or stop Song playback |
+| `plugins` | List built-in instruments plus discovered CLAP instruments & effects |
+| `pdc` | Print full-graph DAG PDC latency breakdown (Master, mixer channels, audio buses) |
+
+### Tracks, Patterns & Grooves
+| Command | Description |
+| :--- | :--- |
+| `track add <name> [instrument] [--no-reuse]` | Create (or reuse) an instrument track using a native name (`drumrack`, `tripleoscillator`, `lb302`, `sf2player`, …) or CLAP plugin ID/name |
+| `track mix <track> [--volume 0..200] [--pan -100..100] [--mute\|--unmute] [--channel N]` | Adjust track mix parameters and destination mixer channel |
+| `track freeze <track> [--tail 0.5] [--bars 0] [--pre-mixer] [--output-dir DIR]` | Non-destructively bounce an instrument track to a frozen companion WAV clip |
+| `track unfreeze <track> [--remove-file]` | Remove frozen companion track and unmute the live instrument track |
+| `pattern <track> --notes <expr> [--steps STR \| --euclid P,S[,R]] [--bar 0] [--bars 1] [--gate 0.85] [--volume 100]` | Write notes, chords (`chord:F3:min7`, `[F3+Ab3+C4]`), or scales (`scale:F2:minor`) into a `MidiClip` |
+| `groove styles` | List built-in rhythm styles (`house`, `hiphop`, `trap`, `rock`, `breakbeat`) |
+| `groove apply <track> <style> [--complexity 0..1] [--intensity 0..1] [--swing 0..0.6] [--humanize 0..1] [--fill 0..1] [--bars 2] [--bar 0] [--seed 1] [--no-kick\|--no-snare\|--no-hats\|--no-perc]` | Generate a multi-bar drum groove directly into `<track>` |
+| `params <track> [--filter SUBSTR]` | List automatable parameters on `<track>` (native or CLAP) |
+| `set <track> key=value [...] [--raw]` | Fuzzy-match and set parameters (normalized `0..1` by default, or native units with `--raw`) |
+
+### Mixer & Sidechain Routing
+| Command | Description |
+| :--- | :--- |
+| `mixer list` | List all mixer channels, pan, stereo separation, polarity/swap flags, sends, sidechains, and PDC latencies |
+| `mixer add [name]` | Create a new mixer channel |
+| `mixer set <ch> [--volume 0..2] [--pan -100..100] [--sep -100..100] [--invert-phase\|--no-invert-phase] [--swap-lr\|--no-swap-lr] [--mute\|--unmute]` | Configure mixer channel strip controls |
+| `mixer send <from> <to> [--amount 1.0] [--sidechain]` | Create or update a normal or sidechain mixer send |
+| `mixer sidechain <from> <to> [--amount 1.0]` | Shorthand to route `<from>` into `<to>`'s Aux 3/4 sidechain bus |
+| `mixer unsend <from> <to>` | Remove a mixer send |
+
+### Live Recording, Audio Clip Tools & Consolidation
+| Command | Description |
+| :--- | :--- |
+| `record status` | Inspect audio input capture device, live recording state, and frames recorded |
+| `record arm <track> [--disarm] [--monitor]` | Arm/disarm a `SampleTrack` (created automatically if missing) and toggle live input monitoring |
+| `record start [--track NAME] [--gain dB] [--mode 0..3] [--count-in 0..4] [--auto-thresh dBFS] [--output-dir DIR]` | Start RT-safe WAV capture (`mode`: `0=Stereo`, `1=MonoL`, `2=MonoR`, `3=MonoSum`; `--auto-thresh` enables On-Input auto-trigger) |
+| `record stop [--no-clip]` | Stop recording and insert the recorded WAV clip onto the armed track |
+| `record split-take [--mute-previous]` | Finalize current take into a clip and start the next take immediately |
+| `clip analyze <track> [--clip 0]` | Report peak dBFS, RMS dBFS, and detected pitch |
+| `clip normalize <track> [--target-db -0.1] [--clip 0]` | Normalize WAV peak to target dBFS |
+| `clip trim <track> [--threshold-db -60] [--clip 0]` | Trim leading/trailing silence |
+| `clip remove-dc <track> [--clip 0]` | Remove DC offset |
+| `clip fit-bars <track> <bars> [--bpm BPM] [--clip 0]` | Pitch-preserving WSOLA stretch to exact bar length |
+| `clip fit-tempo <track> [--source-bpm BPM] [--target-bpm BPM] [--clip 0]` | Pitch-preserving WSOLA stretch to match BPM |
+| `clip stretch <track> <ratio> [--clip 0]` | Pitch-preserving WSOLA stretch (`0.25..4.0`) |
+| `clip pitch-shift <track> <semitones> [--clip 0]` | Duration-preserving WSOLA pitch shift (`-24..+24 st`) |
+| `clip transients <track> [--sensitivity 0.5] [--min-gap-ms 60] [--clip 0]` | Detect musical/percussive transient frame offsets |
+| `clip slice <track> [--sensitivity 0.5] [--min-gap-ms 60] [--clip 0]` | Auto-slice a `SampleClip` on its track at detected transients |
+| `clip props <track> [--gain-db dB] [--pitch st] [--fade-in ms] [--fade-out ms] [--declick 0..3] [--clip 0]` | Set non-destructive clip gain, pitch, fades, and de-click mode |
+| `consolidate [--start-bar 0] [--bars 0] [--tail 0.5] [--name Consolidated] [--mute-sources] [--output-dir DIR]` | Bounce the Song mix range to a WAV clip on a new `SampleTrack` |
+| `rpc <method> [params_json]` | Raw JSON-RPC escape hatch for any server method |
+
+---
+
+## 3. Python Live-Coding SDK (`python/openloops.py`)
+
+```python
+import sys
+sys.path.insert(0, "python")
+
+from openloops import Studio, chord, euclid, scale
+
+with Studio() as s:
+    s.bpm = 124
+
+    drums = s.track("Drums", "drumrack")
+    drums.groove("house", complexity=0.6, intensity=0.85, fill=0.6, bars=4)
+
+    bass = s.track("Bass", "lb302")
+    bass.loop(scale("F2", "minor")[:4], steps=euclid(7, 16), bars=2, gate=0.7)
+    bass.set(cutoff=0.4, res=0.65)
+
+    pad = s.track("Pad", "tripleoscillator")
+    pad.loop([chord("F3", "min7"), chord("Ab3", "maj7")], steps="x.......x.......", bars=4)
+
+    # Set up mixer channels and Aux 3/4 sidechain from Drums -> Bass
+    ch_drums = s.add_channel("Drums")["index"]
+    ch_bass = s.add_channel("Bass")["index"]
+    drums.mix(mixer_channel=ch_drums)
+    bass.mix(mixer_channel=ch_bass)
+    s.sidechain(ch_drums, ch_bass, amount=1.0)
+
+    s.play()
+```
+
+### Music Theory Helpers
+* `note("F#3")` → MIDI key (`C4 = 60`)
+* `scale(root, kind="minor", octaves=1)` — `major`, `minor`, `dorian`, `phrygian`, `lydian`, `mixolydian`, `pentatonic_minor`, `pentatonic_major`, `harmonic_minor`, `blues`
+* `chord(root, quality="min7")` — `maj`, `min`, `dim`, `aug`, `sus2`, `sus4`, `maj7`, `min7`, `dom7`, `min9`, `maj9`
+* `euclid(pulses, steps, rotation=0)` — Bjorklund Euclidean step string (uppercase `X`, `!`, `*` in step strings apply 1.25× velocity accents)
+
+---
+
+## 4. Raw JSON-RPC 2.0 Wire Protocol
+
+Newline-delimited JSON-RPC 2.0 over a Unix domain stream socket (`AF_UNIX`, `SOCK_STREAM`).
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"get_pdc","params":{}}
+```
+
+### Supported RPC Methods (`OpenLoopsRpcServer`)
+* **Session:** `ping`, `get_state`, `set_bpm`, `play`, `stop`, `list_plugins`, `get_pdc`
+* **Tracks & Patterns:** `add_track`, `set_pattern`, `list_params`, `set_param`, `set_track_mix`, `list_groove_styles`, `generate_groove`, `freeze_track`, `unfreeze_track`
+* **Mixer:** `create_mixer_channel`, `list_mixer`, `set_mixer_channel`, `add_send`, `remove_send`
+* **Recording & Audio:** `record_status`, `record_start`, `record_stop`, `record_split_take`, `track_arm`, `clip_audio_tools`, `consolidate`

@@ -1,0 +1,183 @@
+# OpenLoops Studio — Built-in Plugin Reference (35 Plugins)
+
+OpenLoops Studio ships with **35 lean, curated built-in plugins** (9 Instruments, 22 Effects & Meters, 4 I/O & Open Formats) engineered for zero audio-thread allocations, zero locks in DSP loops, and small binary footprints (~73 KB–447 KB per `.so`).
+
+---
+
+## Quick Overview
+
+| Category | Plugins |
+| :--- | :--- |
+| **Instruments (9)** | `DrumRack`, `AudioFileProcessor`, `SlicerT`, `TripleOscillator`, `Kicker`, `Sf2Player`, `Lb302`, `Monstro`, `ClapInstrument` |
+| **Dynamics (5)** | `Limiter`, `Compressor`, `NoiseGate`, `TransientShaper`, `LOMM` |
+| **EQ & Filters (3)** | `ParametricEq`, `AutoFilter`, `Eq` |
+| **Saturation & Lo-Fi (3)** | `SoftClipper`, `LoFiColor`, `SlewDistortion` |
+| **Time, Space & Modulation (5)** | `ReverbSC`, `Delay`, `ChorusFlanger`, `FrequencyShifter`, `Dispersion` |
+| **Stereo, Rhythm & Control (3)** | `StereoUtility`, `GrooveShaper`, `PeakControllerEffect` |
+| **Meters & Open Hosts (7)** | `Oscilloscope`, `SpectrumAnalyzer`, `ClapEffect`, `Lv2Instrument`, `Lv2Effect`, `MidiImport`, `MidiExport` |
+
+---
+
+## Instruments
+
+### `DrumRack` — 16-Pad Multi-Sample Drum Machine
+* **Architecture:** `IsSingleStreamed` 32-voice polyphonic sampler with lock-free trigger queue, wait-free sample buffer swapping, and cubic Hermite pitch resampling.
+* **MIDI Mapping:** 16 pads mapped sequentially starting at **Base MIDI Note** (default `36` = GM `C2`–`D#3`, configurable `0–112`). Pads are laid out in classic bottom-to-top 4×4 order (Pads 01–04 on bottom row, Pads 13–16 on top row).
+* **Factory Starter Kits (1-click in header):**
+  * **Electronic** (`kick01`, `rim01`, `snare_electro01`, `clap01`, hats, toms, crash, ride, zap)
+  * **Acoustic** (`bassdrum_acoustic01`, `sidestick01`, `snare_acoustic01`, acoustic hats/toms/cymbals)
+  * **Hip-Hop / Lo-Fi** (`kick_hiphop01`, `nasty_rim01`, `snare_hiphop01`, `snare_muffled01`, shakers, hats)
+* **Per-Pad Controls:**
+  * **Vol** (`-48..+12 dB`), **Pan** (`-1..+1`, constant-power), **Pitch** (`-24..+24 st`), **Decay** (`20–5000 ms`, logarithmic; `5000 ms` plays full one-shot; lower values hold 5 ms for transient punch then decay smoothly).
+  * **Choke Group** (`Off`, `Group 1–4`): Triggering any pad in a choke group fades out active voices in the same group over 3 ms (zero clicks). Starter kits pre-assign Closed Hat (07), Pedal Hat (09), and Open Hat (11) to `Group 1`.
+  * **Mute** toggle, **Load...** / **Clear** / **Hit** buttons, plus drag-and-drop audio files directly onto any pad (from OS file manager or OpenLoops File Browser).
+  * **Velocity audition:** Clicking higher on a pad auditions louder; double-clicking opens the file picker.
+* **Global Controls:** **Master Gain** (`-24..+12 dB`), **Base Note** (`0–112`).
+
+### Other Built-in Instruments
+* **`AudioFileProcessor`** — Single-sample chromatic sampler with loop points, start/end trim, and reverse.
+* **`SlicerT`** — Spectral-flux transient loop slicer mapped chromatically across keys with tempo sync and cosine fade-out.
+* **`TripleOscillator`** — Classic 3-oscillator subtractive/FM/PM/AM synthesizer.
+* **`Kicker`** — Pitch-envelope percussive kick & sub-bass synthesizer.
+* **`Sf2Player`** — SoundFont2 (`.sf2` / `.sf3`) player powered by FluidSynth.
+* **`Lb302`** — Monophonic acid bassline synthesizer with slide, accent, and 2-pole/3-pole resonant filter.
+* **`Monstro`** — 3-oscillator modular synthesizer with modulation matrix.
+* **`ClapInstrument`** — Native CLAP instrument host with sample-accurate automation and polyphonic note expressions.
+
+---
+
+## Dynamics Effects
+
+### `Limiter` — True-Peak Lookahead Brickwall Limiter & LUFS Meter
+* **PDC Latency:** Automatically reports lookahead + oversampling latency (`latencySamples()`) to OpenLoops' full-graph DAG PDC.
+* **DSP Highlights:** `O(1)` monotonic-deque sliding-window peak lookahead, 4× `hiir` SSE2 True-Peak oversampling, dual-stage Auto-Release, and ITU-R BS.1770 Momentary/Short-Term/Integrated LUFS + True-Peak metering with scrolling GR/LUFS graph.
+* **Parameters:**
+  * **Input Gain** (`-12..+24 dB`, default `0 dB`)
+  * **Ceiling** (`-24..0 dB`, default `-0.3 dB`)
+  * **Release** (`5–1000 ms`, default `80 ms`)
+  * **Lookahead** (`0–10 ms`, default `2.0 ms`)
+  * **Mode** (`Transparent`, `Soft Clip`, `Warm Sat`)
+  * **Auto Release** (`On`/`Off`, default `On`)
+  * **True Peak (4x)** (`On`/`Off`, default `On`)
+
+### `Compressor` — Full-Featured Dynamics Processor *(Upgraded with Aux 3/4 Sidechain)*
+* **Aux 3/4 External Sidechain:** Enable **`EXT SC 3/4`** in the sidechain section to drive gain reduction from another mixer channel routed via Aux 3/4 sidechain send (`openloops-cli mixer sidechain <src> <dst>`). The external key passes through the Compressor's Tilt EQ, Mid/Side, Peak/RMS, Lookahead, and Stereo Link stages. Default is `Off` for 100% backward compatibility with older projects.
+* **Key Controls:** Threshold (`-60..0 dB`), Ratio (`1:1–20:1`), Attack (`0.005–250 ms`), Release (`1–2500 ms`), Auto Attack/Release, Knee (`0–96 dB`), Hold (`0–500 ms`), Range, RMS/Peak mode, Feedback mode, 20 ms Lookahead, Tilt EQ, Left/Right or Mid/Side processing, Stereo Link modes, Auto Makeup, Delta Audition, and Parallel Mix (`0–100%`).
+
+### `NoiseGate` — Noise Gate & Downward Expander
+* **Aux 3/4 External Sidechain:** Supported via **`External Sidechain (Aux 3/4)`** toggle.
+* **Parameters:**
+  * **Threshold** (`-80..0 dB`, default `-36 dB`), **Hysteresis** (`0–12 dB`, default `4 dB`)
+  * **Floor** (`-80..0 dB`, default `-60 dB`), **Ratio** (`1:1–20:1`, default `20:1`)
+  * **Attack** (`0.1–50 ms`), **Hold** (`0–500 ms`), **Release** (`10–1000 ms`)
+  * **SC HPF** (`20–500 Hz`, default `80 Hz`) to prevent low-end rumble from falsely opening the gate.
+
+### `TransientShaper` — Dual-Envelope Attack/Sustain Processor
+* Shapes punch and room/tail energy independently of signal level (ideal for drums, acoustic guitars, and synth plucks).
+* **Parameters:**
+  * **Attack** (`-100..+100%`), **Sustain** (`-100..+100%`)
+  * **Attack Speed** (`2–40 ms`, default `12 ms`), **Release** (`30–500 ms`, default `160 ms`)
+  * **Output Gain** (`-12..+12 dB`), **Soft Clip** safety limiter toggle (default `On`).
+
+### `LOMM` — Multiband Upward/Downward Compressor
+* Classic 3-band OTT-style upward/downward dynamics processor for aggressive sound design and bus energy.
+
+---
+
+## EQ & Filters
+
+### `ParametricEq` — 8-Band Visual Parametric EQ
+* 8 independent bands (Bell, Low Shelf, High Shelf, Low Cut, High Cut, Notch) with interactive frequency response curve and off-RT-thread FFT spectrum analyzer.
+* Performance-optimized: bands start disabled by default and flat `0 dB` bands auto-bypass cleanly.
+
+### `AutoFilter` — Resonant ZDF SVF with Drive, LFO & Envelope Follower
+* Zero-Delay-Feedback State Variable Filter for warm analog sweeps, auto-wah, and rhythmic filter modulation.
+* **Parameters:**
+  * **Filter Type** (6 modes: LP12, LP24, HP12, HP24, BP, Notch)
+  * **Cutoff** (`20–20000 Hz`, default `2000 Hz`), **Resonance** (`0–98%`), **Drive** (`0–24 dB`)
+  * **LFO Rate** (`0.05–20 Hz`), **LFO Depth** (`-100..+100%`), **LFO Shape** (`Sine`, `Triangle`, `Saw`, `Square`)
+  * **Env Depth** (`-100..+100%`) — bidirectional envelope follower for classic upward or inverted auto-wah.
+
+### `Eq` — 8-Band Classic Graphic/Parametric EQ
+* Compact fixed-band EQ with built-in input/output faders and spectrum display.
+
+---
+
+## Saturation & Lo-Fi Color
+
+### `SoftClipper` — Oversampled 5-Curve Clipper & Saturator
+* **DSP Highlights:** Selectable **1× / 2× / 4× / 8×** `hiir` SSE2 halfband oversampling (default 2×) eliminates aliasing on aggressive drum bus clipping, with post-clip DC blocker and guaranteed ceiling clamp. Includes live transfer-curve + clipped-waveform visualizer.
+* **Parameters:**
+  * **Drive** (`-12..+24 dB`), **Ceiling** (`-24..0 dB`, default `-0.1 dB`)
+  * **Curve** (5 shapes: `Hard`, `Soft`, `Tanh`, `Tape`, `TubeAsym`), **Knee** (`0–1`)
+  * **Oversampling** (`1x`, `2x`, `4x`, `8x`), **Output Gain** (`-24..+12 dB`), **Auto Gain**, **Mix** (`0–100%`).
+
+### `LoFiColor` — 5-Module Retro Texture Processor
+* All-in-one vintage tape, vinyl, and retro sampler texture effect with **5 one-click presets** (`Warm Tape`, `Dusty Vinyl`, `8-Bit Sampler`, `VHS Dream`, `Telephone`) and per-module signal flow:
+  1. **Wobble:** **Wobble** (`0–100%`), **Wobble Rate** (`0.2–8.0 Hz`), **Flutter** (`0–100%`) pitch instability.
+  2. **Noise:** **Vinyl / Tape Noise** (`0–100%`) with **Noise Follow** (`On`/`Off`) envelope gate so noise stays completely silent when no audio is playing.
+  3. **Crush:** **Bit Depth** (`2–16 bit`) and **Downsample** (`1×–32×` sample-and-hold decimation).
+  4. **Drive:** **Drive** (`0–100%`) asymmetric analog warmth with DC blocker.
+  5. **Tone & Space:** **High-Pass** (`20–2000 Hz`), **Low-Pass** (`800–20000 Hz`), **Space** (`0–100%` vintage room), **Mix** (`0–100%`), and **Output Gain** (`-18..+12 dB`).
+
+### `SlewDistortion` — Slew-Rate Limiting Distortion
+* High-frequency slew-rate clipping for gritty analog-op-amp overdrive.
+
+---
+
+## Time, Space & Modulation
+
+### `Delay` — Stereo / Ping-Pong Modulated Delay *(Upgraded)*
+* **Core Controls:** Tempo-syncable **Delay Time** (`0.01–5.0 s`), **Feedback** (`0–100%`), interactive X/Y pad, **LFO Rate** & **LFO Amount** (now with smooth fractional linear interpolation), and **Out Gain** fader.
+* **New Controls (bottom strip, transparent defaults for existing projects):**
+  * **PING-PONG** (`Off`/`On`): Mono-summed cross-feedback bouncing cleanly `L → R → L → R`.
+  * **HP** (`20–2000 Hz`, default `20 Hz`): Feedback high-pass damping to keep repeats from muddying the low end.
+  * **LP** (`500–20000 Hz`, default `20000 Hz`): Feedback low-pass damping for warm dub/tape echoes.
+  * **DUCK** (`0–100%`, default `0%`): Dry-triggered input ducking that automatically dips wet echoes while a vocal or lead is playing.
+
+### `ReverbSC` — Sean Costello FDN Reverb *(Upgraded)*
+* Lush 8-delay Feedback Delay Network reverb with DC blocking.
+* **Core Controls (top row):** **Input** (`-60..+15 dB`), **Size** (`0–1`), **Color** (`100–15000 Hz` internal LP damping), **Output** (`-60..+15 dB`).
+* **New Controls (bottom row, transparent defaults for existing projects):**
+  * **Pre-Dly** (`0–150 ms`, default `0 ms`): Separates dry transients from reverb bloom.
+  * **LowCut** (`20–800 Hz`, default `20 Hz`): 12 dB/oct Butterworth high-pass filter on the wet reverb tail.
+  * **Width** (`0–200%`, default `100%`): Mid/Side stereo width (`0%` = pure mono reverb, `200%` = extra-wide).
+  * **Duck** (`0–100%`, default `0%`): Smoothly ducks the reverb wash under the dry signal.
+
+### `ChorusFlanger` — 4-in-1 Modulation & Dimension Suite
+* **Modes:** `Chorus`, `Flanger`, `6-Stage Phaser`, and `4-Tap Dimension Expander`.
+* **Parameters:** **Rate** (`0.05–10 Hz`), **Depth** (`0–100%`), **Feedback / Size** (`-95..+95%`), **Stereo Spread** (`0–180°`), **Tone** (`800–20000 Hz` wet LP damping), **Mix** (`0–100%`). Uses cubic Hermite delay interpolation for artifact-free modulation.
+
+### `FrequencyShifter` & `Dispersion`
+* **`FrequencyShifter`** — Linear Hz frequency shifting (Hilbert transform) for metallic percussion and stereo detune effects.
+* **`Dispersion`** — Cascaded allpass phase disperser for punchy laser-style transient smearing and bass design.
+
+---
+
+## Stereo, Rhythm & Control
+
+### `StereoUtility` — Gain Staging, Mono-Bass & Correlation Utility
+* Essential mix-prep utility for every channel or master bus.
+* **Parameters:**
+  * **Gain** (`-60..+24 dB`), **Pan** (`-100..+100%`), **Stereo Width** (`0–200%`)
+  * **Mono Bass** (`0–500 Hz`): 24 dB/oct Side high-pass filter that centers low frequencies without collapsing highs.
+  * **Stereo Widener** (`0–100%`): Mono-compatible 4-stage allpass decorrelation widener (collapses cleanly to mono).
+  * **Invert L**, **Invert R**, **Swap L/R**, **Mute**, **Listen Mode** (`Stereo`, `Mono`, `Mid`, `Side`), and live correlation meter.
+
+### `GrooveShaper` — Volume Ducking/Gate & Time Shaper
+* **Aux 3/4 Trigger:** Optional **Sidechain Trigger** resets the volume shaper envelope whenever an Aux 3/4 kick/key pulse arrives.
+* **Volume Shaper:** Drawable 16-node curve synced to host BPM (`1/4`, `1/2`, `1 Bar`, `2 Bars`) with one-click presets (`Sidechain Pump`, `Tight Duck`, `Trance Gate`, `Ramp Up`, `Flat`), **Volume Depth** (`0–100%`), and **Smooth** (`0.5–30 ms`).
+* **Time Shaper (6 modes):** `Off`, `Half-Time` (0.5× pitch/speed drop), `Tape Stop`, `Reverse`, `Stutter`, `Scratch` with independent **Time Mix** (`0–100%`).
+
+### `PeakControllerEffect`
+* Extracts an audio channel's amplitude envelope as an internal controller signal for modulating any automatable parameter across the project.
+
+---
+
+## Meters, I/O & Open Plugin Formats
+
+* **`Oscilloscope`** — Real-time stereo waveform visualizer.
+* **`SpectrumAnalyzer`** — Real-time FFT frequency analyzer.
+* **`ClapEffect`** — Native CLAP audio effect host with full-graph PDC and multi-bus Aux 3/4 sidechain support.
+* **`Lv2Instrument` / `Lv2Effect`** — Open-standard LV2 instrument and effect hosting via `lilv`.
+* **`MidiImport` / `MidiExport`** — Standard MIDI file (`.mid`) import and export.

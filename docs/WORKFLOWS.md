@@ -1,0 +1,123 @@
+# OpenLoops Studio — Producer Workflows Guide
+
+This guide covers the modern production workflows built into OpenLoops Studio: live audio recording, offline audio clip tools, automation, Piano Roll / Pattern / Song editing, Track Freeze, Aux 3/4 sidechaining, and CLAP plugin management.
+
+---
+
+## 1. Live Audio Recording & Comping
+
+OpenLoops Studio uses a lock-free ring buffer (`AudioRecorder`) to stream audio from JACK or PortAudio directly to 24-bit/float WAV files without allocating or blocking on the real-time audio thread.
+
+### Basic Recording Flow
+1. Create or select a **SampleTrack** in the Song Editor.
+2. Click the track's **Arm** button (and optionally **Monitor** to hear live input through the track's mixer channel).
+3. Configure recording options in the toolbar / Audio Recorder controls:
+   * **Input Mode:** `Stereo (1+2)`, `Mono Left (1)`, `Mono Right (2)`, or `Mono Sum (1+2)`.
+   * **Input Gain:** `-24..+24 dB`.
+   * **Count-In:** `0–4` bars of metronome pre-roll before capture begins.
+   * **On-Input Auto-Threshold:** Arm recording to wait automatically until input exceeds your chosen threshold (e.g. `-36 dBFS`), then start capturing seamlessly.
+4. Click **Record** to start and **Stop** to finalize the WAV and place a `SampleClip` automatically on the armed track.
+
+### Multi-Take Comping (`Split Take`)
+* While recording, trigger **Split Take** (or `openloops-cli record split-take --mute-previous`) to finish the current take WAV into a clip on the track and immediately start a fresh take WAV with zero dropout.
+
+---
+
+## 2. Audio Clip Editor & Offline Audio Tools
+
+Open the **Audio Tools / Clip Editor** dialog from any `SampleClip` context menu (`Edit Audio / Audio Tools...`) or drive every operation via `openloops-cli clip ...`.
+
+### Non-Destructive Clip Properties
+Applied in real time during playback with zero file rewriting:
+* **Gain (dB)** and **Pitch (`-24..+24 st`)**
+* **Fade-In / Fade-Out (ms)**
+* **De-Click Mode:** `0 = None`, `1 = Transient` (2 ms), `2 = Generic` (8 ms), `3 = Smooth` (20 ms)
+
+### Offline Processing & Analysis
+* **Analyze:** Reports Peak dBFS, RMS dBFS, and detected fundamental pitch.
+* **Normalize:** Scales clip peak cleanly to a target ceiling (default `-0.1 dBFS`).
+* **Trim Silence:** Strips leading/trailing silence below a configurable dBFS threshold (default `-60 dBFS`).
+* **Remove DC:** Eliminates DC offset cleanly before compression or clipping.
+
+### WSOLA Time-Stretching & Pitch-Shifting
+Built-in Waveform Similarity Overlap-Add (WSOLA) engine lets you warp audio clips without external plugins:
+* **Fit to Bars:** Pitch-preserving stretch to an exact bar length (e.g., `0.5`, `1`, `2`, `4` bars at project or custom BPM).
+* **Fit to Tempo:** Auto-detects (or accepts) source BPM and stretches to match project BPM.
+* **Time-Stretch by Ratio:** Direct `0.25×..4.0×` stretch while preserving pitch.
+* **Pitch-Shift:** Duration-preserving pitch shift (`-24..+24 semitones`).
+
+### Transient Detection & Auto-Slice
+* **Detect Transients:** Finds percussive/musical onset frames using configurable `sensitivity` (`0.0..1.0`) and `min_gap_ms` (default `60 ms`).
+* **Auto-Slice on Track:** Splits a `SampleClip` directly on its `SampleTrack` into individual slice clips at every detected transient so you can rearrange, mute, or pitch individual hits immediately.
+
+### Consolidate Range
+* Renders any bar range `[start_bar, start_bar + bars)` of the active Song mix (plus configurable reverb/delay tail) to a new WAV clip on a fresh `SampleTrack`, with an option to mute the source tracks (`--mute-sources`).
+
+---
+
+## 3. Automation Workflows (Tier 1 & Tier 2)
+
+### Tier 1 — Fast Creation & Inline Editing
+* **1-Click Automation Clip:** Right-click any automatable knob, fader, or switch → **Create Automation Clip** to spawn a linked `AutomationClip` directly in the Song Editor.
+* **CLAP Last-Tweaked Capture:** Move any parameter inside a CLAP plugin UI, then create an automation clip for the last-tweaked CLAP parameter without digging through parameter lists.
+* **Per-Segment Curve Bending:** Drag the tension handle between any two automation nodes to bend individual segments smoothly (exponential, logarithmic, S-curve, or linear) instead of using one global curve mode.
+* **Inline Song Editor Editing:** Edit nodes and segment curves directly inside `AutomationClip` blocks in the Song Editor timeline without switching windows.
+
+### Tier 2 — Power Tools (`AutomationEditor` & Clip Context Menu)
+* **Shape & LFO Generators:** Generate synced Sine, Triangle, Saw, Square, Ramp, or Stepped automation shapes directly across a clip or selection.
+* **Point Simplification (RDP):** Clean up dense recorded automation lanes using Ramer–Douglas–Peucker simplification while preserving curve fidelity.
+* **Range Scaling:** Compress, expand, offset, or invert a selection's vertical min/max range in one step.
+* **Multi-Point Selection:** Marquee-select and move, scale, or delete groups of automation points together.
+
+---
+
+## 4. Piano Roll, Pattern Editor & Groove Designer
+
+### Piano Roll
+* **1-Click Portamento / Slide Notes:** Toggle the Slide flag on any note to glide pitch smoothly from overlapping notes (supported by native instruments and CLAP synths with note expressions).
+* **Slice / Knife Tool:** Split notes cleanly at grid or free positions with visual snap feedback.
+
+### Rhythm & Groove Designer
+Open via **`Tools → Rhythm & Groove Designer...`** (or directly inside the Pattern Editor):
+* Drag across the **2D X/Y Feel Pad** (`Complexity` × `Intensity`) with live audition preview.
+* Choose from 5 built-in styles: `house`, `hiphop`, `trap`, `rock`, `breakbeat`.
+* Adjust **Swing**, **Humanize**, **Bar-End Fills**, **Bars (1–8)**, variation **Seed**, and per-lane toggles (`Kick`, `Snare`, `Hats`, `Perc`).
+* Load matching style drum kits or apply directly to `DrumRack` / `Sf2Player` / CLAP drum instruments to write fully editable MIDI clips.
+
+### Song Editor
+* **Clip Editing:** Copy, cut, paste, and duplicate clips; drag clip edges for free non-destructive trimming with hover handles.
+* **Track Freeze / Bounce-in-Place:** Open a track's gear menu → **Freeze Track** to render heavy instrument + FX chains offline via `TrackFreezer` into a companion `[FROZEN]` `SampleTrack` WAV clip and mute the live instrument. Click **Unfreeze Track** at any time to restore live editing (with optional WAV cleanup).
+
+---
+
+## 5. Mixer, Aux 3/4 Sidechaining & Automatic DAG PDC
+
+### Mixer Strip Utilities
+Every mixer channel strip includes quick-access utilities:
+* **Pan (`-100% L .. +100% R`)**
+* **Stereo Separation (`-100% Mono .. 0% Normal .. +100% Wide`)**
+* **Polarity Invert (`Ø`)**
+* **L/R Channel Swap (`⇄`)**
+
+### Setting Up Aux 3/4 External Sidechain
+OpenLoops routes sidechain sends into each destination mixer channel's **Group 1 (Aux 3/4)** buffer with automatic PDC alignment.
+
+1. Route your trigger track (e.g., Kick) to Mixer Channel `1` and your target track (e.g., Bass or Pad) to Mixer Channel `2`.
+2. Create a **Sidechain Send** from Channel `1 → 2` (in the Mixer UI, or via CLI: `./openloops-cli mixer sidechain 1 2`).
+3. Insert any sidechain-capable effect on Channel `2` and enable its external sidechain switch:
+   * **`Compressor`** → toggle **`EXT SC 3/4`**
+   * **`NoiseGate`** → toggle **`External Sidechain (Aux 3/4)`**
+   * **`GrooveShaper`** → toggle **`Sidechain Trigger`**
+   * **`ClapEffect`** → any CLAP plugin declaring an auxiliary sidechain audio port automatically receives Aux 3/4.
+
+### Full-Graph DAG PDC
+OpenLoops automatically traverses the entire audio graph — Instruments, Track FX, Mixer Channel FX, parallel buses, and Aux 3/4 sidechain sends — inserting exact sample-accurate delay compensation buffers wherever paths have unequal latency (such as `Limiter` lookahead or oversampled CLAP plugins). Inspect live latency paths anytime via `./openloops-cli pdc`.
+
+---
+
+## 6. CLAP Plugins & Content Manager
+
+Open via **`Tools → Content & Plugin Manager...`**:
+* **Starter Catalog:** One-click download & install for curated open SoundFonts and free CLAP instruments/effects defined in `data/content/catalog.json`.
+* **Local Package Import:** Import `.clap` bundles, `.sf2`/`.sf3` SoundFonts, or archives (`.deb`, `.zip`, `.tar.gz`, `.tar.xz`, `.tar.bz2`) directly into your OpenLoops user plugin directory.
+* **Instant Hot-Reload:** Newly installed or rescanned CLAP instruments appear immediately in the Instrument Plugins sidebar without restarting OpenLoops Studio.
