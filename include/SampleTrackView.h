@@ -29,6 +29,8 @@
 #include "SampleTrack.h"
 #include "TrackView.h"
 
+class QToolButton;
+
 namespace lmms
 {
 
@@ -97,6 +99,8 @@ private:
 	Knob * m_volumeKnob;
 	Knob * m_panningKnob;
 	FadeButton * m_activityIndicator;
+	QToolButton* m_armButton = nullptr;
+	QToolButton* m_monitorButton = nullptr;
 
 	TrackLabelButton * m_tlb;
 

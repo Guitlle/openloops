@@ -40,6 +40,7 @@
 #include "StepRecorder.h"
 #include "StepRecorderWidget.h"
 
+class QAction;
 class QPushButton;
 class QScrollBar;
 class QMenu;
@@ -55,6 +56,7 @@ class MidiClip;
 namespace gui
 {
 
+class ActionGroup;
 class ComboBox;
 class PositionLine;
 class SimpleTextFloat;
@@ -215,6 +217,8 @@ protected slots:
 	void verScrolled( int new_pos );
 
 	void setEditMode(int mode);
+	void setSlideMode(bool enabled);
+	void toggleSlideOnSelectedNotes();
 
 	void copySelectedNotes();
 	void cutSelectedNotes();
@@ -255,6 +259,8 @@ signals:
 	void ghostClipSet(bool);
 	void semiToneMarkerMenuScaleSetEnabled(bool);
 	void semiToneMarkerMenuChordSetEnabled(bool);
+	void editModeChanged(int mode);
+	void slideModeChanged(bool enabled);
 
 
 private:
@@ -478,7 +484,11 @@ private:
 	int m_knifeStartKey;
 	TimePos m_knifeEndTickPos;
 	int m_knifeEndKey;
-	bool m_knifeDown;
+	int m_knifeClickedKey = 0;
+	int m_knifeHoverTickPos = -1;
+	int m_knifeHoverKey = -1;
+	bool m_knifeDown = false;
+	bool m_slideMode = false;
 
 	void updateKnifePos(QMouseEvent* me, bool initial);
 
@@ -618,6 +628,8 @@ private:
 
 	PianoRoll* m_editor;
 
+	ActionGroup* m_editModeGroup = nullptr;
+	QAction* m_slideModeAction = nullptr;
 	QToolButton* m_fileToolsButton;
 	ComboBox * m_zoomingComboBox;
 	ComboBox * m_zoomingYComboBox;

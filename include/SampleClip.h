@@ -94,6 +94,40 @@ public:
 		return new SampleClip(*this);
 	}
 
+	// ---- Non-destructive FL-style Audio Clip properties ----
+	float gainDb() const noexcept { return m_gainDb; }
+	void setGainDb(float db);
+
+	float pitchSemitones() const noexcept { return m_pitchSemitones; }
+	void setPitchSemitones(float semitones);
+
+	float fadeInMs() const noexcept { return m_fadeInMs; }
+	void setFadeInMs(float ms);
+
+	float fadeOutMs() const noexcept { return m_fadeOutMs; }
+	void setFadeOutMs(float ms);
+
+	FadeCurve fadeCurve() const noexcept { return m_fadeCurve; }
+	void setFadeCurve(FadeCurve curve);
+
+	DeclickMode declickMode() const noexcept { return m_declickMode; }
+	void setDeclickMode(DeclickMode mode);
+
+	bool invertPhase() const noexcept { return m_invertPhase; }
+	void setInvertPhase(bool invert);
+
+	bool swapStereo() const noexcept { return m_swapStereo; }
+	void setSwapStereo(bool swap);
+
+	bool monoSum() const noexcept { return m_monoSum; }
+	void setMonoSum(bool mono);
+
+	//! Compute peak amplitude and adjust non-destructive clip gainDb to hit targetDb (e.g. -0.1 dBFS).
+	float normalizeGain(float targetDb = -0.1f);
+
+	//! Reset non-destructive audio clip parameters back to defaults.
+	void resetAudioProperties();
+
 public slots:
 	void setSampleFile(const QString& sf);
 	void toggleRecord();
@@ -105,11 +139,23 @@ protected:
 	SampleClip( const SampleClip& orig );
 
 private:
+	void applySampleProperties();
+
 	Sample m_sample;
 	std::shared_ptr<const SampleThumbnailCache> m_sampleThumbnailCache;
 	BoolModel m_recordModel;
 	bool m_isPlaying;
 	int m_startFrameOffset;
+
+	float m_gainDb = 0.0f;
+	float m_pitchSemitones = 0.0f;
+	float m_fadeInMs = 0.0f;
+	float m_fadeOutMs = 0.0f;
+	FadeCurve m_fadeCurve = FadeCurve::Smooth;
+	DeclickMode m_declickMode = DeclickMode::None;
+	bool m_invertPhase = false;
+	bool m_swapStereo = false;
+	bool m_monoSum = false;
 
 	QString m_name; //!< Display name
 	QString m_origName;

@@ -1,5 +1,5 @@
 /*
- * LimiterView.cpp - High-DPI UI for True-Peak Limiter & LUFS Loudness Meter
+ * LimiterView.cpp - High-DPI UI for Unified True-Peak Limiter & LUFS Loudness Meter
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -17,6 +17,7 @@
 #include <cmath>
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -56,7 +57,7 @@ void LimiterCanvas::paintEvent(QPaintEvent*)
 	const QRectF full = rect();
 	p.fillRect(full, QColor(13, 17, 23));
 
-	const LimiterParams params = m_controls->currentParams();
+	const StereoLimiterDsp::Params params = m_controls->currentParams();
 	const LimiterEffect* fx = m_controls->effect();
 
 	const double pad = 10.0;
@@ -75,7 +76,6 @@ void LimiterCanvas::paintEvent(QPaintEvent*)
 	const double innerLeft = graphRect.left() + 6.0;
 	const double innerW = graphRect.width() - 12.0;
 
-	// dB grid lines (0, -6, -12, -18, -24 dB)
 	p.setFont(QFont(QStringLiteral("Sans"), 8));
 	for (int db : {0, -6, -12, -18, -24})
 	{
@@ -92,7 +92,6 @@ void LimiterCanvas::paintEvent(QPaintEvent*)
 		const auto& bin = m_history[static_cast<size_t>(i)];
 		const double x = innerLeft + i * colW;
 
-		// Output peak bar (in dBFS from -36..0)
 		const float pkDb = (bin.outPeak > 1e-5f) ? (20.0f * std::log10(bin.outPeak)) : -48.0f;
 		const double pkNorm = std::clamp((static_cast<double>(pkDb) + 36.0) / 36.0, 0.0, 1.0);
 		if (pkNorm > 0.01)
@@ -101,8 +100,8 @@ void LimiterCanvas::paintEvent(QPaintEvent*)
 			p.fillRect(QRectF(x, innerBot - h, std::max(1.2, colW - 0.5), h), QColor(78, 205, 136, 150));
 		}
 
-		// Gain reduction line hanging from the top (0 .. -24 dB)
-		const double grNorm = std::clamp(static_cast<double>(-bin.grDb) / 24.0, 0.0, 1.0);
+		// Gain reduction magnitude (positive dB) hanging from top
+		const double grNorm = std::clamp(static_cast<double>(bin.grDb) / 24.0, 0.0, 1.0);
 		const double grY = innerTop + grNorm * innerH;
 		if (i == 0) { grPath.moveTo(x, grY); }
 		else { grPath.lineTo(x, grY); }
@@ -123,9 +122,9 @@ void LimiterCanvas::paintEvent(QPaintEvent*)
 		tr("Output / Gain Reduction  |  PDC: %1 smp").arg(fx ? fx->latencySamples() : 0));
 
 	const float curGr = fx ? fx->dsp().gainReductionDb() : 0.0f;
-	p.setPen(curGr < -0.2f ? QColor(244, 91, 105) : QColor(78, 205, 136));
+	p.setPen(curGr > 0.2f ? QColor(244, 91, 105) : QColor(78, 205, 136));
 	p.drawText(graphRect.adjusted(8, 4, -8, -4), Qt::AlignTop | Qt::AlignRight,
-		tr("GR: %1 dB").arg(curGr, 0, 'f', 1));
+		tr("GR: -%1 dB").arg(curGr, 0, 'f', 1));
 
 	// 2. ITU-R BS.1770 LUFS & True Peak Panel
 	p.setPen(QPen(QColor(36, 46, 62), 1.0));
@@ -152,10 +151,10 @@ void LimiterCanvas::paintEvent(QPaintEvent*)
 	};
 
 	const double my = meterRect.top() + 10.0;
-	drawRow(my,        tr("INTEGRATED"),  fmtVal(iLufs, QStringLiteral("LUFS")), QColor(78, 205, 136));
-	drawRow(my + 42.0, tr("SHORT-TERM"),  fmtVal(sLufs, QStringLiteral("LUFS")), QColor(56, 189, 248));
-	drawRow(my + 84.0, tr("MOMENTARY"),   fmtVal(mLufs, QStringLiteral("LUFS")), QColor(192, 132, 252));
-	drawRow(my + 126.0, tr("MAX TRUE PEAK"), fmtVal(maxTp, QStringLiteral("dBTP")),
+	drawRow(my,         tr("INTEGRATED"),    fmtVal(iLufs, QStringLiteral("LUFS")), QColor(78, 205, 136));
+	drawRow(my + 42.0,  tr("SHORT-TERM"),    fmtVal(sLufs, QStringLiteral("LUFS")), QColor(56, 189, 248));
+	drawRow(my + 84.0,  tr("MOMENTARY"),     fmtVal(mLufs, QStringLiteral("LUFS")), QColor(192, 132, 252));
+	drawRow(my + 126.0, tr("MAX PEAK"),      fmtVal(maxTp, QStringLiteral("dBFS")),
 		maxTp > -0.15f ? QColor(244, 91, 105) : QColor(249, 200, 70));
 }
 
@@ -166,7 +165,7 @@ LimiterView::LimiterView(LimiterControls* controls)
 	setWindowTitle(tr("True-Peak Limiter & LUFS Meter"));
 	setStyleSheet(QStringLiteral(
 		"QWidget { background: #10151E; color: #E2E8F0; font-size: 11px; }"
-		"QDoubleSpinBox { background: #1A2230; color: #F8FAFC; border: 1px solid #334155; border-radius: 4px; padding: 2px 5px; }"
+		"QComboBox, QDoubleSpinBox { background: #1A2230; color: #F8FAFC; border: 1px solid #334155; border-radius: 4px; padding: 2px 5px; }"
 		"QPushButton { background: #1E293B; color: #E2E8F0; border: 1px solid #334155; border-radius: 4px; padding: 3px 9px; }"
 		"QPushButton:hover { background: #293548; border-color: #4ECD88; }"));
 
@@ -176,6 +175,11 @@ LimiterView::LimiterView(LimiterControls* controls)
 
 	// Top bar
 	auto* topRow = new QHBoxLayout();
+	topRow->addWidget(new QLabel(tr("Mode:")));
+	m_modeCombo = new QComboBox();
+	m_modeCombo->addItems({tr("Brickwall (PDC)"), tr("Soft Clip"), tr("Warm Saturate")});
+	topRow->addWidget(m_modeCombo);
+
 	m_truePeakCheck = new QCheckBox(tr("4x True Peak"));
 	m_autoRelCheck = new QCheckBox(tr("Auto Release"));
 	topRow->addWidget(m_truePeakCheck);
@@ -202,18 +206,21 @@ LimiterView::LimiterView(LimiterControls* controls)
 		s->setSingleStep(step);
 		s->setDecimals(dec);
 		if (!suf.isEmpty()) { s->setSuffix(suf); }
-		s->setFixedWidth(88);
+		s->setFixedWidth(86);
 		ctlRow->addWidget(s);
 		return s;
 	};
 
-	m_gainSpin = addSpin(tr("Gain:"), 0.0, 24.0, 0.5, 1, QStringLiteral(" dB"));
-	m_ceilingSpin = addSpin(tr("Ceiling:"), -12.0, 0.0, 0.1, 1, QStringLiteral(" dB"));
-	m_releaseSpin = addSpin(tr("Release:"), 10.0, 1000.0, 10.0, 0, QStringLiteral(" ms"));
-	m_softClipSpin = addSpin(tr("Soft Clip:"), 0.0, 100.0, 5.0, 0, QStringLiteral(" %"));
+	m_gainSpin = addSpin(tr("Gain:"), -12.0, 24.0, 0.5, 1, QStringLiteral(" dB"));
+	m_ceilingSpin = addSpin(tr("Ceiling:"), -24.0, 0.0, 0.1, 1, QStringLiteral(" dB"));
+	m_releaseSpin = addSpin(tr("Release:"), 5.0, 1000.0, 10.0, 0, QStringLiteral(" ms"));
+	m_lookaheadSpin = addSpin(tr("Lookahead:"), 0.0, 10.0, 0.5, 1, QStringLiteral(" ms"));
 	ctlRow->addStretch(1);
 	root->addLayout(ctlRow);
 
+	connect(m_modeCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
+		if (!m_syncing && idx >= 0) { m_controls->modeModel().setValue(idx); }
+	});
 	connect(m_truePeakCheck, &QCheckBox::toggled, this, [this](bool v) {
 		if (!m_syncing) { m_controls->truePeakModel().setValue(v); }
 	});
@@ -221,7 +228,7 @@ LimiterView::LimiterView(LimiterControls* controls)
 		if (!m_syncing) { m_controls->autoReleaseModel().setValue(v); }
 	});
 	connect(m_gainSpin, &QDoubleSpinBox::valueChanged, this, [this](double v) {
-		if (!m_syncing) { m_controls->gainModel().setValue(static_cast<float>(v)); }
+		if (!m_syncing) { m_controls->inputGainModel().setValue(static_cast<float>(v)); }
 	});
 	connect(m_ceilingSpin, &QDoubleSpinBox::valueChanged, this, [this](double v) {
 		if (!m_syncing) { m_controls->ceilingModel().setValue(static_cast<float>(v)); }
@@ -229,8 +236,8 @@ LimiterView::LimiterView(LimiterControls* controls)
 	connect(m_releaseSpin, &QDoubleSpinBox::valueChanged, this, [this](double v) {
 		if (!m_syncing) { m_controls->releaseModel().setValue(static_cast<float>(v)); }
 	});
-	connect(m_softClipSpin, &QDoubleSpinBox::valueChanged, this, [this](double v) {
-		if (!m_syncing) { m_controls->softClipModel().setValue(static_cast<float>(v / 100.0)); }
+	connect(m_lookaheadSpin, &QDoubleSpinBox::valueChanged, this, [this](double v) {
+		if (!m_syncing) { m_controls->lookaheadModel().setValue(static_cast<float>(v)); }
 	});
 
 	connect(m_controls, &LimiterControls::parametersChanged, this, &LimiterView::syncFromModels);
@@ -240,12 +247,19 @@ LimiterView::LimiterView(LimiterControls* controls)
 void LimiterView::syncFromModels()
 {
 	m_syncing = true;
+	const int mode = std::clamp(m_controls->modeModel().value(), 0, 2);
+	m_modeCombo->setCurrentIndex(mode);
+	const bool isBrickwall = (mode == 0);
+	m_truePeakCheck->setEnabled(isBrickwall);
+	m_autoRelCheck->setEnabled(isBrickwall);
+	m_lookaheadSpin->setEnabled(isBrickwall);
+
 	m_truePeakCheck->setChecked(m_controls->truePeakModel().value());
 	m_autoRelCheck->setChecked(m_controls->autoReleaseModel().value());
-	m_gainSpin->setValue(m_controls->gainModel().value());
+	m_gainSpin->setValue(m_controls->inputGainModel().value());
 	m_ceilingSpin->setValue(m_controls->ceilingModel().value());
 	m_releaseSpin->setValue(m_controls->releaseModel().value());
-	m_softClipSpin->setValue(m_controls->softClipModel().value() * 100.0);
+	m_lookaheadSpin->setValue(m_controls->lookaheadModel().value());
 	m_syncing = false;
 }
 

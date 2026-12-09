@@ -72,6 +72,10 @@ MixerChannel::MixerChannel( int idx, Model * _parent ) :
 	m_muteModel( false, _parent ),
 	m_soloModel( false, _parent ),
 	m_volumeModel(1.f, 0.f, 2.f, 0.001f, _parent),
+	m_panModel(0.f, -100.f, 100.f, 1.f, _parent, Mixer::tr("Pan")),
+	m_stereoWidthModel(0.f, -100.f, 100.f, 1.f, _parent, Mixer::tr("Stereo separation")),
+	m_invertPhaseModel(false, _parent, Mixer::tr("Invert polarity")),
+	m_swapStereoModel(false, _parent, Mixer::tr("Swap L/R")),
 	m_name(),
 	m_lock(),
 	m_queued( false ),
@@ -79,6 +83,8 @@ MixerChannel::MixerChannel( int idx, Model * _parent ) :
 	m_channelIndex(idx),
 	m_compensatedDirectBuf(static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()), SampleFrame{0.0f, 0.0f})
 {
+	m_panModel.setCenterValue(0.f);
+	m_stereoWidthModel.setCenterValue(0.f);
 	// Group 1 (channels 2-3): stereo sidechain / aux input bus
 	m_buffer.addGroup(2);
 	m_buffer.allocateInterleavedBuffer();
@@ -315,6 +321,61 @@ void MixerChannel::doProcessing()
 
 		m_stillRunning = m_fxChain.processAudioBuffer(m_buffer);
 
+		// Post-FX FL-style channel strip utilities: Swap L/R, Polarity Invert, Stereo Separation, Pan
+		const float panPct = m_panModel.value();
+		const float sepPct = m_stereoWidthModel.value();
+		const bool invPhase = m_invertPhaseModel.value();
+		const bool swapLR = m_swapStereoModel.value();
+		const bool needsConditioning = swapLR || invPhase || std::abs(sepPct) > 1e-3f || std::abs(panPct) > 1e-3f;
+
+		if (m_buffer.hasSignal(0b11))
+		{
+			auto frames = m_buffer.interleavedBuffer().asSampleFrames();
+			if (needsConditioning)
+			{
+				const float sideScale = std::clamp(1.0f + sepPct * 0.01f, 0.0f, 2.0f);
+				const float panNorm = std::clamp(panPct * 0.01f, -1.0f, 1.0f);
+				const float panL = std::min(1.0f, 1.0f - panNorm);
+				const float panR = std::min(1.0f, 1.0f + panNorm);
+
+				for (f_cnt_t f = 0; f < fpp; ++f)
+				{
+					float l = frames[f][0];
+					float r = frames[f][1];
+					if (swapLR) { std::swap(l, r); }
+					if (invPhase) { l = -l; r = -r; }
+					if (std::abs(sepPct) > 1e-3f)
+					{
+						const float mid = 0.5f * (l + r);
+						const float side = 0.5f * (l - r) * sideScale;
+						l = mid + side;
+						r = mid - side;
+					}
+					frames[f][0] = l * panL;
+					frames[f][1] = r * panR;
+				}
+				toPlanar(m_buffer.interleavedBuffer(), m_buffer.groupBuffers(0));
+				m_buffer.updateSilenceFlags(0b11);
+			}
+
+			double sumLR = 0.0, sumL2 = 0.0, sumR2 = 0.0;
+			for (f_cnt_t f = 0; f < fpp; ++f)
+			{
+				const double l = frames[f][0];
+				const double r = frames[f][1];
+				sumLR += l * r;
+				sumL2 += l * l;
+				sumR2 += r * r;
+			}
+			const double denom = std::sqrt(sumL2 * sumR2);
+			m_correlation.store(denom > 1e-12 ? static_cast<float>(std::clamp(sumLR / denom, -1.0, 1.0)) : 1.0f,
+				std::memory_order_relaxed);
+		}
+		else
+		{
+			m_correlation.store(1.0f, std::memory_order_relaxed);
+		}
+
 		const auto peakSamples = SampleFrame{m_buffer.absPeakValue(0), m_buffer.absPeakValue(1)};
 		m_peakLeft = std::max(m_peakLeft, peakSamples[0] * v);
 		m_peakRight = std::max(m_peakRight, peakSamples[1] * v);
@@ -322,6 +383,7 @@ void MixerChannel::doProcessing()
 	else
 	{
 		m_peakLeft = m_peakRight = 0.0f;
+		m_correlation.store(1.0f, std::memory_order_relaxed);
 	}
 
 	// increment dependency counter of all receivers
@@ -936,10 +998,16 @@ void Mixer::clearChannel(mix_ch_t index)
 	MixerChannel * ch = m_mixerChannels[index];
 	ch->m_fxChain.clear();
 	ch->m_volumeModel.setValue( 1.0f );
+	ch->m_panModel.setValue( 0.0f );
+	ch->m_stereoWidthModel.setValue( 0.0f );
+	ch->m_invertPhaseModel.setValue( false );
+	ch->m_swapStereoModel.setValue( false );
 	ch->m_muteModel.setValue( false );
 	ch->m_soloModel.setValue( false );
 	ch->m_name = ( index == 0 ) ? tr( "Master" ) : tr( "Channel %1" ).arg( index );
 	ch->m_volumeModel.setDisplayName( ch->m_name + ">" + tr( "Volume" ) );
+	ch->m_panModel.setDisplayName( ch->m_name + ">" + tr( "Pan" ) );
+	ch->m_stereoWidthModel.setDisplayName( ch->m_name + ">" + tr( "Stereo separation" ) );
 	ch->m_muteModel.setDisplayName( ch->m_name + ">" + tr( "Mute" ) );
 	ch->m_soloModel.setDisplayName( ch->m_name + ">" + tr( "Solo" ) );
 	ch->setColor(std::nullopt);
@@ -977,6 +1045,10 @@ void Mixer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 
 		ch->m_fxChain.saveState( _doc, mixch );
 		ch->m_volumeModel.saveSettings( _doc, mixch, "volume" );
+		ch->m_panModel.saveSettings( _doc, mixch, "pan" );
+		ch->m_stereoWidthModel.saveSettings( _doc, mixch, "stereo_sep" );
+		ch->m_invertPhaseModel.saveSettings( _doc, mixch, "invert_phase" );
+		ch->m_swapStereoModel.saveSettings( _doc, mixch, "swap_stereo" );
 		ch->m_muteModel.saveSettings( _doc, mixch, "muted" );
 		ch->m_soloModel.saveSettings( _doc, mixch, "soloed" );
 		mixch.setAttribute("mutedBeforeSolo", static_cast<int>(ch->m_muteBeforeSolo));
@@ -1030,6 +1102,10 @@ void Mixer::loadSettings( const QDomElement & _this )
 		allocateChannelsTo( num );
 
 		m_mixerChannels[num]->m_volumeModel.loadSettings( mixch, "volume" );
+		if (mixch.hasAttribute("pan")) { m_mixerChannels[num]->m_panModel.loadSettings(mixch, "pan"); }
+		if (mixch.hasAttribute("stereo_sep")) { m_mixerChannels[num]->m_stereoWidthModel.loadSettings(mixch, "stereo_sep"); }
+		if (mixch.hasAttribute("invert_phase")) { m_mixerChannels[num]->m_invertPhaseModel.loadSettings(mixch, "invert_phase"); }
+		if (mixch.hasAttribute("swap_stereo")) { m_mixerChannels[num]->m_swapStereoModel.loadSettings(mixch, "swap_stereo"); }
 		m_mixerChannels[num]->m_muteModel.loadSettings( mixch, "muted" );
 		m_mixerChannels[num]->m_soloModel.loadSettings( mixch, "soloed" );
 		// Older projects don't have this attribute. Assume the channel wasn't muted before the solo

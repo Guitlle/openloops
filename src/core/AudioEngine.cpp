@@ -30,6 +30,7 @@
 
 #include "AudioEngineWorkerThread.h"
 #include "AudioBusHandle.h"
+#include "AudioRecorder.h"
 #include "Hardware.h"
 #include "Mixer.h"
 #include "Song.h"
@@ -77,8 +78,10 @@ AudioEngine::AudioEngine(bool renderOnly)
 	, m_framesPerPeriod(std::min(m_framesPerAudioBuffer, DEFAULT_BUFFER_SIZE))
 	, m_baseSampleRate(
 		std::max(ConfigManager::inst()->value("audioengine", "samplerate").toInt(), SUPPORTED_SAMPLERATES.front()))
-	, m_inputBufferRead(0)
-	, m_inputBufferWrite(1)
+	, m_inputRing(kInputRingCapacity, SampleFrame{0.0f, 0.0f})
+	, m_currentInputPeriod(MAXIMUM_BUFFER_SIZE, SampleFrame{0.0f, 0.0f})
+	, m_currentInputPeriodFrames(0)
+	, m_audioRecorder(std::make_unique<AudioRecorder>())
 	, m_outputBufferRead(nullptr)
 	, m_outputBufferWrite(nullptr)
 	, m_outputBufferReadIndex(0)
@@ -94,14 +97,6 @@ AudioEngine::AudioEngine(bool renderOnly)
 	, m_clearSignal(false)
 	, m_sanitizationEnabled(ConfigManager::inst()->value("audioengine", "sanitizemix", "1").toInt())
 {
-	for( int i = 0; i < 2; ++i )
-	{
-		m_inputBufferFrames[i] = 0;
-		m_inputBufferSize[i] = DEFAULT_BUFFER_SIZE * 100;
-		m_inputBuffer[i] = new SampleFrame[ DEFAULT_BUFFER_SIZE * 100 ];
-		zeroSampleFrames(m_inputBuffer[i], m_inputBufferSize[i]);
-	}
-
 	BufferManager::init( m_framesPerPeriod );
 	m_outputBufferRead = std::make_unique<SampleFrame[]>(m_framesPerPeriod);
 	m_outputBufferWrite = std::make_unique<SampleFrame[]>(m_framesPerPeriod);
@@ -137,6 +132,11 @@ AudioEngine::AudioEngine(bool renderOnly)
 
 AudioEngine::~AudioEngine()
 {
+	if (m_audioRecorder && m_audioRecorder->isRecording())
+	{
+		m_audioRecorder->stopRecording(false);
+	}
+
 	for( int w = 0; w < m_numWorkers; ++w )
 	{
 		m_workers[w]->quit();
@@ -153,11 +153,6 @@ AudioEngine::~AudioEngine()
 	delete m_audioDev;
 
 	reclaimRetiredPlayHandles();
-
-	for (const auto& input : m_inputBuffer)
-	{
-		delete[] input;
-	}
 }
 
 
@@ -187,31 +182,24 @@ bool AudioEngine::criticalXRuns() const
 
 
 
-void AudioEngine::pushInputFrames( SampleFrame* _ab, const f_cnt_t _frames )
+void AudioEngine::pushInputFrames( const SampleFrame* _ab, const f_cnt_t _frames )
 {
-	requestChangeInModel();
+	if (!_ab || _frames <= 0) { return; }
 
-	f_cnt_t frames = m_inputBufferFrames[ m_inputBufferWrite ];
-	auto size = m_inputBufferSize[m_inputBufferWrite];
-	SampleFrame* buf = m_inputBuffer[ m_inputBufferWrite ];
+	const size_t w = m_inputRingWrite.load(std::memory_order_relaxed);
+	const size_t r = m_inputRingRead.load(std::memory_order_acquire);
+	const size_t avail = kInputRingCapacity - (w - r);
+	const size_t toWrite = std::min<size_t>(static_cast<size_t>(_frames), avail);
 
-	if( frames + _frames > size )
+	for (size_t i = 0; i < toWrite; ++i)
 	{
-		size = std::max(size * 2, frames + _frames);
-		auto ab = new SampleFrame[size];
-		memcpy( ab, buf, frames * sizeof( SampleFrame ) );
-		delete [] buf;
-
-		m_inputBufferSize[ m_inputBufferWrite ] = size;
-		m_inputBuffer[ m_inputBufferWrite ] = ab;
-
-		buf = ab;
+		m_inputRing[(w + i) & kInputRingMask] = _ab[i];
 	}
 
-	memcpy( &buf[ frames ], _ab, _frames * sizeof( SampleFrame ) );
-	m_inputBufferFrames[ m_inputBufferWrite ] += _frames;
-
-	doneChangeInModel();
+	if (toWrite > 0)
+	{
+		m_inputRingWrite.store(w + toWrite, std::memory_order_release);
+	}
 }
 
 
@@ -364,9 +352,31 @@ std::span<const SampleFrame> AudioEngine::renderNextPeriod()
 
 void AudioEngine::swapBuffers()
 {
-	m_inputBufferWrite = (m_inputBufferWrite + 1) % 2;
-	m_inputBufferRead = (m_inputBufferRead + 1) % 2;
-	m_inputBufferFrames[m_inputBufferWrite] = 0;
+	// Drain one period of captured audio from the lock-free input ringbuffer
+	const size_t r = m_inputRingRead.load(std::memory_order_relaxed);
+	const size_t w = m_inputRingWrite.load(std::memory_order_acquire);
+	const size_t avail = w - r;
+	const size_t toRead = std::min<size_t>(avail, static_cast<size_t>(m_framesPerPeriod));
+
+	for (size_t i = 0; i < toRead; ++i)
+	{
+		m_currentInputPeriod[i] = m_inputRing[(r + i) & kInputRingMask];
+	}
+	if (toRead < static_cast<size_t>(m_framesPerPeriod))
+	{
+		zeroSampleFrames(m_currentInputPeriod.data() + toRead,
+			static_cast<f_cnt_t>(static_cast<size_t>(m_framesPerPeriod) - toRead));
+	}
+	if (toRead > 0)
+	{
+		m_inputRingRead.store(r + toRead, std::memory_order_release);
+	}
+	m_currentInputPeriodFrames = m_framesPerPeriod;
+
+	if (m_audioRecorder)
+	{
+		m_audioRecorder->captureBlock(m_currentInputPeriod.data(), m_framesPerPeriod);
+	}
 
 	std::swap(m_outputBufferRead, m_outputBufferWrite);
 	zeroSampleFrames(m_outputBufferWrite.get(), m_framesPerPeriod);

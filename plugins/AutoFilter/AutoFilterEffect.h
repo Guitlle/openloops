@@ -1,5 +1,5 @@
 /*
- * UtilityEffect.h - Stereo, Mid/Side, Bass Mono & Gain Staging Utility Effect
+ * AutoFilterEffect.h - RT-safe ZDF SVF Filter + LFO + Envelope Follower plugin
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -11,32 +11,33 @@
  * version 2 of the License, or (at your option) any later version.
  */
 
-#ifndef OPENLOOPS_UTILITY_EFFECT_H
-#define OPENLOOPS_UTILITY_EFFECT_H
+#ifndef OPENLOOPS_AUTO_FILTER_EFFECT_H
+#define OPENLOOPS_AUTO_FILTER_EFFECT_H
 
+#include "AutoFilterControls.h"
+#include "AutoFilterDsp.h"
 #include "Effect.h"
-#include "UtilityControls.h"
-#include "UtilityDsp.h"
 
 namespace lmms
 {
 
-class UtilityEffect : public Effect
+class AutoFilterEffect : public Effect
 {
 public:
-	UtilityEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key);
-	~UtilityEffect() override = default;
+	AutoFilterEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key);
+	~AutoFilterEffect() override = default;
 
 	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
 
 	EffectControls* controls() override { return &m_controls; }
-	const UtilityDsp& dsp() const noexcept { return m_dsp; }
+	AutoFilterControls& filterControls() { return m_controls; }
+	const StereoAutoFilterDsp& dsp() const noexcept { return m_dsp; }
 
 private:
-	UtilityControls m_controls;
-	UtilityDsp m_dsp;
+	AutoFilterControls m_controls;
+	StereoAutoFilterDsp m_dsp;
 };
 
 } // namespace lmms
 
-#endif // OPENLOOPS_UTILITY_EFFECT_H
+#endif // OPENLOOPS_AUTO_FILTER_EFFECT_H

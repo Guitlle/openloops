@@ -29,6 +29,8 @@ SET(LMMS_PLUGIN_LIST
 	Sf2Player
 	SlicerT
 	# Effects & Meters
+	AutoFilter
+	ChorusFlanger
 	Compressor
 	Delay
 	Dispersion
@@ -37,7 +39,6 @@ SET(LMMS_PLUGIN_LIST
 	GrooveShaper
 	Limiter
 	LOMM
-	Modulation
 	Oscilloscope
 	ParametricEq
 	PeakControllerEffect
@@ -45,7 +46,7 @@ SET(LMMS_PLUGIN_LIST
 	SlewDistortion
 	SoftClipper
 	SpectrumAnalyzer
-	Utility
+	StereoUtility
 	# I/O & Open Plugin Formats
 	ClapEffect
 	ClapInstrument

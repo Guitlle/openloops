@@ -31,6 +31,7 @@
 
 #include "AudioDevice.h"
 #include "AudioEngine.h"
+#include "AudioRecorder.h"
 #include "EffectChain.h"
 #include "Instrument.h"
 #include "Mixer.h"
@@ -138,6 +139,21 @@ void AudioBusHandle::doProcessing()
 			}
 			ph->releaseBuffer(); 	// gets rid of playhandle's buffer and sets
 									// pointer to null, so if it doesn't get re-acquired we know to skip it next time
+		}
+	}
+
+	// Mix live audio input monitoring directly into this bus (routes through track vol/pan/FX & mixer)
+	if (m_liveInputMonitor.load(std::memory_order_relaxed))
+	{
+		if (const AudioRecorder* rec = Engine::audioEngine()->audioRecorder())
+		{
+			const f_cnt_t monFrames = std::min(fpp, rec->monitorFrames());
+			const SampleFrame* monBuf = rec->monitorBuffer();
+			if (monFrames > 0 && monBuf && !MixHelpers::isSilent(monBuf, monFrames))
+			{
+				m_bufferUsage = true;
+				MixHelpers::add(m_buffer.interleavedBuffer().asSampleFrames().data(), monBuf, monFrames);
+			}
 		}
 	}
 

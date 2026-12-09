@@ -1,5 +1,5 @@
 /*
- * LimiterControls.h - Automatable models for True-Peak Limiter & LUFS Meter
+ * LimiterControls.h - Automatable models for Unified True-Peak Limiter & LUFS Meter
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -34,18 +34,19 @@ public:
 	void loadSettings(const QDomElement& parent) override;
 
 	QString nodeName() const override { return QStringLiteral("limitercontrols"); }
-	int controlCount() override { return 6; }
+	int controlCount() override { return 7; }
 
 	gui::EffectControlDialog* createView() override;
 
-	FloatModel& gainModel() { return m_gain; }
+	FloatModel& inputGainModel() { return m_inputGain; }
 	FloatModel& ceilingModel() { return m_ceiling; }
 	FloatModel& releaseModel() { return m_release; }
+	FloatModel& lookaheadModel() { return m_lookahead; }
+	IntModel& modeModel() { return m_mode; }
 	BoolModel& autoReleaseModel() { return m_autoRelease; }
 	BoolModel& truePeakModel() { return m_truePeak; }
-	FloatModel& softClipModel() { return m_softClip; }
 
-	LimiterParams currentParams() const noexcept;
+	StereoLimiterDsp::Params currentParams() const noexcept;
 	LimiterEffect* effect() const noexcept { return m_effect; }
 
 signals:
@@ -53,12 +54,13 @@ signals:
 
 private:
 	LimiterEffect* m_effect = nullptr;
-	FloatModel m_gain;
+	FloatModel m_inputGain;
 	FloatModel m_ceiling;
 	FloatModel m_release;
+	FloatModel m_lookahead;
+	IntModel m_mode;
 	BoolModel m_autoRelease;
 	BoolModel m_truePeak;
-	FloatModel m_softClip;
 };
 
 } // namespace lmms

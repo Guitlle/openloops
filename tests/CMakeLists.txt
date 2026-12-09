@@ -7,16 +7,19 @@ set(LMMS_TESTS
 	src/core/ArrayVectorTest.cpp
 	src/core/AsyncJobTest.cpp
 	src/core/AudioBufferTest.cpp
+	src/core/AudioEffectsTest.cpp
+	src/core/AudioRecorderTest.cpp
+	src/core/AudioToolsTest.cpp
 	src/core/AutomatableModelTest.cpp
+	src/core/AutomationOpsTest.cpp
 	src/core/ClapHostTest.cpp
 	src/core/ContentManagerTest.cpp
 	src/core/GrooveGeneratorTest.cpp
 	src/core/GrooveShaperTest.cpp
-	src/core/LimiterTest.cpp
 	src/core/MathTest.cpp
 	src/core/MixerPdcTest.cpp
-	src/core/ModulationTest.cpp
 	src/core/ParametricEqTest.cpp
+	src/core/PianoRollOpsTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/RelativePathsTest.cpp
 	src/core/RpcServerTest.cpp
@@ -24,7 +27,6 @@ set(LMMS_TESTS
 	src/core/SongEditorOpsTest.cpp
 	src/core/TimelineTest.cpp
 	src/core/TrackFreezeTest.cpp
-	src/core/UtilityTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
@@ -62,12 +64,22 @@ foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)
 	)
 endforeach()
 
+add_dependencies(AudioEffectsTest limiter stereoutility autofilter chorusflanger)
+target_link_libraries(AudioEffectsTest PRIVATE hiir)
+set_target_properties(AudioEffectsTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(AutomationOpsTest openloops_test_clap)
 add_dependencies(ClapHostTest openloops_test_clap)
 add_dependencies(ContentManagerTest openloops_test_clap)
+add_dependencies(GrooveGeneratorTest audiofileprocessor)
+set_target_properties(GrooveGeneratorTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(GrooveShaperTest grooveshaper)
+set_target_properties(GrooveShaperTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(MixerPdcTest openloops_test_clap clapeffect clapinstrument)
 set_target_properties(MixerPdcTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(ParametricEqTest parametriceq)
 set_target_properties(ParametricEqTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(PianoRollOpsTest tripleoscillator)
+set_target_properties(PianoRollOpsTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(RpcServerTest openloops_test_clap clapinstrument tripleoscillator)
 set_target_properties(RpcServerTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(SoftClipperTest softclipper)
@@ -75,12 +87,3 @@ target_link_libraries(SoftClipperTest PRIVATE hiir)
 set_target_properties(SoftClipperTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(TrackFreezeTest openloops_test_clap clapinstrument)
 set_target_properties(TrackFreezeTest PROPERTIES ENABLE_EXPORTS ON)
-add_dependencies(UtilityTest utility)
-set_target_properties(UtilityTest PROPERTIES ENABLE_EXPORTS ON)
-add_dependencies(ModulationTest modulation)
-set_target_properties(ModulationTest PROPERTIES ENABLE_EXPORTS ON)
-add_dependencies(LimiterTest limiter)
-target_link_libraries(LimiterTest PRIVATE hiir)
-set_target_properties(LimiterTest PROPERTIES ENABLE_EXPORTS ON)
-add_dependencies(GrooveShaperTest grooveshaper)
-set_target_properties(GrooveShaperTest PROPERTIES ENABLE_EXPORTS ON)

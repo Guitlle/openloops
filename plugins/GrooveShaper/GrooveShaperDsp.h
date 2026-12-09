@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cmath>
 #include <numbers>
+#include <vector>
 
 #include "SampleFrame.h"
 
@@ -175,11 +176,17 @@ public:
 	static constexpr int kRingSize = 262144;
 	static constexpr int kRingMask = kRingSize - 1;
 
+	GrooveShaperDsp()
+		: m_ring(static_cast<size_t>(kRingSize), SampleFrame{0.0f, 0.0f})
+	{
+	}
+
 	void reset() noexcept
 	{
-		m_ring.fill(SampleFrame{0.0f, 0.0f});
+		std::fill(m_ring.begin(), m_ring.end(), SampleFrame{0.0f, 0.0f});
 		m_writePos = 0;
 		m_phase = 0.0f;
+		m_wasTransportPlaying = false;
 		m_smoothVol = 1.0f;
 		m_prevDelaySamples = 0.0f;
 		m_xfadeSamplesLeft = 0;
@@ -191,6 +198,8 @@ public:
 	}
 
 	//! Process stereo buffer; optional sidechainL/R pointers provide Aux 3/4 trigger signal.
+	//! songPhaseOpt >= 0 passes transport phase in [0, 1) when Song is playing; resyncs only on
+	//! transport start/seek or drift > 2 ticks so sub-tick sample progression never stutters.
 	void processBlock(
 		SampleFrame* buf,
 		int frames,
@@ -210,10 +219,23 @@ public:
 		const float cycleSamples = std::clamp(cycleSeconds * sr, 64.0f, static_cast<float>(kRingSize / 2 - 16));
 		const float phaseInc = 1.0f / cycleSamples;
 
-		// If tempo-locked to transport (and not sidechain-triggered), snap phase cleanly if song phase provided
+		// Drift-tolerant transport sync: snap on transport start or seek/jump (> 2 ticks drift),
+		// letting sample-accurate phaseInc advance smoothly across sub-tick audio buffers.
 		if (!p.sidechainTrigger && songPhaseOpt >= 0.0f)
 		{
-			m_phase = songPhaseOpt - std::floor(songPhaseOpt);
+			const float target = songPhaseOpt - std::floor(songPhaseOpt);
+			const float maxTickDrift = 2.0f / std::max(1.0f, beats * 48.0f);
+			float diff = std::abs(target - m_phase);
+			diff = std::min(diff, 1.0f - diff);
+			if (!m_wasTransportPlaying || diff > maxTickDrift)
+			{
+				m_phase = target;
+			}
+			m_wasTransportPlaying = true;
+		}
+		else
+		{
+			m_wasTransportPlaying = false;
 		}
 
 		const float volDepth = std::clamp(p.volumeDepth, 0.0f, 1.0f);
@@ -337,9 +359,10 @@ private:
 		};
 	}
 
-	std::array<SampleFrame, kRingSize> m_ring{};
+	std::vector<SampleFrame> m_ring;
 	int m_writePos = 0;
 	float m_phase = 0.0f;
+	bool m_wasTransportPlaying = false;
 	float m_smoothVol = 1.0f;
 	float m_prevDelaySamples = 0.0f;
 	int m_xfadeSamplesLeft = 0;

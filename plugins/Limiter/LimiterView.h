@@ -1,5 +1,5 @@
 /*
- * LimiterView.h - High-DPI UI for True-Peak Limiter & LUFS Loudness Meter
+ * LimiterView.h - High-DPI UI for Unified True-Peak Limiter & LUFS Loudness Meter
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -23,6 +23,7 @@
 #include "LimiterDsp.h"
 
 class QCheckBox;
+class QComboBox;
 class QDoubleSpinBox;
 
 namespace lmms
@@ -63,10 +64,11 @@ private:
 	LimiterControls* m_controls = nullptr;
 	LimiterCanvas* m_canvas = nullptr;
 
+	QComboBox* m_modeCombo = nullptr;
 	QDoubleSpinBox* m_gainSpin = nullptr;
 	QDoubleSpinBox* m_ceilingSpin = nullptr;
 	QDoubleSpinBox* m_releaseSpin = nullptr;
-	QDoubleSpinBox* m_softClipSpin = nullptr;
+	QDoubleSpinBox* m_lookaheadSpin = nullptr;
 	QCheckBox* m_autoRelCheck = nullptr;
 	QCheckBox* m_truePeakCheck = nullptr;
 

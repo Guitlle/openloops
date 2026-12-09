@@ -97,6 +97,7 @@ public:
 public slots:
 	void play() override;
 	void stop() override;
+	void openGrooveDesigner();
 
 private:
 	ComboBox* m_patternComboBox;

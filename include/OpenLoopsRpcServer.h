@@ -72,6 +72,7 @@ private:
 	QJsonObject handleSetTrackMix(const QJsonObject& params);
 	QJsonObject handleCreateMixerChannel(const QJsonObject& params);
 	QJsonObject handleListMixer(const QJsonObject& params);
+	QJsonObject handleSetMixerChannel(const QJsonObject& params);
 	QJsonObject handleAddSend(const QJsonObject& params);
 	QJsonObject handleRemoveSend(const QJsonObject& params);
 	QJsonObject handleGetPdc(const QJsonObject& params);
@@ -80,6 +81,11 @@ private:
 	QJsonObject handleListPlugins(const QJsonObject& params);
 	QJsonObject handleFreezeTrack(const QJsonObject& params);
 	QJsonObject handleUnfreezeTrack(const QJsonObject& params);
+	QJsonObject handleRecordStatus(const QJsonObject& params);
+	QJsonObject handleRecordStart(const QJsonObject& params);
+	QJsonObject handleRecordStop(const QJsonObject& params);
+	QJsonObject handleTrackArm(const QJsonObject& params);
+	QJsonObject handleClipAudioTools(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef) const;
 	QList<AutomatableModel*> collectTrackParams(InstrumentTrack* track) const;

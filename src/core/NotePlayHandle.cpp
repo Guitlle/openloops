@@ -232,6 +232,11 @@ void NotePlayHandle::play( SampleFrame* _working_buffer )
 			MidiEvent( MidiNoteOn, midiChannel(), midiKey(), midiVelocity( baseVelocity ) ),
 			TimePos::fromFrames( offset(), Engine::framesPerTick() ),
 			offset() );
+
+		if (m_baseDetuning && !approximatelyEqual(m_baseDetuning->totalOffset(), 0.0f))
+		{
+			sendNoteTuningEvent(m_baseDetuning->totalOffset(), offset());
+		}
 	}
 
 	if( m_frequencyNeedsUpdate )
@@ -521,7 +526,7 @@ void NotePlayHandle::updateFrequency()
 {
 	int masterPitch = m_instrumentTrack->m_useMasterPitchModel.value() ? Engine::getSong()->masterPitch() : 0;
 	int baseNote = m_instrumentTrack->baseNoteModel()->value();
-	float detune = m_baseDetuning->value();
+	float detune = m_baseDetuning->totalOffset();
 	float instrumentPitch = m_instrumentTrack->pitchModel()->value();
 
 	if (m_instrumentTrack->m_microtuner.enabled())
@@ -554,24 +559,76 @@ void NotePlayHandle::updateFrequency()
 	}
 }
 
+void NotePlayHandle::sendNoteTuningEvent(float semitones, f_cnt_t sampleOffset)
+{
+	if (!m_hasMidiNote || !m_instrumentTrack) { return; }
+	const int centsInt = static_cast<int>(std::clamp(std::lround(semitones * 100.0f), -32000L, 32000L));
+	MidiEvent tuningEv(MidiMetaEvent, midiChannel(), midiKey(), static_cast<int16_t>(centsInt));
+	tuningEv.setMetaEvent(MidiNoteTuning);
+	m_instrumentTrack->processOutEvent(
+		tuningEv,
+		TimePos::fromFrames(sampleOffset, Engine::framesPerTick()),
+		sampleOffset);
+	m_lastSentTuningSemitones = semitones;
+}
 
-
+void NotePlayHandle::startSlide(int targetKey, const TimePos& startTick, int durationTicks)
+{
+	if (!m_baseDetuning) { return; }
+	m_slideStartSemitones = m_baseDetuning->slideOffset();
+	m_slideTargetSemitones = static_cast<float>(targetKey - key());
+	m_slideStartTick = startTick;
+	m_slideDurationTicks = std::max(1, durationTicks);
+	m_slideActive = true;
+}
 
 void NotePlayHandle::processTimePos(const TimePos& time, float pitchValue, bool isRecording)
 {
-	if (!detuning() || time < songGlobalParentOffset() + pos()) { return; }
+	if ((!detuning() && !m_slideActive) || time < songGlobalParentOffset() + pos()) { return; }
 
-	if (isRecording && m_origin == Origin::MidiInput)
+	bool changed = false;
+
+	if (detuning())
 	{
-		detuning()->automationClip()->recordValue(time - songGlobalParentOffset() - pos(), pitchValue / 100);
-	}
-	else
-	{
-		const float v = detuning()->automationClip()->valueAt(time - songGlobalParentOffset() - pos());
-		if (!approximatelyEqual(v, m_baseDetuning->value()))
+		if (isRecording && m_origin == Origin::MidiInput)
 		{
-			m_baseDetuning->setValue(v);
-			updateFrequency();
+			detuning()->automationClip()->recordValue(time - songGlobalParentOffset() - pos(), pitchValue / 100);
+		}
+		else
+		{
+			const float v = detuning()->automationClip()->valueAt(time - songGlobalParentOffset() - pos());
+			if (!approximatelyEqual(v, m_baseDetuning->value()))
+			{
+				m_baseDetuning->setValue(v);
+				changed = true;
+			}
+		}
+	}
+
+	if (m_slideActive)
+	{
+		const float elapsed = static_cast<float>(time.getTicks() - m_slideStartTick.getTicks());
+		const float t = std::clamp(elapsed / static_cast<float>(m_slideDurationTicks), 0.0f, 1.0f);
+		const float newSlide = m_slideStartSemitones
+			+ (m_slideTargetSemitones - m_slideStartSemitones) * t;
+		if (!approximatelyEqual(newSlide, m_baseDetuning->slideOffset()))
+		{
+			m_baseDetuning->setSlideOffset(newSlide);
+			changed = true;
+		}
+		if (t >= 1.0f)
+		{
+			m_slideActive = false;
+		}
+	}
+
+	if (changed)
+	{
+		updateFrequency();
+		const float totalTuning = m_baseDetuning->totalOffset();
+		if (m_hasMidiNote && !approximatelyEqual(totalTuning, m_lastSentTuningSemitones))
+		{
+			sendNoteTuningEvent(totalTuning, 0);
 		}
 	}
 }

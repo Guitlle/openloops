@@ -53,6 +53,13 @@ Sample::Sample(const Sample& other)
 	, m_amplification(other.amplification())
 	, m_frequency(other.frequency())
 	, m_reversed(other.reversed())
+	, m_invertPhase(other.invertPhase())
+	, m_swapStereo(other.swapStereo())
+	, m_monoSum(other.monoSum())
+	, m_fadeInFrames(other.fadeInFrames())
+	, m_fadeOutFrames(other.fadeOutFrames())
+	, m_fadeCurve(static_cast<int>(other.fadeCurve()))
+	, m_declickMode(static_cast<int>(other.declickMode()))
 {
 }
 
@@ -65,6 +72,13 @@ Sample::Sample(Sample&& other) noexcept
 	, m_amplification(other.amplification())
 	, m_frequency(other.frequency())
 	, m_reversed(other.reversed())
+	, m_invertPhase(other.invertPhase())
+	, m_swapStereo(other.swapStereo())
+	, m_monoSum(other.monoSum())
+	, m_fadeInFrames(other.fadeInFrames())
+	, m_fadeOutFrames(other.fadeOutFrames())
+	, m_fadeCurve(static_cast<int>(other.fadeCurve()))
+	, m_declickMode(static_cast<int>(other.declickMode()))
 {
 }
 
@@ -78,6 +92,13 @@ auto Sample::operator=(const Sample& other) -> Sample&
 	m_amplification = other.amplification();
 	m_frequency = other.frequency();
 	m_reversed = other.reversed();
+	m_invertPhase = other.invertPhase();
+	m_swapStereo = other.swapStereo();
+	m_monoSum = other.monoSum();
+	m_fadeInFrames = other.fadeInFrames();
+	m_fadeOutFrames = other.fadeOutFrames();
+	m_fadeCurve = static_cast<int>(other.fadeCurve());
+	m_declickMode = static_cast<int>(other.declickMode());
 
 	return *this;
 }
@@ -92,6 +113,13 @@ auto Sample::operator=(Sample&& other) noexcept -> Sample&
 	m_amplification = other.amplification();
 	m_frequency = other.frequency();
 	m_reversed = other.reversed();
+	m_invertPhase = other.invertPhase();
+	m_swapStereo = other.swapStereo();
+	m_monoSum = other.monoSum();
+	m_fadeInFrames = other.fadeInFrames();
+	m_fadeOutFrames = other.fadeOutFrames();
+	m_fadeCurve = static_cast<int>(other.fadeCurve());
+	m_declickMode = static_cast<int>(other.declickMode());
 
 	return *this;
 }
@@ -135,12 +163,29 @@ bool Sample::play(SampleFrame* dst, PlaybackState* state, size_t numFrames, Loop
 
 f_cnt_t Sample::render(SampleFrame* dst, f_cnt_t size, PlaybackState* state, Loop loop) const
 {
+	const int startF = startFrame();
+	const int endF = endFrame();
+	const int span = std::max(0, endF - startF);
+	const float amp = amplification();
+	const bool rev = reversed();
+	const bool invPhase = invertPhase();
+	const bool swapLR = swapStereo();
+	const bool mono = monoSum();
+	const FadeCurve curve = fadeCurve();
+
+	const float declickMs = declickDurationMs(declickMode());
+	const int declickFrames = declickMs > 0.0f
+		? static_cast<int>(std::lround(declickMs * 0.001f * static_cast<float>(m_buffer->sampleRate())))
+		: 0;
+	const int effFadeIn = std::min(span, std::max(fadeInFrames(), declickFrames));
+	const int effFadeOut = std::min(span, std::max(fadeOutFrames(), declickFrames));
+
 	for (f_cnt_t frame = 0; frame < size; ++frame)
 	{
 		switch (loop)
 		{
 		case Loop::Off:
-			if (state->m_frameIndex < 0 || state->m_frameIndex >= m_endFrame) { return frame; }
+			if (state->m_frameIndex < 0 || state->m_frameIndex >= endF) { return frame; }
 			break;
 		case Loop::On:
 			if (state->m_frameIndex < m_loopStartFrame && state->m_backwards)
@@ -165,9 +210,44 @@ f_cnt_t Sample::render(SampleFrame* dst, f_cnt_t size, PlaybackState* state, Loo
 			break;
 		}
 
-		const auto value
-			= m_buffer->data()[m_reversed ? m_buffer->size() - state->m_frameIndex - 1 : state->m_frameIndex]
-			* m_amplification;
+		SampleFrame value
+			= m_buffer->data()[rev ? m_buffer->size() - state->m_frameIndex - 1 : state->m_frameIndex] * amp;
+
+		if (loop == Loop::Off && (effFadeIn > 0 || effFadeOut > 0))
+		{
+			float env = 1.0f;
+			const int rel = state->m_frameIndex - startF;
+			if (effFadeIn > 0 && rel >= 0 && rel < effFadeIn)
+			{
+				const float t = effFadeIn > 1 ? static_cast<float>(rel) / static_cast<float>(effFadeIn - 1) : 1.0f;
+				env *= evaluateFadeCurve(t, curve);
+			}
+			const int rem = endF - 1 - state->m_frameIndex;
+			if (effFadeOut > 0 && rem >= 0 && rem < effFadeOut)
+			{
+				const float t = effFadeOut > 1 ? static_cast<float>(rem) / static_cast<float>(effFadeOut - 1) : 1.0f;
+				env *= evaluateFadeCurve(t, curve);
+			}
+			value[0] *= env;
+			value[1] *= env;
+		}
+
+		if (mono)
+		{
+			const float m = 0.5f * (value[0] + value[1]);
+			value[0] = m;
+			value[1] = m;
+		}
+		if (swapLR)
+		{
+			std::swap(value[0], value[1]);
+		}
+		if (invPhase)
+		{
+			value[0] = -value[0];
+			value[1] = -value[1];
+		}
+
 		dst[frame] = value;
 		state->m_backwards ? --state->m_frameIndex : ++state->m_frameIndex;
 	}

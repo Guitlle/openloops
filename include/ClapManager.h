@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <QObject>
 #include <QString>
 #include <QStringList>
 
@@ -49,11 +50,12 @@ struct LMMS_EXPORT ClapPluginInfo
 	bool isEffect() const { return type == Plugin::Type::Effect; }
 };
 
-class LMMS_EXPORT ClapManager
+class LMMS_EXPORT ClapManager : public QObject
 {
+	Q_OBJECT
 public:
-	ClapManager();
-	~ClapManager();
+	explicit ClapManager(QObject* parent = nullptr);
+	~ClapManager() override;
 
 	ClapManager(const ClapManager&) = delete;
 	ClapManager& operator=(const ClapManager&) = delete;
@@ -85,6 +87,10 @@ public:
 	//! Clear discovered plugin cache (does not unload active instances)
 	void clear();
 
+signals:
+	//! Emitted whenever discovered CLAP plugins are added, refreshed, or cleared
+	void pluginsChanged();
+
 private:
 	std::shared_ptr<ClapLibraryHandle> loadLibrary(const QString& filePath);
 	static Plugin::Type classifyFeatures(const char* const* features);
@@ -92,6 +98,7 @@ private:
 	QStringList m_searchPaths;
 	std::unordered_map<std::string, ClapPluginInfo> m_plugins;
 	std::unordered_map<std::string, std::weak_ptr<ClapLibraryHandle>> m_loadedLibraries;
+	bool m_batchScanning = false;
 };
 
 } // namespace lmms

@@ -333,12 +333,14 @@ void MidiClip::splitNotes(const NoteVector& notes, TimePos pos)
 {
 	if (notes.empty()) { return; }
 
-	addJournalCheckPoint();
+	// Snapshot because addNote() mutates m_notes (which callers often pass by reference)
+	const NoteVector snapshot = notes;
+	bool checkpointAdded = false;
 
-	for (const auto& note : notes)
+	for (const auto& note : snapshot)
 	{
-		int leftLength = pos.getTicks() - note->pos();
-		int rightLength = note->length() - leftLength;
+		const int leftLength = pos.getTicks() - note->pos();
+		const int rightLength = note->length() - leftLength;
 
 		// Split out of bounds
 		if (leftLength <= 0 || rightLength <= 0)
@@ -346,10 +348,16 @@ void MidiClip::splitNotes(const NoteVector& notes, TimePos pos)
 			continue;
 		}
 
+		if (!checkpointAdded)
+		{
+			addJournalCheckPoint();
+			checkpointAdded = true;
+		}
+
 		// Reduce note length
 		note->setLength(leftLength);
 
-		// Add new note with the remaining length
+		// Add new note with the remaining length (addNote() deep-clones detuning & slide state)
 		Note newNote = Note(*note);
 		newNote.setLength(rightLength);
 		newNote.setPos(note->pos() + leftLength);
@@ -362,13 +370,49 @@ void MidiClip::splitNotesAlongLine(const NoteVector notes, TimePos pos1, int key
 {
 	if (notes.empty()) { return; }
 
-	// Don't split if the line is horitzontal
-	if (key1 == key2) { return; }
+	// Single-click slice (no vertical drag): slice matching notes on key1 at pos1
+	if (key1 == key2)
+	{
+		if (pos1 != pos2) { return; }
 
-	addJournalCheckPoint();
+		bool checkpointAdded = false;
+		for (const auto& note : notes)
+		{
+			if (note->key() != key1) { continue; }
+			if (note->pos() < pos1 && note->endPos() > pos1)
+			{
+				if (!checkpointAdded)
+				{
+					addJournalCheckPoint();
+					checkpointAdded = true;
+				}
+
+				auto newNote1 = Note{*note};
+				newNote1.setLength(pos1 - note->pos());
+
+				auto newNote2 = Note{*note};
+				newNote2.setPos(pos1);
+				newNote2.setLength(note->endPos() - pos1);
+
+				if (deleteShortEnds)
+				{
+					addNote(newNote1.length() >= newNote2.length() ? newNote1 : newNote2, false);
+				}
+				else
+				{
+					addNote(newNote1, false);
+					addNote(newNote2, false);
+				}
+
+				removeNote(note);
+			}
+		}
+		return;
+	}
 
 	const auto slope = 1.f * (pos2 - pos1) / (key2 - key1);
 	const auto& [minKey, maxKey] = std::minmax(key1, key2);
+	bool checkpointAdded = false;
 
 	for (const auto& note : notes)
 	{
@@ -379,6 +423,12 @@ void MidiClip::splitNotesAlongLine(const NoteVector notes, TimePos pos1, int key
 		const TimePos keyIntercept = slope * (note->key() - 0.5 - key1) + pos1;
 		if (note->pos() < keyIntercept && note->endPos() > keyIntercept)
 		{
+			if (!checkpointAdded)
+			{
+				addJournalCheckPoint();
+				checkpointAdded = true;
+			}
+
 			auto newNote1 = Note{*note};
 			newNote1.setLength(keyIntercept - note->pos());
 
@@ -564,6 +614,25 @@ void MidiClip::clear()
 {
 	addJournalCheckPoint();
 	clearNotes();
+}
+
+
+
+
+void MidiClip::setStepCount(int steps)
+{
+	const int perBar = std::max(1, TimePos::stepsPerBar());
+	const int clampedSteps = std::max(perBar, ((steps + perBar - 1) / perBar) * perBar);
+	if (clampedSteps < m_steps)
+	{
+		for (int i = clampedSteps; i < m_steps; ++i)
+		{
+			setStep(i, false);
+		}
+	}
+	m_steps = clampedSteps;
+	updateLength();
+	emit dataChanged();
 }
 
 

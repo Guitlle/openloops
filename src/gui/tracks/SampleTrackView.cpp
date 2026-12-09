@@ -28,6 +28,7 @@
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QSpacerItem>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "ConfigManager.h"
@@ -85,12 +86,58 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_activityIndicator->setFixedSize(8, 28);
 	m_activityIndicator->show();
 
+	m_armButton = new QToolButton(getTrackSettingsWidget());
+	m_armButton->setText(tr("R"));
+	m_armButton->setCheckable(true);
+	m_armButton->setChecked(_t->isRecordArmed());
+	m_armButton->setFixedSize(18, 18);
+	m_armButton->setToolTip(tr("Arm this audio track for live recording"));
+	m_armButton->setStyleSheet(QStringLiteral(
+		"QToolButton { background: #2a2e35; color: #9ea6b2; border: 1px solid #404752; border-radius: 3px; font-weight: bold; font-size: 10px; padding: 0px; }"
+		"QToolButton:hover { border-color: #d9534f; color: #ffffff; }"
+		"QToolButton:checked { background: #d63031; color: #ffffff; border-color: #ff6b6b; }"));
+	connect(m_armButton, &QToolButton::toggled, this, [this](bool checked) {
+		if (auto* st = model()) { st->setRecordArmed(checked); }
+	});
+	connect(_t, &SampleTrack::recordArmedChanged, m_armButton, [this](bool armed) {
+		if (m_armButton->isChecked() != armed)
+		{
+			QSignalBlocker b(m_armButton);
+			m_armButton->setChecked(armed);
+		}
+	});
+	m_armButton->show();
+
+	m_monitorButton = new QToolButton(getTrackSettingsWidget());
+	m_monitorButton->setText(tr("M"));
+	m_monitorButton->setCheckable(true);
+	m_monitorButton->setChecked(_t->isMonitorInput());
+	m_monitorButton->setFixedSize(18, 18);
+	m_monitorButton->setToolTip(tr("Live input monitoring (hear input through track & mixer FX when armed)"));
+	m_monitorButton->setStyleSheet(QStringLiteral(
+		"QToolButton { background: #2a2e35; color: #9ea6b2; border: 1px solid #404752; border-radius: 3px; font-weight: bold; font-size: 10px; padding: 0px; }"
+		"QToolButton:hover { border-color: #f39c12; color: #ffffff; }"
+		"QToolButton:checked { background: #e67e22; color: #ffffff; border-color: #f8c471; }"));
+	connect(m_monitorButton, &QToolButton::toggled, this, [this](bool checked) {
+		if (auto* st = model()) { st->setMonitorInput(checked); }
+	});
+	connect(_t, &SampleTrack::monitorInputChanged, m_monitorButton, [this](bool monitor) {
+		if (m_monitorButton->isChecked() != monitor)
+		{
+			QSignalBlocker b(m_monitorButton);
+			m_monitorButton->setChecked(monitor);
+		}
+	});
+	m_monitorButton->show();
+
 	auto masterLayout = new QVBoxLayout(getTrackSettingsWidget());
 	masterLayout->setContentsMargins(0, 1, 0, 0);
 	auto layout = new QHBoxLayout();
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(3);
 	layout->addWidget(m_tlb);
+	layout->addWidget(m_armButton);
+	layout->addWidget(m_monitorButton);
 	layout->addWidget(m_mixerChannelNumber);
 	layout->addWidget(m_activityIndicator);
 	layout->addWidget(m_volumeKnob);

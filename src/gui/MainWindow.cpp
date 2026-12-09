@@ -37,6 +37,7 @@
 #include <QSplitter>
 
 #include "AboutDialog.h"
+#include "AudioToolsDialog.h"
 #include "ContentManagerDialog.h"
 #include "GrooveDesignerDialog.h"
 #include "AutomationEditor.h"
@@ -373,15 +374,13 @@ void MainWindow::finalize()
 	{
 		m_toolsMenu->addSeparator();
 	}
-	auto openGrooveDesigner = [this]() {
-		GrooveDesignerDialog dlg(this);
-		dlg.exec();
-	};
 	auto openContentManager = [this]() {
 		ContentManagerDialog dlg(this);
 		dlg.exec();
 	};
-	auto* grooveAct = m_toolsMenu->addAction(tr("Rhythm & Groove Designer..."), this, openGrooveDesigner);
+	auto* audioToolsAct = m_toolsMenu->addAction(tr("Audio Recorder && Editor..."), this, [this]() { showAudioTools(nullptr); });
+	audioToolsAct->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_R));
+	auto* grooveAct = m_toolsMenu->addAction(tr("Rhythm & Groove Designer..."), this, &MainWindow::showGrooveDesigner);
 	grooveAct->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_G));
 	auto* contentAct = m_toolsMenu->addAction(tr("Content & Plugin Manager..."), this, openContentManager);
 	contentAct->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_P));
@@ -495,11 +494,17 @@ void MainWindow::finalize()
 		"border-radius: 4px; padding: 2px 9px; font-size: 11px; font-weight: 600; }"
 		"QPushButton:hover { background: #263549; border-color: #38BDF8; color: #FFFFFF; }"
 		"QPushButton:pressed { background: #0EA5E9; color: #0F172A; }");
+	auto* audioToolsBtn = new QPushButton(tr("Audio Rec / Editor"), m_toolBar);
+	audioToolsBtn->setToolTip(tr("Open Live Audio Recorder & Clip Editor (Ctrl+Shift+R)"));
+	audioToolsBtn->setStyleSheet(quickBtnStyle);
+	audioToolsBtn->setFixedHeight(26);
+	connect(audioToolsBtn, &QPushButton::clicked, this, [this]() { showAudioTools(nullptr); });
+
 	auto* grooveBtn = new QPushButton(tr("Groove Designer"), m_toolBar);
 	grooveBtn->setToolTip(tr("Open Rhythm & Groove Designer (Ctrl+Shift+G)"));
 	grooveBtn->setStyleSheet(quickBtnStyle);
 	grooveBtn->setFixedHeight(26);
-	connect(grooveBtn, &QPushButton::clicked, this, openGrooveDesigner);
+	connect(grooveBtn, &QPushButton::clicked, this, &MainWindow::showGrooveDesigner);
 
 	auto* contentBtn = new QPushButton(tr("Plugins & Content"), m_toolBar);
 	contentBtn->setToolTip(tr("Open Content & Plugin Manager (Ctrl+Shift+P)"));
@@ -510,6 +515,7 @@ void MainWindow::finalize()
 	addSpacingToToolBar(10);
 	const int olToolsCol = addWidgetToToolBar(grooveBtn, 0);
 	addWidgetToToolBar(contentBtn, 1, olToolsCol);
+	addWidgetToToolBar(audioToolsBtn, 0);
 	m_toolBarLayout->setColumnStretch( 100, 1 );
 
 	// setup-dialog opened before?
@@ -934,6 +940,40 @@ void MainWindow::showSettingsDialog()
 {
 	SetupDialog sd;
 	sd.exec();
+}
+
+
+
+
+void MainWindow::showGrooveDesigner()
+{
+	togglePatternEditorWin(true);
+	if (!m_grooveDesignerDialog)
+	{
+		m_grooveDesignerDialog = new GrooveDesignerDialog(this);
+		m_grooveDesignerDialog->setAttribute(Qt::WA_DeleteOnClose, false);
+	}
+	m_grooveDesignerDialog->refreshSources();
+	m_grooveDesignerDialog->show();
+	m_grooveDesignerDialog->raise();
+	m_grooveDesignerDialog->activateWindow();
+}
+
+void MainWindow::showAudioTools(SampleClip* clip)
+{
+	if (!m_audioToolsDialog)
+	{
+		m_audioToolsDialog = new AudioToolsDialog(this);
+		m_audioToolsDialog->setAttribute(Qt::WA_DeleteOnClose, false);
+	}
+	if (clip)
+	{
+		m_audioToolsDialog->setTargetClip(clip);
+	}
+	m_audioToolsDialog->refreshState();
+	m_audioToolsDialog->show();
+	m_audioToolsDialog->raise();
+	m_audioToolsDialog->activateWindow();
 }
 
 

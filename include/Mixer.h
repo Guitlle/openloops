@@ -63,6 +63,10 @@ public:
 	BoolModel m_muteModel;
 	BoolModel m_soloModel;
 	FloatModel m_volumeModel;
+	FloatModel m_panModel;
+	FloatModel m_stereoWidthModel; // -100% (mono) .. 0% (normal) .. +100% (separated)
+	BoolModel m_invertPhaseModel;
+	BoolModel m_swapStereoModel;
 	QString m_name;
 	QMutex m_lock;
 	bool m_queued; // are we queued up for rendering yet?
@@ -86,6 +90,8 @@ public:
 
 	auto color() const -> const std::optional<QColor>& { return m_color; }
 	void setColor(const std::optional<QColor>& color) { m_color = color; }
+
+	float stereoCorrelation() const noexcept { return m_correlation.load(std::memory_order_relaxed); }
 
 	// Automatic DAG PDC metrics
 	f_cnt_t inputArrivalLatencySamples() const { return m_inputArrivalLatency; }
@@ -111,6 +117,7 @@ private:
 	DelayLine m_directPdcDelay;
 	std::vector<SampleFrame> m_compensatedDirectBuf;
 	bool m_hasCompensatedDirect = false;
+	std::atomic<float> m_correlation{1.0f};
 
 	friend class Mixer;
 };

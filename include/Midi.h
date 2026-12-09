@@ -77,7 +77,8 @@ enum MidiMetaEventTypes
 	MidiKeySignature = 0x59,
 	MidiSequencerEvent = 0x7f,
 	MidiMetaCustom = 0x80,
-	MidiNotePanning
+	MidiNotePanning,
+	MidiNoteTuning
 } ;
 using MidiMetaEventType = MidiMetaEventTypes;
 

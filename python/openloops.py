@@ -364,6 +364,33 @@ class Studio:
         payload = {"name": name} if name else {}
         return self.call("create_mixer_channel", payload)
 
+    def set_mixer_channel(
+        self,
+        channel: int,
+        *,
+        volume: float | None = None,
+        pan: float | None = None,
+        stereo_separation: float | None = None,
+        invert_phase: bool | None = None,
+        swap_stereo: bool | None = None,
+        muted: bool | None = None,
+    ) -> dict:
+        """Configure mixer channel volume, pan (-100..+100), stereo separation (-100..+100), polarity, L/R swap, and mute."""
+        payload: dict = {"channel": int(channel)}
+        if volume is not None:
+            payload["volume"] = float(volume)
+        if pan is not None:
+            payload["pan"] = float(pan)
+        if stereo_separation is not None:
+            payload["stereo_separation"] = float(stereo_separation)
+        if invert_phase is not None:
+            payload["invert_phase"] = bool(invert_phase)
+        if swap_stereo is not None:
+            payload["swap_stereo"] = bool(swap_stereo)
+        if muted is not None:
+            payload["muted"] = bool(muted)
+        return self.call("set_mixer_channel", payload)
+
     def send(self, from_ch: int, to_ch: int, amount: float = 1.0, *, sidechain: bool = False) -> dict:
         """Create or update a mixer send (set sidechain=True for Aux 3/4 sidechain routing)."""
         return self.call("add_send", {
@@ -392,3 +419,40 @@ class Studio:
     def plugins(self) -> dict:
         """List built-in instruments and discovered CLAP instruments & effects."""
         return self.call("list_plugins")
+
+    def record_status(self) -> dict:
+        """Return live audio capture status, input peaks, and active recording stats."""
+        return self.call("record_status")
+
+    def arm_track(self, track: str, *, armed: bool = True, monitor: bool = False) -> dict:
+        """Arm or disarm a SampleTrack (creating it if needed) and configure live input monitoring."""
+        return self.call("track_arm", {"track": track, "armed": bool(armed), "monitor": bool(monitor)})
+
+    def record_start(
+        self,
+        *,
+        track: str | None = None,
+        input_gain_db: float | None = None,
+        input_mode: int | None = None,
+        output_dir: str | None = None,
+    ) -> dict:
+        """Start lock-free WAV recording onto an armed SampleTrack."""
+        payload: dict = {}
+        if track is not None:
+            payload["track"] = track
+        if input_gain_db is not None:
+            payload["input_gain_db"] = float(input_gain_db)
+        if input_mode is not None:
+            payload["input_mode"] = int(input_mode)
+        if output_dir is not None:
+            payload["output_dir"] = output_dir
+        return self.call("record_start", payload)
+
+    def record_stop(self, *, create_clip: bool = True) -> dict:
+        """Stop active WAV recording and optionally insert a SampleClip on the armed track."""
+        return self.call("record_stop", {"create_clip": bool(create_clip)})
+
+    def clip_audio_tools(self, track: str, op: str = "analyze", *, clip_index: int = 0, **kwargs) -> dict:
+        """Run audio clip analysis or non-destructive/offline tools (analyze, normalize, trim_silence, remove_dc, fit_bars, time_stretch, fit_tempo, pitch_shift, set_props)."""
+        payload = {"track": track, "clip_index": int(clip_index), "op": op, **kwargs}
+        return self.call("clip_audio_tools", payload)

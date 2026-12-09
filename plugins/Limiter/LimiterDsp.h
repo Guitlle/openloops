@@ -1,5 +1,5 @@
 /*
- * LimiterDsp.h - RT-safe Lookahead True-Peak Brickwall Limiter + ITU-R BS.1770 LUFS Meter
+ * LimiterDsp.h - Unified RT-safe Lookahead True-Peak Brickwall Limiter, Soft Clipper & ITU-R BS.1770 LUFS Meter
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -27,17 +27,14 @@
 namespace lmms
 {
 
-struct LimiterParams
+enum class LimiterMode : int
 {
-	float gainDb = 0.0f;       // 0 .. +24 dB input drive into limiter
-	float ceilingDb = -0.3f;   // -12 .. 0 dB brickwall ceiling
-	float releaseMs = 120.0f;  // 10 .. 1000 ms
-	bool autoRelease = true;
-	bool truePeak = true;      // 4x oversampled inter-sample true peak detector
-	float softClip = 0.0f;     // 0 .. 1.0 subtle transient soft-clipping before limiting
+	Brickwall = 0, // Transparent lookahead brickwall peak / true-peak limiter
+	SoftClip = 1,  // Smooth tanh soft clipper (Fruity Soft Clipper style)
+	WarmSat = 2    // Asymmetric warm saturator + ceiling guard
 };
 
-//! Simple biquad used for ITU-R BS.1770-4 K-weighting (pre-filter shelf + RLB high-pass).
+//! Simple biquad used for ITU-R BS.1770-4 K-weighting (high-shelf pre-filter + RLB high-pass).
 struct KWeightBiquad
 {
 	double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
@@ -64,7 +61,7 @@ public:
 	void setup(double sampleRate) noexcept
 	{
 		m_sr = std::max(8000.0, sampleRate);
-		m_samplesPerBlock = std::max(64, static_cast<int>(std::round(m_sr * 0.1))); // 100 ms blocks
+		m_samplesPerBlock = std::max(64, static_cast<int>(std::round(m_sr * 0.1)));
 
 		// Stage 1: ITU-R BS.1770-4 high-shelf pre-filter (+4 dB above ~1.68 kHz)
 		{
@@ -157,15 +154,11 @@ public:
 				return (energy > 1e-12) ? static_cast<float>(-0.691 + 10.0 * std::log10(energy)) : -70.0f;
 			};
 
-			const double mEnergy = avgLast(kMomentaryBlocks);
-			const double sEnergy = avgLast(kShortTermBlocks);
-			const float mLufs = toLufs(mEnergy);
-			const float sLufs = toLufs(sEnergy);
-
+			const float mLufs = toLufs(avgLast(kMomentaryBlocks));
+			const float sLufs = toLufs(avgLast(kShortTermBlocks));
 			m_momentaryLufs.store(mLufs, std::memory_order_relaxed);
 			m_shortTermLufs.store(sLufs, std::memory_order_relaxed);
 
-			// Absolute gate at -70 LUFS for integrated loudness
 			if (mLufs > -70.0f)
 			{
 				m_intEnergySum += meanSq;
@@ -208,18 +201,18 @@ public:
 	struct Bin
 	{
 		float outPeak = 0.0f;
-		float grDb = 0.0f; // <= 0 dB
+		float grDb = 0.0f; // >= 0 dB reduction magnitude
 	};
 
-	void setSampleRate(float sr) noexcept
+	void setSampleRate(double sr) noexcept
 	{
-		m_samplesPerBin = std::max(64, static_cast<int>(sr * 0.020f)); // 20 ms per bin
+		m_samplesPerBin = std::max(64, static_cast<int>(sr * 0.020));
 	}
 
-	void pushFrame(float outAbs, float grDb) noexcept
+	void pushFrame(float outAbs, float grDbPos) noexcept
 	{
 		m_accPeak = std::max(m_accPeak, outAbs);
-		m_accGr = std::min(m_accGr, grDb);
+		m_accGr = std::max(m_accGr, grDbPos);
 		if (++m_count >= m_samplesPerBin)
 		{
 			const uint32_t w = m_write.load(std::memory_order_relaxed);
@@ -266,27 +259,96 @@ private:
 	int m_samplesPerBin = 882;
 };
 
-class LimiterDsp
+//! Fixed-capacity O(1) amortized monotonic sliding-window maximum deque (0 heap allocations, RT-safe).
+template<int Capacity>
+class SlidingMaxDeque
 {
 public:
-	static constexpr int kMaxLookahead = 512; // > 5 ms @ 96 kHz
-	static constexpr int kRingSize = 1024;    // power of 2
-	static constexpr int kRingMask = kRingSize - 1;
-	static constexpr float kLookaheadMs = 3.0f;
+	static constexpr int kMask = Capacity - 1;
+	static_assert((Capacity & (Capacity - 1)) == 0, "Capacity must be a power of two");
 
-	LimiterDsp()
+	void reset() noexcept
 	{
-		setup(44100.0f);
+		m_head = 0;
+		m_tail = 0;
+		m_sampleCounter = 0;
 	}
 
-	void setup(float sampleRate) noexcept
+	float pushAndQuery(float value, int windowSamples) noexcept
 	{
-		m_sampleRate = std::max(8000.0f, sampleRate);
-		m_lookahead = std::clamp(static_cast<int>(std::round(m_sampleRate * (kLookaheadMs * 0.001f))), 16, kMaxLookahead);
-		const float passband = std::min(HIIR_DEFAULT_PASSBAND, m_sampleRate * 0.44f);
+		const uint64_t now = ++m_sampleCounter;
+		// Pop elements from back that are <= new value (can never be max while `now` is in window)
+		while (m_head != m_tail)
+		{
+			const int back = (m_tail - 1) & kMask;
+			if (m_val[static_cast<size_t>(back)] <= value)
+			{
+				m_tail = back;
+			}
+			else
+			{
+				break;
+			}
+		}
+
+		// Push (now, value) at tail
+		m_idx[static_cast<size_t>(m_tail)] = now;
+		m_val[static_cast<size_t>(m_tail)] = value;
+		m_tail = (m_tail + 1) & kMask;
+		if (m_tail == m_head)
+		{
+			m_head = (m_head + 1) & kMask;
+		}
+
+		// Expire elements older than windowSamples from front
+		const uint64_t minValid = (now > static_cast<uint64_t>(windowSamples))
+			? (now - static_cast<uint64_t>(windowSamples))
+			: 0;
+		while (m_head != m_tail && m_idx[static_cast<size_t>(m_head)] < minValid)
+		{
+			m_head = (m_head + 1) & kMask;
+		}
+
+		return (m_head != m_tail) ? m_val[static_cast<size_t>(m_head)] : value;
+	}
+
+private:
+	std::array<uint64_t, Capacity> m_idx{};
+	std::array<float, Capacity> m_val{};
+	int m_head = 0;
+	int m_tail = 0;
+	uint64_t m_sampleCounter = 0;
+};
+
+class StereoLimiterDsp
+{
+public:
+	static constexpr int kMaxLookaheadSamples = 2048; // > 10 ms even at 192 kHz (power of 2)
+	static constexpr int kRingMask = kMaxLookaheadSamples - 1;
+
+	struct Params
+	{
+		float inputGainDb = 0.0f;   // -12 .. +24 dB
+		float ceilingDb = -0.3f;    // -24 .. 0 dB
+		float releaseMs = 80.0f;    // 5 .. 1000 ms
+		float lookaheadMs = 2.0f;   // 0 .. 10 ms
+		bool autoRelease = true;    // Program-dependent dual-stage release
+		bool truePeak = true;       // 4x oversampled inter-sample True Peak detector
+		LimiterMode mode = LimiterMode::Brickwall;
+	};
+
+	StereoLimiterDsp()
+	{
+		setup(44100.0);
+	}
+
+	void setup(double sampleRate) noexcept
+	{
+		m_sampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
+		const float passband = std::min(HIIR_DEFAULT_PASSBAND, static_cast<float>(m_sampleRate) * 0.44f);
 		for (int ch = 0; ch < 2; ++ch)
 		{
-			m_tpUpsampler[static_cast<size_t>(ch)].setup(2, m_sampleRate, passband); // 4x true-peak detector
+			m_tpDetUpsampler[static_cast<size_t>(ch)].setup(2, static_cast<float>(m_sampleRate), passband);
 		}
 		m_meter.setup(m_sampleRate);
 		m_history.setSampleRate(m_sampleRate);
@@ -296,159 +358,205 @@ public:
 	void reset() noexcept
 	{
 		m_delayBuf.fill(SampleFrame{0.0f, 0.0f});
-		m_peakBuf.fill(0.0f);
+		m_peakDeque.reset();
 		m_writePos = 0;
-		m_gainEnv = 1.0f;
+		m_envelope = 1.0f;
 		m_fastRelEnv = 1.0f;
 		m_slowRelEnv = 1.0f;
-		m_grDb.store(0.0f, std::memory_order_relaxed);
+		m_currentGainReductionDb.store(0.0f, std::memory_order_relaxed);
+		m_outputPeakL.store(0.0f, std::memory_order_relaxed);
+		m_outputPeakR.store(0.0f, std::memory_order_relaxed);
 		m_history.reset();
 		m_meter.resetMeasurements();
 	}
-
-	int lookaheadSamples() const noexcept { return m_lookahead; }
 
 	void requestMeterReset() noexcept
 	{
 		m_resetMetersRequested.store(true, std::memory_order_release);
 	}
 
-	void processBlock(SampleFrame* buf, int frames, const LimiterParams& p, float sampleRate) noexcept
+	static int computeLookaheadSamples(float lookaheadMs, double sampleRate) noexcept
+	{
+		if (lookaheadMs <= 0.0f || sampleRate <= 0.0) { return 0; }
+		const int s = static_cast<int>(std::lround(static_cast<double>(lookaheadMs) * 0.001 * sampleRate));
+		return std::clamp(s, 0, kMaxLookaheadSamples - 1);
+	}
+
+	void processBlock(SampleFrame* buf, int frames, double sampleRate, const Params& p) noexcept
 	{
 		if (!buf || frames <= 0) { return; }
 
-		if (std::abs(sampleRate - m_sampleRate) > 1.0f)
+		const double sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+		if (std::abs(sr - m_sampleRate) > 1.0)
 		{
-			setup(sampleRate);
+			setup(sr);
 		}
 		if (m_resetMetersRequested.exchange(false, std::memory_order_acq_rel))
 		{
 			m_meter.resetMeasurements();
 		}
 
-		const float driveLin = std::pow(10.0f, std::clamp(p.gainDb, 0.0f, 24.0f) / 20.0f);
-		const float ceilLin = std::pow(10.0f, std::clamp(p.ceilingDb, -12.0f, 0.0f) / 20.0f);
-		const float softClipAmt = std::clamp(p.softClip, 0.0f, 1.0f);
+		const float inGain = std::pow(10.0f, std::clamp(p.inputGainDb, -24.0f, 36.0f) / 20.0f);
+		const float ceiling = std::pow(10.0f, std::clamp(p.ceilingDb, -36.0f, 0.0f) / 20.0f);
+		const float releaseSec = std::clamp(p.releaseMs, 5.0f, 2000.0f) * 0.001f;
+		const float slowRelCoeff = std::exp(-1.0f / static_cast<float>(releaseSec * sr));
+		const float fastRelCoeff = std::exp(-1.0f / static_cast<float>(std::max(0.005f, releaseSec * 0.35f) * sr));
 
-		// Attack smoothly ramps down over the lookahead window
-		const float attackCoeff = std::exp(-4.0f / static_cast<float>(std::max(1, m_lookahead)));
-		const float relSec = std::clamp(p.releaseMs, 10.0f, 1000.0f) * 0.001f;
-		const float fastRelCoeff = std::exp(-1.0f / (std::max(0.01f, relSec * 0.35f) * m_sampleRate));
-		const float slowRelCoeff = std::exp(-1.0f / (std::max(0.02f, relSec) * m_sampleRate));
+		const int lookahead = (p.mode == LimiterMode::Brickwall)
+			? computeLookaheadSamples(p.lookaheadMs, sr)
+			: 0;
+		const float attackCoeff = (lookahead > 0)
+			? std::exp(-4.0f / static_cast<float>(lookahead))
+			: 0.0f;
 
-		float blockMinGrDb = 0.0f;
+		float maxGrDb = 0.0f;
+		float peakL = 0.0f;
+		float peakR = 0.0f;
 		alignas(16) std::array<float, 4> osL{};
 		alignas(16) std::array<float, 4> osR{};
 
-		for (int f = 0; f < frames; ++f)
+		for (int i = 0; i < frames; ++i)
 		{
-			float inL = buf[f][0] * driveLin;
-			float inR = buf[f][1] * driveLin;
+			float inL = buf[i][0] * inGain;
+			float inR = buf[i][1] * inGain;
+			if (!std::isfinite(inL)) { inL = 0.0f; }
+			if (!std::isfinite(inR)) { inR = 0.0f; }
 
-			// Optional subtle soft-clipping before limiting to tame needle transients
-			if (softClipAmt > 1e-4f)
-			{
-				const float clipThresh = ceilLin * (1.8f - 0.8f * softClipAmt);
-				auto soft = [clipThresh](float x) noexcept {
-					return clipThresh * std::tanh(x / std::max(clipThresh, 1e-5f));
-				};
-				inL = inL * (1.0f - softClipAmt) + soft(inL) * softClipAmt;
-				inR = inR * (1.0f - softClipAmt) + soft(inR) * softClipAmt;
-			}
+			float outL = inL;
+			float outR = inR;
+			float curGrDb = 0.0f;
 
-			// Detect sample peak or 4x True Peak
-			float detPeak = std::max(std::abs(inL), std::abs(inR));
-			if (p.truePeak)
+			if (p.mode == LimiterMode::SoftClip)
 			{
-				m_tpUpsampler[0].processSample(osL.data(), inL);
-				m_tpUpsampler[1].processSample(osR.data(), inR);
-				for (int k = 0; k < 4; ++k)
+				const float invCeil = 1.0f / std::max(ceiling, 1e-6f);
+				outL = std::tanh(inL * invCeil) * ceiling;
+				outR = std::tanh(inR * invCeil) * ceiling;
+				const float prePeak = std::max(std::abs(inL), std::abs(inR));
+				const float postPeak = std::max(std::abs(outL), std::abs(outR));
+				if (prePeak > postPeak && prePeak > 1e-6f)
 				{
-					detPeak = std::max(detPeak, std::max(std::abs(osL[static_cast<size_t>(k)]), std::abs(osR[static_cast<size_t>(k)])));
+					curGrDb = 20.0f * std::log10(prePeak / std::max(postPeak, 1e-6f));
 				}
 			}
-
-			// Push into lookahead delay ring
-			m_delayBuf[static_cast<size_t>(m_writePos)] = SampleFrame{inL, inR};
-			m_peakBuf[static_cast<size_t>(m_writePos)] = detPeak;
-
-			// Find maximum detected peak over the lookahead window [writePos - lookahead + 1 .. writePos]
-			float windowPeak = 0.0f;
-			for (int k = 0; k < m_lookahead; ++k)
+			else if (p.mode == LimiterMode::WarmSat)
 			{
-				const int idx = (m_writePos - k) & kRingMask;
-				windowPeak = std::max(windowPeak, m_peakBuf[static_cast<size_t>(idx)]);
-			}
-
-			const float targetGain = (windowPeak > ceilLin) ? (ceilLin / windowPeak) : 1.0f;
-
-			if (targetGain < m_gainEnv)
-			{
-				// Fast lookahead attack
-				m_gainEnv = targetGain + attackCoeff * (m_gainEnv - targetGain);
-				m_fastRelEnv = std::min(m_fastRelEnv, m_gainEnv);
-				m_slowRelEnv = std::min(m_slowRelEnv, m_gainEnv);
+				auto warmShape = [ceiling](float x) noexcept {
+					const float u = x / std::max(ceiling, 1e-6f);
+					const float shaped = (u >= 0.0f)
+						? std::tanh(u * 1.15f)
+						: (u / (1.0f + 0.85f * std::abs(u)));
+					return std::clamp(shaped, -1.0f, 1.0f) * ceiling;
+				};
+				outL = warmShape(inL);
+				outR = warmShape(inR);
+				const float prePeak = std::max(std::abs(inL), std::abs(inR));
+				const float postPeak = std::max(std::abs(outL), std::abs(outR));
+				if (prePeak > postPeak && prePeak > 1e-6f)
+				{
+					curGrDb = 20.0f * std::log10(prePeak / std::max(postPeak, 1e-6f));
+				}
 			}
 			else
 			{
-				if (p.autoRelease)
+				// Brickwall lookahead limiter with O(1) sliding-window max deque + optional 4x True Peak
+				float samplePeak = std::max(std::abs(inL), std::abs(inR));
+				if (p.truePeak)
 				{
-					// Program-dependent dual-stage release: fast on transients, smooth on sustained limiting
-					m_fastRelEnv = targetGain + fastRelCoeff * (m_fastRelEnv - targetGain);
-					m_slowRelEnv = targetGain + slowRelCoeff * (m_slowRelEnv - targetGain);
-					m_gainEnv = std::min(m_fastRelEnv, 0.5f * (m_fastRelEnv + m_slowRelEnv));
+					m_tpDetUpsampler[0].processSample(osL.data(), inL);
+					m_tpDetUpsampler[1].processSample(osR.data(), inR);
+					for (int k = 0; k < 4; ++k)
+					{
+						samplePeak = std::max(samplePeak,
+							std::max(std::abs(osL[static_cast<size_t>(k)]), std::abs(osR[static_cast<size_t>(k)])));
+					}
+				}
+
+				m_delayBuf[static_cast<size_t>(m_writePos)] = SampleFrame{inL, inR};
+				const float windowPeak = m_peakDeque.pushAndQuery(samplePeak, lookahead);
+
+				const int readPos = (m_writePos - lookahead) & kRingMask;
+				const SampleFrame delayed = m_delayBuf[static_cast<size_t>(readPos)];
+
+				const float targetGain = (windowPeak > ceiling && windowPeak > 1e-6f)
+					? (ceiling / windowPeak)
+					: 1.0f;
+
+				if (targetGain < m_envelope)
+				{
+					m_envelope = (lookahead > 0)
+						? (attackCoeff * m_envelope + (1.0f - attackCoeff) * targetGain)
+						: targetGain;
+					const float delayedPeak = std::max(std::abs(delayed[0]), std::abs(delayed[1]));
+					if (delayedPeak * m_envelope > ceiling && delayedPeak > 1e-6f)
+					{
+						m_envelope = ceiling / delayedPeak;
+					}
+					m_fastRelEnv = std::min(m_fastRelEnv, m_envelope);
+					m_slowRelEnv = std::min(m_slowRelEnv, m_envelope);
+				}
+				else if (p.autoRelease)
+				{
+					m_fastRelEnv = fastRelCoeff * m_fastRelEnv + (1.0f - fastRelCoeff) * targetGain;
+					m_slowRelEnv = slowRelCoeff * m_slowRelEnv + (1.0f - slowRelCoeff) * targetGain;
+					m_envelope = std::min(m_fastRelEnv, 0.5f * (m_fastRelEnv + m_slowRelEnv));
 				}
 				else
 				{
-					m_gainEnv = targetGain + slowRelCoeff * (m_gainEnv - targetGain);
-					m_fastRelEnv = m_gainEnv;
-					m_slowRelEnv = m_gainEnv;
+					m_envelope = slowRelCoeff * m_envelope + (1.0f - slowRelCoeff) * targetGain;
+					m_fastRelEnv = m_envelope;
+					m_slowRelEnv = m_envelope;
 				}
+
+				outL = std::clamp(delayed[0] * m_envelope, -ceiling, ceiling);
+				outR = std::clamp(delayed[1] * m_envelope, -ceiling, ceiling);
+
+				if (m_envelope < 0.9999f)
+				{
+					curGrDb = -20.0f * std::log10(std::max(m_envelope, 1e-6f));
+				}
+
+				m_writePos = (m_writePos + 1) & kRingMask;
 			}
 
-			// Read delayed sample from lookahead ring
-			const int readPos = (m_writePos - m_lookahead) & kRingMask;
-			const SampleFrame delayed = m_delayBuf[static_cast<size_t>(readPos)];
-			m_writePos = (m_writePos + 1) & kRingMask;
-
-			// Guarantee strict brickwall ceiling even on instantaneous step impulses
-			const float outL = std::clamp(delayed[0] * m_gainEnv, -ceilLin, ceilLin);
-			const float outR = std::clamp(delayed[1] * m_gainEnv, -ceilLin, ceilLin);
-			buf[f][0] = outL;
-			buf[f][1] = outR;
+			buf[i][0] = outL;
+			buf[i][1] = outR;
 
 			const float outAbs = std::max(std::abs(outL), std::abs(outR));
-			const float grDb = (m_gainEnv < 0.9999f) ? (20.0f * std::log10(std::max(m_gainEnv, 1e-5f))) : 0.0f;
-			blockMinGrDb = std::min(blockMinGrDb, grDb);
+			peakL = std::max(peakL, std::abs(outL));
+			peakR = std::max(peakR, std::abs(outR));
+			maxGrDb = std::max(maxGrDb, curGrDb);
 
 			m_meter.pushSample(outL, outR, outAbs);
-			m_history.pushFrame(outAbs, grDb);
+			m_history.pushFrame(outAbs, curGrDb);
 		}
 
-		const float prevGr = m_grDb.load(std::memory_order_relaxed);
-		const float nextGr = (blockMinGrDb < prevGr) ? blockMinGrDb : (prevGr * 0.85f + blockMinGrDb * 0.15f);
-		m_grDb.store(nextGr, std::memory_order_relaxed);
+		m_currentGainReductionDb.store(maxGrDb, std::memory_order_relaxed);
+		m_outputPeakL.store(peakL, std::memory_order_relaxed);
+		m_outputPeakR.store(peakR, std::memory_order_relaxed);
 	}
 
-	float gainReductionDb() const noexcept { return m_grDb.load(std::memory_order_relaxed); }
+	float gainReductionDb() const noexcept { return m_currentGainReductionDb.load(std::memory_order_relaxed); }
+	float outputPeakLeft() const noexcept { return m_outputPeakL.load(std::memory_order_relaxed); }
+	float outputPeakRight() const noexcept { return m_outputPeakR.load(std::memory_order_relaxed); }
 	const LoudnessMeter& loudnessMeter() const noexcept { return m_meter; }
 	const LimiterHistoryTap& historyTap() const noexcept { return m_history; }
 
 private:
-	float m_sampleRate = 44100.0f;
-	int m_lookahead = 132;
-	std::array<SampleFrame, kRingSize> m_delayBuf{};
-	std::array<float, kRingSize> m_peakBuf{};
+	double m_sampleRate = 44100.0;
+	std::array<SampleFrame, kMaxLookaheadSamples> m_delayBuf{};
+	SlidingMaxDeque<kMaxLookaheadSamples> m_peakDeque;
 	int m_writePos = 0;
-
-	float m_gainEnv = 1.0f;
+	float m_envelope = 1.0f;
 	float m_fastRelEnv = 1.0f;
 	float m_slowRelEnv = 1.0f;
 
-	std::array<Upsampler<3>, 2> m_tpUpsampler; // 2 stages = 4x oversampling
+	std::array<Upsampler<3>, 2> m_tpDetUpsampler;
 	LoudnessMeter m_meter;
 	LimiterHistoryTap m_history;
-	std::atomic<float> m_grDb{0.0f};
+
+	std::atomic<float> m_currentGainReductionDb{0.0f};
+	std::atomic<float> m_outputPeakL{0.0f};
+	std::atomic<float> m_outputPeakR{0.0f};
 	std::atomic<bool> m_resetMetersRequested{false};
 };
 

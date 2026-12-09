@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "AudioRecorder.h"
 #include "AutomationTrack.h"
 #include "AutomationEditor.h"
 #include "ConfigManager.h"
@@ -52,6 +53,7 @@
 #include "PianoRoll.h"
 #include "ProjectJournal.h"
 #include "ProjectNotes.h"
+#include "SampleTrack.h"
 #include "Scale.h"
 #include "SongEditor.h"
 #include "PeakController.h"
@@ -526,8 +528,7 @@ void Song::playSong()
 
 void Song::record()
 {
-	m_recording = true;
-	// TODO: Implement
+	playAndRecord();
 }
 
 
@@ -535,8 +536,43 @@ void Song::record()
 
 void Song::playAndRecord()
 {
+	// Find an armed SampleTrack, or automatically create and arm one (FL-style playlist audio recording).
+	SampleTrack* armedTrack = nullptr;
+	int sampleTrackCount = 0;
+	for (Track* t : tracks())
+	{
+		if (auto* st = dynamic_cast<SampleTrack*>(t))
+		{
+			++sampleTrackCount;
+			if (!armedTrack && st->isRecordArmed())
+			{
+				armedTrack = st;
+			}
+		}
+	}
+
+	if (!armedTrack)
+	{
+		armedTrack = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, this));
+		if (armedTrack)
+		{
+			armedTrack->setName(tr("Audio Rec %1").arg(sampleTrackCount + 1));
+			armedTrack->setRecordArmed(true);
+		}
+	}
+
+	const TimePos recStartPos = getPlayPos(PlayMode::Song);
 	playSong();
 	m_recording = true;
+
+	if (AudioRecorder* rec = Engine::audioEngine()->audioRecorder())
+	{
+		if (!rec->isRecording())
+		{
+			rec->startRecording(armedTrack, recStartPos, Engine::audioEngine()->inputSampleRate());
+		}
+	}
+	emit playbackStateChanged();
 }
 
 
@@ -645,8 +681,11 @@ void Song::togglePause()
 
 void Song::stop()
 {
+	AudioRecorder* recorder = Engine::audioEngine()->audioRecorder();
+	const bool recorderActive = recorder && recorder->isRecording();
+
 	// do not stop/reset things again if we're stopped already
-	if( m_playMode == PlayMode::None )
+	if (m_playMode == PlayMode::None && !recorderActive)
 	{
 		return;
 	}
@@ -658,7 +697,7 @@ void Song::stop()
 
 	auto& timeline = getTimeline();
 	m_paused = false;
-	m_recording = true;
+	m_recording = false;
 	m_playing = false;
 
 	switch (timeline.stopBehaviour())
@@ -710,6 +749,11 @@ void Song::stop()
 	m_playMode = PlayMode::None;
 
 	Engine::audioEngine()->doneChangeInModel();
+
+	if (recorderActive)
+	{
+		recorder->stopRecording(true);
+	}
 
 	emit stopped();
 	emit playbackStateChanged();

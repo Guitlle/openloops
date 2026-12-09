@@ -26,6 +26,8 @@
 
 #include "AutomationClip.h"
 
+#include <cmath>
+
 #include "AutomationNode.h"
 #include "AutomationClipView.h"
 #include "AutomationTrack.h"
@@ -144,6 +146,28 @@ void AutomationClip::setTension( QString _new_tension )
 	{
 		m_tension = nt;
 	}
+}
+
+void AutomationClip::setCurveBend(const TimePos& nodePos, float bend)
+{
+	QMutexLocker m(&m_clipMutex);
+	auto it = m_timeMap.find(nodePos.getTicks());
+	if (it == m_timeMap.end()) { return; }
+
+	const float clamped = std::clamp(bend, -1.0f, 1.0f);
+	if (m_progressionType == ProgressionType::Discrete && std::fabs(clamped) > 1e-4f)
+	{
+		m_progressionType = ProgressionType::Linear;
+	}
+	it.value().setCurveBend(clamped);
+	emit dataChanged();
+}
+
+float AutomationClip::curveBend(const TimePos& nodePos) const
+{
+	QMutexLocker m(&m_clipMutex);
+	auto it = m_timeMap.constFind(nodePos.getTicks());
+	return it != m_timeMap.constEnd() ? it.value().getCurveBend() : 0.0f;
 }
 
 
@@ -441,6 +465,7 @@ TimePos AutomationClip::setDragValue(
 		// We will set the tangents back to what they were if the node had
 		// its tangents locked
 		m_dragLockedTan = false;
+		m_dragCurveBend = 0.0f;
 
 		// Check if we already have a node on the position we are dragging
 		// and if we do, store the outValue so the discrete jump can be kept
@@ -448,6 +473,7 @@ TimePos AutomationClip::setDragValue(
 		timeMap::iterator it = m_timeMap.find(newTime);
 		if (it != m_timeMap.end())
 		{
+			m_dragCurveBend = it.value().getCurveBend();
 			// If we don't have a discrete jump, the outValue will be the
 			// same as the inValue
 			if (OFFSET(it) != 0)
@@ -486,12 +512,15 @@ TimePos AutomationClip::setDragValue(
 		returnedPos = this->putValue(time, value, quantPos, controlKey);
 	}
 
-	// Set the tangents on the newly created node if they were locked
-	// before dragging
-	if (m_dragLockedTan)
+	if (auto it = m_timeMap.find(returnedPos); it != m_timeMap.end())
 	{
-		timeMap::iterator it = m_timeMap.find(returnedPos);
-		if (it != m_timeMap.end())
+		if (std::fabs(m_dragCurveBend) > 1e-4f)
+		{
+			it.value().setCurveBend(m_dragCurveBend);
+		}
+		// Set the tangents on the newly created node if they were locked
+		// before dragging
+		if (m_dragLockedTan)
 		{
 			it.value().setInTangent(m_dragInTan);
 			it.value().setOutTangent(m_dragOutTan);
@@ -572,11 +601,16 @@ float AutomationClip::valueAt( timeMap::const_iterator v, int offset ) const
 	else if( m_progressionType == ProgressionType::Linear )
 	{
 		auto const nv = std::next(v);
-		float slope =
-			(INVAL(nv) - OUTVAL(v))
-			/ (POS(nv) - POS(v));
+		const int span = POS(nv) - POS(v);
+		if (span <= 0) { return OUTVAL(v); }
 
-		return OUTVAL(v) + offset * slope;
+		const float t = std::clamp(static_cast<float>(offset) / static_cast<float>(span), 0.0f, 1.0f);
+		const float bend = v->getCurveBend();
+		const float shaped = std::fabs(bend) > 1e-4f
+			? std::pow(t, std::pow(4.0f, bend))
+			: t;
+
+		return OUTVAL(v) + (INVAL(nv) - OUTVAL(v)) * shaped;
 	}
 	else /* ProgressionType::CubicHermite */
 	{
@@ -768,6 +802,10 @@ void AutomationClip::saveSettings( QDomDocument & _doc, QDomElement & _this )
 		element.setAttribute("inTan", INTAN(it));
 		element.setAttribute("outTan", OUTTAN(it));
 		element.setAttribute("lockedTan", static_cast<int>(LOCKEDTAN(it)));
+		if (std::fabs(it.value().getCurveBend()) > 1e-4f)
+		{
+			element.setAttribute("bend", it.value().getCurveBend());
+		}
 		_this.appendChild( element );
 	}
 
@@ -835,6 +873,10 @@ void AutomationClip::loadSettings( const QDomElement & _this )
 			else
 			{
 				shouldGenerateTangents = true;
+			}
+			if (element.hasAttribute("bend"))
+			{
+				m_timeMap[timeMapPos].setCurveBend(LocaleHelper::toFloat(element.attribute("bend")));
 			}
 		}
 		else if( element.tagName() == "object" )
@@ -981,6 +1023,43 @@ AutomationClip * AutomationClip::globalAutomationClip(
 	auto a = new AutomationClip(t);
 	a->addObject( _m, false );
 	return a;
+}
+
+AutomationClip* AutomationClip::createAutomationClipForModel(
+	AutomatableModel* model,
+	TimePos startPos,
+	TimePos length)
+{
+	auto* song = Engine::getSong();
+	if (!model || !song) { return nullptr; }
+
+	const TimePos clipLen = std::max(TimePos(1, 0), length);
+	const TimePos clipStart = std::max(TimePos(0), startPos);
+
+	auto* autoTrack = dynamic_cast<AutomationTrack*>(
+		Track::create(Track::Type::Automation, song));
+	if (!autoTrack) { return nullptr; }
+
+	const QString label = !model->fullDisplayName().isEmpty()
+		? model->fullDisplayName()
+		: (!model->displayName().isEmpty() ? model->displayName() : tr("Automation"));
+	autoTrack->setName(label);
+
+	auto* clip = dynamic_cast<AutomationClip*>(autoTrack->createClip(clipStart));
+	if (!clip) { return nullptr; }
+
+	clip->setProgressionType(ProgressionType::Linear);
+	clip->setName(label);
+	clip->addObject(model);
+
+	const float initialVal = model->inverseScaledValue(model->value<float>());
+	clip->putValue(TimePos(0), initialVal, false, true);
+	clip->putValue(clipLen, initialVal, false, true);
+	clip->changeLength(clipLen);
+	clip->setAutoResize(false);
+
+	song->setModified();
+	return clip;
 }
 
 

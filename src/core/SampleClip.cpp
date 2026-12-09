@@ -24,6 +24,9 @@
  
 #include "SampleClip.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include <QDomElement>
 #include <QFileInfo>
 
@@ -79,7 +82,16 @@ SampleClip::SampleClip(const SampleClip& orig) :
 	m_sample(orig.m_sample),
 	m_sampleThumbnailCache(orig.m_sampleThumbnailCache),
 	m_isPlaying(orig.m_isPlaying),
-	m_startFrameOffset(orig.m_startFrameOffset)
+	m_startFrameOffset(orig.m_startFrameOffset),
+	m_gainDb(orig.m_gainDb),
+	m_pitchSemitones(orig.m_pitchSemitones),
+	m_fadeInMs(orig.m_fadeInMs),
+	m_fadeOutMs(orig.m_fadeOutMs),
+	m_fadeCurve(orig.m_fadeCurve),
+	m_declickMode(orig.m_declickMode),
+	m_invertPhase(orig.m_invertPhase),
+	m_swapStereo(orig.m_swapStereo),
+	m_monoSum(orig.m_monoSum)
 {
 	saveJournallingState( false );
 	setSampleFile( "" );
@@ -107,6 +119,7 @@ SampleClip::SampleClip(const SampleClip& orig) :
 	//care about Clip position
 	connect( this, SIGNAL(positionChanged()), this, SLOT(updateTrackClips()));
 
+	applySampleProperties();
 	updateTrackClips();
 }
 
@@ -148,7 +161,10 @@ void SampleClip::setSampleBuffer(std::shared_ptr<const SampleBuffer> sb)
 
 	{
 		const auto guard = Engine::audioEngine()->requestChangesGuard();
+		const bool wasRev = m_sample.reversed();
 		m_sample = Sample(std::move(sb));
+		m_sample.setReversed(wasRev);
+		applySampleProperties();
 		m_sampleThumbnailCache = std::make_shared<const SampleThumbnailCache>(m_sample.buffer());
 	}
 
@@ -192,6 +208,7 @@ void SampleClip::setSampleFile(const QString& sf)
 		if (getAutoResize()) { setStartTimeOffset(0); }
 
 		m_sample = Sample{std::move(buffer)};
+		applySampleProperties();
 		m_sampleThumbnailCache = std::move(thumbnailCache);
 		updateLength();
 
@@ -286,7 +303,9 @@ void SampleClip::setStartTimeOffset(const TimePos& startTimeOffset)
 
 TimePos SampleClip::sampleLength() const
 {
-	return static_cast<int>(m_sample.sampleSize() / Engine::framesPerTick(m_sample.sampleRate()));
+	const double freqRatio = static_cast<double>(m_sample.frequency()) / static_cast<double>(DefaultBaseFreq);
+	return static_cast<int>((static_cast<double>(m_sample.sampleSize()) * freqRatio)
+		/ Engine::framesPerTick(m_sample.sampleRate()));
 }
 
 
@@ -303,6 +322,138 @@ void SampleClip::setSampleStartFrame(f_cnt_t startFrame)
 void SampleClip::setSamplePlayLength(f_cnt_t length)
 {
 	m_sample.setEndFrame(length);
+}
+
+void SampleClip::applySampleProperties()
+{
+	m_sample.setAmplification(AudioTools::dbToLinear(m_gainDb));
+	// freqRatio = frequency / DefaultBaseFreq = 2^(-pitchSemitones / 12)
+	const float freq = static_cast<float>(DefaultBaseFreq * std::pow(2.0, -static_cast<double>(m_pitchSemitones) / 12.0));
+	m_sample.setFrequency(freq);
+	const double sr = m_sample.sampleRate() > 0 ? static_cast<double>(m_sample.sampleRate()) : 44100.0;
+	m_sample.setFadeInFrames(static_cast<int>(std::lround(std::max(0.0f, m_fadeInMs) * 0.001 * sr)));
+	m_sample.setFadeOutFrames(static_cast<int>(std::lround(std::max(0.0f, m_fadeOutMs) * 0.001 * sr)));
+	m_sample.setFadeCurve(m_fadeCurve);
+	m_sample.setDeclickMode(m_declickMode);
+	m_sample.setInvertPhase(m_invertPhase);
+	m_sample.setSwapStereo(m_swapStereo);
+	m_sample.setMonoSum(m_monoSum);
+}
+
+void SampleClip::setGainDb(float db)
+{
+	const float clamped = std::clamp(db, -36.0f, 24.0f);
+	if (std::abs(m_gainDb - clamped) < 1e-4f) { return; }
+	m_gainDb = clamped;
+	m_sample.setAmplification(AudioTools::dbToLinear(m_gainDb));
+	emit sampleChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+void SampleClip::setPitchSemitones(float semitones)
+{
+	const float clamped = std::clamp(semitones, -24.0f, 24.0f);
+	if (std::abs(m_pitchSemitones - clamped) < 1e-4f) { return; }
+	m_pitchSemitones = clamped;
+	applySampleProperties();
+	updateLength();
+	emit sampleChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+void SampleClip::setFadeInMs(float ms)
+{
+	const float clamped = std::clamp(ms, 0.0f, 60000.0f);
+	if (std::abs(m_fadeInMs - clamped) < 1e-4f) { return; }
+	m_fadeInMs = clamped;
+	applySampleProperties();
+	emit sampleChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+void SampleClip::setFadeOutMs(float ms)
+{
+	const float clamped = std::clamp(ms, 0.0f, 60000.0f);
+	if (std::abs(m_fadeOutMs - clamped) < 1e-4f) { return; }
+	m_fadeOutMs = clamped;
+	applySampleProperties();
+	emit sampleChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+void SampleClip::setFadeCurve(FadeCurve curve)
+{
+	if (m_fadeCurve == curve) { return; }
+	m_fadeCurve = curve;
+	m_sample.setFadeCurve(curve);
+	emit sampleChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+void SampleClip::setDeclickMode(DeclickMode mode)
+{
+	if (m_declickMode == mode) { return; }
+	m_declickMode = mode;
+	m_sample.setDeclickMode(mode);
+	emit sampleChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+void SampleClip::setInvertPhase(bool invert)
+{
+	if (m_invertPhase == invert) { return; }
+	m_invertPhase = invert;
+	m_sample.setInvertPhase(invert);
+	emit sampleChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+void SampleClip::setSwapStereo(bool swap)
+{
+	if (m_swapStereo == swap) { return; }
+	m_swapStereo = swap;
+	m_sample.setSwapStereo(swap);
+	emit sampleChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+void SampleClip::setMonoSum(bool mono)
+{
+	if (m_monoSum == mono) { return; }
+	m_monoSum = mono;
+	m_sample.setMonoSum(mono);
+	emit sampleChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+float SampleClip::normalizeGain(float targetDb)
+{
+	const auto stats = AudioTools::analyze(m_sample.buffer());
+	if (stats.peakAmplitude <= 1e-6f)
+	{
+		return m_gainDb;
+	}
+	const float neededDb = std::clamp(targetDb - stats.peakDb, -36.0f, 24.0f);
+	setGainDb(neededDb);
+	return m_gainDb;
+}
+
+void SampleClip::resetAudioProperties()
+{
+	m_gainDb = 0.0f;
+	m_pitchSemitones = 0.0f;
+	m_fadeInMs = 0.0f;
+	m_fadeOutMs = 0.0f;
+	m_fadeCurve = FadeCurve::Smooth;
+	m_declickMode = DeclickMode::None;
+	m_invertPhase = false;
+	m_swapStereo = false;
+	m_monoSum = false;
+	m_sample.setReversed(false);
+	applySampleProperties();
+	updateLength();
+	emit sampleChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
 }
 
 
@@ -338,7 +489,33 @@ void SampleClip::saveSettings( QDomDocument & _doc, QDomElement & _this )
 	{
 		_this.setAttribute("reversed", "true");
 	}
-	// TODO: start- and end-frame
+	if (std::abs(m_gainDb) > 1e-4f)
+	{
+		_this.setAttribute("gain_db", QString::number(m_gainDb, 'f', 3));
+	}
+	if (std::abs(m_pitchSemitones) > 1e-4f)
+	{
+		_this.setAttribute("pitch_st", QString::number(m_pitchSemitones, 'f', 3));
+	}
+	if (m_fadeInMs > 0.0f)
+	{
+		_this.setAttribute("fade_in_ms", QString::number(m_fadeInMs, 'f', 2));
+	}
+	if (m_fadeOutMs > 0.0f)
+	{
+		_this.setAttribute("fade_out_ms", QString::number(m_fadeOutMs, 'f', 2));
+	}
+	if (m_fadeCurve != FadeCurve::Smooth)
+	{
+		_this.setAttribute("fade_curve", static_cast<int>(m_fadeCurve));
+	}
+	if (m_declickMode != DeclickMode::None)
+	{
+		_this.setAttribute("declick_mode", static_cast<int>(m_declickMode));
+	}
+	if (m_invertPhase) { _this.setAttribute("invert_phase", "1"); }
+	if (m_swapStereo) { _this.setAttribute("swap_stereo", "1"); }
+	if (m_monoSum) { _this.setAttribute("mono_sum", "1"); }
 
 	if (m_nameSet) // Only if it's changed from the filename
 	{
@@ -371,6 +548,17 @@ void SampleClip::loadSettings( const QDomElement & _this )
 			Engine::audioEngine()->outputSampleRate();
 		setSampleBuffer(SampleBuffer::fromBase64(_this.attribute("data"), sampleRate));
 	}
+
+	m_gainDb = std::clamp(_this.attribute("gain_db", "0").toFloat(), -36.0f, 24.0f);
+	m_pitchSemitones = std::clamp(_this.attribute("pitch_st", "0").toFloat(), -24.0f, 24.0f);
+	m_fadeInMs = std::clamp(_this.attribute("fade_in_ms", "0").toFloat(), 0.0f, 60000.0f);
+	m_fadeOutMs = std::clamp(_this.attribute("fade_out_ms", "0").toFloat(), 0.0f, 60000.0f);
+	m_fadeCurve = static_cast<FadeCurve>(std::clamp(_this.attribute("fade_curve", "1").toInt(), 0, 2));
+	m_declickMode = static_cast<DeclickMode>(std::clamp(_this.attribute("declick_mode", "0").toInt(), 0, 3));
+	m_invertPhase = _this.attribute("invert_phase", "0").toInt() != 0;
+	m_swapStereo = _this.attribute("swap_stereo", "0").toInt() != 0;
+	m_monoSum = _this.attribute("mono_sum", "0").toInt() != 0;
+	applySampleProperties();
 
 	changeLength( _this.attribute( "len" ).toInt() );
 	setMuted( _this.attribute( "muted" ).toInt() );

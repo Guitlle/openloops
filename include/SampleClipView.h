@@ -55,12 +55,18 @@ public slots:
 	void setAutomationGhost();
 	void resetClipName();
 	void renameClip();
+	void openAudioClipEditor();
+	void replaceAudioFile();
+	void normalizeClip();
+	void trimClipSilence();
+	void makeClipUnique();
 
 
 
 protected:
 	void constructContextMenu(QMenu* cm) override;
 	void mousePressEvent( QMouseEvent * _me ) override;
+	void mouseMoveEvent( QMouseEvent * _me ) override;
 	void mouseReleaseEvent( QMouseEvent * _me ) override;
 	void dragEnterEvent( QDragEnterEvent * _dee ) override;
 	void dropEvent( QDropEvent * _de ) override;
@@ -70,6 +76,20 @@ protected:
 
 
 private:
+	enum class AudioDragMode
+	{
+		None,
+		FadeIn,
+		FadeOut,
+		Gain,
+		Slip
+	};
+
+	QRect fadeInHandleRect() const;
+	QRect fadeOutHandleRect() const;
+	QRect gainHandleRect() const;
+	double clipDurationMs() const;
+
 	SampleClip * m_clip;
 	QPixmap m_paintPixmap;
 	long m_paintPixmapXPosition;
@@ -79,6 +99,11 @@ private:
 	bool m_inRename = false;
 	bool m_renameCancelled = false; // Whether the user escaped the renaming QLineEdit
 	int m_renameLineEditMaxWidth = 100; // Used to set the maximum width for the renaming QLineEdit
+
+	AudioDragMode m_audioDragMode = AudioDragMode::None;
+	QPoint m_audioDragStartPos;
+	float m_audioDragInitialValue = 0.0f;
+	TimePos m_audioDragInitialOffset{0};
 } ;
 
 

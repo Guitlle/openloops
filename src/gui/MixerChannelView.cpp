@@ -29,6 +29,7 @@
 #include <QGraphicsProxyWidget>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QHBoxLayout>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
@@ -136,6 +137,41 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	soloMuteLayout->addWidget(m_soloButton, 0, Qt::AlignHCenter);
 	soloMuteLayout->addWidget(m_muteButton, 0, Qt::AlignHCenter);
 
+	m_panKnob = new Knob{KnobType::Small17, tr("PAN"), this, Knob::LabelRendering::LegacyFixedFontSize, tr("Channel panning")};
+	m_panKnob->setModel(&mixerChannel->m_panModel);
+	m_panKnob->setHintText(tr("Pan:"), "%");
+
+	m_stereoWidthKnob = new Knob{KnobType::Small17, tr("SEP"), this, Knob::LabelRendering::LegacyFixedFontSize, tr("Stereo separation (-100% mono .. +100% wide)")};
+	m_stereoWidthKnob->setModel(&mixerChannel->m_stereoWidthModel);
+	m_stereoWidthKnob->setHintText(tr("Stereo sep:"), "%");
+
+	const QString utilBtnStyle = QStringLiteral(
+		"QPushButton { background: #262b34; color: #94a3b8; border: 1px solid #3b4252; border-radius: 3px; font-size: 9px; font-weight: bold; padding: 0px; }"
+		"QPushButton:hover { border-color: #38bdf8; color: #ffffff; }"
+		"QPushButton:checked { background: #0284c7; color: #ffffff; border-color: #38bdf8; }");
+
+	m_invertPhaseButton = new AutomatableButton(this, tr("Invert polarity (Ø)"));
+	m_invertPhaseButton->setText(QStringLiteral("Ø"));
+	m_invertPhaseButton->setCheckable(true);
+	m_invertPhaseButton->setFixedSize(16, 14);
+	m_invertPhaseButton->setToolTip(tr("Invert channel polarity (180° phase flip)"));
+	m_invertPhaseButton->setStyleSheet(utilBtnStyle);
+	m_invertPhaseButton->setModel(&mixerChannel->m_invertPhaseModel);
+
+	m_swapStereoButton = new AutomatableButton(this, tr("Swap L/R"));
+	m_swapStereoButton->setText(QStringLiteral("⇄"));
+	m_swapStereoButton->setCheckable(true);
+	m_swapStereoButton->setFixedSize(16, 14);
+	m_swapStereoButton->setToolTip(tr("Swap Left and Right stereo channels"));
+	m_swapStereoButton->setStyleSheet(utilBtnStyle);
+	m_swapStereoButton->setModel(&mixerChannel->m_swapStereoModel);
+
+	auto stereoUtilRow = new QHBoxLayout();
+	stereoUtilRow->setContentsMargins(0, 1, 0, 1);
+	stereoUtilRow->setSpacing(2);
+	stereoUtilRow->addWidget(m_invertPhaseButton);
+	stereoUtilRow->addWidget(m_swapStereoButton);
+
 	m_fader = new Fader{&mixerChannel->m_volumeModel, tr("Fader %1").arg(channelIndex), this};
 
 	m_peakIndicator = new PeakIndicator(this);
@@ -158,6 +194,9 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	mainLayout->addWidget(m_channelNumberLcd, 0, Qt::AlignHCenter);
 	mainLayout->addWidget(m_renameLineEditView, 0, Qt::AlignHCenter);
 	mainLayout->addLayout(soloMuteLayout);
+	mainLayout->addWidget(m_panKnob, 0, Qt::AlignHCenter);
+	mainLayout->addWidget(m_stereoWidthKnob, 0, Qt::AlignHCenter);
+	mainLayout->addLayout(stereoUtilRow);
 	mainLayout->addWidget(m_peakIndicator);
 	mainLayout->addWidget(m_fader, 1, Qt::AlignHCenter);
 	mainLayout->addWidget(m_pdcLabel, 0, Qt::AlignHCenter);

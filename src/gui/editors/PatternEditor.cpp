@@ -26,12 +26,17 @@
 
 #include <QAction>
 #include <QDomElement>
+#include <QMenu>
+#include <QPushButton>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "ClipView.h"
 #include "ComboBox.h"
 #include "DataFile.h"
 #include "embed.h"
+#include "GrooveGenerator.h"
+#include "GuiApplication.h"
 #include "MainWindow.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
@@ -321,6 +326,44 @@ PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 						m_editor, SLOT(addSampleTrack()));
 	trackAndStepActionsToolBar->addAction(embed::getIconPixmap("add_automation"), tr("Add automation-track"),
 						m_editor, SLOT(addAutomationTrack()));
+	trackAndStepActionsToolBar->addSeparator();
+
+	// Style-aware Drum Kit loader menu button
+	const QString patternToolBtnStyle = QStringLiteral(
+		"QToolButton, QPushButton { background: #1E293B; color: #E2E8F0; border: 1px solid #38BDF8; "
+		"border-radius: 4px; padding: 2px 8px; font-weight: 600; font-size: 11px; }"
+		"QToolButton:hover, QPushButton:hover { background: #0EA5E9; color: #0F172A; }"
+		"QToolButton::menu-indicator { image: none; width: 0px; }");
+
+	auto* kitBtn = new QToolButton(m_toolBar);
+	kitBtn->setText(tr("Load Drum Kit ▾"));
+	kitBtn->setToolTip(tr("Load a style-matched 5-track drum kit (Electronic, Hip-Hop, Acoustic) into the Pattern Editor"));
+	kitBtn->setPopupMode(QToolButton::InstantPopup);
+	kitBtn->setStyleSheet(patternToolBtnStyle);
+	kitBtn->setFixedHeight(24);
+
+	auto* kitMenu = new QMenu(kitBtn);
+	for (const auto& styleInfo : GrooveGenerator::styles())
+	{
+		const auto preset = GrooveGenerator::kitPresetForStyle(styleInfo.style);
+		const GrooveStyle style = styleInfo.style;
+		kitMenu->addAction(
+			tr("%1 (%2)").arg(preset.kitName, styleInfo.displayName),
+			this,
+			[this, ps, style]() {
+				GrooveGenerator::loadStyleDrumKit(ps, style, false);
+				m_editor->updateMaxSteps();
+			});
+	}
+	kitBtn->setMenu(kitMenu);
+	trackAndStepActionsToolBar->addWidget(kitBtn);
+
+	auto* grooveBtn = new QPushButton(tr("Groove Designer"), m_toolBar);
+	grooveBtn->setToolTip(tr("Open Rhythm & Groove Designer for the Pattern Editor (Ctrl+Shift+G)"));
+	grooveBtn->setStyleSheet(patternToolBtnStyle);
+	grooveBtn->setFixedHeight(24);
+	connect(grooveBtn, &QPushButton::clicked, this, &PatternEditorWindow::openGrooveDesigner);
+	trackAndStepActionsToolBar->addWidget(grooveBtn);
 
 	auto stretch = new QWidget(m_toolBar);
 	stretch->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -373,6 +416,15 @@ void PatternEditorWindow::play()
 void PatternEditorWindow::stop()
 {
 	Engine::getSong()->stop();
+}
+
+
+void PatternEditorWindow::openGrooveDesigner()
+{
+	if (auto* mw = getGUI()->mainWindow())
+	{
+		mw->showGrooveDesigner();
+	}
 }
 
 

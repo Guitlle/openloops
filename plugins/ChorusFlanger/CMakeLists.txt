@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(chorusflanger
+	ChorusFlangerDsp.h
+	ChorusFlangerControls.cpp
+	ChorusFlangerEffect.cpp
+	ChorusFlangerView.cpp
+	MOCFILES
+	ChorusFlangerControls.h
+	ChorusFlangerView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

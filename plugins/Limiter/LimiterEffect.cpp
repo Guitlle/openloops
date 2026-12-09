@@ -1,5 +1,5 @@
 /*
- * LimiterEffect.cpp - Lookahead True-Peak Brickwall Limiter & LUFS Meter Effect
+ * LimiterEffect.cpp - Unified Lookahead True-Peak Brickwall Limiter & LUFS Meter Effect
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -28,7 +28,7 @@ Plugin::Descriptor PLUGIN_EXPORT limiter_plugin_descriptor = {
 	LMMS_STRINGIFY(PLUGIN_NAME),
 	"True-Peak Limiter & LUFS Meter",
 	QT_TRANSLATE_NOOP("PluginBrowser",
-		"Mastering brickwall lookahead limiter with 4x True-Peak detection, PDC latency reporting, and ITU-R BS.1770 LUFS loudness metering."),
+		"Mastering lookahead brickwall limiter (4x True-Peak, Auto-Release, Soft Clip / Warm Sat modes, PDC) with ITU-R BS.1770 LUFS loudness metering."),
 	"OpenLoops Studio Contributors",
 	0x0100,
 	Plugin::Type::Effect,
@@ -43,10 +43,20 @@ LimiterEffect::LimiterEffect(Model* parent, const Descriptor::SubPluginFeatures:
 	: Effect(&limiter_plugin_descriptor, parent, key)
 	, m_controls(this)
 {
-	const float sr = Engine::audioEngine()
-		? static_cast<float>(Engine::audioEngine()->outputSampleRate())
-		: 44100.0f;
+	const double sr = Engine::audioEngine()
+		? static_cast<double>(Engine::audioEngine()->outputSampleRate())
+		: 44100.0;
 	m_dsp.setup(sr);
+}
+
+f_cnt_t LimiterEffect::latencySamples() const
+{
+	const auto p = m_controls.currentParams();
+	if (p.mode != LimiterMode::Brickwall) { return 0; }
+	const double sr = Engine::audioEngine()
+		? static_cast<double>(Engine::audioEngine()->outputSampleRate())
+		: 44100.0;
+	return static_cast<f_cnt_t>(StereoLimiterDsp::computeLookaheadSamples(p.lookaheadMs, sr));
 }
 
 Effect::ProcessStatus LimiterEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
@@ -56,11 +66,11 @@ Effect::ProcessStatus LimiterEffect::processImpl(SampleFrame* buf, const f_cnt_t
 		return ProcessStatus::ContinueIfNotQuiet;
 	}
 
-	const float sr = Engine::audioEngine()
-		? static_cast<float>(Engine::audioEngine()->outputSampleRate())
-		: 44100.0f;
+	const double sr = Engine::audioEngine()
+		? static_cast<double>(Engine::audioEngine()->outputSampleRate())
+		: 44100.0;
 
-	m_dsp.processBlock(buf, static_cast<int>(frames), m_controls.currentParams(), sr);
+	m_dsp.processBlock(buf, static_cast<int>(frames), sr, m_controls.currentParams());
 	return ProcessStatus::ContinueIfNotQuiet;
 }
 

@@ -107,10 +107,10 @@ AudioPortAudio::AudioPortAudio(bool& successful, AudioEngine* engine)
 	const auto backend = ConfigManager::inst()->value(tag(), backendAttribute());
 	
 	const auto inputDeviceName = ConfigManager::inst()->value(tag(), deviceNameAttribute(Direction::Input));
-	const auto inputDeviceChannels = ConfigManager::inst()->value(tag(), channelsAttribute(Direction::Input)).toInt();
+	int inputDeviceChannels = ConfigManager::inst()->value(tag(), channelsAttribute(Direction::Input)).toInt();
 
 	const auto outputDeviceName = ConfigManager::inst()->value(tag(), deviceNameAttribute(Direction::Output));
-	const auto outputDeviceChannels = ConfigManager::inst()->value(tag(), channelsAttribute(Direction::Output)).toInt();
+	int outputDeviceChannels = ConfigManager::inst()->value(tag(), channelsAttribute(Direction::Output)).toInt();
 
 	auto inputDeviceIndex = paNoDevice;
 	auto outputDeviceIndex = paNoDevice;
@@ -121,6 +121,37 @@ AudioPortAudio::AudioPortAudio(bool& successful, AudioEngine* engine)
 		const auto hostApiInfo = Pa_GetHostApiInfo(deviceInfo->hostApi);
 		if (deviceInfo->name == inputDeviceName && hostApiInfo->name == backend) { inputDeviceIndex = i; }
 		if (deviceInfo->name == outputDeviceName && hostApiInfo->name == backend) { outputDeviceIndex = i; }
+	}
+
+	if (outputDeviceIndex == paNoDevice)
+	{
+		outputDeviceIndex = Pa_GetDefaultOutputDevice();
+	}
+	if (outputDeviceIndex == paNoDevice)
+	{
+		successful = false;
+		return;
+	}
+	if (outputDeviceChannels <= 0)
+	{
+		outputDeviceChannels = std::min<int>(DEFAULT_CHANNELS, Pa_GetDeviceInfo(outputDeviceIndex)->maxOutputChannels);
+	}
+
+	if (inputDeviceIndex == paNoDevice && inputDeviceName.isEmpty())
+	{
+		inputDeviceIndex = Pa_GetDefaultInputDevice();
+	}
+	if (inputDeviceIndex != paNoDevice)
+	{
+		const int maxIn = Pa_GetDeviceInfo(inputDeviceIndex)->maxInputChannels;
+		if (maxIn <= 0)
+		{
+			inputDeviceIndex = paNoDevice;
+		}
+		else if (inputDeviceChannels <= 0 || inputDeviceChannels > maxIn)
+		{
+			inputDeviceChannels = std::min<int>(DEFAULT_CHANNELS, maxIn);
+		}
 	}
 
 	const auto sampleRate = engine->baseSampleRate();
@@ -146,8 +177,16 @@ AudioPortAudio::AudioPortAudio(bool& successful, AudioEngine* engine)
 		.hostApiSpecificStreamInfo = nullptr
 	};
 
-	const auto inputParametersPtr = inputDeviceIndex == paNoDevice ? nullptr : &inputParameters; 
+	const PaStreamParameters* inputParametersPtr = inputDeviceIndex == paNoDevice ? nullptr : &inputParameters;
 	auto err = Pa_IsFormatSupported(inputParametersPtr, &outputParameters, sampleRate);
+
+	// Gracefully fall back to output-only if duplex format isn't supported by the host API
+	if (err != paFormatIsSupported && inputParametersPtr != nullptr)
+	{
+		inputParametersPtr = nullptr;
+		inputDeviceChannels = 0;
+		err = Pa_IsFormatSupported(nullptr, &outputParameters, sampleRate);
+	}
 
 	if (err != paFormatIsSupported)
 	{
@@ -155,6 +194,10 @@ AudioPortAudio::AudioPortAudio(bool& successful, AudioEngine* engine)
 		successful = false;
 		return;
 	}
+
+	m_inputChannels = inputParametersPtr ? inputDeviceChannels : 0;
+	m_supportsCapture = (m_inputChannels > 0);
+	m_inputScratch.resize(std::max<size_t>(MAXIMUM_BUFFER_SIZE, framesPerBuffer * 4));
 
 	err = Pa_OpenStream(&m_paStream, inputParametersPtr, &outputParameters, sampleRate, framesPerBuffer, paNoFlag,
 		&AudioPortAudio::processCallback, this);
@@ -174,7 +217,10 @@ AudioPortAudio::AudioPortAudio(bool& successful, AudioEngine* engine)
 AudioPortAudio::~AudioPortAudio()
 {
 	stopProcessing();
-	Pa_CloseStream(m_paStream);
+	if (m_paStream)
+	{
+		Pa_CloseStream(m_paStream);
+	}
 }
 
 void AudioPortAudio::startProcessingImpl()
@@ -187,7 +233,7 @@ void AudioPortAudio::stopProcessingImpl()
 	Pa_StopStream(m_paStream);
 }
 
-int AudioPortAudio::processCallback(const void*, void* output, unsigned long frameCount,
+int AudioPortAudio::processCallback(const void* input, void* output, unsigned long frameCount,
 	const PaStreamCallbackTimeInfo*, PaStreamCallbackFlags, void* userData)
 {
 	const auto device = static_cast<AudioPortAudio*>(userData);
@@ -198,6 +244,28 @@ int AudioPortAudio::processCallback(const void*, void* output, unsigned long fra
 	{
 		std::fill_n(outputBuffer, frameCount * channels, 0.f);
 		return paComplete;
+	}
+
+	// Capture live input frames before rendering so monitoring & recording have zero extra buffer latency
+	if (input != nullptr && device->m_inputChannels > 0)
+	{
+		const auto* inFloat = static_cast<const float*>(input);
+		const int inCh = device->m_inputChannels;
+		const size_t maxFrames = device->m_inputScratch.size();
+		size_t offset = 0;
+		while (offset < frameCount)
+		{
+			const size_t chunk = std::min<size_t>(frameCount - offset, maxFrames);
+			for (size_t i = 0; i < chunk; ++i)
+			{
+				const size_t idx = (offset + i) * static_cast<size_t>(inCh);
+				const float l = inFloat[idx];
+				const float r = (inCh >= 2) ? inFloat[idx + 1] : l;
+				device->m_inputScratch[i] = SampleFrame{l, r};
+			}
+			device->audioEngine()->pushInputFrames(device->m_inputScratch.data(), static_cast<f_cnt_t>(chunk));
+			offset += chunk;
+		}
 	}
 
 	device->audioEngine()->renderNextBuffer({outputBuffer, channels, frameCount});

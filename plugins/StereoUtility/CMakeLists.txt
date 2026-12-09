@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(stereoutility
+	StereoUtilityDsp.h
+	StereoUtilityControls.cpp
+	StereoUtilityEffect.cpp
+	StereoUtilityView.cpp
+	MOCFILES
+	StereoUtilityControls.h
+	StereoUtilityView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

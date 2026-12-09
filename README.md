@@ -18,10 +18,10 @@ OpenLoops aims to be a fast, modern, scriptable open-source evolution of LMMS's 
 4. **Rhythm & Groove Designer:** GarageBand-style 2D X/Y Feel Pad (`Tools → Rhythm & Groove Designer...`) with 5 starter styles (`house`, `hiphop`, `trap`, `rock`, `breakbeat`), live preview, swing, humanization, and bar-end fills writing editable MIDI clips.
 5. **Scriptability & CLI (`openloops-rpc`, `openloops-cli`, Python SDK):** Local JSON-RPC 2.0 server, zero-dependency FoxDot-style Python live-coding SDK (`python/openloops.py`), and `openloops-cli` for direct terminal scripting and external AI/automation tooling — with zero AI or Python runtime bloat inside the C++ DAW binary.
 
-## Curated Built-in Plugins (30)
+## Curated Built-in Plugins (31)
 
 * **Instruments (8):** `AudioFileProcessor` (Sampler), `SlicerT` (Slicer), `TripleOscillator`, `Kicker`, `Sf2Player`, `Lb302`, `Monstro`, `ClapInstrument`
-* **Effects & Meters (18):** `ParametricEq` (8-band Visual Parametric EQ), `SoftClipper` (Oversampled Clipper & Saturator), `Utility` (Stereo / Bass Mono / Gain Staging), `Modulation` (Chorus / Dimension / Flanger / Phaser), `Limiter` (True-Peak Lookahead Limiter & LUFS Meter), `GrooveShaper` (Volume Ducking & Half-Time / Tape Stop Shaper), `Eq`, `Compressor`, `LOMM`, `ReverbSC`, `Delay`, `SlewDistortion`, `FrequencyShifter`, `Dispersion`, `PeakControllerEffect`, `Oscilloscope`, `SpectrumAnalyzer`, `ClapEffect`
+* **Effects & Meters (19):** `ParametricEq` (8-band Visual Parametric EQ), `Limiter` (4x True-Peak Lookahead Brickwall Limiter, Soft Clip / Warm Sat, PDC & ITU-R BS.1770 LUFS Meter), `SoftClipper` (1x–8x Oversampled 5-Curve Clipper & Tape/Tube Saturator), `StereoUtility` (Gain, Pan, Width, 24 dB/oct Mono-Bass, Allpass Widener, Phase, M/S & Correlation), `AutoFilter` (ZDF SVF Filter with Drive, LFO & Envelope Follower), `ChorusFlanger` (4-in-1 Chorus, Flanger, 6-Stage Phaser & 4-Tap Dimension Expander), `GrooveShaper` (Volume Ducking/Gate w/ Aux 3/4 Trigger & Half-Time / Tape Stop Time Shaper), `Eq`, `Compressor`, `LOMM`, `ReverbSC`, `Delay`, `SlewDistortion`, `FrequencyShifter`, `Dispersion`, `PeakControllerEffect`, `Oscilloscope`, `SpectrumAnalyzer`, `ClapEffect`
 * **I/O & Open Formats (4):** `MidiImport`, `MidiExport`, `Lv2Instrument`, `Lv2Effect`
 
 ## Building & Testing (Qt 6 + C++20)

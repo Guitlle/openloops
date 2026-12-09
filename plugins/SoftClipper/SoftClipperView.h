@@ -25,7 +25,6 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
-class QLabel;
 
 namespace lmms
 {
@@ -73,7 +72,6 @@ private:
 	QDoubleSpinBox* m_outGainSpin = nullptr;
 	QDoubleSpinBox* m_mixSpin = nullptr;
 	QCheckBox* m_autoGainCheck = nullptr;
-	QLabel* m_grLabel = nullptr;
 
 	bool m_syncing = false;
 };

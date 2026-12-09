@@ -23,17 +23,25 @@
  */
 #include "AutomationClipView.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>  // IWYU pragma: keep
 #include <QMenu>
+#include <QToolTip>
 
 #include "AutomationEditor.h"
+#include "DeprecationHelper.h"
 #include "embed.h"
 #include "GuiApplication.h"
+#include "Note.h"
 #include "ProjectJournal.h"
 #include "RenameDialog.h"
+#include "Song.h"
 #include "StringPairDrag.h"
 #include "TextFloat.h"
 #include "Track.h"
@@ -208,6 +216,343 @@ void AutomationClipView::constructContextMenu( QMenu * _cm )
 
 
 
+bool AutomationClipView::canInlineEdit() const
+{
+	if (!m_clip || !m_trackView || !m_trackView->trackContainerView())
+	{
+		return false;
+	}
+	if (m_trackView->trackContainerView()->fixedClips()
+		|| m_trackView->trackContainerView()->knifeMode())
+	{
+		return false;
+	}
+	return height() >= 20 && width() >= 20;
+}
+
+
+float AutomationClipView::effectivePixelsPerBar() const
+{
+	if (m_trackView && m_trackView->trackContainerView()
+		&& m_trackView->trackContainerView()->fixedClips())
+	{
+		const float bars = std::max(1.0f, static_cast<float>(m_clip->length().getBar()));
+		return (parentWidget()->width() - 2 * BORDER_WIDTH) / bars;
+	}
+	return pixelsPerBar();
+}
+
+
+float AutomationClipView::tickToX(int tick) const
+{
+	const float ppTick = effectivePixelsPerBar() / static_cast<float>(TimePos::ticksPerBar());
+	return static_cast<float>(tick + m_clip->startTimeOffset()) * ppTick;
+}
+
+
+int AutomationClipView::xToTick(float x) const
+{
+	const float ppTick = effectivePixelsPerBar() / static_cast<float>(TimePos::ticksPerBar());
+	if (ppTick <= 1e-6f) { return 0; }
+	return static_cast<int>(std::lround(x / ppTick)) - static_cast<int>(m_clip->startTimeOffset());
+}
+
+
+float AutomationClipView::valueToY(float val) const
+{
+	const float minVal = m_clip->firstObject()->minValue<float>();
+	const float maxVal = m_clip->firstObject()->maxValue<float>();
+	const float yScale = maxVal - minVal;
+	const float usableH = static_cast<float>(std::max(1, height() - 2 * BORDER_WIDTH));
+	if (std::fabs(yScale) < 1e-6f)
+	{
+		return static_cast<float>(BORDER_WIDTH) + 0.5f * usableH;
+	}
+	return static_cast<float>(BORDER_WIDTH) + (maxVal - val) / yScale * usableH;
+}
+
+
+float AutomationClipView::yToValue(float y) const
+{
+	const float minVal = m_clip->firstObject()->minValue<float>();
+	const float maxVal = m_clip->firstObject()->maxValue<float>();
+	const float yScale = maxVal - minVal;
+	const float usableH = static_cast<float>(std::max(1, height() - 2 * BORDER_WIDTH));
+	if (std::fabs(yScale) < 1e-6f) { return minVal; }
+	const float raw = maxVal - (y - static_cast<float>(BORDER_WIDTH)) * yScale / usableH;
+	return std::clamp(raw, minVal, maxVal);
+}
+
+
+float AutomationClipView::nodeDisplayX(int tick) const
+{
+	const float rawX = tickToX(tick);
+	if (rawX >= -2.0f && rawX <= static_cast<float>(width()) + 2.0f)
+	{
+		return std::clamp(rawX, 4.0f, static_cast<float>(std::max(4, width() - 4)));
+	}
+	return rawX;
+}
+
+
+int AutomationClipView::findNodeAt(const QPoint& pos, int radius) const
+{
+	if (!canInlineEdit()) { return -1; }
+
+	int bestPos = -1;
+	float bestDist = static_cast<float>(radius) + 0.5f;
+	const auto& tm = m_clip->getTimeMap();
+	for (auto it = tm.begin(); it != tm.end(); ++it)
+	{
+		const float rawX = tickToX(POS(it));
+		if (rawX < -2.0f || rawX > static_cast<float>(width()) + 2.0f) { continue; }
+		const float nx = nodeDisplayX(POS(it));
+		const float ny = std::clamp(valueToY(INVAL(it)), 3.0f, static_cast<float>(std::max(3, height() - 3)));
+		const float dist = std::hypot(static_cast<float>(pos.x()) - nx, static_cast<float>(pos.y()) - ny);
+		if (dist < bestDist)
+		{
+			bestDist = dist;
+			bestPos = POS(it);
+		}
+	}
+	return bestPos;
+}
+
+
+int AutomationClipView::findBendHandleAt(const QPoint& pos, int radius) const
+{
+	if (!canInlineEdit() || m_clip->progressionType() != AutomationClip::ProgressionType::Linear)
+	{
+		return -1;
+	}
+
+	const float minVal = m_clip->firstObject()->minValue<float>();
+	const float maxVal = m_clip->firstObject()->maxValue<float>();
+	const float range = std::max(1.0f, std::fabs(maxVal - minVal));
+
+	const auto& tm = m_clip->getTimeMap();
+	for (auto it = tm.begin(); it != tm.end(); ++it)
+	{
+		const auto nit = std::next(it);
+		if (nit == tm.end()) { break; }
+
+		const float x0 = tickToX(POS(it));
+		const float x1 = tickToX(POS(nit));
+		if (x1 - x0 < 18.0f) { continue; }
+		if (x1 < 0.0f || x0 > static_cast<float>(width())) { continue; }
+
+		const float v0 = OUTVAL(it);
+		const float v1 = INVAL(nit);
+		if (std::fabs(v1 - v0) <= 1e-5f * range) { continue; }
+
+		const float pExp = std::pow(4.0f, it.value().getCurveBend());
+		const float midVal = v0 + (v1 - v0) * std::pow(0.5f, pExp);
+		const float midX = 0.5f * (x0 + x1);
+		if (midX < 5.0f || midX > static_cast<float>(width() - 5)) { continue; }
+		const float midY = std::clamp(valueToY(midVal), 4.0f, static_cast<float>(std::max(4, height() - 4)));
+
+		if (std::hypot(static_cast<float>(pos.x()) - midX, static_cast<float>(pos.y()) - midY) <= static_cast<float>(radius))
+		{
+			return POS(it);
+		}
+	}
+	return -1;
+}
+
+
+void AutomationClipView::contextMenuEvent(QContextMenuEvent* cme)
+{
+	if (canInlineEdit() && cme->reason() == QContextMenuEvent::Mouse)
+	{
+		const int nodePos = findNodeAt(cme->pos());
+		if (nodePos >= 0 && m_clip->getTimeMap().size() > 1)
+		{
+			m_clip->addJournalCheckPoint();
+			m_clip->removeNode(TimePos(nodePos));
+			Engine::getSong()->setModified();
+			m_hoveredNodePos = -1;
+			cme->accept();
+			update();
+			return;
+		}
+	}
+	ClipView::contextMenuEvent(cme);
+}
+
+
+void AutomationClipView::mousePressEvent(QMouseEvent* me)
+{
+	const auto pos = position(me);
+
+	if (canInlineEdit() && me->button() == Qt::LeftButton
+		&& !(me->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier)))
+	{
+		// 1. Check inline node hit first (allows grabbing even nodes at clip top/start/end)
+		const int nodePos = findNodeAt(pos);
+		if (nodePos >= 0)
+		{
+			const auto& tm = m_clip->getTimeMap();
+			auto it = tm.find(nodePos);
+			if (it != tm.end())
+			{
+				m_clip->addJournalCheckPoint();
+				const float startVal = INVAL(it);
+				m_clip->setDragValue(TimePos(nodePos), startVal, false, true);
+				m_dragNodePos = nodePos;
+				m_inlineMode = InlineMode::DragNode;
+				setCursor(Qt::SizeAllCursor);
+				Engine::getSong()->setModified();
+				me->accept();
+				QWidget::update();
+				return;
+			}
+		}
+
+		// 2. Check midpoint curve-bend handle hit
+		const int bendPos = findBendHandleAt(pos);
+		if (bendPos >= 0)
+		{
+			const auto& tm = m_clip->getTimeMap();
+			auto it = tm.find(bendPos);
+			auto nit = (it != tm.end()) ? std::next(it) : tm.end();
+			if (it != tm.end() && nit != tm.end())
+			{
+				m_clip->addJournalCheckPoint();
+				m_bendNodePos = bendPos;
+				m_bendDragStartY = pos.y();
+				m_bendDragStartVal = it.value().getCurveBend();
+				m_bendSegmentRising = (INVAL(nit) >= OUTVAL(it));
+				m_inlineMode = InlineMode::DragBend;
+				setCursor(Qt::SizeVerCursor);
+				Engine::getSong()->setModified();
+				me->accept();
+				QWidget::update();
+				return;
+			}
+		}
+	}
+
+	ClipView::mousePressEvent(me);
+}
+
+
+void AutomationClipView::mouseMoveEvent(QMouseEvent* me)
+{
+	const auto pos = position(me);
+	m_isHovered = true;
+
+	if (m_inlineMode == InlineMode::DragNode)
+	{
+		int rawTick = xToTick(static_cast<float>(pos.x()));
+		const int minTick = std::max(0, -static_cast<int>(m_clip->startTimeOffset()));
+		const int maxTick = std::max(minTick, static_cast<int>(m_clip->length() - m_clip->startTimeOffset()));
+		rawTick = std::clamp(rawTick, minTick, maxTick);
+
+		const bool freeMove = (me->modifiers() & (Qt::AltModifier | Qt::ControlModifier)) != 0;
+		const int quantStep = std::max(1, TimePos::ticksPerBar() / 16);
+		int targetTick = freeMove ? rawTick : Note::quantized(TimePos(rawTick), quantStep).getTicks();
+		targetTick = std::clamp(targetTick, minTick, maxTick);
+
+		const float newVal = yToValue(static_cast<float>(pos.y()));
+		const TimePos placed = m_clip->setDragValue(TimePos(targetTick), newVal, false, true);
+		m_dragNodePos = placed;
+		Engine::getSong()->setModified();
+
+		const float scaled = m_clip->firstObject()->scaledValue(newVal);
+		QToolTip::showText(mapToGlobal(pos) + QPoint(14, -22),
+			QString::number(scaled, 'g', 4), this);
+		me->accept();
+		update();
+		return;
+	}
+
+	if (m_inlineMode == InlineMode::DragBend && m_bendNodePos >= 0)
+	{
+		const float sensitivity = (me->modifiers() & Qt::ControlModifier) ? 180.0f : 60.0f;
+		const float deltaY = static_cast<float>(pos.y() - m_bendDragStartY);
+		const float signedDelta = m_bendSegmentRising ? (deltaY / sensitivity) : (-deltaY / sensitivity);
+		const float newBend = std::clamp(m_bendDragStartVal + signedDelta, -1.0f, 1.0f);
+		m_clip->setCurveBend(TimePos(m_bendNodePos), newBend);
+		Engine::getSong()->setModified();
+
+		const int pct = static_cast<int>(std::lround(newBend * 100.0f));
+		const QString tip = (pct == 0)
+			? tr("Curve: Linear")
+			: tr("Curve: %1%2%").arg(pct > 0 ? "+" : "").arg(pct);
+		QToolTip::showText(mapToGlobal(pos) + QPoint(14, -22), tip, this);
+		me->accept();
+		update();
+		return;
+	}
+
+	// Idle hover feedback for inline nodes and curve bend handles
+	if (canInlineEdit() && !(me->buttons() & Qt::LeftButton))
+	{
+		const int prevNode = m_hoveredNodePos;
+		const int prevBend = m_hoveredBendPos;
+		m_hoveredNodePos = findNodeAt(pos);
+		m_hoveredBendPos = (m_hoveredNodePos < 0) ? findBendHandleAt(pos) : -1;
+
+		if (m_hoveredNodePos >= 0)
+		{
+			setCursor(Qt::SizeAllCursor);
+			if (prevNode != m_hoveredNodePos || prevBend != m_hoveredBendPos)
+			{
+				QWidget::update();
+			}
+			return;
+		}
+		if (m_hoveredBendPos >= 0)
+		{
+			setCursor(Qt::SizeVerCursor);
+			if (prevNode != m_hoveredNodePos || prevBend != m_hoveredBendPos)
+			{
+				QWidget::update();
+			}
+			return;
+		}
+		if (prevNode != m_hoveredNodePos || prevBend != m_hoveredBendPos)
+		{
+			QWidget::update();
+		}
+	}
+
+	ClipView::mouseMoveEvent(me);
+}
+
+
+void AutomationClipView::mouseReleaseEvent(QMouseEvent* me)
+{
+	if (m_inlineMode != InlineMode::None && me->button() == Qt::LeftButton)
+	{
+		if (m_inlineMode == InlineMode::DragNode)
+		{
+			m_clip->applyDragValue();
+		}
+		m_inlineMode = InlineMode::None;
+		m_dragNodePos = -1;
+		m_bendNodePos = -1;
+		setCursor(Qt::PointingHandCursor);
+		QToolTip::hideText();
+		me->accept();
+		update();
+		return;
+	}
+
+	ClipView::mouseReleaseEvent(me);
+}
+
+
+void AutomationClipView::leaveEvent(QEvent* event)
+{
+	m_isHovered = false;
+	m_hoveredNodePos = -1;
+	m_hoveredBendPos = -1;
+	ClipView::leaveEvent(event);
+	QWidget::update();
+}
+
+
 void AutomationClipView::mouseDoubleClickEvent( QMouseEvent * me )
 {
 	if (m_trackView->trackContainerView()->knifeMode()) { return; }
@@ -217,7 +562,133 @@ void AutomationClipView::mouseDoubleClickEvent( QMouseEvent * me )
 		me->ignore();
 		return;
 	}
+
+	const auto pos = position(me);
+	if (canInlineEdit())
+	{
+		// 1. Double-clicking a midpoint bend handle resets it to linear
+		const int bendPos = findBendHandleAt(pos);
+		if (bendPos >= 0)
+		{
+			m_clip->addJournalCheckPoint();
+			m_clip->setCurveBend(TimePos(bendPos), 0.0f);
+			Engine::getSong()->setModified();
+			me->accept();
+			update();
+			return;
+		}
+
+		// 2. Double-clicking an existing node deletes it (keeping at least 1 node)
+		const int nodePos = findNodeAt(pos);
+		if (nodePos >= 0)
+		{
+			if (m_clip->getTimeMap().size() > 1)
+			{
+				m_clip->addJournalCheckPoint();
+				m_clip->removeNode(TimePos(nodePos));
+				Engine::getSong()->setModified();
+				m_hoveredNodePos = -1;
+				me->accept();
+				update();
+				return;
+			}
+		}
+
+		// 3. Double-clicking inside the curve body (below header) inserts a new node inline
+		if (pos.y() >= kHeaderHeight)
+		{
+			int rawTick = xToTick(static_cast<float>(pos.x()));
+			const int minTick = std::max(0, -static_cast<int>(m_clip->startTimeOffset()));
+			const int maxTick = std::max(minTick, static_cast<int>(m_clip->length() - m_clip->startTimeOffset()));
+			rawTick = std::clamp(rawTick, minTick, maxTick);
+
+			const bool freePlace = (me->modifiers() & (Qt::AltModifier | Qt::ControlModifier)) != 0;
+			const int quantStep = std::max(1, TimePos::ticksPerBar() / 16);
+			int targetTick = freePlace ? rawTick : Note::quantized(TimePos(rawTick), quantStep).getTicks();
+			targetTick = std::clamp(targetTick, minTick, maxTick);
+
+			const float val = yToValue(static_cast<float>(pos.y()));
+			m_clip->addJournalCheckPoint();
+			m_clip->putValue(TimePos(targetTick), val, false, true);
+			Engine::getSong()->setModified();
+			me->accept();
+			update();
+			return;
+		}
+	}
+
+	// Double-clicking the clip header (or fixed clips) opens the full Automation Editor
 	openInAutomationEditor();
+}
+
+
+void AutomationClipView::paintInlineOverlay(QPainter& painter)
+{
+	if (!canInlineEdit() || (!m_isHovered && m_inlineMode == InlineMode::None))
+	{
+		return;
+	}
+
+	const auto& tm = m_clip->getTimeMap();
+	if (tm.isEmpty()) { return; }
+
+	const float minVal = m_clip->firstObject()->minValue<float>();
+	const float maxVal = m_clip->firstObject()->maxValue<float>();
+	const float range = std::max(1.0f, std::fabs(maxVal - minVal));
+
+	painter.save();
+	painter.setRenderHint(QPainter::Antialiasing, true);
+
+	// Draw midpoint bend handles for Linear segments
+	if (m_clip->progressionType() == AutomationClip::ProgressionType::Linear)
+	{
+		for (auto it = tm.begin(); it != tm.end(); ++it)
+		{
+			const auto nit = std::next(it);
+			if (nit == tm.end()) { break; }
+
+			const float x0 = tickToX(POS(it));
+			const float x1 = tickToX(POS(nit));
+			if (x1 - x0 < 18.0f) { continue; }
+			if (x1 < 0.0f || x0 > static_cast<float>(width())) { continue; }
+
+			const float v0 = OUTVAL(it);
+			const float v1 = INVAL(nit);
+			if (std::fabs(v1 - v0) <= 1e-5f * range) { continue; }
+
+			const float bend = it.value().getCurveBend();
+			const float pExp = std::pow(4.0f, bend);
+			const float midVal = v0 + (v1 - v0) * std::pow(0.5f, pExp);
+			const float midX = 0.5f * (x0 + x1);
+			if (midX < 5.0f || midX > static_cast<float>(width() - 5)) { continue; }
+			const float midY = std::clamp(valueToY(midVal), 4.0f, static_cast<float>(std::max(4, height() - 4)));
+
+			const bool active = (m_inlineMode == InlineMode::DragBend && m_bendNodePos == POS(it))
+				|| m_hoveredBendPos == POS(it);
+			const float radius = active ? 4.5f : 3.2f;
+			painter.setPen(QPen(active ? QColor(120, 245, 255) : QColor(56, 217, 245), active ? 1.6 : 1.2));
+			painter.setBrush(std::fabs(bend) > 1e-3f ? QColor(32, 152, 181, 225) : QColor(18, 36, 48, 220));
+			painter.drawEllipse(QPointF(midX, midY), radius, radius);
+		}
+	}
+
+	// Draw interactive node handles
+	for (auto it = tm.begin(); it != tm.end(); ++it)
+	{
+		const float rawX = tickToX(POS(it));
+		if (rawX < -2.0f || rawX > static_cast<float>(width()) + 2.0f) { continue; }
+		const float nx = nodeDisplayX(POS(it));
+		const float ny = std::clamp(valueToY(INVAL(it)), 3.0f, static_cast<float>(std::max(3, height() - 3)));
+
+		const bool active = (m_inlineMode == InlineMode::DragNode && m_dragNodePos == POS(it))
+			|| m_hoveredNodePos == POS(it);
+		const float radius = active ? 4.8f : 3.4f;
+		painter.setPen(QPen(QColor(18, 24, 30), active ? 1.5 : 1.1));
+		painter.setBrush(active ? QColor(255, 255, 255) : QColor(235, 245, 255, 230));
+		painter.drawEllipse(QPointF(nx, ny), radius, radius);
+	}
+
+	painter.restore();
 }
 
 
@@ -230,7 +701,11 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	if( !needsUpdate() )
 	{
 		painter.drawPixmap( 0, 0, m_paintPixmap );
-		paintHoverHandles(painter);
+		paintInlineOverlay(painter);
+		if (m_hoveredNodePos < 0 && m_hoveredBendPos < 0 && m_inlineMode == InlineMode::None)
+		{
+			paintHoverHandles(painter);
+		}
 		return;
 	}
 
@@ -264,30 +739,22 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	}
 
 	// pixels per bar
-	const float ppb = fixedClips() ?
-			( parentWidget()->width() - 2 * BORDER_WIDTH )
-				/ (float) m_clip->length().getBar() :
-								pixelsPerBar();
-
+	const float ppb = effectivePixelsPerBar();
 	const auto min = m_clip->firstObject()->minValue<float>();
 	const auto max = m_clip->firstObject()->maxValue<float>();
+	const float baseVal = std::clamp(0.0f, min, max);
+	const float baseY = valueToY(baseVal);
+	const float ppTick = ppb / static_cast<float>(TimePos::ticksPerBar());
+	const int offset = static_cast<int>(m_clip->startTimeOffset() * ppTick);
 
-	const float y_scale = max - min;
-	const float h = ( height() - 2 * BORDER_WIDTH ) / y_scale;
-	const float ppTick  = ppb / TimePos::ticksPerBar();
-	const int offset =  m_clip->startTimeOffset() * ppTick;
+	QLinearGradient lin2grad( 0, BORDER_WIDTH, 0, height() - BORDER_WIDTH );
+	QColor col = !muted ? painter.pen().brush().color() : mutedColor();
 
-	p.translate( 0.0f, max * height() / y_scale - BORDER_WIDTH );
-	p.scale( 1.0f, -h );
-
-	QLinearGradient lin2grad( 0, min, 0, max );
-	QColor col;
-
-	col = !muted ? painter.pen().brush().color() : mutedColor();
-
-	lin2grad.setColorAt( 1, col.lighter( 150 ) );
+	lin2grad.setColorAt( 0.0, col.lighter( 150 ) );
 	lin2grad.setColorAt( 0.5, col );
-	lin2grad.setColorAt( 0, col.darker( 150 ) );
+	lin2grad.setColorAt( 1.0, col.darker( 150 ) );
+
+	const QPen curveStrokePen(col.lighter(175), 1.4);
 
 	p.setRenderHints( QPainter::Antialiasing, true );
 	for( AutomationClip::timeMap::const_iterator it =
@@ -298,47 +765,61 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 
 		if (nit == m_clip->getTimeMap().end())
 		{
-			const float x1 = POS(it) * ppTick + offset;
-			const auto x2 = (float)(width() - BORDER_WIDTH);
-			if( x1 > ( width() - BORDER_WIDTH ) ) break;
-			// We are drawing the space after the last node, so we use the outValue
+			const float x1 = tickToX(POS(it));
+			const float x2 = static_cast<float>(width() - BORDER_WIDTH);
+			if( x1 > x2 ) break;
+			const float yVal = valueToY(OUTVAL(it));
+			const QRectF tailRect(x1, std::min(yVal, baseY), x2 - x1, std::fabs(baseY - yVal));
 			if( gradient() )
 			{
-				p.fillRect(QRectF(x1, 0.0f, x2 - x1, OUTVAL(it)), lin2grad);
+				p.fillRect(tailRect, lin2grad);
 			}
 			else
 			{
-				p.fillRect(QRectF(x1, 0.0f, x2 - x1, OUTVAL(it)), col);
+				p.fillRect(tailRect, col);
 			}
+			p.setPen(curveStrokePen);
+			p.drawLine(QPointF(x1, yVal), QPointF(x2, yVal));
 			break;
 		}
 
 		float *values = m_clip->valuesAfter(POS(it));
 
-		// We are creating a path to draw a polygon representing the values between two
-		// nodes. When we have two nodes with discrete progression, we will basically have
-		// a rectangle with the outValue of the first node (that's why nextValue will match
-		// the outValue of the current node). When we have nodes with linear or cubic progression
-		// the value of the end of the shape between the two nodes will be the inValue of
-		// the next node.
 		float nextValue = m_clip->progressionType() == AutomationClip::ProgressionType::Discrete
 			? OUTVAL(it)
 			: INVAL(nit);
 
+		const float xStart = tickToX(POS(it));
+		const float xEnd = tickToX(POS(nit));
+		const float maxDrawX = static_cast<float>(width() - BORDER_WIDTH);
+
 		QPainterPath path;
-		QPointF origin = QPointF(POS(it) * ppTick + offset, 0.0f);
+		QPainterPath strokePath;
+		const QPointF origin(xStart, baseY);
+		const QPointF firstPt(xStart, valueToY(values[0]));
 		path.moveTo(origin);
-		path.moveTo(QPointF(POS(it) * ppTick + offset, values[0]));
+		path.lineTo(firstPt);
+		strokePath.moveTo(firstPt);
+
+		float lastX = xStart;
 		for (int i = POS(it) + 1; i < POS(nit); ++i)
 		{
-			float x = i * ppTick + offset;
-			if(x > (width() - BORDER_WIDTH)) break;
-			float value = values[i - POS(it)];
-			path.lineTo(QPointF(x, value));
+			const float x = tickToX(i);
+			if (x > maxDrawX) { break; }
+			const QPointF pt(x, valueToY(values[i - POS(it)]));
+			path.lineTo(pt);
+			strokePath.lineTo(pt);
+			lastX = x;
 		}
-		path.lineTo((POS(nit)) * ppTick + offset, nextValue);
-		path.lineTo((POS(nit)) * ppTick + offset, 0.0f);
-		path.lineTo(origin);
+		if (xEnd <= maxDrawX)
+		{
+			const QPointF endPt(xEnd, valueToY(nextValue));
+			path.lineTo(endPt);
+			strokePath.lineTo(endPt);
+			lastX = xEnd;
+		}
+		path.lineTo(QPointF(lastX, baseY));
+		path.closeSubpath();
 
 		if( gradient() )
 		{
@@ -348,11 +829,12 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 		{
 			p.fillPath( path, col );
 		}
+		p.setPen(curveStrokePen);
+		p.drawPath(strokePath);
 		delete [] values;
 	}
 
 	p.setRenderHints( QPainter::Antialiasing, false );
-	p.resetTransform();
 
 	// bar lines
 	const int lineSize = 3;
@@ -406,7 +888,11 @@ void AutomationClipView::paintEvent( QPaintEvent * )
 	p.end();
 
 	painter.drawPixmap( 0, 0, m_paintPixmap );
-	paintHoverHandles(painter);
+	paintInlineOverlay(painter);
+	if (m_hoveredNodePos < 0 && m_hoveredBendPos < 0 && m_inlineMode == InlineMode::None)
+	{
+		paintHoverHandles(painter);
+	}
 }
 
 

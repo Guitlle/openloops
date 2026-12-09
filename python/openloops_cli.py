@@ -227,8 +227,83 @@ def build_parser() -> argparse.ArgumentParser:
     p_munsend.add_argument("from_ch", type=int)
     p_munsend.add_argument("to_ch", type=int)
 
+    p_mset = mix_sub.add_parser("set", help="Set mixer channel volume, pan, stereo separation, polarity, or L/R swap")
+    p_mset.add_argument("channel", type=int, help="Mixer channel index (0=Master)")
+    p_mset.add_argument("--volume", type=float, default=None, help="Channel fader gain (0.0..2.0)")
+    p_mset.add_argument("--pan", type=float, default=None, help="Pan (-100 L .. 0 C .. +100 R)")
+    p_mset.add_argument("--sep", type=float, default=None, help="Stereo separation (-100 mono .. 0 normal .. +100 wide)")
+    p_mset.add_argument("--invert-phase", action="store_true", default=None, help="Invert channel polarity")
+    p_mset.add_argument("--no-invert-phase", dest="invert_phase", action="store_false", help="Restore normal polarity")
+    p_mset.add_argument("--swap-lr", action="store_true", default=None, help="Swap Left and Right channels")
+    p_mset.add_argument("--no-swap-lr", dest="swap_lr", action="store_false", help="Restore normal L/R channels")
+    p_mset.add_argument("--mute", action="store_true", default=None, help="Mute channel")
+    p_mset.add_argument("--unmute", dest="mute", action="store_false", help="Unmute channel")
+
     # pdc
     sub.add_parser("pdc", help="Show full-graph Plugin Delay Compensation latencies")
+
+    # record
+    p_rec = sub.add_parser("record", help="Live audio recording and track arming controls")
+    rec_sub = p_rec.add_subparsers(dest="rec_cmd", required=True)
+    rec_sub.add_parser("status", help="Show live audio input & recording status")
+    p_rarm = rec_sub.add_parser("arm", help="Arm or disarm a SampleTrack for audio recording")
+    p_rarm.add_argument("track", help="SampleTrack name (created if missing)")
+    p_rarm.add_argument("--disarm", action="store_true", help="Disarm instead of arming")
+    p_rarm.add_argument("--monitor", action="store_true", help="Enable live input monitoring")
+    p_rstart = rec_sub.add_parser("start", help="Start live WAV recording onto armed SampleTrack")
+    p_rstart.add_argument("--track", default="", help="Optional SampleTrack name")
+    p_rstart.add_argument("--gain", type=float, default=None, help="Input gain in dB (-24..+24)")
+    p_rstart.add_argument("--mode", type=int, default=None, help="Input mode: 0=Stereo, 1=MonoL, 2=MonoR, 3=MonoSum")
+    p_rstart.add_argument("--output-dir", default="", help="Optional WAV directory")
+    p_rstop = rec_sub.add_parser("stop", help="Stop recording and insert WAV clip on track")
+    p_rstop.add_argument("--no-clip", action="store_true", help="Do not create a SampleClip on the track")
+
+    # clip (audio clip tools)
+    p_clip = sub.add_parser("clip", help="Audio clip analysis and non-destructive/offline audio tools")
+    clip_sub = p_clip.add_subparsers(dest="clip_cmd", required=True)
+    for cname, chelp in [
+        ("analyze", "Analyze peak, RMS, and detected pitch of a SampleClip"),
+        ("normalize", "Normalize clip gain to target dBFS (default -0.1)"),
+        ("trim", "Trim leading/trailing silence from a SampleClip"),
+        ("remove-dc", "Remove DC offset from a SampleClip"),
+    ]:
+        pc = clip_sub.add_parser(cname, help=chelp)
+        pc.add_argument("track", help="SampleTrack name")
+        pc.add_argument("--clip", type=int, default=0, help="Clip index (default 0)")
+        if cname == "normalize":
+            pc.add_argument("--target-db", type=float, default=-0.1, help="Target peak in dBFS")
+        if cname == "trim":
+            pc.add_argument("--threshold-db", type=float, default=-60.0, help="Silence threshold in dBFS")
+    p_cfitb = clip_sub.add_parser("fit-bars", help="Pitch-preserving WSOLA stretch to exact number of bars")
+    p_cfitb.add_argument("track", help="SampleTrack name")
+    p_cfitb.add_argument("bars", type=float, help="Target length in bars (e.g. 0.5, 1, 2, 4)")
+    p_cfitb.add_argument("--bpm", type=float, default=None, help="Optional target BPM (defaults to project BPM)")
+    p_cfitb.add_argument("--clip", type=int, default=0, help="Clip index (default 0)")
+
+    p_cstr = clip_sub.add_parser("stretch", help="Pitch-preserving WSOLA time-stretch by ratio (2.0 = twice as long)")
+    p_cstr.add_argument("track", help="SampleTrack name")
+    p_cstr.add_argument("ratio", type=float, help="Time-stretch ratio (0.25..4.0)")
+    p_cstr.add_argument("--clip", type=int, default=0, help="Clip index (default 0)")
+
+    p_cfitt = clip_sub.add_parser("fit-tempo", help="Pitch-preserving WSOLA stretch to match project or target BPM")
+    p_cfitt.add_argument("track", help="SampleTrack name")
+    p_cfitt.add_argument("--source-bpm", type=float, default=None, help="Source BPM (auto-detected if omitted)")
+    p_cfitt.add_argument("--target-bpm", type=float, default=None, help="Target BPM (defaults to project BPM)")
+    p_cfitt.add_argument("--clip", type=int, default=0, help="Clip index (default 0)")
+
+    p_cpitch = clip_sub.add_parser("pitch-shift", help="Duration-preserving WSOLA pitch shift in semitones")
+    p_cpitch.add_argument("track", help="SampleTrack name")
+    p_cpitch.add_argument("semitones", type=float, help="Semitone shift (-24..+24)")
+    p_cpitch.add_argument("--clip", type=int, default=0, help="Clip index (default 0)")
+
+    p_cprops = clip_sub.add_parser("props", help="Set non-destructive gain, pitch, fades, or declick mode on a SampleClip")
+    p_cprops.add_argument("track", help="SampleTrack name")
+    p_cprops.add_argument("--clip", type=int, default=0, help="Clip index (default 0)")
+    p_cprops.add_argument("--gain-db", type=float, default=None)
+    p_cprops.add_argument("--pitch", type=float, default=None, help="Pitch shift in semitones (-24..+24)")
+    p_cprops.add_argument("--fade-in", type=float, default=None, help="Fade-in duration in ms")
+    p_cprops.add_argument("--fade-out", type=float, default=None, help="Fade-out duration in ms")
+    p_cprops.add_argument("--declick", type=int, default=None, help="0=None, 1=Transient, 2=Generic, 3=Smooth")
 
     # rpc (raw escape hatch)
     p_rpc = sub.add_parser("rpc", help="Send a raw JSON-RPC method call")
@@ -417,14 +492,39 @@ def main(argv: list[str] | None = None) -> int:
                                 f"->{s['to']}({'SC' if s['sidechain'] else 'Main'} {s['amount']:.2f} pdc={s['pdc_delay_samples']})"
                                 for s in c.get("sends", [])
                             ) or "(none)"
-                            mute = " [MUTE]" if c.get("muted") else ""
+                            flags = []
+                            if c.get("invert_phase"):
+                                flags.append("Ø")
+                            if c.get("swap_stereo"):
+                                flags.append("⇄")
+                            if c.get("muted"):
+                                flags.append("MUTE")
+                            flag_str = f" [{' '.join(flags)}]" if flags else ""
+                            pan = c.get("pan", 0.0)
+                            sep = c.get("stereo_separation", 0.0)
                             print(f"  ch {c['index']:2d} {c['name']:14s} vol={c['volume']:.2f} "
-                                  f"pdc={c['output_latency_samples']:4d}smp{mute}  sends: {sends_str}")
+                                  f"pan={pan:+5.0f}% sep={sep:+5.0f}% "
+                                  f"pdc={c['output_latency_samples']:4d}smp{flag_str}  sends: {sends_str}")
                     _emit(chans, as_json=as_json, human_fn=_show_mixer)
                 elif args.mixer_cmd == "add":
                     res = studio.add_channel(args.name)
                     _emit(res, as_json=as_json, human_fn=lambda d: print(
                         f"Created mixer channel {d['index']} ('{d['name']}')"
+                    ))
+                elif args.mixer_cmd == "set":
+                    res = studio.set_mixer_channel(
+                        args.channel,
+                        volume=args.volume,
+                        pan=args.pan,
+                        stereo_separation=args.sep,
+                        invert_phase=args.invert_phase,
+                        swap_stereo=args.swap_lr,
+                        muted=args.mute,
+                    )
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"ch {d['index']} '{d['name']}': vol={d['volume']:.2f} "
+                        f"pan={d['pan']:+.0f}% sep={d['stereo_separation']:+.0f}% "
+                        f"invert={d['invert_phase']} swap={d['swap_stereo']} muted={d['muted']}"
                     ))
                 elif args.mixer_cmd == "send":
                     res = studio.send(args.from_ch, args.to_ch, amount=args.amount, sidechain=args.sidechain)
@@ -457,6 +557,91 @@ def main(argv: list[str] | None = None) -> int:
                             print(f"  bus {b['name']:16s} -> ch {b['mixer_channel']} "
                                   f"lat={b['latency_samples']:4d} comp_delay={b['pdc_delay_samples']:4d}")
                 _emit(res, as_json=as_json, human_fn=_show_pdc)
+
+            elif args.cmd == "record":
+                if args.rec_cmd == "status":
+                    res = studio.call("record_status")
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Recording: {'ACTIVE' if d['recording'] else 'IDLE'} | "
+                        f"Device: {d['audio_device']} (capture={'yes' if d['supports_capture'] else 'no'}) | "
+                        f"{d['seconds_recorded']:.2f}s ({d['frames_recorded']} frames)"
+                    ))
+                elif args.rec_cmd == "arm":
+                    res = studio.call("track_arm", {
+                        "track": args.track,
+                        "armed": not args.disarm,
+                        "monitor": args.monitor,
+                    })
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Track '{d['track']}': armed={d['armed']} monitor={d['monitor']}"
+                    ))
+                elif args.rec_cmd == "start":
+                    payload: dict[str, Any] = {}
+                    if args.track:
+                        payload["track"] = args.track
+                    if args.gain is not None:
+                        payload["input_gain_db"] = args.gain
+                    if args.mode is not None:
+                        payload["input_mode"] = args.mode
+                    if args.output_dir:
+                        payload["output_dir"] = args.output_dir
+                    res = studio.call("record_start", payload)
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Recording started on '{d['track']}' -> {d['wav_path']}"
+                    ))
+                elif args.rec_cmd == "stop":
+                    res = studio.call("record_stop", {"create_clip": not args.no_clip})
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Recording stopped: ok={d['ok']} frames={d['frames_recorded']} wav={d['wav_path']}"
+                    ))
+
+            elif args.cmd == "clip":
+                op_map = {
+                    "analyze": "analyze",
+                    "normalize": "normalize",
+                    "trim": "trim_silence",
+                    "remove-dc": "remove_dc",
+                    "fit-bars": "fit_bars",
+                    "stretch": "time_stretch",
+                    "fit-tempo": "fit_tempo",
+                    "pitch-shift": "pitch_shift",
+                    "props": "set_props",
+                }
+                payload = {"track": args.track, "clip_index": args.clip, "op": op_map[args.clip_cmd]}
+                if args.clip_cmd == "normalize":
+                    payload["target_db"] = args.target_db
+                elif args.clip_cmd == "trim":
+                    payload["threshold_db"] = args.threshold_db
+                elif args.clip_cmd == "fit-bars":
+                    payload["bars"] = args.bars
+                    if args.bpm is not None:
+                        payload["bpm"] = args.bpm
+                elif args.clip_cmd == "stretch":
+                    payload["ratio"] = args.ratio
+                elif args.clip_cmd == "fit-tempo":
+                    if args.source_bpm is not None:
+                        payload["source_bpm"] = args.source_bpm
+                    if args.target_bpm is not None:
+                        payload["target_bpm"] = args.target_bpm
+                elif args.clip_cmd == "pitch-shift":
+                    payload["semitones"] = args.semitones
+                elif args.clip_cmd == "props":
+                    if args.gain_db is not None:
+                        payload["gain_db"] = args.gain_db
+                    if args.pitch is not None:
+                        payload["pitch_semitones"] = args.pitch
+                    if args.fade_in is not None:
+                        payload["fade_in_ms"] = args.fade_in
+                    if args.fade_out is not None:
+                        payload["fade_out_ms"] = args.fade_out
+                    if args.declick is not None:
+                        payload["declick_mode"] = args.declick
+                res = studio.call("clip_audio_tools", payload)
+                _emit(res, as_json=as_json, human_fn=lambda d: print(
+                    f"Clip '{d['track']}'[{d['clip_index']}]: peak={d['peak_db']:.1f}dB rms={d['rms_db']:.1f}dB "
+                    f"gain={d['gain_db']:+.1f}dB pitch={d['pitch_semitones']:+.1f}st "
+                    f"note={d['detected_note']} ({d['detected_pitch_hz']:.1f} Hz)"
+                ))
 
             elif args.cmd == "rpc":
                 payload = json.loads(args.params_json)

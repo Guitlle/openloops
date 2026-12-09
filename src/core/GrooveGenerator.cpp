@@ -16,11 +16,18 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <set>
 
+#include <QDir>
+#include <QFileInfo>
+
+#include "ConfigManager.h"
 #include "Engine.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
 #include "Note.h"
+#include "PatternStore.h"
 #include "Song.h"
 #include "TimePos.h"
 
@@ -565,6 +572,338 @@ int GrooveGenerator::applyToTrack(InstrumentTrack* track, const GrooveParams& pa
 	}
 
 	return static_cast<int>(generated.size());
+}
+
+DrumKitPreset GrooveGenerator::kitPresetForStyle(GrooveStyle style)
+{
+	switch (style)
+	{
+		case GrooveStyle::House:
+			return DrumKitPreset{
+				GrooveStyle::House,
+				QStringLiteral("Electronic Club Kit"),
+				QStringLiteral("Electronic"),
+				{{
+					{ DrumRole::Kick,      QStringLiteral("Kick (Electronic)"), QStringLiteral("drums/kick_hard01.ogg") },
+					{ DrumRole::Snare,     QStringLiteral("Clap / Snare"),      QStringLiteral("drums/clap01.ogg") },
+					{ DrumRole::ClosedHat, QStringLiteral("Closed Hat"),        QStringLiteral("drums/hihat_closed01.ogg") },
+					{ DrumRole::OpenHat,   QStringLiteral("Open Hat"),          QStringLiteral("drums/hihat_opened01.ogg") },
+					{ DrumRole::Perc,      QStringLiteral("Perc (Clav)"),       QStringLiteral("drums/clav01.ogg") }
+				}}
+			};
+		case GrooveStyle::Trap:
+			return DrumKitPreset{
+				GrooveStyle::Trap,
+				QStringLiteral("Electronic Trap Kit"),
+				QStringLiteral("Electronic"),
+				{{
+					{ DrumRole::Kick,      QStringLiteral("Kick (Sub/808)"),    QStringLiteral("drums/kick_long01.ogg") },
+					{ DrumRole::Snare,     QStringLiteral("Snare (Electro)"),   QStringLiteral("drums/snare_electro01.ogg") },
+					{ DrumRole::ClosedHat, QStringLiteral("Closed Hat"),        QStringLiteral("drums/hihat_closed01.ogg") },
+					{ DrumRole::OpenHat,   QStringLiteral("Open Hat"),          QStringLiteral("drums/hihat_opened01.ogg") },
+					{ DrumRole::Perc,      QStringLiteral("Perc (Rim)"),        QStringLiteral("drums/rim01.ogg") }
+				}}
+			};
+		case GrooveStyle::HipHop:
+			return DrumKitPreset{
+				GrooveStyle::HipHop,
+				QStringLiteral("Hip-Hop Boom Bap Kit"),
+				QStringLiteral("Hip-Hop"),
+				{{
+					{ DrumRole::Kick,      QStringLiteral("Kick (Hip-Hop)"),    QStringLiteral("drums/kick_hiphop01.ogg") },
+					{ DrumRole::Snare,     QStringLiteral("Snare (Hip-Hop)"),   QStringLiteral("drums/snare_hiphop01.ogg") },
+					{ DrumRole::ClosedHat, QStringLiteral("Closed Hat"),        QStringLiteral("drums/hihat_closed03.ogg") },
+					{ DrumRole::OpenHat,   QStringLiteral("Open Hat"),          QStringLiteral("drums/hihat_opened02.ogg") },
+					{ DrumRole::Perc,      QStringLiteral("Perc (Rim)"),        QStringLiteral("drums/rim01.ogg") }
+				}}
+			};
+		case GrooveStyle::Rock:
+			return DrumKitPreset{
+				GrooveStyle::Rock,
+				QStringLiteral("Natural Acoustic Kit"),
+				QStringLiteral("Acoustic"),
+				{{
+					{ DrumRole::Kick,      QStringLiteral("Kick (Acoustic)"),   QStringLiteral("drums/bassdrum_acoustic01.ogg") },
+					{ DrumRole::Snare,     QStringLiteral("Snare (Acoustic)"),  QStringLiteral("drums/snare_acoustic01.ogg") },
+					{ DrumRole::ClosedHat, QStringLiteral("Closed Hat"),        QStringLiteral("drums/hihat_closed04.ogg") },
+					{ DrumRole::OpenHat,   QStringLiteral("Open Hat"),          QStringLiteral("drums/hihat_opened01.ogg") },
+					{ DrumRole::Perc,      QStringLiteral("Tom / Perc"),        QStringLiteral("drums/tom01.ogg") }
+				}}
+			};
+		case GrooveStyle::Breakbeat:
+			return DrumKitPreset{
+				GrooveStyle::Breakbeat,
+				QStringLiteral("Breakbeat Kit"),
+				QStringLiteral("Breakbeat"),
+				{{
+					{ DrumRole::Kick,      QStringLiteral("Kick (Break)"),      QStringLiteral("drums/kick01.ogg") },
+					{ DrumRole::Snare,     QStringLiteral("Snare (Break)"),     QStringLiteral("drums/snare_short01.ogg") },
+					{ DrumRole::ClosedHat, QStringLiteral("Closed Hat"),        QStringLiteral("drums/hihat_closed03.ogg") },
+					{ DrumRole::OpenHat,   QStringLiteral("Open Hat"),          QStringLiteral("drums/hihat_opened02.ogg") },
+					{ DrumRole::Perc,      QStringLiteral("Perc (Shaker)"),     QStringLiteral("drums/shaker01.ogg") }
+				}}
+			};
+	}
+	return kitPresetForStyle(GrooveStyle::House);
+}
+
+DrumRole GrooveGenerator::roleForGmDrumKey(int gmKey)
+{
+	switch (gmKey)
+	{
+		case GmDrumKey::Kick:
+			return DrumRole::Kick;
+		case GmDrumKey::Snare:
+		case GmDrumKey::Clap:
+			return DrumRole::Snare;
+		case GmDrumKey::ClosedHat:
+			return DrumRole::ClosedHat;
+		case GmDrumKey::OpenHat:
+		case GmDrumKey::Crash:
+			return DrumRole::OpenHat;
+		default:
+			return DrumRole::Perc;
+	}
+}
+
+PatternDrumMapping GrooveGenerator::autoDetectPatternTracks(PatternStore* patternStore)
+{
+	PatternDrumMapping mapping;
+	if (!patternStore) { return mapping; }
+
+	std::set<InstrumentTrack*> assigned;
+
+	auto matchesAny = [](const QString& lower, std::initializer_list<const char*> tokens) {
+		for (const char* tok : tokens)
+		{
+			if (lower.contains(QString::fromLatin1(tok))) { return true; }
+		}
+		return false;
+	};
+
+	// Two passes: exact/specific roles first (OpenHat before ClosedHat, Snare before generic Clap/Perc)
+	for (Track* t : patternStore->tracks())
+	{
+		if (!t || t->type() != Track::Type::Instrument) { continue; }
+		auto* it = static_cast<InstrumentTrack*>(t);
+		const QString lower = it->name().toLower();
+
+		if (!mapping.kick && matchesAny(lower, {"kick", "kicker", "bassdrum", "bass drum", "bd", "808"}))
+		{
+			mapping.kick = it;
+			assigned.insert(it);
+		}
+		else if (!mapping.openHat && matchesAny(lower, {"open"}) && matchesAny(lower, {"hat", "hh", "hihat", "hi-hat"}))
+		{
+			mapping.openHat = it;
+			assigned.insert(it);
+		}
+		else if (!mapping.openHat && matchesAny(lower, {"oh_", "ohat", "openhat", "hihat_opened"}))
+		{
+			mapping.openHat = it;
+			assigned.insert(it);
+		}
+		else if (!mapping.closedHat && matchesAny(lower, {"hat", "hihat", "hi-hat", "chh", "hh"}))
+		{
+			mapping.closedHat = it;
+			assigned.insert(it);
+		}
+		else if (!mapping.snare && matchesAny(lower, {"snare", "sd", "clap"}))
+		{
+			mapping.snare = it;
+			assigned.insert(it);
+		}
+		else if (!mapping.perc && matchesAny(lower, {"perc", "rim", "tom", "shaker", "clav", "cowbell", "conga", "bongo", "crash", "ride", "clap"}))
+		{
+			mapping.perc = it;
+			assigned.insert(it);
+		}
+	}
+
+	// Second pass: if snare is mapped and there is an unassigned clap track, map it to perc
+	if (!mapping.perc)
+	{
+		for (Track* t : patternStore->tracks())
+		{
+			if (!t || t->type() != Track::Type::Instrument) { continue; }
+			auto* it = static_cast<InstrumentTrack*>(t);
+			if (assigned.count(it)) { continue; }
+			const QString lower = it->name().toLower();
+			if (matchesAny(lower, {"clap", "perc", "rim", "tom", "shaker", "clav"}))
+			{
+				mapping.perc = it;
+				assigned.insert(it);
+				break;
+			}
+		}
+	}
+
+	return mapping;
+}
+
+PatternDrumMapping GrooveGenerator::loadStyleDrumKit(
+	PatternStore* patternStore,
+	GrooveStyle style,
+	bool onlyMissing)
+{
+	PatternDrumMapping mapping = onlyMissing
+		? autoDetectPatternTracks(patternStore)
+		: PatternDrumMapping{};
+
+	if (!patternStore) { return mapping; }
+
+	const DrumKitPreset preset = kitPresetForStyle(style);
+	const QString samplesDir = ConfigManager::inst()->factorySamplesDir();
+
+	for (const DrumKitSampleSpec& spec : preset.pieces)
+	{
+		if (onlyMissing && mapping.trackForRole(spec.role) != nullptr)
+		{
+			continue;
+		}
+
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, patternStore));
+		if (!track) { continue; }
+
+		track->loadInstrument(QStringLiteral("audiofileprocessor"));
+		const QString fullSamplePath = QDir(samplesDir).filePath(spec.relativeSamplePath);
+		if (track->instrument() && QFileInfo::exists(fullSamplePath))
+		{
+			track->instrument()->loadFile(fullSamplePath);
+		}
+		track->setName(spec.trackName);
+		mapping.setTrackForRole(spec.role, track);
+	}
+
+	if (auto* song = Engine::getSong())
+	{
+		song->setModified();
+	}
+
+	return mapping;
+}
+
+int GrooveGenerator::applyToPattern(
+	PatternStore* patternStore,
+	int patternIndex,
+	const GrooveParams& params,
+	const PatternDrumMapping& mapping)
+{
+	if (!patternStore || patternIndex < 0 || !mapping.hasAnyTrack())
+	{
+		return 0;
+	}
+
+	if (patternStore->numOfPatterns() <= patternIndex)
+	{
+		if (auto* song = Engine::getSong())
+		{
+			while (patternStore->numOfPatterns() <= patternIndex)
+			{
+				song->addPatternTrack();
+			}
+		}
+	}
+
+	const int bars = std::clamp(params.bars, 1, 8);
+	const int stepsPerBar = std::max(1, TimePos::stepsPerBar());
+	const int targetSteps = bars * stepsPerBar;
+
+	// Collect unique mapped tracks & prepare their BeatClips for this pattern
+	std::vector<InstrumentTrack*> uniqueTracks;
+	auto registerTrack = [&uniqueTracks](InstrumentTrack* tr) {
+		if (tr && std::ranges::find(uniqueTracks, tr) == uniqueTracks.end())
+		{
+			uniqueTracks.push_back(tr);
+		}
+	};
+	registerTrack(mapping.kick);
+	registerTrack(mapping.snare);
+	registerTrack(mapping.closedHat);
+	registerTrack(mapping.openHat);
+	registerTrack(mapping.perc);
+
+	auto clipForTrack = [patternIndex](InstrumentTrack* track) -> MidiClip* {
+		if (!track) { return nullptr; }
+		if (patternIndex >= track->numOfClips())
+		{
+			track->createClipsForPattern(patternIndex);
+		}
+		return dynamic_cast<MidiClip*>(track->getClip(patternIndex));
+	};
+
+	for (InstrumentTrack* track : uniqueTracks)
+	{
+		if (MidiClip* clip = clipForTrack(track))
+		{
+			clip->addJournalCheckPoint();
+			clip->clearNotes();
+			clip->setStepCount(targetSteps);
+		}
+	}
+
+	const auto generated = generate(params);
+	int writtenHits = 0;
+
+	for (const GrooveNote& gn : generated)
+	{
+		const DrumRole role = roleForGmDrumKey(gn.key);
+		InstrumentTrack* targetTrack = mapping.trackForRole(role);
+		if (!targetTrack && role == DrumRole::OpenHat)
+		{
+			// Graceful fallback: route open hats to closed hat track if no open hat track is mapped
+			targetTrack = mapping.closedHat;
+		}
+		if (!targetTrack) { continue; }
+
+		MidiClip* clip = clipForTrack(targetTrack);
+		if (!clip) { continue; }
+
+		const int step = std::clamp(
+			static_cast<int>(std::lround(static_cast<double>(gn.startTick) / static_cast<double>(kTicksPer16th))),
+			0, targetSteps - 1);
+		const auto vol = static_cast<volume_t>(std::clamp(gn.volume, 0, static_cast<int>(MaxVolume)));
+		const auto pan = static_cast<panning_t>(std::clamp(gn.panning, static_cast<int>(PanningLeft), static_cast<int>(PanningRight)));
+
+		if (Note* existing = clip->noteAtStep(step))
+		{
+			if (vol > existing->getVolume())
+			{
+				existing->setVolume(vol);
+				existing->setPanning(pan);
+			}
+		}
+		else if (Note* stepNote = clip->addStepNote(step))
+		{
+			stepNote->setVolume(vol);
+			stepNote->setPanning(pan);
+			++writtenHits;
+		}
+	}
+
+	MidiClip* lastClip = nullptr;
+	for (InstrumentTrack* track : uniqueTracks)
+	{
+		if (MidiClip* clip = clipForTrack(track))
+		{
+			clip->rearrangeAllNotes();
+			clip->updateLength();
+			emit clip->dataChanged();
+			lastClip = clip;
+		}
+	}
+
+	if (lastClip)
+	{
+		patternStore->updatePatternTrack(lastClip);
+	}
+	if (auto* song = Engine::getSong())
+	{
+		song->updateLength();
+		song->setModified();
+	}
+
+	return writtenHits;
 }
 
 } // namespace lmms

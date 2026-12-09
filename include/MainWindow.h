@@ -30,6 +30,7 @@
 #include <QList>
 #include <QMainWindow>
 #include <QMdiArea>
+#include <QPointer>
 
 #include "ConfigManager.h"
 
@@ -40,9 +41,13 @@ class QGridLayout;
 namespace lmms
 {
 
+class SampleClip;
+
 namespace gui
 {
 
+class AudioToolsDialog;
+class GrooveDesignerDialog;
 class PluginView;
 class SubWindow;
 class ToolButton;
@@ -154,6 +159,8 @@ public slots:
 	bool saveProjectAsNewVersion();
 	void saveProjectAsDefaultTemplate();
 	void showSettingsDialog();
+	void showGrooveDesigner();
+	void showAudioTools(lmms::SampleClip* clip = nullptr);
 	void aboutLMMS();
 	void help();
 	void toggleAutomationEditorWin();
@@ -245,6 +252,8 @@ private:
 	QMenu * m_viewMenu;
 
 	ToolButton * m_metronomeToggle;
+	QPointer<GrooveDesignerDialog> m_grooveDesignerDialog;
+	QPointer<AudioToolsDialog> m_audioToolsDialog;
 
 	SessionState m_session;
 	

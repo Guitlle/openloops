@@ -14,19 +14,26 @@
 #include "ClapInstrument.h"
 
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include "AudioEngine.h"
+#include "AutomationClip.h"
 #include "ClapSubPluginFeatures.h"
 #include "Engine.h"
 #include "InstrumentPlayHandle.h"
 #include "InstrumentTrack.h"
 #include "Knob.h"
 #include "MidiEvent.h"
+#include "Song.h"
+#include "TextFloat.h"
+#include "TimeLineWidget.h"
 #include "embed.h"
 #include "plugin_export.h"
 
@@ -167,6 +174,12 @@ bool ClapInstrument::handleMidiEvent(const MidiEvent& event, const TimePos&, f_c
 			inst->pushNoteExpression(channel, event.key(), CLAP_NOTE_EXPRESSION_PAN, panNorm, -1, sampleOffset);
 			return true;
 		}
+		if (event.metaEvent() == MidiNoteTuning)
+		{
+			const double semitones = static_cast<double>(event.tuningCents()) / 100.0;
+			inst->pushNoteExpression(channel, event.key(), CLAP_NOTE_EXPRESSION_TUNING, semitones, -1, sampleOffset);
+			return true;
+		}
 		return false;
 	}
 	default:
@@ -224,14 +237,75 @@ ClapInstrumentView::ClapInstrumentView(ClapInstrument* instrument, QWidget* pare
 	auto* titleLabel = new QLabel("<b>" + title + "</b>", this);
 	headerRow->addWidget(titleLabel, 1);
 
+	if (!instrument->paramBindings().empty())
+	{
+		m_automateBtn = new QPushButton(embed::getIconPixmap("automation"), tr("Automate"), this);
+		m_automateBtn->setToolTip(tr("Create an automation clip for the last-tweaked parameter in this CLAP plugin"));
+		connect(m_automateBtn, &QPushButton::clicked, this, &ClapInstrumentView::automateLastTweaked);
+		headerRow->addWidget(m_automateBtn);
+
+		auto updateAutoBtn = [this](const QString& paramName) {
+			if (!m_automateBtn) { return; }
+			if (paramName.isEmpty())
+			{
+				m_automateBtn->setText(tr("Automate"));
+				m_automateBtn->setToolTip(tr("Create an automation clip for the last-tweaked parameter"));
+			}
+			else
+			{
+				const QString shortName = paramName.size() > 16 ? paramName.left(15) + QStringLiteral("…") : paramName;
+				m_automateBtn->setText(tr("Auto: %1").arg(shortName));
+				m_automateBtn->setToolTip(tr("Create an automation clip for \"%1\" (last tweaked)").arg(paramName));
+			}
+		};
+		if (instrument->hasLastTweakedParam())
+		{
+			updateAutoBtn(instrument->lastTweakedParamName());
+		}
+		instrument->setLastTweakedCallback([updateAutoBtn](FloatModel*, const QString& name) {
+			updateAutoBtn(name);
+		});
+	}
+
 	if (inst && inst->hasGui())
 	{
-		auto* uiBtn = new QPushButton(tr("Show UI"), this);
-		uiBtn->setCheckable(true);
-		connect(uiBtn, &QPushButton::toggled, this, &ClapInstrumentView::toggleNativeGui);
-		headerRow->addWidget(uiBtn);
+		m_uiBtn = new QPushButton(tr("Show UI"), this);
+		m_uiBtn->setCheckable(true);
+		connect(m_uiBtn, &QPushButton::toggled, this, &ClapInstrumentView::toggleNativeGui);
+		headerRow->addWidget(m_uiBtn);
+
+		inst->setGuiClosedCallback([this]() {
+			if (m_uiBtn)
+			{
+				QSignalBlocker blocker(m_uiBtn);
+				m_uiBtn->setChecked(false);
+				m_uiBtn->setText(tr("Show UI"));
+			}
+			if (m_embedHost) { m_embedHost->hide(); }
+			if (m_paramsScroll) { m_paramsScroll->show(); }
+		});
+		inst->setGuiResizeCallback([this](uint32_t w, uint32_t h) {
+			if (m_embedHost && m_embedHost->isVisible())
+			{
+				m_embedHost->setFixedSize(static_cast<int>(w), static_cast<int>(h));
+				adjustSize();
+			}
+			else if (m_guiWindow && m_guiWindow->isVisible())
+			{
+				m_guiWindow->resize(static_cast<int>(w), static_cast<int>(h));
+			}
+		});
 	}
 	root->addLayout(headerRow);
+
+	// Optional inline native UI container (used on X11/XCB, Windows, macOS)
+	if (inst && inst->isEmbeddedGuiSupported())
+	{
+		m_embedHost = new QWidget(this);
+		m_embedHost->setAttribute(Qt::WA_NativeWindow, true);
+		m_embedHost->hide();
+		root->addWidget(m_embedHost, 0, Qt::AlignCenter);
+	}
 
 	// Automatable parameter knob grid (works for both headless and GUI plugins)
 	auto* scroll = new QScrollArea(this);
@@ -253,6 +327,7 @@ ClapInstrumentView::ClapInstrumentView(ClapInstrument* instrument, QWidget* pare
 	}
 
 	scroll->setWidget(gridHost);
+	m_paramsScroll = scroll;
 	root->addWidget(scroll, 1);
 }
 
@@ -260,8 +335,11 @@ ClapInstrumentView::~ClapInstrumentView()
 {
 	if (auto* instrument = castModel<ClapInstrument>())
 	{
+		instrument->setLastTweakedCallback(nullptr);
 		if (auto* inst = instrument->clapInstance())
 		{
+			inst->setGuiClosedCallback(nullptr);
+			inst->setGuiResizeCallback(nullptr);
 			inst->closeGui();
 		}
 	}
@@ -270,6 +348,54 @@ ClapInstrumentView::~ClapInstrumentView()
 		m_guiWindow->close();
 		delete m_guiWindow;
 	}
+}
+
+void ClapInstrumentView::automateLastTweaked()
+{
+	auto* instrument = castModel<ClapInstrument>();
+	auto* song = Engine::getSong();
+	if (!instrument || !song) { return; }
+
+	FloatModel* target = instrument->lastTweakedModel();
+	if (!target) { return; }
+
+	TimePos startPos(0);
+	TimePos clipLen(4, 0);
+	if (const auto& timeline = song->getTimeline(Song::PlayMode::Song); timeline.loopEnabled())
+	{
+		const TimePos loopStart = timeline.loopBegin();
+		const TimePos loopEnd = timeline.loopEnd();
+		if (loopEnd > loopStart)
+		{
+			startPos = loopStart;
+			clipLen = std::max(TimePos(1, 0), TimePos(loopEnd - loopStart));
+		}
+	}
+
+	if (auto* clip = AutomationClip::createAutomationClipForModel(target, startPos, clipLen))
+	{
+		TextFloat::displayMessage(
+			tr("Automation Clip Created"),
+			tr("Automating \"%1\" in Song Editor").arg(clip->name()),
+			embed::getIconPixmap("automation"), 2600);
+	}
+}
+
+void ClapInstrumentView::showEvent(QShowEvent* event)
+{
+	InstrumentView::showEvent(event);
+	if (m_autoOpenedGui || !m_uiBtn) { return; }
+	if (QGuiApplication::platformName().contains(QStringLiteral("offscreen"), Qt::CaseInsensitive))
+	{
+		return;
+	}
+	m_autoOpenedGui = true;
+	QTimer::singleShot(0, this, [this]() {
+		if (m_uiBtn && !m_uiBtn->isChecked())
+		{
+			m_uiBtn->setChecked(true);
+		}
+	});
 }
 
 void ClapInstrumentView::toggleNativeGui(bool checked)
@@ -281,25 +407,42 @@ void ClapInstrumentView::toggleNativeGui(bool checked)
 
 	if (checked)
 	{
-		if (!m_guiWindow)
+		bool opened = false;
+		if (m_embedHost && inst->isEmbeddedGuiSupported())
 		{
-			m_guiWindow = new QDialog(this);
-			m_guiWindow->setAttribute(Qt::WA_NativeWindow, true);
-			if (inst->descriptor() && inst->descriptor()->name)
+			if (m_paramsScroll) { m_paramsScroll->hide(); }
+			m_embedHost->show();
+			opened = inst->openGui(m_embedHost);
+			if (opened)
 			{
-				m_guiWindow->setWindowTitle(QString::fromUtf8(inst->descriptor()->name));
+				adjustSize();
+			}
+			else
+			{
+				m_embedHost->hide();
+				if (m_paramsScroll) { m_paramsScroll->show(); }
 			}
 		}
-		m_guiWindow->show();
-		if (!inst->openGui(m_guiWindow))
+		else
 		{
-			m_guiWindow->hide();
+			// Wayland / floating path: ClapPluginInstance hosts a real XWayland window safely
+			opened = inst->openGui(nullptr);
+		}
+
+		if (m_uiBtn)
+		{
+			QSignalBlocker blocker(m_uiBtn);
+			m_uiBtn->setChecked(opened);
+			m_uiBtn->setText(opened ? tr("Hide UI") : tr("Show UI"));
 		}
 	}
 	else
 	{
 		inst->closeGui();
+		if (m_embedHost) { m_embedHost->hide(); }
+		if (m_paramsScroll) { m_paramsScroll->show(); }
 		if (m_guiWindow) { m_guiWindow->hide(); }
+		if (m_uiBtn) { m_uiBtn->setText(tr("Show UI")); }
 	}
 }
 

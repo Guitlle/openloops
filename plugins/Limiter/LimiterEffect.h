@@ -1,5 +1,5 @@
 /*
- * LimiterEffect.h - Lookahead True-Peak Brickwall Limiter & LUFS Meter Effect
+ * LimiterEffect.h - Unified Lookahead True-Peak Brickwall Limiter & LUFS Meter Effect
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -28,15 +28,15 @@ public:
 	~LimiterEffect() override = default;
 
 	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
-	f_cnt_t latencySamples() const override { return static_cast<f_cnt_t>(m_dsp.lookaheadSamples()); }
+	f_cnt_t latencySamples() const override;
 
 	EffectControls* controls() override { return &m_controls; }
-	const LimiterDsp& dsp() const noexcept { return m_dsp; }
+	const StereoLimiterDsp& dsp() const noexcept { return m_dsp; }
 	void resetMeters() noexcept { m_dsp.requestMeterReset(); }
 
 private:
 	LimiterControls m_controls;
-	LimiterDsp m_dsp;
+	StereoLimiterDsp m_dsp;
 };
 
 } // namespace lmms

@@ -125,6 +125,12 @@ public:
 
 	using Model::dataChanged;
 
+	inline int stepCount() const
+	{
+		return m_steps;
+	}
+	void setStepCount(int steps);
+
 public slots:
 	void addSteps();
 	void cloneSteps();

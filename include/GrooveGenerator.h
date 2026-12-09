@@ -14,6 +14,7 @@
 #ifndef OPENLOOPS_GROOVE_GENERATOR_H
 #define OPENLOOPS_GROOVE_GENERATOR_H
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -25,6 +26,7 @@ namespace lmms
 {
 
 class InstrumentTrack;
+class PatternStore;
 
 enum class GrooveStyle
 {
@@ -33,6 +35,71 @@ enum class GrooveStyle
 	Trap = 2,
 	Rock = 3,
 	Breakbeat = 4
+};
+
+enum class DrumRole
+{
+	Kick = 0,
+	Snare = 1,
+	ClosedHat = 2,
+	OpenHat = 3,
+	Perc = 4
+};
+
+constexpr int kDrumRoleCount = 5;
+
+struct LMMS_EXPORT DrumKitSampleSpec
+{
+	DrumRole role = DrumRole::Kick;
+	QString trackName;
+	QString relativeSamplePath; //!< Relative to factorySamplesDir(), e.g. "drums/kick_hard01.ogg"
+};
+
+struct LMMS_EXPORT DrumKitPreset
+{
+	GrooveStyle style = GrooveStyle::House;
+	QString kitName;
+	QString category; //!< e.g. "Electronic", "Hip-Hop", "Natural Acoustic"
+	std::array<DrumKitSampleSpec, kDrumRoleCount> pieces;
+};
+
+struct LMMS_EXPORT PatternDrumMapping
+{
+	InstrumentTrack* kick = nullptr;
+	InstrumentTrack* snare = nullptr;
+	InstrumentTrack* closedHat = nullptr;
+	InstrumentTrack* openHat = nullptr;
+	InstrumentTrack* perc = nullptr;
+
+	bool hasAnyTrack() const
+	{
+		return kick || snare || closedHat || openHat || perc;
+	}
+
+	InstrumentTrack* trackForRole(DrumRole role) const
+	{
+		switch (role)
+		{
+			case DrumRole::Kick:      return kick;
+			case DrumRole::Snare:     return snare;
+			case DrumRole::ClosedHat: return closedHat;
+			case DrumRole::OpenHat:   return openHat;
+			case DrumRole::Perc:      return perc;
+		}
+		return nullptr;
+	}
+
+	void setTrackForRole(DrumRole role, InstrumentTrack* track)
+	{
+		switch (role)
+		{
+			case DrumRole::Kick:      kick = track; break;
+			case DrumRole::Snare:     snare = track; break;
+			case DrumRole::ClosedHat: closedHat = track; break;
+			case DrumRole::OpenHat:   openHat = track; break;
+			case DrumRole::Perc:      perc = track; break;
+		}
+	}
 };
 
 struct LMMS_EXPORT GrooveStyleInfo
@@ -93,10 +160,35 @@ public:
 	static GrooveStyleInfo styleInfo(GrooveStyle style);
 	static GrooveStyle styleFromId(const QString& id, bool* found = nullptr);
 
+	//! Return the style-appropriate bundled drum kit preset (Electronic, Hip-Hop, Natural Acoustic).
+	static DrumKitPreset kitPresetForStyle(GrooveStyle style);
+
+	//! Map a GM drum key to its high-level Pattern Editor drum role.
+	static DrumRole roleForGmDrumKey(int gmKey);
+
 	//! Deterministically generate a groove note list from the given feel parameters.
 	static std::vector<GrooveNote> generate(const GrooveParams& params);
 
-	//! Generate and write the groove into an InstrumentTrack's MidiClip at `startBar`.
+	//! Auto-detect existing Pattern Editor instrument tracks matching Kick/Snare/ClosedHat/OpenHat/Perc.
+	static PatternDrumMapping autoDetectPatternTracks(PatternStore* patternStore);
+
+	//! Load a style-matched 5-track drum kit (using bundled factory samples) into PatternStore.
+	//! When `onlyMissing` is true, existing auto-detected tracks are kept and only missing roles are added.
+	static PatternDrumMapping loadStyleDrumKit(
+		PatternStore* patternStore,
+		GrooveStyle style,
+		bool onlyMissing = false);
+
+	//! Generate and write step-sequencer hits (BeatClip / Step notes at natural pitch)
+	//! across all mapped tracks in `patternStore` for `patternIndex`.
+	//! Returns total step hits written.
+	static int applyToPattern(
+		PatternStore* patternStore,
+		int patternIndex,
+		const GrooveParams& params,
+		const PatternDrumMapping& mapping);
+
+	//! Generate and write GM piano-roll drum notes into a single Song Editor InstrumentTrack at `startBar`.
 	//! Returns the number of notes written.
 	static int applyToTrack(InstrumentTrack* track, const GrooveParams& params, int startBar = 0);
 };

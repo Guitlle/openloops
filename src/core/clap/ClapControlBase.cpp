@@ -16,6 +16,9 @@
 #include <cmath>
 
 #include <QByteArray>
+#include <QCoreApplication>
+#include <QMetaObject>
+#include <QThread>
 
 #include "AudioEngine.h"
 #include "ClapManager.h"
@@ -39,8 +42,20 @@ ClapControlBase::~ClapControlBase() = default;
 
 void ClapControlBase::reload(double sampleRate, uint32_t framesPerPeriod)
 {
+	// Per CLAP spec, create/init/activate/params/timer_support must execute on the main thread
+	if (QCoreApplication* app = QCoreApplication::instance();
+		app && QThread::currentThread() != app->thread())
+	{
+		QMetaObject::invokeMethod(app, [this, sampleRate, framesPerPeriod]() {
+			reload(sampleRate, framesPerPeriod);
+		}, Qt::BlockingQueuedConnection);
+		return;
+	}
+
 	m_params.clear();
 	m_paramIndexById.clear();
+	m_lastTweakedIndex.reset();
+	if (m_instance) { m_instance->setParamChangedCallback(nullptr); }
 	m_instance.reset();
 
 	auto* mgr = Engine::getClapManager();
@@ -50,12 +65,39 @@ void ClapControlBase::reload(double sampleRate, uint32_t framesPerPeriod)
 	if (!m_instance || !m_instance->isValid()) { return; }
 
 	const uint32_t maxFrames = std::max(framesPerPeriod, 64u);
-	if (m_instance->activate(sampleRate, 1, maxFrames))
-	{
-		m_instance->startProcessing();
-	}
+	// Per CLAP spec, activate() runs on the main thread while start_processing()
+	// must be called lazily on the audio thread before the first process() block.
+	m_instance->activate(sampleRate, 1, maxFrames);
 
 	buildParamModels();
+}
+
+FloatModel* ClapControlBase::lastTweakedModel() const
+{
+	if (m_lastTweakedIndex && *m_lastTweakedIndex < m_params.size())
+	{
+		return m_params[*m_lastTweakedIndex].model.get();
+	}
+	return m_params.empty() ? nullptr : m_params.front().model.get();
+}
+
+QString ClapControlBase::lastTweakedParamName() const
+{
+	if (m_lastTweakedIndex && *m_lastTweakedIndex < m_params.size())
+	{
+		return QString::fromStdString(m_params[*m_lastTweakedIndex].info.name);
+	}
+	return m_params.empty() ? QString() : QString::fromStdString(m_params.front().info.name);
+}
+
+void ClapControlBase::recordLastTweaked(size_t index)
+{
+	if (index >= m_params.size()) { return; }
+	m_lastTweakedIndex = index;
+	if (m_lastTweakedCb)
+	{
+		m_lastTweakedCb(m_params[index].model.get(), QString::fromStdString(m_params[index].info.name));
+	}
 }
 
 void ClapControlBase::buildParamModels()
@@ -84,9 +126,36 @@ void ClapControlBase::buildParamModels()
 			m_ownerModel, QString::fromStdString(info.name));
 		binding.lastSentValue = initV;
 
-		m_paramIndexById[info.id] = m_params.size();
+		const size_t idx = m_params.size();
+		m_paramIndexById[info.id] = idx;
+		auto* modelPtr = binding.model.get();
 		m_params.push_back(std::move(binding));
+
+		QObject::connect(modelPtr, &FloatModel::dataChanged, modelPtr, [this, idx]() {
+			if (!m_updatingFromPlugin)
+			{
+				recordLastTweaked(idx);
+			}
+		});
 	}
+
+	// Sync parameter changes emitted from native CLAP plugin GUIs back to our FloatModels
+	// and record them as the last-tweaked parameter for 1-click automation.
+	m_instance->setParamChangedCallback([this](clap_id paramId, double value) {
+		auto it = m_paramIndexById.find(paramId);
+		if (it == m_paramIndexById.end() || it->second >= m_params.size()) { return; }
+		const size_t idx = it->second;
+		auto& binding = m_params[idx];
+		const float fv = static_cast<float>(value);
+		if (std::fabs(fv - binding.lastSentValue) > 1e-6f)
+		{
+			m_updatingFromPlugin = true;
+			binding.lastSentValue = fv;
+			if (binding.model) { binding.model->setValue(fv); }
+			m_updatingFromPlugin = false;
+			recordLastTweaked(idx);
+		}
+	});
 }
 
 void ClapControlBase::syncModelsToClap(f_cnt_t frames)

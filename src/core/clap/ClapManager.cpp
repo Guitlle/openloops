@@ -26,8 +26,9 @@
 namespace lmms
 {
 
-ClapManager::ClapManager()
-	: m_searchPaths(defaultSearchPaths())
+ClapManager::ClapManager(QObject* parent)
+	: QObject(parent)
+	, m_searchPaths(defaultSearchPaths())
 {
 }
 
@@ -91,14 +92,18 @@ void ClapManager::addSearchPath(const QString& dirPath)
 void ClapManager::clear()
 {
 	m_plugins.clear();
+	emit pluginsChanged();
 }
 
 void ClapManager::scanPlugins()
 {
+	m_batchScanning = true;
 	for (const QString& dirPath : m_searchPaths)
 	{
 		scanDirectory(dirPath);
 	}
+	m_batchScanning = false;
+	emit pluginsChanged();
 }
 
 void ClapManager::scanDirectory(const QString& dirPath)
@@ -224,6 +229,7 @@ void ClapManager::scanPluginFile(const QString& filePath)
 	auto handle = loadLibrary(filePath);
 	if (!handle) { return; }
 
+	bool addedAny = false;
 	const uint32_t count = handle->factory->get_plugin_count(handle->factory);
 	for (uint32_t i = 0; i < count; ++i)
 	{
@@ -249,6 +255,12 @@ void ClapManager::scanPluginFile(const QString& filePath)
 		}
 
 		m_plugins[info.id] = std::move(info);
+		addedAny = true;
+	}
+
+	if (addedAny && !m_batchScanning)
+	{
+		emit pluginsChanged();
 	}
 }
 

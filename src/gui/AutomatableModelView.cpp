@@ -33,7 +33,10 @@
 #include "GuiApplication.h"
 #include "KeyboardShortcuts.h"
 #include "MainWindow.h"
+#include "Song.h"
 #include "StringPairDrag.h"
+#include "TextFloat.h"
+#include "TimeLineWidget.h"
 #include "Clipboard.h"
 
 #include "AutomationEditor.h"
@@ -83,6 +86,10 @@ void AutomatableModelView::addDefaultActions( QMenu* menu )
 	pasteAction->setEnabled(canPaste);
 
 	menu->addSeparator();
+
+	menu->addAction( embed::getIconPixmap( "automation" ),
+						AutomatableModel::tr( "Create &automation clip" ),
+						amvSlots, SLOT(createAutomationClip()));
 
 	if (model->isLinked())
 	{
@@ -243,6 +250,34 @@ void AutomatableModelViewSlots::removeConnection()
 	{
 		delete m->controllerConnection();
 		m->setControllerConnection( nullptr );
+	}
+}
+
+void AutomatableModelViewSlots::createAutomationClip()
+{
+	AutomatableModel* m = m_amv ? m_amv->modelUntyped() : nullptr;
+	auto* song = Engine::getSong();
+	if (!m || !song) { return; }
+
+	TimePos startPos(0);
+	TimePos clipLen(4, 0);
+	if (const auto& timeline = song->getTimeline(Song::PlayMode::Song); timeline.loopEnabled())
+	{
+		const TimePos loopStart = timeline.loopBegin();
+		const TimePos loopEnd = timeline.loopEnd();
+		if (loopEnd > loopStart)
+		{
+			startPos = loopStart;
+			clipLen = std::max(TimePos(1, 0), TimePos(loopEnd - loopStart));
+		}
+	}
+
+	if (auto* clip = AutomationClip::createAutomationClipForModel(m, startPos, clipLen))
+	{
+		TextFloat::displayMessage(
+			AutomatableModel::tr("Automation Clip Created"),
+			AutomatableModel::tr("Added \"%1\" to Song Editor (drag nodes or midpoint handles inline)").arg(clip->name()),
+			embed::getIconPixmap("automation"), 2800);
 	}
 }
 
