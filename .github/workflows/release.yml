@@ -1,0 +1,149 @@
+name: OpenLoops Studio Release Packaging
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish/update GitHub Pre-Release (requires tag ref)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  package-linux:
+    name: Package Linux x86_64 (AppImage & Tarball)
+    runs-on: ubuntu-24.04
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: 1
+      CPACK_DEBUG: 1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Qt 6, Wayland, Audio & Packaging Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake \
+            ninja-build \
+            pkg-config \
+            qt6-base-dev \
+            qt6-svg-dev \
+            qt6-tools-dev \
+            qt6-wayland \
+            libfftw3-dev \
+            libsndfile1-dev \
+            libsamplerate0-dev \
+            libfluidsynth-dev \
+            liblilv-dev \
+            lv2-dev \
+            libasound2-dev \
+            libjack-jackd2-dev \
+            portaudio19-dev \
+            libvorbis-dev \
+            libmp3lame-dev \
+            libogg-dev \
+            libflac-dev \
+            libx11-xcb-dev \
+            libgl1-mesa-dev \
+            desktop-file-utils \
+            file \
+            python3 \
+            patchelf
+
+      - name: Configure Release Build (CMake + Ninja)
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr
+
+      - name: Build OpenLoops Studio & Tests
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Run Full Headless CTest Suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build/tests --output-on-failure
+
+      - name: Build Linux x86_64 AppImage (CPack + linuxdeploy)
+        run: |
+          mkdir -p dist
+          cpack --config build/CPackConfig.cmake
+          cp build/OpenLoops-Studio-*.AppImage dist/
+          chmod +x dist/OpenLoops-Studio-*.AppImage
+
+      - name: Smoke Test AppImage
+        run: |
+          APPIMAGE="$(ls dist/OpenLoops-Studio-*.AppImage | head -n 1)"
+          echo "Testing ${APPIMAGE}"
+          QT_QPA_PLATFORM=offscreen "${APPIMAGE}" --version
+
+      - name: Build Portable Linux x86_64 Tarball (.tar.gz)
+        run: |
+          APPIMAGE_BASE="$(basename "$(ls dist/OpenLoops-Studio-*.AppImage | head -n 1)" .AppImage)"
+          STAGE_DIR="dist/stage/${APPIMAGE_BASE}"
+          cmake --install build --prefix "${STAGE_DIR}"
+          rm -rf "${STAGE_DIR}/include"
+          tar -C dist/stage -czf "dist/${APPIMAGE_BASE}.tar.gz" "${APPIMAGE_BASE}"
+          rm -rf dist/stage
+
+      - name: Generate SHA-256 Checksums
+        working-directory: dist
+        run: |
+          sha256sum OpenLoops-Studio-*.AppImage OpenLoops-Studio-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openloops-linux-x86_64
+          path: |
+            dist/OpenLoops-Studio-*.AppImage
+            dist/OpenLoops-Studio-*.tar.gz
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release Assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          NOTES_FILE="docs/releases/${TAG}.md"
+          IS_PRERELEASE=""
+          if echo "${TAG}" | grep -qE -- '-(alpha|beta|rc)'; then
+            IS_PRERELEASE="--prerelease"
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              dist/OpenLoops-Studio-*.AppImage \
+              dist/OpenLoops-Studio-*.tar.gz \
+              dist/SHA256SUMS.txt \
+              --clobber
+          else
+            if [ -f "${NOTES_FILE}" ]; then
+              gh release create "${TAG}" \
+                dist/OpenLoops-Studio-*.AppImage \
+                dist/OpenLoops-Studio-*.tar.gz \
+                dist/SHA256SUMS.txt \
+                --title "OpenLoops Studio ${TAG}" \
+                --notes-file "${NOTES_FILE}" \
+                ${IS_PRERELEASE}
+            else
+              gh release create "${TAG}" \
+                dist/OpenLoops-Studio-*.AppImage \
+                dist/OpenLoops-Studio-*.tar.gz \
+                dist/SHA256SUMS.txt \
+                --title "OpenLoops Studio ${TAG}" \
+                --generate-notes \
+                ${IS_PRERELEASE}
+            fi
+          fi

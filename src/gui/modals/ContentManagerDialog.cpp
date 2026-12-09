@@ -164,6 +164,7 @@ void ContentManagerDialog::loadDefaultCatalog()
 	const QString appDir = QCoreApplication::applicationDirPath();
 	const QStringList candidates = {
 		appDir + "/../data/content/catalog.json",
+		appDir + "/../share/lmms/content/catalog.json",
 		appDir + "/data/content/catalog.json",
 		m_manager.baseDir() + "/catalog.json"
 	};

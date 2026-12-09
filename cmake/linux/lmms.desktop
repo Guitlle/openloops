@@ -1,16 +1,16 @@
 [Desktop Entry]
-Name=LMMS
-GenericName=Music production suite
-GenericName[ca]=Programari de producció musical
-GenericName[de]=Software zur Musik-Produktion
-GenericName[fr]=Suite de production musicale
-GenericName[pl]=Narzędzia do produkcji muzyki
-Comment=Music sequencer and synthesizer
-Comment[ca]=Producció fàcil de música per a tothom!
-Comment[fr]=Séquenceur et synthétiseur de musique
-Comment[pl]=Prosta produkcja muzyki dla każdego!
+Name=OpenLoops Studio
+GenericName=Digital Audio Workstation
+GenericName[ca]=Estació de treball d'àudio digital
+GenericName[de]=Digital Audio Workstation
+GenericName[fr]=Station audionumérique
+GenericName[pl]=Cyfrowa stacja robocza audio
+Comment=Lean open-source pattern-based DAW (forked from LMMS)
+Comment[ca]=DAW de codi obert basat en patrons (fork de LMMS)
+Comment[fr]=DAW open-source basé sur des motifs (fork de LMMS)
+Comment[pl]=Otwartoźródłowy DAW oparty na wzorcach (fork LMMS)
 Icon=lmms
-Exec=lmms %f
+Exec=openloops %f
 Terminal=false
 Type=Application
 Categories=Qt;AudioVideo;Audio;Midi;

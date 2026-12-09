@@ -11,8 +11,13 @@
 # Variables must be prefixed with "CPACK_" to be visible here
 set(lmms "${CPACK_PROJECT_NAME}")
 set(LMMS "${CPACK_PROJECT_NAME_UCASE}")
+if(CPACK_BINARY_NAME)
+	set(OPENLOOPS_BIN "${CPACK_BINARY_NAME}")
+else()
+	set(OPENLOOPS_BIN "openloops")
+endif()
 set(ARCH "${CPACK_TARGET_ARCH}")
-set(APP "${CPACK_TEMPORARY_INSTALL_DIRECTORY}/${LMMS}.AppDir")
+set(APP "${CPACK_TEMPORARY_INSTALL_DIRECTORY}/OpenLoops-Studio.AppDir")
 
 # Target AppImage file
 set(APPIMAGE_FILE "${CPACK_BINARY_DIR}/${CPACK_PACKAGE_FILE_NAME}.AppImage")
@@ -54,6 +59,8 @@ include(CopyDependency)
 # Cleanup CPack "External" json, txt files, old AppImage files
 file(GLOB cleanup "${CPACK_BINARY_DIR}/${lmms}-*.json"
 	"${CPACK_BINARY_DIR}/${lmms}-*.AppImage"
+	"${CPACK_BINARY_DIR}/OpenLoops-Studio-*.json"
+	"${CPACK_BINARY_DIR}/OpenLoops-Studio-*.AppImage"
 	"${CPACK_BINARY_DIR}/install_manifest.txt")
 list(SORT cleanup)
 file(REMOVE ${cleanup})
@@ -91,12 +98,14 @@ endforeach()
 # Gather deps
 list(APPEND DEPLOY_DEPS
 	--deploy-deps-only "${APP}/usr/lib/${lmms}/"
-	--deploy-deps-only "${APP}/usr/lib/${lmms}/ladspa/"
 )
+if(EXISTS "${APP}/usr/lib/${lmms}/ladspa/")
+	list(APPEND DEPLOY_DEPS --deploy-deps-only "${APP}/usr/lib/${lmms}/ladspa/")
+endif()
 
-# If usr/bin/lmms is hard-linked to libjack, copy it to a new location
+# If usr/bin/openloops is hard-linked to libjack, copy it to a new location
 # See https://github.com/LMMS/lmms/issues/7689
-copy_dependency("${APP}/usr/bin/lmms" "libjack.so" "${APP}/usr/lib/jack" JACK_LIB_RELOC)
+copy_dependency("${APP}/usr/bin/${OPENLOOPS_BIN}" "libjack.so" "${APP}/usr/lib/jack" JACK_LIB_RELOC)
 if(JACK_LIB_RELOC)
 	list(APPEND DEPLOY_DEPS --deploy-deps-only "${JACK_LIB_RELOC}")
 endif()
@@ -121,16 +130,16 @@ if(CPACK_STK_RAWWAVE_ROOT)
 	file(COPY ${RAWWAVES} DESTINATION "${STK_RAWWAVE_TARGET}")
 endif()
 
-# Ensure project's "qmake" executable is first on the PATH
-get_filename_component(QTBIN "${CPACK_QMAKE_EXECUTABLE}" DIRECTORY)
-set(ENV{PATH} "${QTBIN}:$ENV{PATH}")
+# Ensure project's Qt 6 qmake executable is discovered by linuxdeploy-plugin-qt
+if(CPACK_QMAKE_EXECUTABLE)
+	set(ENV{QMAKE} "${CPACK_QMAKE_EXECUTABLE}")
+	get_filename_component(QTBIN "${CPACK_QMAKE_EXECUTABLE}" DIRECTORY)
+	set(ENV{PATH} "${QTBIN}:$ENV{PATH}")
+	set(ENV{LD_LIBRARY_PATH} "${QTBIN}/../lib:$ENV{LD_LIBRARY_PATH}")
+endif()
 
 # Promote finding our own libraries first
 set(ENV{LD_LIBRARY_PATH} "${APP}/usr/lib/${lmms}/:${APP}/usr/lib/${lmms}/optional:$ENV{LD_LIBRARY_PATH}")
-
-# Workaround for finding libs from online installer
-# https://github.com/linuxdeploy/linuxdeploy-plugin-qt/issues/193
-set(ENV{LD_LIBRARY_PATH} "${QTBIN}/../lib:$ENV{LD_LIBRARY_PATH}")
 
 # Skip slow searching of copyright files https://github.com/linuxdeploy/linuxdeploy/issues/278
 set(ENV{DISABLE_COPYRIGHT_FILES_DEPLOYMENT} 1)
@@ -138,7 +147,7 @@ set(ENV{DISABLE_COPYRIGHT_FILES_DEPLOYMENT} 1)
 # Patch desktop file
 file(APPEND "${DESKTOP_FILE}" "X-AppImage-Version=${CPACK_PROJECT_VERSION}\n")
 
-# Custom scripts to run immediately before lmms is executed
+# Custom scripts to run immediately before openloops is executed
 file(COPY "${CPACK_SOURCE_DIR}/cmake/linux/apprun-hooks" DESTINATION "${APP}")
 file(REMOVE "${APP}/apprun-hooks/README.md")
 
@@ -148,18 +157,26 @@ file(COPY "${APP}/usr/share/icons/hicolor/256x256/apps/${lmms}.png" DESTINATION 
 file(RENAME "${APP}/${lmms}.png" "${APP}/.DirIcon")
 file(COPY "${APP}/usr/share/icons/hicolor/256x256/apps/${lmms}.png" DESTINATION "${APP}")
 
-# Inform linuxdeploy-plugin-qt about wayland plugin
-set(ENV{EXTRA_PLATFORM_PLUGINS} "libqwayland-generic.so")
-set(ENV{EXTRA_QT_MODULES} "waylandcompositor")
+# Bundle Qt 6 Wayland platform plugin when installed on the build host
+if(CPACK_QMAKE_EXECUTABLE)
+	execute_process(
+		COMMAND "${CPACK_QMAKE_EXECUTABLE}" -query QT_INSTALL_PLUGINS
+		OUTPUT_VARIABLE QT_PLUGINS_DIR
+		OUTPUT_STRIP_TRAILING_WHITESPACE)
+	if(EXISTS "${QT_PLUGINS_DIR}/platforms/libqwayland-generic.so")
+		set(ENV{EXTRA_PLATFORM_PLUGINS} "libqwayland-generic.so")
+	endif()
+endif()
 
 # Call linuxdeploy
 message(STATUS "Calling ${LINUXDEPLOY_BIN} --appdir \"${APP}\" ... [... libraries].")
 execute_process(COMMAND "${LINUXDEPLOY_BIN}"
 	--appdir "${APP}"
+	--executable "${APP}/usr/bin/${OPENLOOPS_BIN}"
 	--desktop-file "${DESKTOP_FILE}"
 	--plugin qt
 	${DEPLOY_DEPS}
-   	--exclude-library "*libgallium*"
+	--exclude-library "*libgallium*"
 	--verbosity ${VERBOSITY}
 	WORKING_DIRECTORY "${CPACK_CURRENT_BINARY_DIR}"
 	${OUTPUT_QUIET}
