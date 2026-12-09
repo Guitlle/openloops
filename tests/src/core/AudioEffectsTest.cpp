@@ -22,6 +22,7 @@
 #include <QTest>
 
 #include "AudioBuffer.h"
+#include "ConfigManager.h"
 #include "Effect.h"
 #include "EffectControls.h"
 #include "Engine.h"
@@ -503,6 +504,82 @@ private slots:
 		QVERIFY2(std::abs(tuner.centsOffset()) < 2.0f, qPrintable(QStringLiteral("A432 cents=%1").arg(tuner.centsOffset())));
 		QCOMPARE(a432[500][0], 0.0f);
 		QCOMPARE(a432[500][1], 0.0f);
+	}
+
+	void tunerSilentMuteNeverAutoQuitsAndNoiseGateAuxSidechain()
+	{
+		// Explicitly enable Effect auto-quit so this test catches any ContinueIfNotQuiet regression
+		const QString prevAutoQuit = ConfigManager::inst()->value("ui", "disableautoquit", "1");
+		ConfigManager::inst()->setValue("ui", "disableautoquit", "0");
+
+		// 1. TunerEffect with muteOutput=true must NOT auto-quit even after >1s of zeroed output
+		std::unique_ptr<Effect> tuner(Effect::instantiate("tuner", nullptr, nullptr));
+		QVERIFY(tuner != nullptr);
+		QVERIFY(tuner->autoQuitEnabled());
+		tuner->autoQuitModel()->setValue(100.0f); // Fast 100 ms auto-quit window so any bug triggers immediately
+
+		// Enable mute_out via XML settings restore (same path as saved project/UI)
+		QDomDocument doc;
+		QDomElement elem = doc.createElement("tunercontrols");
+		elem.setAttribute("ref_a4", "440");
+		elem.setAttribute("gate_db", "-45");
+		elem.setAttribute("mute_out", "1");
+		tuner->controls()->restoreState(elem);
+
+		constexpr f_cnt_t fpp = 256;
+		AudioBuffer ab(fpp, 2);
+		ab.allocateInterleavedBuffer();
+		const double sr = static_cast<double>(Engine::audioEngine()->outputSampleRate());
+
+		// Run 200 blocks (~1.06s @ 48 kHz >> 100 ms auto-quit) of 440 Hz tone
+		int phaseIdx = 0;
+		bool stillRunning = false;
+		for (int b = 0; b < 200; ++b)
+		{
+			auto frames = ab.interleavedBuffer().asSampleFrames();
+			for (f_cnt_t i = 0; i < fpp; ++i, ++phaseIdx)
+			{
+				const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * 440.0f * phaseIdx / static_cast<float>(sr));
+				frames[i] = SampleFrame{s, s};
+			}
+			toPlanar(ab.interleavedBuffer(), ab.groupBuffers(0));
+			ab.updateAllSilenceFlags();
+			stillRunning = tuner->processAudioBuffer(ab);
+		}
+		QVERIFY2(tuner->isAwake() && stillRunning, "TunerEffect erroneously auto-quit during silent tuning mute mode!");
+		QCOMPARE(ab.interleavedBuffer().asSampleFrames()[10][0], 0.0f);
+
+		// 2. NoiseGateEffect with external Aux 3/4 sidechain stays awake across long closed periods without RT resize
+		std::unique_ptr<Effect> gate(Effect::instantiate("noisegate", nullptr, nullptr));
+		QVERIFY(gate != nullptr);
+		QVERIFY(gate->autoQuitEnabled());
+		gate->autoQuitModel()->setValue(100.0f);
+
+		QDomElement gateElem = doc.createElement("noisegatecontrols");
+		gateElem.setAttribute("threshold", "-20");
+		gateElem.setAttribute("floor", "-80");
+		gateElem.setAttribute("ext_sidechain", "1");
+		gate->controls()->restoreState(gateElem);
+
+		AudioBuffer scAb(fpp, 4, 2, std::pmr::get_default_resource(), [](group_cnt_t, AudioBuffer::ChannelGroup&) -> ch_cnt_t { return 2; });
+		scAb.allocateInterleavedBuffer();
+		bool gateRunning = false;
+		for (int b = 0; b < 200; ++b)
+		{
+			auto frames = scAb.interleavedBuffer().asSampleFrames();
+			auto scGrp = scAb.groupBuffers(1);
+			for (f_cnt_t i = 0; i < fpp; ++i)
+			{
+				frames[i] = SampleFrame{0.4f, 0.4f};
+				scGrp.buffer(0)[i] = 0.0f;
+				scGrp.buffer(1)[i] = 0.0f;
+			}
+			toPlanar(scAb.interleavedBuffer(), scAb.groupBuffers(0));
+			scAb.updateAllSilenceFlags();
+			gateRunning = gate->processAudioBuffer(scAb);
+		}
+		ConfigManager::inst()->setValue("ui", "disableautoquit", prevAutoQuit);
+		QVERIFY2(gate->isAwake() && gateRunning, "NoiseGateEffect erroneously auto-quit while closed under Aux 3/4 external sidechain!");
 	}
 };
 

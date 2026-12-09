@@ -192,6 +192,7 @@ private:
 	std::atomic<uint64_t> m_latencySkipRemainingFrames{0};
 	std::atomic<uint64_t> m_framesPerBeat{22050};
 	std::atomic<bool> m_writerStopRequested{false};
+	std::atomic<uint32_t> m_captureDepth{0};
 	std::atomic<uint64_t> m_framesRecorded{0};
 	std::atomic<uint64_t> m_droppedFrames{0};
 

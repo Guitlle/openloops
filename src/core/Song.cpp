@@ -562,15 +562,31 @@ void Song::playAndRecord()
 	}
 
 	const TimePos recStartPos = getPlayPos(PlayMode::Song);
+	TimePos clipStartPos = recStartPos;
+	AudioRecorder* rec = Engine::audioEngine()->audioRecorder();
+	const int ciBars = rec ? rec->countInBars() : 0;
+	if (ciBars > 0)
+	{
+		const tick_t ciTicks = static_cast<tick_t>(ciBars) * TimePos::ticksPerBar();
+		if (recStartPos.getTicks() >= ciTicks)
+		{
+			// True DAW pre-roll: roll playhead back by ciBars so recording punches in right at recStartPos
+			setPlayPos(recStartPos.getTicks() - ciTicks, PlayMode::Song);
+			clipStartPos = recStartPos;
+		}
+		else
+		{
+			// Near song start (cannot seek negative ticks): audio recorded after count-in lands at recStartPos + ciTicks
+			clipStartPos = TimePos(recStartPos.getTicks() + ciTicks);
+		}
+	}
+
 	playSong();
 	m_recording = true;
 
-	if (AudioRecorder* rec = Engine::audioEngine()->audioRecorder())
+	if (rec && !rec->isRecording())
 	{
-		if (!rec->isRecording())
-		{
-			rec->startRecording(armedTrack, recStartPos, Engine::audioEngine()->inputSampleRate());
-		}
+		rec->startRecording(armedTrack, clipStartPos, Engine::audioEngine()->inputSampleRate());
 	}
 	emit playbackStateChanged();
 }

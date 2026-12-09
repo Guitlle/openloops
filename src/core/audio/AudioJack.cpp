@@ -409,16 +409,34 @@ int AudioJack::processCallback(jack_nframes_t nframes)
 #endif
 
 	// Capture JACK input ports before rendering so live monitoring & recording have zero extra buffer latency
-	for (int c = 0; c < channels(); ++c)
+	const jack_nframes_t capFrames = std::min<jack_nframes_t>(
+		nframes, static_cast<jack_nframes_t>(m_inputFrameBuffer.size()));
+	const int capCh = std::min<int>(channels(), static_cast<int>(DEFAULT_CHANNELS));
+	for (int c = 0; c < capCh; ++c)
 	{
-		jack_default_audio_sample_t* jack_input_buffer = (jack_default_audio_sample_t*) jack_port_get_buffer(m_inputPorts[c], nframes);
+		jack_default_audio_sample_t* jack_input_buffer = (static_cast<size_t>(c) < m_inputPorts.size() && m_inputPorts[c])
+			? static_cast<jack_default_audio_sample_t*>(jack_port_get_buffer(m_inputPorts[c], nframes))
+			: nullptr;
 
-		for (jack_nframes_t frame = 0; frame < nframes; frame++)
+		if (jack_input_buffer)
 		{
-			m_inputFrameBuffer[frame][c] = static_cast<sample_t>(jack_input_buffer[frame]);
+			for (jack_nframes_t frame = 0; frame < capFrames; ++frame)
+			{
+				m_inputFrameBuffer[frame][c] = static_cast<sample_t>(jack_input_buffer[frame]);
+			}
+		}
+		else
+		{
+			for (jack_nframes_t frame = 0; frame < capFrames; ++frame)
+			{
+				m_inputFrameBuffer[frame][c] = 0.0f;
+			}
 		}
 	}
-	audioEngine()->pushInputFrames(m_inputFrameBuffer.data(), nframes);
+	if (capFrames > 0)
+	{
+		audioEngine()->pushInputFrames(m_inputFrameBuffer.data(), static_cast<f_cnt_t>(capFrames));
+	}
 
 	if (!isRunning())
 	{

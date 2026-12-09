@@ -55,7 +55,8 @@ Effect::ProcessStatus TunerEffect::processImpl(SampleFrame* buf, const f_cnt_t f
 	m_dsp.processBlock(buf, static_cast<int>(frames),
 		static_cast<double>(Engine::audioEngine()->outputSampleRate()), p);
 
-	return ProcessStatus::ContinueIfNotQuiet;
+	// Always continue running so silent tuning (Mute) does not trigger Effect auto-quit
+	return ProcessStatus::Continue;
 }
 
 extern "C"

@@ -443,6 +443,34 @@ AudioToolsDialog::AudioToolsDialog(QWidget* parent)
 
 	m_meterTimer.setInterval(33); // ~30 fps metering & live recording overview
 	connect(&m_meterTimer, &QTimer::timeout, this, &AudioToolsDialog::onMeterTimer);
+
+	if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
+	{
+		connect(ae->audioRecorder(), &AudioRecorder::recordingStopped, this,
+			[this](const QString& wavPath, int framesRecorded) {
+				m_recordTimeLabel->setText(QStringLiteral("00:00.0"));
+				refreshTrackList();
+				if (framesRecorded > 0 && !wavPath.isEmpty())
+				{
+					// Select the newly recorded clip if present on the target track
+					if (auto* rec = Engine::audioEngine()->audioRecorder(); rec && rec->targetTrack())
+					{
+						SampleTrack* track = rec->targetTrack();
+						for (int i = track->numOfClips() - 1; i >= 0; --i)
+						{
+							if (auto* sc = dynamic_cast<SampleClip*>(track->getClip(i)); sc && sc->sampleFile() == wavPath)
+							{
+								setTargetClip(sc);
+								return;
+							}
+						}
+					}
+					m_standaloneBuffer = SampleBuffer::fromFile(wavPath);
+					m_waveformWidget->setBuffer(m_standaloneBuffer);
+					updateAnalysisLabel();
+				}
+			});
+	}
 }
 
 AudioToolsDialog::~AudioToolsDialog()
@@ -1218,20 +1246,8 @@ void AudioToolsDialog::onRecordToggleClicked()
 
 	if (rec->isRecording())
 	{
-		const RecordingResult res = rec->stopRecording(true);
+		// Song::stop() finalizes AudioRecorder and emits recordingStopped -> updates UI & target clip
 		song->stop();
-		if (res.ok && res.createdClip)
-		{
-			setTargetClip(res.createdClip);
-		}
-		else if (res.ok && !res.wavPath.isEmpty())
-		{
-			m_standaloneBuffer = SampleBuffer::fromFile(res.wavPath);
-			m_waveformWidget->setBuffer(m_standaloneBuffer);
-			updateAnalysisLabel();
-		}
-		m_recordTimeLabel->setText(QStringLiteral("00:00.0"));
-		refreshTrackList();
 		return;
 	}
 
@@ -1243,15 +1259,19 @@ void AudioToolsDialog::onRecordToggleClicked()
 	}
 	if (target)
 	{
+		// Disarm other tracks so Song::playAndRecord() records onto the selected track
+		for (Track* t : song->tracks())
+		{
+			if (auto* st = dynamic_cast<SampleTrack*>(t); st && st != target && st->isRecordArmed())
+			{
+				st->setRecordArmed(false);
+			}
+		}
 		target->setRecordArmed(true);
 		target->setMonitorInput(m_monitorCheck->isChecked());
 	}
 
-	const TimePos startPos = song->getPlayPos(Song::PlayMode::Song);
-	if (rec->startRecording(target, startPos, Engine::audioEngine()->inputSampleRate()))
-	{
-		song->playSong();
-	}
+	song->playAndRecord();
 }
 
 void AudioToolsDialog::onLoadFileClicked()
@@ -1314,18 +1334,22 @@ void AudioToolsDialog::onAuditionClicked()
 		sample->setDeclickMode(m_targetClip->declickMode());
 	}
 
+	auto alive = std::make_shared<std::atomic<bool>>(true);
 	auto* handle = new SamplePlayHandle(sample, true);
+	handle->setAliveToken(alive);
 	m_previewHandle = handle;
+	m_previewAlive = std::move(alive);
 	Engine::audioEngine()->addPlayHandle(handle);
 }
 
 void AudioToolsDialog::onStopAuditionClicked()
 {
-	if (m_previewHandle)
+	if (m_previewHandle && m_previewAlive && m_previewAlive->load(std::memory_order_acquire))
 	{
 		Engine::audioEngine()->removePlayHandle(m_previewHandle);
-		m_previewHandle = nullptr;
 	}
+	m_previewHandle = nullptr;
+	m_previewAlive.reset();
 }
 
 void AudioToolsDialog::onInsertToSongClicked()

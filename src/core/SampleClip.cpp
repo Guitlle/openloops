@@ -212,9 +212,12 @@ void SampleClip::setSampleFile(const QString& sf)
 		// Keep the trim of a manually resized clip
 		if (getAutoResize()) { setStartTimeOffset(0); }
 
-		m_sample = Sample{std::move(buffer)};
-		applySampleProperties();
-		m_sampleThumbnailCache = std::move(thumbnailCache);
+		{
+			const auto guard = Engine::audioEngine()->requestChangesGuard();
+			m_sample = Sample{std::move(buffer)};
+			applySampleProperties();
+			m_sampleThumbnailCache = std::move(thumbnailCache);
+		}
 		updateLength();
 
 		fileChanged(m_sample.sampleFile());
@@ -373,6 +376,7 @@ void SampleClip::setTakeLane(int lane)
 	if (auto* st = dynamic_cast<SampleTrack*>(getTrack()))
 	{
 		st->updateAutoCrossfades();
+		emit st->takeLanesChanged();
 	}
 	if (Song* song = Engine::getSong()) { song->setModified(); }
 }
@@ -422,7 +426,7 @@ void SampleClip::setFadeCurve(FadeCurve curve)
 {
 	if (m_fadeCurve == curve) { return; }
 	m_fadeCurve = curve;
-	m_sample.setFadeCurve(curve);
+	applySampleProperties();
 	emit sampleChanged();
 	if (Song* song = Engine::getSong()) { song->setModified(); }
 }

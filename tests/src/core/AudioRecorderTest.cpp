@@ -324,6 +324,76 @@ private slots:
 		rec->stopRecording(false);
 		rec->setLatencyOffsetMs(0.0f);
 	}
+
+	void auditRegressionsCountInTakeLanesAndStaleHandle()
+	{
+		QTemporaryDir tmpDir;
+		QVERIFY(tmpDir.isValid());
+
+		AudioEngine* ae = Engine::audioEngine();
+		AudioRecorder* rec = ae->audioRecorder();
+		Song* song = Engine::getSong();
+		QVERIFY(ae && rec && song);
+
+		// 1. Multi-take splitTake(..., true) + final stopRecording(true) assigns sequential lanes 1, 2, 3 (no skipped lanes)
+		auto* takeTrack = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(takeTrack != nullptr);
+		takeTrack->setName("Sequential Takes");
+		rec->setCountInBars(0);
+		rec->setAutoThresholdEnabled(false);
+		rec->setLatencyCompEnabled(false);
+
+		std::vector<SampleFrame> blk(512, SampleFrame{0.3f, 0.3f});
+		QVERIFY(rec->startRecording(takeTrack, TimePos(0), 48000, tmpDir.path()));
+		rec->captureBlock(blk.data(), 512);
+		RecordingResult t1 = rec->splitTake(TimePos(0), false, true);
+		QVERIFY(t1.ok && t1.createdClip != nullptr);
+		QCOMPARE(t1.createdClip->takeLane(), 1);
+
+		rec->captureBlock(blk.data(), 512);
+		RecordingResult t2 = rec->splitTake(TimePos(0), false, true);
+		QVERIFY(t2.ok && t2.createdClip != nullptr);
+		QCOMPARE(t2.createdClip->takeLane(), 2);
+
+		rec->captureBlock(blk.data(), 512);
+		RecordingResult t3 = rec->stopRecording(true);
+		QVERIFY(t3.ok && t3.createdClip != nullptr);
+		QCOMPARE(t3.createdClip->takeLane(), 3);
+		QCOMPARE(takeTrack->numTakeLanes(), 3);
+
+		// 2. Song::playAndRecord() count-in alignment:
+		//    - Starting at bar 2 with 1-bar count-in rolls playhead back to bar 1 so recording punches in at bar 2
+		for (Track* t : song->tracks())
+		{
+			if (auto* st = dynamic_cast<SampleTrack*>(t)) { st->setRecordArmed(false); }
+		}
+		auto* ciTrack = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		ciTrack->setRecordArmed(true);
+		rec->setCountInBars(1);
+		song->setPlayPos(2 * DefaultTicksPerBar, Song::PlayMode::Song);
+		song->playAndRecord();
+		QVERIFY(song->isRecording());
+		QVERIFY(rec->isRecording());
+		QCOMPARE(song->getPlayPos(Song::PlayMode::Song).getTicks(), DefaultTicksPerBar);
+		RecordingResult stopped1 = rec->stopRecording(false);
+		QCOMPARE(stopped1.startPos.getTicks(), 2 * DefaultTicksPerBar);
+		song->stop();
+
+		//    - Starting at bar 0 with 1-bar count-in places clip at bar 1 (matching bars played after count-in)
+		song->setPlayPos(0, Song::PlayMode::Song);
+		song->playAndRecord();
+		QVERIFY(rec->isRecording());
+		RecordingResult stopped2 = rec->stopRecording(false);
+		QCOMPARE(stopped2.startPos.getTicks(), DefaultTicksPerBar);
+		song->stop();
+		rec->setCountInBars(0);
+		rec->setLatencyCompEnabled(true);
+
+		// 3. AudioEngine::removePlayHandle must NOT crash if given a stale/unregistered handle pointer
+		auto* dummyPtr = reinterpret_cast<PlayHandle*>(static_cast<uintptr_t>(0x1234));
+		ae->removePlayHandle(nullptr);
+		ae->removePlayHandle(dummyPtr);
+	}
 };
 
 QTEST_GUILESS_MAIN(AudioRecorderTest)

@@ -179,7 +179,7 @@ bool AudioRecorder::isRetroCaptureEnabled() const noexcept
 double AudioRecorder::retroAvailableSeconds() const noexcept
 {
 	const uint64_t written = m_retroWritePos.load(std::memory_order_acquire);
-	const uint64_t avail = std::min<uint64_t>(written, static_cast<uint64_t>(kRetroRingCapacity - 4096));
+	const uint64_t avail = std::min<uint64_t>(written, static_cast<uint64_t>(kRetroRingCapacity - 16384));
 	sample_rate_t sr = m_sampleRate > 0 ? m_sampleRate : 44100;
 	if (AudioEngine* ae = Engine::audioEngine(); ae && ae->inputSampleRate() > 0)
 	{
@@ -205,8 +205,9 @@ RecordingResult AudioRecorder::dumpRetrospectiveCapture(
 	res.sampleRate = sr;
 	res.startPos = startPos;
 
+	// Copy from the rolling ringbuffer immediately before any disk/UI I/O so RT capture cannot lap our read window
 	const uint64_t w = m_retroWritePos.load(std::memory_order_acquire);
-	const uint64_t maxSafe = static_cast<uint64_t>(kRetroRingCapacity - 4096);
+	const uint64_t maxSafe = static_cast<uint64_t>(kRetroRingCapacity - 16384);
 	const uint64_t avail = std::min<uint64_t>(w, maxSafe);
 	const double clampedSec = std::clamp(maxSeconds, 0.05, 60.0);
 	const uint64_t want = std::min<uint64_t>(avail, static_cast<uint64_t>(std::llround(clampedSec * static_cast<double>(sr))));
@@ -216,6 +217,13 @@ RecordingResult AudioRecorder::dumpRetrospectiveCapture(
 		res.ok = false;
 		res.error = QStringLiteral("Retrospective audio buffer is empty");
 		return res;
+	}
+
+	std::vector<SampleFrame> snapshot(static_cast<size_t>(want));
+	const uint64_t startIdx = w - want;
+	for (uint64_t i = 0; i < want; ++i)
+	{
+		snapshot[static_cast<size_t>(i)] = m_retroRing[static_cast<size_t>((startIdx + i) & kRetroRingMask)];
 	}
 
 	QString dir = outputDir;
@@ -244,13 +252,6 @@ RecordingResult AudioRecorder::dumpRetrospectiveCapture(
 	const QString stem = track ? sanitizeRecordingStem(track->name()) : QStringLiteral("retro_capture");
 	const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
 	const QString wavPath = QDir(dir).filePath(QStringLiteral("%1_retro_%2.wav").arg(stem).arg(stamp));
-
-	std::vector<SampleFrame> snapshot(static_cast<size_t>(want));
-	const uint64_t startIdx = w - want;
-	for (uint64_t i = 0; i < want; ++i)
-	{
-		snapshot[static_cast<size_t>(i)] = m_retroRing[static_cast<size_t>((startIdx + i) & kRetroRingMask)];
-	}
 
 	SF_INFO sfInfo{};
 	sfInfo.samplerate = sr;
@@ -441,8 +442,11 @@ RecordingResult AudioRecorder::splitTake(const TimePos& nextStartPos, bool muteP
 	{
 		if (useTakeLanes && track)
 		{
-			const int nextLane = track->numTakeLanes() + 1;
-			prev.createdClip->setTakeLane(nextLane);
+			if (prev.createdClip->takeLane() == 0)
+			{
+				const int nextLane = track->numTakeLanes() + 1;
+				prev.createdClip->setTakeLane(nextLane);
+			}
 			track->setTakeLanesExpanded(true);
 		}
 		else if (mutePreviousClip)
@@ -468,6 +472,12 @@ RecordingResult AudioRecorder::stopRecording(bool createClipOnTrack)
 	res.track = m_targetTrack.data();
 
 	const bool wasRecording = m_recording.exchange(false, std::memory_order_acq_rel);
+	// Wait briefly for any in-flight RT captureBlock() to finish pushing to the SPSC ring before draining
+	for (int spin = 0; spin < 200 && m_captureDepth.load(std::memory_order_acquire) > 0; ++spin)
+	{
+		std::this_thread::yield();
+		if (spin > 32) { std::this_thread::sleep_for(std::chrono::microseconds(100)); }
+	}
 	m_writerStopRequested.store(true, std::memory_order_release);
 
 	if (m_writerThread.joinable())
@@ -507,11 +517,18 @@ RecordingResult AudioRecorder::stopRecording(bool createClipOnTrack)
 
 	if (createClipOnTrack && m_targetTrack)
 	{
+		const int existingTakeLanes = m_targetTrack->numTakeLanes();
 		auto* clip = dynamic_cast<SampleClip*>(m_targetTrack->createClip(m_startPos));
 		if (clip)
 		{
 			clip->setSampleFile(res.wavPath);
 			clip->setDeclickMode(DeclickMode::Transient);
+			// If this track already uses Take Lanes (multi-take recording), preserve the final take on the next Take Lane
+			if (existingTakeLanes > 0)
+			{
+				clip->setTakeLane(existingTakeLanes + 1);
+				m_targetTrack->setTakeLanesExpanded(true);
+			}
 			res.createdClip = clip;
 			if (Song* song = Engine::getSong())
 			{
@@ -527,6 +544,19 @@ RecordingResult AudioRecorder::stopRecording(bool createClipOnTrack)
 
 void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcept
 {
+	struct CaptureDepthGuard
+	{
+		std::atomic<uint32_t>& depth;
+		explicit CaptureDepthGuard(std::atomic<uint32_t>& d) noexcept : depth(d)
+		{
+			depth.fetch_add(1, std::memory_order_acq_rel);
+		}
+		~CaptureDepthGuard() noexcept
+		{
+			depth.fetch_sub(1, std::memory_order_release);
+		}
+	} depthGuard{m_captureDepth};
+
 	if (frames <= 0)
 	{
 		m_monitorFrames.store(0, std::memory_order_relaxed);

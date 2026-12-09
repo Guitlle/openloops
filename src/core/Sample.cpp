@@ -58,6 +58,7 @@ Sample::Sample(const Sample& other)
 	, m_monoSum(other.monoSum())
 	, m_fadeInFrames(other.fadeInFrames())
 	, m_fadeOutFrames(other.fadeOutFrames())
+	, m_fadeStartFrame(other.fadeStartFrame())
 	, m_fadeCurve(static_cast<int>(other.fadeCurve()))
 	, m_declickMode(static_cast<int>(other.declickMode()))
 {
@@ -77,6 +78,7 @@ Sample::Sample(Sample&& other) noexcept
 	, m_monoSum(other.monoSum())
 	, m_fadeInFrames(other.fadeInFrames())
 	, m_fadeOutFrames(other.fadeOutFrames())
+	, m_fadeStartFrame(other.fadeStartFrame())
 	, m_fadeCurve(static_cast<int>(other.fadeCurve()))
 	, m_declickMode(static_cast<int>(other.declickMode()))
 {
@@ -97,6 +99,7 @@ auto Sample::operator=(const Sample& other) -> Sample&
 	m_monoSum = other.monoSum();
 	m_fadeInFrames = other.fadeInFrames();
 	m_fadeOutFrames = other.fadeOutFrames();
+	m_fadeStartFrame = other.fadeStartFrame();
 	m_fadeCurve = static_cast<int>(other.fadeCurve());
 	m_declickMode = static_cast<int>(other.declickMode());
 
@@ -118,6 +121,7 @@ auto Sample::operator=(Sample&& other) noexcept -> Sample&
 	m_monoSum = other.monoSum();
 	m_fadeInFrames = other.fadeInFrames();
 	m_fadeOutFrames = other.fadeOutFrames();
+	m_fadeStartFrame = other.fadeStartFrame();
 	m_fadeCurve = static_cast<int>(other.fadeCurve());
 	m_declickMode = static_cast<int>(other.declickMode());
 
@@ -165,7 +169,8 @@ f_cnt_t Sample::render(SampleFrame* dst, f_cnt_t size, PlaybackState* state, Loo
 {
 	const int startF = startFrame();
 	const int endF = endFrame();
-	const int span = std::max(0, endF - startF);
+	const int fadeOrigin = fadeStartFrame() >= 0 ? fadeStartFrame() : startF;
+	const int fadeSpan = std::max(0, endF - fadeOrigin);
 	const float amp = amplification();
 	const bool rev = reversed();
 	const bool invPhase = invertPhase();
@@ -177,8 +182,8 @@ f_cnt_t Sample::render(SampleFrame* dst, f_cnt_t size, PlaybackState* state, Loo
 	const int declickFrames = declickMs > 0.0f
 		? static_cast<int>(std::lround(declickMs * 0.001f * static_cast<float>(m_buffer->sampleRate())))
 		: 0;
-	const int effFadeIn = std::min(span, std::max(fadeInFrames(), declickFrames));
-	const int effFadeOut = std::min(span, std::max(fadeOutFrames(), declickFrames));
+	const int effFadeIn = std::min(fadeSpan, std::max(fadeInFrames(), declickFrames));
+	const int effFadeOut = std::min(fadeSpan, std::max(fadeOutFrames(), declickFrames));
 
 	for (f_cnt_t frame = 0; frame < size; ++frame)
 	{
@@ -216,7 +221,7 @@ f_cnt_t Sample::render(SampleFrame* dst, f_cnt_t size, PlaybackState* state, Loo
 		if (loop == Loop::Off && (effFadeIn > 0 || effFadeOut > 0))
 		{
 			float env = 1.0f;
-			const int rel = state->m_frameIndex - startF;
+			const int rel = state->m_frameIndex - fadeOrigin;
 			if (effFadeIn > 0 && rel >= 0 && rel < effFadeIn)
 			{
 				const float t = effFadeIn > 1 ? static_cast<float>(rel) / static_cast<float>(effFadeIn - 1) : 1.0f;

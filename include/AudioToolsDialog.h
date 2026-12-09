@@ -18,6 +18,7 @@
 #include <QPointer>
 #include <QTimer>
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -108,6 +109,7 @@ private:
 	QPointer<SampleClip> m_targetClip;
 	std::shared_ptr<const SampleBuffer> m_standaloneBuffer;
 	SamplePlayHandle* m_previewHandle = nullptr;
+	std::shared_ptr<std::atomic<bool>> m_previewAlive;
 	bool m_updatingControls = false;
 
 	// Live Recorder section

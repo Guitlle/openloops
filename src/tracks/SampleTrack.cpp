@@ -117,20 +117,21 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 	{
 		// Determine active lane when Take Lanes are present:
 		// - If a specific lane is soloed, audition only that lane.
-		// - Else if any clip lives in a Take Lane (>0) AND Lane 0 has comped clips, play only Lane 0.
-		bool hasTakeLaneClips = false;
+		// - Else if Lane 0 has comped clips, play Lane 0 (the active comp).
+		// - Else if only Take Lanes (>0) exist, play the latest (highest) take lane instead of stacking all takes.
+		int highestTakeLane = 0;
 		bool hasCompLaneClips = false;
 		for (int i = 0; i < numOfClips(); ++i)
 		{
 			if (auto* sc = dynamic_cast<SampleClip*>(getClip(i)))
 			{
-				if (sc->takeLane() > 0) { hasTakeLaneClips = true; }
+				if (sc->takeLane() > 0) { highestTakeLane = std::max(highestTakeLane, sc->takeLane()); }
 				else { hasCompLaneClips = true; }
 			}
 		}
 		const int activeLaneFilter = (m_soloTakeLane >= 0)
 			? m_soloTakeLane
-			: ((hasTakeLaneClips && hasCompLaneClips) ? 0 : -1);
+			: (highestTakeLane > 0 ? (hasCompLaneClips ? 0 : highestTakeLane) : -1);
 
 		bool nowPlaying = false;
 		for( int i = 0; i < numOfClips(); ++i )
@@ -150,6 +151,8 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 				{
 					auto bufferFramesPerTick = Engine::framesPerTick(sClip->sample().sampleRate());
 					f_cnt_t sampleStart = bufferFramesPerTick * ( _start - sClip->startPosition() - sClip->startTimeOffset() );
+					f_cnt_t clipOriginFrame = std::max<f_cnt_t>(0,
+						static_cast<f_cnt_t>(std::llround(bufferFramesPerTick * (-sClip->startTimeOffset().getTicks()))));
 					f_cnt_t clipFrameLength = bufferFramesPerTick * ( sClip->endPosition() - sClip->startPosition() - sClip->startTimeOffset() );
 					f_cnt_t sampleBufferLength = sClip->sample().sampleSize();
 					//if the Clip smaller than the sample length we play only until Clip end
@@ -159,6 +162,7 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 					if( sampleStart < sampleBufferLength )
 					{
 						sClip->setSampleStartFrame( sampleStart );
+						sClip->sample().setFadeStartFrame( clipOriginFrame );
 						sClip->setSamplePlayLength( samplePlayLength );
 						clips.push_back( sClip );
 						sClip->setIsPlaying( true );
@@ -477,110 +481,128 @@ SampleClip* SampleTrack::compRegionFromTake(
 
 	auto compBuf = AudioTools::crop(srcBuf, f0, f1);
 
-	// 2. Carve out [selStart, selEnd) on Lane 0 (Main Comp Lane) so adjacent takes never double-play
-	std::vector<SampleClip*> lane0Clips;
-	for (int i = 0; i < numOfClips(); ++i)
+	// Snapshot source clip properties before mutating the track under the AudioEngine model lock
+	const float srcGainDb = srcClip->gainDb();
+	const float srcPitchSt = srcClip->pitchSemitones();
+	const DeclickMode srcDeclick = srcClip->declickMode() == DeclickMode::None ? DeclickMode::Transient : srcClip->declickMode();
+
+	SampleClip* compClip = nullptr;
 	{
-		if (auto* sc = dynamic_cast<SampleClip*>(getClip(i)); sc && sc->takeLane() == 0)
-		{
-			lane0Clips.push_back(sc);
-		}
-	}
+		const auto modelGuard = Engine::audioEngine()->requestChangesGuard();
+		Engine::audioEngine()->removePlayHandlesOfTypes(this, PlayHandle::Type::SamplePlayHandle);
+		setPlayingClips(false);
 
-	for (SampleClip* existing : lane0Clips)
-	{
-		const tick_t cStart = existing->startPosition().getTicks();
-		const tick_t cEnd = existing->endPosition().getTicks();
-		if (cEnd <= selStart || cStart >= selEnd) { continue; }
-
-		if (cStart >= selStart && cEnd <= selEnd)
+		// 2. Carve out [selStart, selEnd) on Lane 0 (Main Comp Lane) so adjacent takes never double-play
+		std::vector<SampleClip*> lane0Clips;
+		for (int i = 0; i < numOfClips(); ++i)
 		{
-			// Completely covered by the new comp phrase -> remove cleanly
-			delete existing;
-		}
-		else if (cStart < selStart && cEnd > selEnd)
-		{
-			// Split existing Lane 0 clip into left [cStart, selStart) and right [selEnd, cEnd)
-			const SampleBuffer& eb = existing->sample().buffer();
-			const f_cnt_t cutL = tickToFrameInClip(existing, selStart);
-			const f_cnt_t cutR = tickToFrameInClip(existing, selEnd);
-			const f_cnt_t totalF = static_cast<f_cnt_t>(eb.size());
-			const float gDb = existing->gainDb();
-			const float pSt = existing->pitchSemitones();
-			const DeclickMode dc = existing->declickMode();
-
-			if (cutR < totalF)
+			if (auto* sc = dynamic_cast<SampleClip*>(getClip(i)); sc && sc->takeLane() == 0)
 			{
-				auto rightBuf = AudioTools::crop(eb, cutR, totalF);
-				auto* rightClip = dynamic_cast<SampleClip*>(createClip(TimePos(selEnd)));
-				if (rightClip)
+				lane0Clips.push_back(sc);
+			}
+		}
+
+		for (SampleClip* existing : lane0Clips)
+		{
+			const tick_t cStart = existing->startPosition().getTicks();
+			const tick_t cEnd = existing->endPosition().getTicks();
+			if (cEnd <= selStart || cStart >= selEnd) { continue; }
+
+			if (cStart >= selStart && cEnd <= selEnd)
+			{
+				// Completely covered by the new comp phrase -> remove cleanly
+				delete existing;
+			}
+			else if (cStart < selStart && cEnd > selEnd)
+			{
+				// Split existing Lane 0 clip into left [cStart, selStart) and right [selEnd, cEnd)
+				const SampleBuffer& eb = existing->sample().buffer();
+				const f_cnt_t cutL = tickToFrameInClip(existing, selStart);
+				const f_cnt_t cutR = tickToFrameInClip(existing, selEnd);
+				const f_cnt_t totalF = static_cast<f_cnt_t>(eb.size());
+				const float gDb = existing->gainDb();
+				const float pSt = existing->pitchSemitones();
+				const DeclickMode dc = existing->declickMode();
+
+				if (cutR < totalF)
 				{
-					rightClip->setSampleBuffer(rightBuf);
-					rightClip->setTakeLane(0);
-					rightClip->setGainDb(gDb);
-					rightClip->setPitchSemitones(pSt);
-					rightClip->setDeclickMode(dc);
-					rightClip->setAutoResize(false);
-					rightClip->changeLength(TimePos(cEnd - selEnd));
+					auto rightBuf = AudioTools::crop(eb, cutR, totalF);
+					auto* rightClip = dynamic_cast<SampleClip*>(createClip(TimePos(selEnd)));
+					if (rightClip)
+					{
+						rightClip->setSampleBuffer(rightBuf);
+						rightClip->setStartTimeOffset(TimePos(0));
+						rightClip->setTakeLane(0);
+						rightClip->setGainDb(gDb);
+						rightClip->setPitchSemitones(pSt);
+						rightClip->setDeclickMode(dc);
+						rightClip->setAutoResize(false);
+						rightClip->changeLength(TimePos(cEnd - selEnd));
+					}
+				}
+				if (cutL > 0)
+				{
+					existing->setSampleBuffer(AudioTools::crop(eb, 0, cutL));
+					existing->setAutoResize(false);
+					existing->changeLength(TimePos(selStart - cStart));
+				}
+				else
+				{
+					delete existing;
 				}
 			}
-			if (cutL > 0)
+			else if (cStart < selStart && cEnd > selStart)
 			{
-				existing->setSampleBuffer(AudioTools::crop(eb, 0, cutL));
-				existing->setAutoResize(false);
-				existing->changeLength(TimePos(selStart - cStart));
+				// Trim right side of existing clip at selStart
+				const SampleBuffer& eb = existing->sample().buffer();
+				const f_cnt_t cutL = tickToFrameInClip(existing, selStart);
+				if (cutL > 0)
+				{
+					existing->setSampleBuffer(AudioTools::crop(eb, 0, cutL));
+					existing->setAutoResize(false);
+					existing->changeLength(TimePos(selStart - cStart));
+				}
+				else
+				{
+					delete existing;
+				}
 			}
-			else
+			else if (cStart < selEnd && cEnd > selEnd)
 			{
-				delete existing;
+				// Trim left side of existing clip at selEnd
+				const SampleBuffer& eb = existing->sample().buffer();
+				const f_cnt_t cutR = tickToFrameInClip(existing, selEnd);
+				const f_cnt_t totalF = static_cast<f_cnt_t>(eb.size());
+				if (cutR < totalF)
+				{
+					existing->setSampleBuffer(AudioTools::crop(eb, cutR, totalF));
+					existing->setStartTimeOffset(TimePos(0));
+					existing->movePosition(TimePos(selEnd));
+					existing->setAutoResize(false);
+					existing->changeLength(TimePos(cEnd - selEnd));
+				}
+				else
+				{
+					delete existing;
+				}
 			}
 		}
-		else if (cStart < selStart && cEnd > selStart)
+
+		// 3. Insert the comped phrase onto Lane 0 at extStart (overlaps by pad ticks -> auto-crossfaded!)
+		compClip = dynamic_cast<SampleClip*>(createClip(TimePos(extStart)));
+		if (compClip)
 		{
-			// Trim right side of existing clip at selStart
-			const SampleBuffer& eb = existing->sample().buffer();
-			const f_cnt_t cutL = tickToFrameInClip(existing, selStart);
-			if (cutL > 0)
-			{
-				existing->setSampleBuffer(AudioTools::crop(eb, 0, cutL));
-				existing->setAutoResize(false);
-				existing->changeLength(TimePos(selStart - cStart));
-			}
-			else
-			{
-				delete existing;
-			}
-		}
-		else if (cStart < selEnd && cEnd > selEnd)
-		{
-			// Trim left side of existing clip at selEnd
-			const SampleBuffer& eb = existing->sample().buffer();
-			const f_cnt_t cutR = tickToFrameInClip(existing, selEnd);
-			const f_cnt_t totalF = static_cast<f_cnt_t>(eb.size());
-			if (cutR < totalF)
-			{
-				existing->setSampleBuffer(AudioTools::crop(eb, cutR, totalF));
-				existing->movePosition(TimePos(selEnd));
-				existing->setAutoResize(false);
-				existing->changeLength(TimePos(cEnd - selEnd));
-			}
-			else
-			{
-				delete existing;
-			}
+			compClip->setSampleBuffer(compBuf);
+			compClip->setTakeLane(0);
+			compClip->setGainDb(srcGainDb);
+			compClip->setPitchSemitones(srcPitchSt);
+			compClip->setDeclickMode(srcDeclick);
+			compClip->setAutoResize(false);
+			compClip->changeLength(TimePos(extEnd - extStart));
 		}
 	}
 
-	// 3. Insert the comped phrase onto Lane 0 at extStart (overlaps by pad ticks -> auto-crossfaded!)
-	auto* compClip = dynamic_cast<SampleClip*>(createClip(TimePos(extStart)));
 	if (!compClip) { return nullptr; }
-	compClip->setSampleBuffer(compBuf);
-	compClip->setTakeLane(0);
-	compClip->setGainDb(srcClip->gainDb());
-	compClip->setPitchSemitones(srcClip->pitchSemitones());
-	compClip->setDeclickMode(srcClip->declickMode() == DeclickMode::None ? DeclickMode::Transient : srcClip->declickMode());
-	compClip->setAutoResize(false);
-	compClip->changeLength(TimePos(extEnd - extStart));
 
 	updateAutoCrossfades();
 	emit takeLanesChanged();

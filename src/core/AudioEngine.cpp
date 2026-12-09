@@ -526,7 +526,25 @@ bool AudioEngine::addPlayHandle( PlayHandle* handle )
 
 void AudioEngine::removePlayHandle(PlayHandle * ph)
 {
+	if (!ph) { return; }
 	requestChangeInModel();
+
+	// Verify handle is still live in m_newPlayHandles or m_playHandles before dereferencing it
+	bool isRegistered = false;
+	for (LocklessListElement* e = m_newPlayHandles.first(); e; e = e->next)
+	{
+		if (e->value == ph) { isRegistered = true; break; }
+	}
+	if (!isRegistered)
+	{
+		isRegistered = (std::ranges::find(m_playHandles, ph) != m_playHandles.end());
+	}
+	if (!isRegistered)
+	{
+		doneChangeInModel();
+		return;
+	}
+
 	// check thread affinity as we must not delete play-handles
 	// which were created in a thread different than the audio engine thread
 	if (ph->affinityMatters() && ph->affinity() == QThread::currentThread())

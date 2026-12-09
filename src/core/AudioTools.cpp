@@ -634,15 +634,17 @@ std::shared_ptr<const SampleBuffer> AudioTools::timeStretch(
 	size_t prevSrcPos = 0;
 	for (size_t outPos = hopS; outPos < outLen; outPos += hopS)
 	{
+		const size_t maxK = std::min(winSize, outLen - outPos);
+		const size_t maxSrcStart = (inLen > maxK) ? (inLen - maxK) : 0;
 		const int idealSrc = static_cast<int>(std::llround(static_cast<double>(outPos) / ratio));
 		const size_t naturalCont = prevSrcPos + hopS;
 
 		// Search around idealSrc for highest normalized cross-correlation with naturalCont
-		int bestSrc = std::clamp(idealSrc, 0, static_cast<int>(inLen > 1 ? inLen - 1 : 0));
+		int bestSrc = std::clamp(idealSrc, 0, static_cast<int>(maxSrcStart));
 		if (naturalCont + hopS < inLen)
 		{
 			const int minCand = std::max(0, idealSrc - searchDelta);
-			const int maxCand = std::min(static_cast<int>(inLen - hopS), idealSrc + searchDelta);
+			const int maxCand = std::min(static_cast<int>(std::min(maxSrcStart, inLen - hopS)), idealSrc + searchDelta);
 			if (maxCand >= minCand)
 			{
 				const size_t corrLen = std::min<size_t>(hopS, 256);
@@ -682,7 +684,6 @@ std::shared_ptr<const SampleBuffer> AudioTools::timeStretch(
 		}
 
 		const size_t srcPos = static_cast<size_t>(std::max(0, bestSrc));
-		const size_t maxK = std::min(winSize, outLen - outPos);
 		for (size_t k = 0; k < maxK; ++k)
 		{
 			const size_t sIdx = srcPos + k;
@@ -793,6 +794,21 @@ std::shared_ptr<const SampleBuffer> AudioTools::pitchShiftPreserveDuration(
 		inOffset += used;
 		outOffset += gen;
 		if (used == 0 && gen == 0) { break; }
+	}
+
+	// Flush internal Sinc FIR filter latency so the final frames are never dropped/truncated
+	if (outOffset < targetFrames)
+	{
+		std::array<SampleFrame, 512> zeroPad{};
+		for (int guard = 0; outOffset < targetFrames && guard < 16; ++guard)
+		{
+			const size_t outRem = targetFrames - outOffset;
+			const auto [used, gen] = resampler.process(
+				{&zeroPad[0][0], 2, static_cast<f_cnt_t>(zeroPad.size())},
+				{&out[outOffset][0], 2, static_cast<f_cnt_t>(outRem)});
+			outOffset += gen;
+			if (used == 0 && gen == 0) { break; }
+		}
 	}
 
 	return std::make_shared<const SampleBuffer>(std::move(out), sr);
@@ -915,11 +931,16 @@ int AudioTools::sliceAtTransients(SampleClip* clip, float sensitivity, float min
 	const tick_t baseTick = clip->startPosition().getTicks();
 	const float gainDb = clip->gainDb();
 	const float pitchSt = clip->pitchSemitones();
+	const int takeLane = clip->takeLane();
+	const bool invPhase = clip->invertPhase();
+	const bool swapLR = clip->swapStereo();
+	const bool mono = clip->monoSum();
 	const DeclickMode declick = (clip->declickMode() == DeclickMode::None)
 		? DeclickMode::Transient
 		: clip->declickMode();
 	const auto color = clip->color();
-	const QString baseName = clip->name();
+	const QString baseName = !clip->getName().isEmpty() ? clip->getName() : clip->name();
+	const double freqRatio = static_cast<double>(clip->sample().frequency()) / static_cast<double>(DefaultBaseFreq);
 	const double framesPerTick = std::max(1.0, static_cast<double>(Engine::framesPerTick(buf.sampleRate())));
 
 	// Pre-slice buffers
@@ -930,28 +951,41 @@ int AudioTools::sliceAtTransients(SampleClip* clip, float sensitivity, float min
 		sliceBuffers.push_back(crop(buf, cuts[static_cast<size_t>(i)], cuts[static_cast<size_t>(i + 1)]));
 	}
 
-	// Keep slice 0 inside the original clip (preserves view identity/selection) and spawn slices 1..N-1
-	clip->setSampleBuffer(sliceBuffers[0]);
-	clip->setGainDb(gainDb);
-	clip->setPitchSemitones(pitchSt);
-	clip->setDeclickMode(declick);
-	clip->setAutoResize(true);
-	clip->updateLength();
-
-	for (int i = 1; i < numSlices; ++i)
 	{
-		const tick_t offsetTicks = static_cast<tick_t>(
-			std::llround(static_cast<double>(cuts[static_cast<size_t>(i)]) / framesPerTick));
-		auto* sliceClip = dynamic_cast<SampleClip*>(track->createClip(TimePos(baseTick + offsetTicks)));
-		if (!sliceClip) { continue; }
-		sliceClip->setSampleBuffer(sliceBuffers[static_cast<size_t>(i)]);
-		sliceClip->setGainDb(gainDb);
-		sliceClip->setPitchSemitones(pitchSt);
-		sliceClip->setDeclickMode(declick);
-		if (color) { sliceClip->setColor(color); }
-		if (!baseName.isEmpty()) { static_cast<Clip*>(sliceClip)->setName(QStringLiteral("%1 #%2").arg(baseName).arg(i + 1)); }
-		sliceClip->setAutoResize(true);
-		sliceClip->updateLength();
+		const auto guard = Engine::audioEngine()->requestChangesGuard();
+
+		// Keep slice 0 inside the original clip (preserves view identity/selection) and spawn slices 1..N-1
+		clip->setSampleBuffer(sliceBuffers[0]);
+		clip->setGainDb(gainDb);
+		clip->setPitchSemitones(pitchSt);
+		clip->setDeclickMode(declick);
+		clip->setAutoResize(true);
+		clip->updateLength();
+
+		for (int i = 1; i < numSlices; ++i)
+		{
+			const tick_t offsetTicks = static_cast<tick_t>(
+				std::llround((static_cast<double>(cuts[static_cast<size_t>(i)]) * freqRatio) / framesPerTick));
+			auto* sliceClip = dynamic_cast<SampleClip*>(track->createClip(TimePos(baseTick + offsetTicks)));
+			if (!sliceClip) { continue; }
+			sliceClip->setSampleBuffer(sliceBuffers[static_cast<size_t>(i)]);
+			sliceClip->setTakeLane(takeLane);
+			sliceClip->setGainDb(gainDb);
+			sliceClip->setPitchSemitones(pitchSt);
+			sliceClip->setDeclickMode(declick);
+			sliceClip->setInvertPhase(invPhase);
+			sliceClip->setSwapStereo(swapLR);
+			sliceClip->setMonoSum(mono);
+			if (color) { sliceClip->setColor(color); }
+			if (!baseName.isEmpty())
+			{
+				const QString label = QStringLiteral("%1 #%2").arg(baseName).arg(i + 1);
+				sliceClip->setName(label);
+				static_cast<Clip*>(sliceClip)->setName(label);
+			}
+			sliceClip->setAutoResize(true);
+			sliceClip->updateLength();
+		}
 	}
 
 	if (Song* song = Engine::getSong())

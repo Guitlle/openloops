@@ -407,6 +407,63 @@ private slots:
 		QVERIFY2(c2->autoCrossfadeInMs() > 10.0f,
 			qPrintable(QStringLiteral("Expected comp splice auto-crossfade, got %1 ms").arg(c2->autoCrossfadeInMs())));
 	}
+
+	void auditRegressionsMidClipFadePitchTailAndTakeLanes()
+	{
+		// 1. Mid-clip seek must NOT re-trigger a clip's Fade-In!
+		constexpr int sr = 48000;
+		auto flatBuf = std::make_shared<SampleBuffer>(std::vector<SampleFrame>(sr, SampleFrame{0.8f, 0.8f}), sr); // 1.0s constant amplitude
+		Sample sample(flatBuf);
+		sample.setFadeInFrames(sr / 5);  // 200 ms fade-in (9600 frames)
+		sample.setFadeStartFrame(0);     // Clip origin is frame 0
+		sample.setStartFrame(sr / 2);    // Seek to 500 ms (well past the 200 ms fade-in!)
+		sample.setEndFrame(sr);
+
+		Sample::PlaybackState st;
+		std::vector<SampleFrame> out(512, SampleFrame{0.0f, 0.0f});
+		QVERIFY(sample.play(out.data(), &st, out.size()));
+		// First rendered samples after mid-clip seek must be near full 0.8 amplitude, NOT faded in from 0!
+		QVERIFY2(out[32][0] > 0.7f,
+			qPrintable(QStringLiteral("Mid-clip seek erroneously re-triggered fade-in (got %1)").arg(out[32][0])));
+
+		// 2. pitchShiftPreserveDuration must flush Sinc FIR latency so the tail is not zero-padded
+		auto sine = makeSineBuffer(440.0f, 0.7f, sr / 2, sr);
+		auto down = AudioTools::pitchShiftPreserveDuration(*sine, -5.0f);
+		auto up = AudioTools::pitchShiftPreserveDuration(*sine, 5.0f);
+		QCOMPARE(down->size(), sine->size());
+		QCOMPARE(up->size(), sine->size());
+
+		float downTailPeak = 0.0f;
+		float upTailPeak = 0.0f;
+		for (size_t i = down->size() - 64; i < down->size(); ++i)
+		{
+			downTailPeak = std::max(downTailPeak, std::abs(down->data()[i][0]));
+			upTailPeak = std::max(upTailPeak, std::abs(up->data()[i][0]));
+		}
+		QVERIFY2(downTailPeak > 0.05f, qPrintable(QStringLiteral("Pitch-down tail truncated to %1").arg(downTailPeak)));
+		QVERIFY2(upTailPeak > 0.05f, qPrintable(QStringLiteral("Pitch-up tail truncated to %1").arg(upTailPeak)));
+
+		// 3. Uncomped multi-take track plays ONLY the latest take lane (not stacking all takes simultaneously)
+		Song* song = Engine::getSong();
+		auto* track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(track != nullptr);
+		auto* take1 = dynamic_cast<SampleClip*>(track->createClip(TimePos(0)));
+		take1->setSampleBuffer(flatBuf);
+		take1->setTakeLane(1);
+		take1->setAutoResize(false);
+		take1->changeLength(TimePos(DefaultTicksPerBar));
+
+		auto* take2 = dynamic_cast<SampleClip*>(track->createClip(TimePos(0)));
+		take2->setSampleBuffer(flatBuf);
+		take2->setTakeLane(2);
+		take2->setAutoResize(false);
+		take2->changeLength(TimePos(DefaultTicksPerBar));
+
+		track->play(TimePos(0), 256, 0, -1);
+		QVERIFY(!take1->isPlaying());
+		QVERIFY(take2->isPlaying());
+		track->updateClips();
+	}
 };
 
 QTEST_GUILESS_MAIN(AudioToolsTest)

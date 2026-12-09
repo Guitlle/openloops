@@ -88,6 +88,7 @@ public:
 
 	QString getName() const;
 	const QString& getNameRef() const;
+	void setName(const QString& name);
 
 	SampleClip* clone() override
 	{
@@ -179,7 +180,6 @@ private:
 	friend class gui::SampleClipView;
 
 	void resetName();
-	void setName(const QString& name);
 	void fileChanged(const QString& fileName);
 
 
