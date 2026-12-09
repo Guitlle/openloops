@@ -1,5 +1,5 @@
 /*
- * LimiterView.h - Custom UI for Limiter / Soft Clipper effect plugin
+ * LimiterView.h - High-DPI UI for Unified True-Peak Limiter & LUFS Loudness Meter
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -14,23 +14,41 @@
 #ifndef OPENLOOPS_LIMITER_VIEW_H
 #define OPENLOOPS_LIMITER_VIEW_H
 
+#include <array>
+
 #include <QTimer>
+#include <QWidget>
 
 #include "EffectControlDialog.h"
+#include "LimiterDsp.h"
 
+class QCheckBox;
 class QComboBox;
-class QLabel;
+class QDoubleSpinBox;
 
 namespace lmms
 {
-
 class LimiterControls;
+}
 
-namespace gui
+namespace lmms::gui
 {
 
-class Knob;
-class LimiterMeterWidget;
+class LimiterCanvas : public QWidget
+{
+	Q_OBJECT
+public:
+	explicit LimiterCanvas(LimiterControls* controls, QWidget* parent = nullptr);
+	~LimiterCanvas() override = default;
+
+protected:
+	void paintEvent(QPaintEvent* event) override;
+
+private:
+	LimiterControls* m_controls = nullptr;
+	QTimer m_timer;
+	std::array<LimiterHistoryTap::Bin, LimiterHistoryTap::kHistorySize> m_history{};
+};
 
 class LimiterView : public EffectControlDialog
 {
@@ -40,21 +58,23 @@ public:
 	~LimiterView() override = default;
 
 private slots:
-	void updateMeters();
+	void syncFromModels();
 
 private:
 	LimiterControls* m_controls = nullptr;
-	Knob* m_gainKnob = nullptr;
-	Knob* m_ceilingKnob = nullptr;
-	Knob* m_releaseKnob = nullptr;
-	Knob* m_lookaheadKnob = nullptr;
+	LimiterCanvas* m_canvas = nullptr;
+
 	QComboBox* m_modeCombo = nullptr;
-	QLabel* m_grLabel = nullptr;
-	LimiterMeterWidget* m_meter = nullptr;
-	QTimer m_timer;
+	QDoubleSpinBox* m_gainSpin = nullptr;
+	QDoubleSpinBox* m_ceilingSpin = nullptr;
+	QDoubleSpinBox* m_releaseSpin = nullptr;
+	QDoubleSpinBox* m_lookaheadSpin = nullptr;
+	QCheckBox* m_autoRelCheck = nullptr;
+	QCheckBox* m_truePeakCheck = nullptr;
+
+	bool m_syncing = false;
 };
 
-} // namespace gui
-} // namespace lmms
+} // namespace lmms::gui
 
 #endif // OPENLOOPS_LIMITER_VIEW_H

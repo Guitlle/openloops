@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(grooveshaper
+	GrooveShaperDsp.h
+	GrooveShaperControls.cpp
+	GrooveShaperEffect.cpp
+	GrooveShaperView.cpp
+	MOCFILES
+	GrooveShaperControls.h
+	GrooveShaperView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

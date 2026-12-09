@@ -33,7 +33,7 @@ public:
 	void loadSettings(const QDomElement& parent) override;
 
 	QString nodeName() const override { return QStringLiteral("chorusflangercontrols"); }
-	int controlCount() override { return 6; }
+	int controlCount() override { return 7; }
 
 	gui::EffectControlDialog* createView() override;
 
@@ -42,6 +42,7 @@ public:
 	FloatModel& depthModel() { return m_depth; }
 	FloatModel& feedbackModel() { return m_feedback; }
 	FloatModel& spreadModel() { return m_spread; }
+	FloatModel& toneModel() { return m_tone; }
 	FloatModel& mixModel() { return m_mix; }
 
 	ChorusFlangerEffect* effect() const { return m_effect; }
@@ -53,6 +54,7 @@ private:
 	FloatModel m_depth;
 	FloatModel m_feedback;
 	FloatModel m_spread;
+	FloatModel m_tone;
 	FloatModel m_mix;
 };
 

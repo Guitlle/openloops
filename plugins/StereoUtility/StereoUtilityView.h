@@ -49,9 +49,11 @@ private:
 	Knob* m_panKnob = nullptr;
 	Knob* m_widthKnob = nullptr;
 	Knob* m_monoBassKnob = nullptr;
+	Knob* m_widenerKnob = nullptr;
 	QCheckBox* m_invLCheck = nullptr;
 	QCheckBox* m_invRCheck = nullptr;
 	QCheckBox* m_swapCheck = nullptr;
+	QCheckBox* m_muteCheck = nullptr;
 	QComboBox* m_listenCombo = nullptr;
 	QLabel* m_corrLabel = nullptr;
 	CorrelationMeterWidget* m_corrMeter = nullptr;

@@ -36,6 +36,7 @@ SET(LMMS_PLUGIN_LIST
 	Dispersion
 	Eq
 	FrequencyShifter
+	GrooveShaper
 	Limiter
 	LOMM
 	NoiseGate
@@ -44,6 +45,7 @@ SET(LMMS_PLUGIN_LIST
 	PeakControllerEffect
 	ReverbSC
 	SlewDistortion
+	SoftClipper
 	SpectrumAnalyzer
 	StereoUtility
 	TransientShaper

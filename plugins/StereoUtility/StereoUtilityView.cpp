@@ -79,7 +79,7 @@ StereoUtilityView::StereoUtilityView(StereoUtilityControls* controls)
 	: EffectControlDialog(controls)
 	, m_controls(controls)
 {
-	setFixedSize(360, 198);
+	setFixedSize(405, 202);
 	setStyleSheet(QStringLiteral(
 		"QWidget { background: #191c22; color: #e2e8f0; }"
 		"QComboBox { background: #232730; color: #e2e8f0; border: 1px solid #3b4252; border-radius: 4px; padding: 2px 6px; }"
@@ -116,7 +116,7 @@ StereoUtilityView::StereoUtilityView(StereoUtilityControls* controls)
 	root->addLayout(corrRow);
 
 	auto* knobRow = new QHBoxLayout();
-	knobRow->setSpacing(12);
+	knobRow->setSpacing(10);
 	auto makeKnob = [&](FloatModel& model, const QString& label, const QString& unit) -> Knob* {
 		auto* k = new Knob(KnobType::Bright26, label, this);
 		k->setModel(&model);
@@ -127,12 +127,14 @@ StereoUtilityView::StereoUtilityView(StereoUtilityControls* controls)
 	m_panKnob = makeKnob(controls->panModel(), tr("PAN"), QStringLiteral("%"));
 	m_widthKnob = makeKnob(controls->widthModel(), tr("WIDTH"), QStringLiteral("%"));
 	m_monoBassKnob = makeKnob(controls->monoBassModel(), tr("MONO B"), QStringLiteral(" Hz"));
+	m_widenerKnob = makeKnob(controls->widenerModel(), tr("WIDEN"), QStringLiteral("%"));
 
 	knobRow->addStretch(1);
 	knobRow->addWidget(m_gainKnob);
 	knobRow->addWidget(m_panKnob);
 	knobRow->addWidget(m_widthKnob);
 	knobRow->addWidget(m_monoBassKnob);
+	knobRow->addWidget(m_widenerKnob);
 	knobRow->addStretch(1);
 	root->addLayout(knobRow);
 
@@ -149,10 +151,15 @@ StereoUtilityView::StereoUtilityView(StereoUtilityControls* controls)
 	m_swapCheck->setChecked(controls->swapLRModel().value());
 	connect(m_swapCheck, &QCheckBox::toggled, this, [this](bool c) { m_controls->swapLRModel().setValue(c); });
 
+	m_muteCheck = new QCheckBox(tr("Mute"), this);
+	m_muteCheck->setChecked(controls->muteModel().value());
+	connect(m_muteCheck, &QCheckBox::toggled, this, [this](bool c) { m_controls->muteModel().setValue(c); });
+
 	checkRow->addStretch(1);
 	checkRow->addWidget(m_invLCheck);
 	checkRow->addWidget(m_invRCheck);
 	checkRow->addWidget(m_swapCheck);
+	checkRow->addWidget(m_muteCheck);
 	checkRow->addStretch(1);
 	root->addLayout(checkRow);
 

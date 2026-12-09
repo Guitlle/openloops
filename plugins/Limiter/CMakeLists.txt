@@ -10,3 +10,4 @@ BUILD_PLUGIN(limiter
 	EMBEDDED_RESOURCES
 	logo.png
 )
+TARGET_LINK_LIBRARIES(limiter hiir)

@@ -33,7 +33,7 @@ public:
 	void loadSettings(const QDomElement& parent) override;
 
 	QString nodeName() const override { return QStringLiteral("stereoutilitycontrols"); }
-	int controlCount() override { return 8; }
+	int controlCount() override { return 10; }
 
 	gui::EffectControlDialog* createView() override;
 
@@ -41,9 +41,11 @@ public:
 	FloatModel& panModel() { return m_pan; }
 	FloatModel& widthModel() { return m_width; }
 	FloatModel& monoBassModel() { return m_monoBass; }
+	FloatModel& widenerModel() { return m_widener; }
 	BoolModel& invertLeftModel() { return m_invertLeft; }
 	BoolModel& invertRightModel() { return m_invertRight; }
 	BoolModel& swapLRModel() { return m_swapLR; }
+	BoolModel& muteModel() { return m_mute; }
 	IntModel& listenModeModel() { return m_listenMode; }
 
 	StereoUtilityEffect* effect() const { return m_effect; }
@@ -54,9 +56,11 @@ private:
 	FloatModel m_pan;
 	FloatModel m_width;
 	FloatModel m_monoBass;
+	FloatModel m_widener;
 	BoolModel m_invertLeft;
 	BoolModel m_invertRight;
 	BoolModel m_swapLR;
+	BoolModel m_mute;
 	IntModel m_listenMode;
 };
 

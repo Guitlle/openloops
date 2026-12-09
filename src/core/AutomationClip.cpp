@@ -26,7 +26,11 @@
 
 #include "AutomationClip.h"
 
+#include <algorithm>
 #include <cmath>
+#include <functional>
+#include <limits>
+#include <unordered_set>
 
 #include "AutomationNode.h"
 #include "AutomationClipView.h"
@@ -1060,6 +1064,400 @@ AutomationClip* AutomationClip::createAutomationClipForModel(
 
 	song->setModified();
 	return clip;
+}
+
+
+void AutomationClip::applyShape(
+	ShapeType shape,
+	float cyclesPerBar,
+	float minNorm,
+	float maxNorm,
+	int startTick,
+	int endTick)
+{
+	QMutexLocker m(&m_clipMutex);
+
+	cleanObjects();
+
+	minNorm = std::clamp(minNorm, 0.0f, 1.0f);
+	maxNorm = std::clamp(maxNorm, 0.0f, 1.0f);
+	if (minNorm > maxNorm) { std::swap(minNorm, maxNorm); }
+
+	const float pMin = getMin();
+	const float pMax = getMax();
+	const float lo = pMin + (pMax - pMin) * minNorm;
+	const float hi = pMin + (pMax - pMin) * maxNorm;
+
+	const int effStart = std::max(0, startTick);
+	const int defaultEnd = std::max(
+		static_cast<int>(TimePos::ticksPerBar()),
+		static_cast<int>(length() - startTimeOffset()));
+	const int effEnd = (endTick > effStart) ? endTick : std::max(effStart + TimePos::ticksPerBar(), defaultEnd);
+
+	// Remove existing nodes within [effStart, effEnd]
+	for (auto it = m_timeMap.begin(); it != m_timeMap.end(); )
+	{
+		if (POS(it) >= effStart && POS(it) <= effEnd)
+		{
+			it = m_timeMap.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+
+	m_progressionType = ProgressionType::Linear;
+
+	const float safeCycles = std::max(0.0625f, cyclesPerBar);
+	const int period = std::max(4, static_cast<int>(std::lround(static_cast<float>(TimePos::ticksPerBar()) / safeCycles)));
+
+	auto placeNode = [&](int tick, float inV, float outV, float bend = 0.0f)
+	{
+		AutomationNode node(this, inV, outV, tick);
+		node.setCurveBend(bend);
+		m_timeMap[tick] = node;
+	};
+
+	switch (shape)
+	{
+		case ShapeType::RampUp:
+			placeNode(effStart, lo, lo);
+			placeNode(effEnd, hi, hi);
+			break;
+
+		case ShapeType::RampDown:
+			placeNode(effStart, hi, hi);
+			placeNode(effEnd, lo, lo);
+			break;
+
+		case ShapeType::SidechainPump:
+			for (int t = effStart; t < effEnd; t += period)
+			{
+				const float inV = (t == effStart) ? lo : hi;
+				placeNode(t, inV, lo, -0.55f);
+			}
+			placeNode(effEnd, hi, hi);
+			break;
+
+		case ShapeType::SineLfo:
+		{
+			constexpr float kTwoPi = 6.28318530717958647692f;
+			const int step = std::max(1, period / 16);
+			for (int t = effStart; t < effEnd; t += step)
+			{
+				const float phase = kTwoPi * static_cast<float>(t - effStart) / static_cast<float>(period);
+				const float norm = 0.5f - 0.5f * std::cos(phase);
+				const float v = lo + (hi - lo) * norm;
+				placeNode(t, v, v);
+			}
+			const float endPhase = kTwoPi * static_cast<float>(effEnd - effStart) / static_cast<float>(period);
+			const float endVal = lo + (hi - lo) * (0.5f - 0.5f * std::cos(endPhase));
+			placeNode(effEnd, endVal, endVal);
+			break;
+		}
+
+		case ShapeType::TriangleLfo:
+		{
+			const int half = std::max(1, period / 2);
+			for (int t = effStart; t < effEnd; t += period)
+			{
+				placeNode(t, lo, lo);
+				if (t + half < effEnd)
+				{
+					placeNode(t + half, hi, hi);
+				}
+			}
+			const int rem = (effEnd - effStart) % period;
+			const float triNorm = (rem <= half)
+				? (static_cast<float>(rem) / static_cast<float>(half))
+				: (1.0f - static_cast<float>(rem - half) / static_cast<float>(std::max(1, period - half)));
+			const float endVal = lo + (hi - lo) * std::clamp(triNorm, 0.0f, 1.0f);
+			placeNode(effEnd, endVal, endVal);
+			break;
+		}
+
+		case ShapeType::SawUpLfo:
+			for (int t = effStart; t < effEnd; t += period)
+			{
+				const float inV = (t == effStart) ? lo : hi;
+				placeNode(t, inV, lo);
+			}
+			placeNode(effEnd, hi, hi);
+			break;
+
+		case ShapeType::SawDownLfo:
+			for (int t = effStart; t < effEnd; t += period)
+			{
+				const float inV = (t == effStart) ? hi : lo;
+				placeNode(t, inV, hi);
+			}
+			placeNode(effEnd, lo, lo);
+			break;
+
+		case ShapeType::SquareLfo:
+		{
+			const int half = std::max(1, period / 2);
+			for (int t = effStart; t < effEnd; t += period)
+			{
+				const float inV = (t == effStart) ? hi : lo;
+				placeNode(t, inV, hi);
+				if (t + half < effEnd)
+				{
+					placeNode(t + half, hi, lo);
+				}
+			}
+			const int rem = (effEnd - effStart) % period;
+			const float endVal = (rem == 0 || rem > half) ? lo : hi;
+			placeNode(effEnd, endVal, endVal);
+			break;
+		}
+	}
+
+	generateTangents();
+	updateLength();
+	emit dataChanged();
+}
+
+
+int AutomationClip::simplifyNodes(float toleranceNorm)
+{
+	QMutexLocker m(&m_clipMutex);
+
+	const int count = static_cast<int>(m_timeMap.size());
+	if (count <= 2) { return 0; }
+
+	struct NodeSnap
+	{
+		int tick;
+		float inVal;
+		float outVal;
+		float bend;
+	};
+
+	std::vector<NodeSnap> pts;
+	pts.reserve(count);
+	for (auto it = m_timeMap.begin(); it != m_timeMap.end(); ++it)
+	{
+		pts.push_back({POS(it), INVAL(it), OUTVAL(it), it.value().getCurveBend()});
+	}
+
+	const float vRange = std::max(1e-6f, std::fabs(getMax() - getMin()));
+	const float eps = std::max(1e-4f, toleranceNorm) * vRange;
+
+	std::vector<bool> keep(count, false);
+	keep.front() = true;
+	keep.back() = true;
+
+	// Force-keep nodes with discrete jumps or custom curve bends so intentional shapes survive
+	std::vector<int> anchors;
+	anchors.push_back(0);
+	for (int i = 1; i < count - 1; ++i)
+	{
+		if (std::fabs(pts[i].outVal - pts[i].inVal) > eps
+			|| std::fabs(pts[i].bend) > 1e-3f
+			|| std::fabs(pts[i - 1].bend) > 1e-3f)
+		{
+			keep[i] = true;
+			anchors.push_back(i);
+		}
+	}
+	anchors.push_back(count - 1);
+
+	std::function<void(int, int)> rdp = [&](int a, int b)
+	{
+		if (b <= a + 1) { return; }
+		const float tA = static_cast<float>(pts[a].tick);
+		const float tB = static_cast<float>(pts[b].tick);
+		const float span = std::max(1.0f, tB - tA);
+		const float vA = pts[a].outVal;
+		const float vB = pts[b].inVal;
+
+		int bestIdx = -1;
+		float maxErr = 0.0f;
+		for (int i = a + 1; i < b; ++i)
+		{
+			const float frac = (static_cast<float>(pts[i].tick) - tA) / span;
+			const float interp = vA + (vB - vA) * frac;
+			const float err = std::max(
+				std::fabs(pts[i].inVal - interp),
+				std::fabs(pts[i].outVal - interp));
+			if (err > maxErr)
+			{
+				maxErr = err;
+				bestIdx = i;
+			}
+		}
+
+		if (bestIdx >= 0 && maxErr > eps)
+		{
+			keep[bestIdx] = true;
+			rdp(a, bestIdx);
+			rdp(bestIdx, b);
+		}
+	};
+
+	for (size_t s = 0; s + 1 < anchors.size(); ++s)
+	{
+		rdp(anchors[s], anchors[s + 1]);
+	}
+
+	int removed = 0;
+	m_timeMap.clear();
+	for (int i = 0; i < count; ++i)
+	{
+		if (keep[i])
+		{
+			AutomationNode node(this, pts[i].inVal, pts[i].outVal, pts[i].tick);
+			node.setCurveBend(pts[i].bend);
+			m_timeMap[pts[i].tick] = node;
+		}
+		else
+		{
+			++removed;
+		}
+	}
+
+	if (removed > 0)
+	{
+		generateTangents();
+		emit dataChanged();
+	}
+	return removed;
+}
+
+
+void AutomationClip::scaleRange(float minNorm, float maxNorm, const std::vector<int>& selectedTicks)
+{
+	QMutexLocker m(&m_clipMutex);
+
+	if (m_timeMap.isEmpty()) { return; }
+
+	const float pMin = getMin();
+	const float pMax = getMax();
+	const float pSpan = pMax - pMin;
+	if (std::fabs(pSpan) < 1e-6f) { return; }
+
+	minNorm = std::clamp(minNorm, 0.0f, 1.0f);
+	maxNorm = std::clamp(maxNorm, 0.0f, 1.0f);
+	const float targetLo = pMin + pSpan * std::min(minNorm, maxNorm);
+	const float targetHi = pMin + pSpan * std::max(minNorm, maxNorm);
+
+	std::unordered_set<int> filter(selectedTicks.begin(), selectedTicks.end());
+
+	auto remap = [&](float v) -> float
+	{
+		const float norm = std::clamp((v - pMin) / pSpan, 0.0f, 1.0f);
+		return targetLo + (targetHi - targetLo) * norm;
+	};
+
+	for (auto it = m_timeMap.begin(); it != m_timeMap.end(); ++it)
+	{
+		if (!filter.empty() && filter.find(POS(it)) == filter.end()) { continue; }
+		const float newIn = remap(INVAL(it));
+		const float newOut = remap(OUTVAL(it));
+		it.value().setInValue(newIn);
+		it.value().setOutValue(newOut);
+	}
+
+	generateTangents();
+	emit dataChanged();
+}
+
+
+std::vector<int> AutomationClip::moveNodes(const std::vector<int>& ticks, int deltaTicks, float deltaValue)
+{
+	QMutexLocker m(&m_clipMutex);
+
+	struct MovedNode
+	{
+		int origTick;
+		float inVal;
+		float outVal;
+		float bend;
+		bool lockedTan;
+		float inTan;
+		float outTan;
+	};
+
+	std::vector<MovedNode> snapshots;
+	snapshots.reserve(ticks.size());
+	int minTick = std::numeric_limits<int>::max();
+
+	std::unordered_set<int> seen;
+	for (int tick : ticks)
+	{
+		if (!seen.insert(tick).second) { continue; }
+		auto it = m_timeMap.find(tick);
+		if (it == m_timeMap.end()) { continue; }
+		minTick = std::min(minTick, tick);
+		snapshots.push_back({
+			tick,
+			INVAL(it),
+			OUTVAL(it),
+			it.value().getCurveBend(),
+			it.value().lockedTangents(),
+			INTAN(it),
+			OUTTAN(it)
+		});
+	}
+
+	if (snapshots.empty()) { return {}; }
+
+	const int clampedDeltaTicks = (minTick + deltaTicks < 0) ? -minTick : deltaTicks;
+	const float pMin = getMin();
+	const float pMax = getMax();
+
+	for (const auto& s : snapshots)
+	{
+		m_timeMap.remove(s.origTick);
+	}
+
+	std::vector<int> newTicks;
+	newTicks.reserve(snapshots.size());
+	for (const auto& s : snapshots)
+	{
+		const int dstTick = std::max(0, s.origTick + clampedDeltaTicks);
+		const float dstIn = std::clamp(s.inVal + deltaValue, pMin, pMax);
+		const float dstOut = std::clamp(s.outVal + deltaValue, pMin, pMax);
+		AutomationNode node(this, dstIn, dstOut, dstTick);
+		node.setCurveBend(s.bend);
+		if (s.lockedTan)
+		{
+			node.setInTangent(s.inTan);
+			node.setOutTangent(s.outTan);
+			node.setLockedTangents(true);
+		}
+		m_timeMap[dstTick] = node;
+		newTicks.push_back(dstTick);
+	}
+
+	generateTangents();
+	updateLength();
+	emit dataChanged();
+	return newTicks;
+}
+
+
+void AutomationClip::deleteNodes(const std::vector<int>& ticks)
+{
+	QMutexLocker m(&m_clipMutex);
+
+	bool changed = false;
+	for (int tick : ticks)
+	{
+		if (m_timeMap.remove(tick) > 0)
+		{
+			changed = true;
+		}
+	}
+
+	if (changed)
+	{
+		generateTangents();
+		updateLength();
+		emit dataChanged();
+	}
 }
 
 

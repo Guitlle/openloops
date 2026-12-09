@@ -28,9 +28,9 @@ extern "C"
 
 Plugin::Descriptor PLUGIN_EXPORT chorusflanger_plugin_descriptor = {
 	LMMS_STRINGIFY(PLUGIN_NAME),
-	"Chorus / Flanger / Phaser",
+	"Chorus / Flanger / Phaser / Dimension",
 	QT_TRANSLATE_NOOP("PluginBrowser",
-		"Stereo 3-voice ensemble chorus, resonant comb flanger, and 6-stage allpass phaser with stereo LFO spread."),
+		"4-in-1 stereo modulation suite: 3-voice ensemble chorus, resonant comb flanger, 6-stage allpass phaser, and 4-tap dimension expander."),
 	"OpenLoops Studio Contributors",
 	0x0100,
 	Plugin::Type::Effect,
@@ -59,11 +59,12 @@ Effect::ProcessStatus ChorusFlangerEffect::processImpl(SampleFrame* buf, const f
 		: 44100.0;
 
 	StereoChorusFlangerDsp::Params p;
-	p.mode = static_cast<ModulationMode>(std::clamp(m_controls.modeModel().value(), 0, 2));
+	p.mode = static_cast<ModulationMode>(std::clamp(m_controls.modeModel().value(), 0, 3));
 	p.rateHz = m_controls.rateModel().value();
 	p.depth = m_controls.depthModel().value() * 0.01f;
 	p.feedback = m_controls.feedbackModel().value() * 0.01f;
 	p.stereoSpreadDeg = m_controls.spreadModel().value();
+	p.toneHz = m_controls.toneModel().value();
 	p.mix = m_controls.mixModel().value() * 0.01f;
 
 	m_dsp.processBlock(buf, static_cast<int>(frames), sr, p);

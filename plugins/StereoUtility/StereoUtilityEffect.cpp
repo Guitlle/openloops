@@ -63,9 +63,11 @@ Effect::ProcessStatus StereoUtilityEffect::processImpl(SampleFrame* buf, const f
 	params.pan = m_controls.panModel().value() * 0.01f;
 	params.widthPercent = m_controls.widthModel().value();
 	params.monoBassHz = m_controls.monoBassModel().value();
+	params.widenerPercent = m_controls.widenerModel().value();
 	params.invertLeft = m_controls.invertLeftModel().value();
 	params.invertRight = m_controls.invertRightModel().value();
 	params.swapLR = m_controls.swapLRModel().value();
+	params.mute = m_controls.muteModel().value();
 	params.listenMode = static_cast<StereoListenMode>(std::clamp(m_controls.listenModeModel().value(), 0, 3));
 
 	m_dsp.processBlock(buf, static_cast<int>(frames), sr, params);

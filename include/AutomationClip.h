@@ -237,9 +237,44 @@ public:
 
 	void clearObjects() { m_objects.clear(); }
 
+	enum class ShapeType
+	{
+		RampUp,
+		RampDown,
+		SidechainPump,
+		SineLfo,
+		TriangleLfo,
+		SawUpLfo,
+		SawDownLfo,
+		SquareLfo
+	};
+
 	//! @brief Sets per-segment curve bend for the node at nodePos in [-1.0, +1.0]
 	void setCurveBend(const TimePos& nodePos, float bend);
 	float curveBend(const TimePos& nodePos) const;
+
+	//! @brief Generates a procedural automation shape across [startTick, endTick] (endTick < 0 => full clip length).
+	void applyShape(
+		ShapeType shape,
+		float cyclesPerBar = 1.0f,
+		float minNorm = 0.0f,
+		float maxNorm = 1.0f,
+		int startTick = 0,
+		int endTick = -1);
+
+	//! @brief Removes redundant intermediate points using Ramer-Douglas-Peucker simplification.
+	//! @return Number of nodes removed
+	int simplifyNodes(float toleranceNorm = 0.015f);
+
+	//! @brief Remaps values (all nodes if selectedTicks is empty, else only selectedTicks) into [minNorm, maxNorm] of parameter range.
+	void scaleRange(float minNorm, float maxNorm, const std::vector<int>& selectedTicks = {});
+
+	//! @brief Moves a set of nodes together by (deltaTicks, deltaValue), preserving curve bends & outValue offsets.
+	//! @return New tick positions of the moved nodes
+	std::vector<int> moveNodes(const std::vector<int>& ticks, int deltaTicks, float deltaValue);
+
+	//! @brief Removes a set of nodes atomically.
+	void deleteNodes(const std::vector<int>& ticks);
 
 	//! @brief 1-click factory: creates a named AutomationTrack + Linear AutomationClip linked to model
 	static AutomationClip* createAutomationClipForModel(

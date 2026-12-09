@@ -258,7 +258,11 @@ private slots:
 		constexpr double sr = 48000.0;
 		constexpr int frames = 4096;
 
-		for (ModulationMode mode : {ModulationMode::Chorus, ModulationMode::Flanger, ModulationMode::Phaser})
+		for (ModulationMode mode : {
+			ModulationMode::Chorus,
+			ModulationMode::Flanger,
+			ModulationMode::Phaser,
+			ModulationMode::Dimension})
 		{
 			StereoChorusFlangerDsp dsp;
 			StereoChorusFlangerDsp::Params p;
@@ -393,6 +397,55 @@ private slots:
 		const double tightTailRms = rmsRange(tight, 4000, 9000);
 		QVERIFY2(tightTailRms < dryTailRms * 0.70,
 			qPrintable(QStringLiteral("Sustain cut too weak: dry=%1 tight=%2").arg(dryTailRms).arg(tightTailRms)));
+	}
+
+	void limiterLufsMeterAndMonoCompatibleWidener()
+	{
+		constexpr double sr = 48000.0;
+
+		// 1. ITU-R BS.1770 LUFS calibration: -20 dBFS (0.1 amp) 1 kHz stereo sine -> ~ -20 LUFS
+		StereoLimiterDsp lim;
+		lim.setup(sr);
+		StereoLimiterDsp::Params lp;
+		lp.inputGainDb = 0.0f;
+		lp.ceilingDb = 0.0f;
+		lp.truePeak = false;
+		std::vector<SampleFrame> lbuf(48000);
+		for (int i = 0; i < 48000; ++i)
+		{
+			const float s = 0.1f * std::sin(2.0f * std::numbers::pi_v<float> * 1000.0f * i / static_cast<float>(sr));
+			lbuf[static_cast<size_t>(i)] = SampleFrame{s, s};
+		}
+		lim.processBlock(lbuf.data(), 48000, sr, lp);
+		const float mLufs = lim.loudnessMeter().momentaryLufs();
+		QVERIFY2(mLufs > -22.5f && mLufs < -18.0f,
+			qPrintable(QStringLiteral("Expected ~ -20 LUFS, got %1").arg(mLufs)));
+
+		// 2. StereoUtility mono-compatible allpass widener preserves mono sum (L+R)/2
+		StereoUtilityDsp util;
+		StereoUtilityDsp::Params up;
+		up.widenerPercent = 100.0f;
+		std::vector<SampleFrame> wbuf(2048);
+		std::vector<float> orig(2048);
+		for (int i = 0; i < 2048; ++i)
+		{
+			const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * 600.0f * i / static_cast<float>(sr));
+			orig[static_cast<size_t>(i)] = s;
+			wbuf[static_cast<size_t>(i)] = SampleFrame{s, s};
+		}
+		util.processBlock(wbuf.data(), 2048, sr, up);
+
+		double maxMonoErr = 0.0;
+		double maxSide = 0.0;
+		for (int i = 512; i < 2048; ++i)
+		{
+			const double mid = 0.5 * (wbuf[static_cast<size_t>(i)][0] + wbuf[static_cast<size_t>(i)][1]);
+			const double side = 0.5 * (wbuf[static_cast<size_t>(i)][0] - wbuf[static_cast<size_t>(i)][1]);
+			maxMonoErr = std::max(maxMonoErr, std::abs(mid - orig[static_cast<size_t>(i)]));
+			maxSide = std::max(maxSide, std::abs(side));
+		}
+		QVERIFY2(maxMonoErr < 1e-4, qPrintable(QStringLiteral("Widener altered mono sum by %1").arg(maxMonoErr)));
+		QVERIFY2(maxSide > 0.1, qPrintable(QStringLiteral("Widener produced insufficient side (%1)").arg(maxSide)));
 	}
 };
 

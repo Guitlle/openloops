@@ -1,5 +1,5 @@
 /*
- * LimiterEffect.cpp - RT-safe Brickwall Limiter & Soft Clipper effect plugin
+ * LimiterEffect.cpp - Unified Lookahead True-Peak Brickwall Limiter & LUFS Meter Effect
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -12,8 +12,6 @@
  */
 
 #include "LimiterEffect.h"
-
-#include <algorithm>
 
 #include "AudioEngine.h"
 #include "Engine.h"
@@ -28,9 +26,9 @@ extern "C"
 
 Plugin::Descriptor PLUGIN_EXPORT limiter_plugin_descriptor = {
 	LMMS_STRINGIFY(PLUGIN_NAME),
-	"Brickwall Limiter & Soft Clipper",
+	"True-Peak Limiter & LUFS Meter",
 	QT_TRANSLATE_NOOP("PluginBrowser",
-		"Lookahead brickwall peak limiter, smooth soft clipper, and warm saturator with PDC latency reporting."),
+		"Mastering lookahead brickwall limiter (4x True-Peak, Auto-Release, Soft Clip / Warm Sat modes, PDC) with ITU-R BS.1770 LUFS loudness metering."),
 	"OpenLoops Studio Contributors",
 	0x0100,
 	Plugin::Type::Effect,
@@ -45,16 +43,20 @@ LimiterEffect::LimiterEffect(Model* parent, const Descriptor::SubPluginFeatures:
 	: Effect(&limiter_plugin_descriptor, parent, key)
 	, m_controls(this)
 {
+	const double sr = Engine::audioEngine()
+		? static_cast<double>(Engine::audioEngine()->outputSampleRate())
+		: 44100.0;
+	m_dsp.setup(sr);
 }
 
 f_cnt_t LimiterEffect::latencySamples() const
 {
-	const auto mode = static_cast<LimiterMode>(std::clamp(m_controls.modeModel().value(), 0, 2));
-	if (mode != LimiterMode::Brickwall) { return 0; }
+	const auto p = m_controls.currentParams();
+	if (p.mode != LimiterMode::Brickwall) { return 0; }
 	const double sr = Engine::audioEngine()
 		? static_cast<double>(Engine::audioEngine()->outputSampleRate())
 		: 44100.0;
-	return static_cast<f_cnt_t>(StereoLimiterDsp::computeLookaheadSamples(m_controls.lookaheadModel().value(), sr));
+	return static_cast<f_cnt_t>(StereoLimiterDsp::computeLookaheadSamples(p.lookaheadMs, sr));
 }
 
 Effect::ProcessStatus LimiterEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
@@ -68,14 +70,7 @@ Effect::ProcessStatus LimiterEffect::processImpl(SampleFrame* buf, const f_cnt_t
 		? static_cast<double>(Engine::audioEngine()->outputSampleRate())
 		: 44100.0;
 
-	StereoLimiterDsp::Params params;
-	params.inputGainDb = m_controls.inputGainModel().value();
-	params.ceilingDb = m_controls.ceilingModel().value();
-	params.releaseMs = m_controls.releaseModel().value();
-	params.lookaheadMs = m_controls.lookaheadModel().value();
-	params.mode = static_cast<LimiterMode>(std::clamp(m_controls.modeModel().value(), 0, 2));
-
-	m_dsp.processBlock(buf, static_cast<int>(frames), sr, params);
+	m_dsp.processBlock(buf, static_cast<int>(frames), sr, m_controls.currentParams());
 	return ProcessStatus::ContinueIfNotQuiet;
 }
 

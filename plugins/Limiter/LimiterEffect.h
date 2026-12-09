@@ -1,5 +1,5 @@
 /*
- * LimiterEffect.h - RT-safe Brickwall Limiter & Soft Clipper effect plugin
+ * LimiterEffect.h - Unified Lookahead True-Peak Brickwall Limiter & LUFS Meter Effect
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -31,8 +31,8 @@ public:
 	f_cnt_t latencySamples() const override;
 
 	EffectControls* controls() override { return &m_controls; }
-	LimiterControls& limiterControls() { return m_controls; }
 	const StereoLimiterDsp& dsp() const noexcept { return m_dsp; }
+	void resetMeters() noexcept { m_dsp.requestMeterReset(); }
 
 private:
 	LimiterControls m_controls;
