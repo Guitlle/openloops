@@ -11,6 +11,7 @@ set(LMMS_TESTS
 	src/core/ClapHostTest.cpp
 	src/core/ContentManagerTest.cpp
 	src/core/GrooveGeneratorTest.cpp
+	src/core/LimiterTest.cpp
 	src/core/MathTest.cpp
 	src/core/MixerPdcTest.cpp
 	src/core/ModulationTest.cpp
@@ -77,3 +78,6 @@ add_dependencies(UtilityTest utility)
 set_target_properties(UtilityTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(ModulationTest modulation)
 set_target_properties(ModulationTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(LimiterTest limiter)
+target_link_libraries(LimiterTest PRIVATE hiir)
+set_target_properties(LimiterTest PROPERTIES ENABLE_EXPORTS ON)
