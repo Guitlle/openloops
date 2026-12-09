@@ -34,6 +34,7 @@ SET(LMMS_PLUGIN_LIST
 	Dispersion
 	Eq
 	FrequencyShifter
+	GrooveShaper
 	Limiter
 	LOMM
 	Modulation
