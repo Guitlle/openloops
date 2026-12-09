@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+"""
+openloops-cli - Command-line controller for a running OpenLoops Studio instance.
+
+Speaks directly to OpenLoops Studio's local JSON-RPC server (openloops-rpc) with
+zero external dependencies. Designed for both interactive terminal workflows and
+external scripting / AI tooling (pass --json for machine-readable output).
+
+Examples:
+  openloops-cli status
+  openloops-cli bpm 128
+  openloops-cli plugins
+  openloops-cli track add Bass sine_synth
+  openloops-cli pattern Bass --notes F2,Ab2,Bb2,C3 --euclid 7,16
+  openloops-cli groove apply Drums hiphop --complexity 0.7 --intensity 0.8 --swing 0.25
+  openloops-cli set Bass gain=0.4
+  openloops-cli mixer sidechain 1 2
+  openloops-cli pdc --json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import Any
+
+# Ensure sibling openloops.py is importable regardless of cwd or symlink invocation
+_SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from openloops import RpcError, Studio, TrackProxy, chord, euclid, note, scale  # noqa: E402
+
+
+def _emit(data: Any, *, as_json: bool, human_fn) -> None:
+    if as_json:
+        print(json.dumps(data, indent=2))
+    else:
+        human_fn(data)
+
+
+def _parse_notes_arg(raw: str) -> list:
+    """
+    Parse a compact note/chord/scale expression:
+      - Comma-separated notes: "F2,Ab2,Bb2,C3"
+      - Chord token: "chord:F3:min7"
+      - Scale token: "scale:F2:minor"
+      - Inline chord brackets: "[F3+Ab3+C4],[Ab3+C4+Eb4]"
+    """
+    raw = raw.strip()
+    if raw.startswith("scale:"):
+        parts = raw.split(":")
+        root = parts[1]
+        kind = parts[2] if len(parts) > 2 else "minor"
+        octaves = int(parts[3]) if len(parts) > 3 else 1
+        return scale(root, kind, octaves=octaves)
+
+    result = []
+    for tok in raw.split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if tok.startswith("chord:"):
+            parts = tok.split(":")
+            root = parts[1]
+            qual = parts[2] if len(parts) > 2 else "min7"
+            result.append(chord(root, qual))
+        elif tok.startswith("[") and tok.endswith("]"):
+            inner = tok[1:-1]
+            result.append([note(n.strip()) for n in inner.split("+") if n.strip()])
+        elif "+" in tok:
+            result.append([note(n.strip()) for n in tok.split("+") if n.strip()])
+        else:
+            result.append(note(tok))
+    return result
+
+
+def _parse_kv(pairs: list[str]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for item in pairs:
+        if "=" not in item:
+            raise ValueError(f"Expected key=value pair, got: {item!r}")
+        k, v = item.split("=", 1)
+        k = k.strip()
+        if not k:
+            raise ValueError(f"Empty parameter name in: {item!r}")
+        out[k] = float(v.strip())
+    return out
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="openloops-cli",
+        description="Control a running OpenLoops Studio DAW session via local JSON-RPC.",
+    )
+    p.add_argument(
+        "--socket",
+        default=None,
+        help="RPC socket name or absolute path (default: $OPENLOOPS_RPC_SOCKET or 'openloops-rpc')",
+    )
+    p.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        help="RPC timeout in seconds (default: 5.0)",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit machine-readable JSON output",
+    )
+
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    # ping
+    sub.add_parser("ping", help="Check connectivity to OpenLoops Studio")
+
+    # status
+    sub.add_parser("status", help="Show BPM, transport state, tracks, and total PDC latency")
+
+    # bpm
+    p_bpm = sub.add_parser("bpm", help="Get or set project tempo (BPM)")
+    p_bpm.add_argument("value", nargs="?", type=int, help="New BPM (omit to print current BPM)")
+
+    # play / stop
+    sub.add_parser("play", help="Start playback")
+    sub.add_parser("stop", help="Stop playback")
+
+    # plugins
+    sub.add_parser("plugins", help="List built-in instruments and discovered CLAP plugins")
+
+    # track
+    p_track = sub.add_parser("track", help="Create tracks or adjust track mix")
+    track_sub = p_track.add_subparsers(dest="track_cmd", required=True)
+
+    p_tadd = track_sub.add_parser("add", help="Add or reuse an instrument track (native or CLAP)")
+    p_tadd.add_argument("name", help="Track name")
+    p_tadd.add_argument("instrument", nargs="?", default="tripleoscillator", help="Instrument or CLAP ID/name")
+    p_tadd.add_argument("--no-reuse", action="store_true", help="Always create a new track even if name exists")
+
+    p_tmix = track_sub.add_parser("mix", help="Set track volume, pan, mute, or mixer channel")
+    p_tmix.add_argument("track", help="Track name")
+    p_tmix.add_argument("--volume", type=float, default=None, help="Track volume (0..200)")
+    p_tmix.add_argument("--pan", type=float, default=None, help="Track pan (-100..+100)")
+    mute_grp = p_tmix.add_mutually_exclusive_group()
+    mute_grp.add_argument("--mute", action="store_true", help="Mute track")
+    mute_grp.add_argument("--unmute", action="store_true", help="Unmute track")
+    p_tmix.add_argument("--channel", type=int, default=None, help="Destination mixer channel index")
+
+    # pattern
+    p_pat = sub.add_parser("pattern", help="Write a rhythmic/melodic loop into a track MidiClip")
+    p_pat.add_argument("track", help="Track name")
+    p_pat.add_argument("--notes", required=True, help="Notes/chords/scale (e.g. 'F2,Ab2,Bb2,C3' or 'scale:F2:minor')")
+    step_grp = p_pat.add_mutually_exclusive_group()
+    step_grp.add_argument("--steps", default=None, help="Step string (e.g. 'x...x...x...x...')")
+    step_grp.add_argument("--euclid", default=None, help="Euclidean rhythm pulses,steps[,rot] (e.g. '5,16')")
+    p_pat.add_argument("--bar", type=int, default=0, help="Start bar (0-indexed)")
+    p_pat.add_argument("--bars", type=int, default=1, help="Loop length in bars")
+    p_pat.add_argument("--gate", type=float, default=0.85, help="Note gate ratio (0.1..1.0)")
+    p_pat.add_argument("--volume", type=int, default=100, help="Base note velocity (0..200)")
+
+    # groove
+    p_grv = sub.add_parser("groove", help="GarageBand-style rhythm & groove generator")
+    grv_sub = p_grv.add_subparsers(dest="groove_cmd", required=True)
+    grv_sub.add_parser("styles", help="List available rhythm styles")
+
+    p_gapply = grv_sub.add_parser("apply", help="Generate a groove into a track's MidiClip")
+    p_gapply.add_argument("track", help="Track name")
+    p_gapply.add_argument("style", help="Style id: house, hiphop, trap, rock, breakbeat")
+    p_gapply.add_argument("--complexity", type=float, default=0.5, help="0.0 (Simple) .. 1.0 (Complex)")
+    p_gapply.add_argument("--intensity", type=float, default=0.7, help="0.0 (Soft) .. 1.0 (Loud)")
+    p_gapply.add_argument("--swing", type=float, default=None, help="Swing amount (0.0..0.6)")
+    p_gapply.add_argument("--humanize", type=float, default=0.1, help="Humanize amount (0.0..1.0)")
+    p_gapply.add_argument("--fill", type=float, default=0.5, help="Bar-end fill amount (0.0..1.0)")
+    p_gapply.add_argument("--bars", type=int, default=2, help="Number of bars (1..8)")
+    p_gapply.add_argument("--bar", type=int, default=0, help="Start bar (0-indexed)")
+    p_gapply.add_argument("--seed", type=int, default=1, help="Variation seed")
+    p_gapply.add_argument("--no-kick", action="store_true")
+    p_gapply.add_argument("--no-snare", action="store_true")
+    p_gapply.add_argument("--no-hats", action="store_true")
+    p_gapply.add_argument("--no-perc", action="store_true")
+
+    # params / set
+    p_params = sub.add_parser("params", help="List automatable parameters on a track (native or CLAP)")
+    p_params.add_argument("track", help="Track name")
+    p_params.add_argument("--filter", default="", help="Filter parameter names by substring")
+
+    p_set = sub.add_parser("set", help="Fuzzy-set track/plugin parameters (normalized 0..1 by default)")
+    p_set.add_argument("track", help="Track name")
+    p_set.add_argument("assignments", nargs="+", help="key=value pairs (e.g. gain=0.4 cutoff=0.6)")
+    p_set.add_argument("--raw", action="store_true", help="Send raw plugin units instead of normalized 0..1")
+
+    # mixer
+    p_mix = sub.add_parser("mixer", help="Inspect or configure mixer channels, sends, and sidechains")
+    mix_sub = p_mix.add_subparsers(dest="mixer_cmd", required=True)
+    mix_sub.add_parser("list", help="List all mixer channels, sends, sidechains, and latencies")
+
+    p_madd = mix_sub.add_parser("add", help="Create a new mixer channel")
+    p_madd.add_argument("name", nargs="?", default=None, help="Optional channel name")
+
+    p_msend = mix_sub.add_parser("send", help="Create or update a mixer send")
+    p_msend.add_argument("from_ch", type=int, help="Source channel index")
+    p_msend.add_argument("to_ch", type=int, help="Destination channel index")
+    p_msend.add_argument("--amount", type=float, default=1.0, help="Send amount (0.0..1.0)")
+    p_msend.add_argument("--sidechain", action="store_true", help="Route as sidechain-only (Aux 3/4)")
+
+    p_msc = mix_sub.add_parser("sidechain", help="Route a channel into another channel's Aux 3/4 sidechain")
+    p_msc.add_argument("from_ch", type=int, help="Trigger/source channel index")
+    p_msc.add_argument("to_ch", type=int, help="Target channel index")
+    p_msc.add_argument("--amount", type=float, default=1.0, help="Sidechain send amount (0.0..1.0)")
+
+    p_munsend = mix_sub.add_parser("unsend", help="Remove a mixer send")
+    p_munsend.add_argument("from_ch", type=int)
+    p_munsend.add_argument("to_ch", type=int)
+
+    # pdc
+    sub.add_parser("pdc", help="Show full-graph Plugin Delay Compensation latencies")
+
+    # rpc (raw escape hatch)
+    p_rpc = sub.add_parser("rpc", help="Send a raw JSON-RPC method call")
+    p_rpc.add_argument("method", help="JSON-RPC method name")
+    p_rpc.add_argument("params_json", nargs="?", default="{}", help="JSON object of parameters")
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    try:
+        with Studio(socket_name=args.socket, timeout=args.timeout) as studio:
+            as_json = args.as_json
+
+            if args.cmd == "ping":
+                res = studio.ping()
+                _emit(res, as_json=as_json, human_fn=lambda d: print(
+                    f"pong ({d.get('app', 'OpenLoops Studio')} {d.get('version', '')})".strip()
+                ))
+
+            elif args.cmd == "status":
+                st = studio.state()
+                pdc = studio.pdc()
+                combined = {**st, "pdc": {
+                    "total_latency_samples": pdc.get("total_latency_samples", 0),
+                    "total_latency_ms": pdc.get("total_latency_ms", 0.0),
+                }}
+                def _show_status(d: dict) -> None:
+                    play_str = "PLAYING" if d.get("playing") else "STOPPED"
+                    p = d["pdc"]
+                    print(f"OpenLoops Studio | {play_str} | {d.get('bpm')} BPM | "
+                          f"PDC: {p['total_latency_samples']} samples ({p['total_latency_ms']:.2f} ms)")
+                    tracks = d.get("tracks", [])
+                    if not tracks:
+                        print("  (no tracks)")
+                    for idx, t in enumerate(tracks):
+                        mute = " [MUTE]" if t.get("muted") else ""
+                        print(f"  [{idx}] {t['name']} ({t.get('instrument', '?')}) -> ch {t.get('mixer_channel', 0)}{mute}")
+                _emit(combined, as_json=as_json, human_fn=_show_status)
+
+            elif args.cmd == "bpm":
+                if args.value is None:
+                    val = studio.bpm
+                    _emit({"bpm": val}, as_json=as_json, human_fn=lambda d: print(f"{d['bpm']} BPM"))
+                else:
+                    res = studio.call("set_bpm", {"bpm": args.value})
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(f"BPM set to {d['bpm']}"))
+
+            elif args.cmd == "play":
+                res = studio.call("play")
+                _emit(res, as_json=as_json, human_fn=lambda _: print("Playback started"))
+
+            elif args.cmd == "stop":
+                res = studio.call("stop")
+                _emit(res, as_json=as_json, human_fn=lambda _: print("Playback stopped"))
+
+            elif args.cmd == "plugins":
+                res = studio.plugins()
+                def _show_plugins(d: dict) -> None:
+                    print(f"Built-in Instruments ({len(d['builtin_instruments'])}):")
+                    for p in d["builtin_instruments"]:
+                        print(f"  {p['name']:22s}  {p['display_name']}")
+                    print(f"\nCLAP Instruments ({len(d['clap_instruments'])}):")
+                    for p in d["clap_instruments"]:
+                        print(f"  {p['id']:36s}  {p['name']} ({p['vendor']})")
+                    print(f"\nCLAP Effects ({len(d['clap_effects'])}):")
+                    for p in d["clap_effects"]:
+                        print(f"  {p['id']:36s}  {p['name']} ({p['vendor']})")
+                _emit(res, as_json=as_json, human_fn=_show_plugins)
+
+            elif args.cmd == "track":
+                if args.track_cmd == "add":
+                    res = studio.call("add_track", {
+                        "name": args.name,
+                        "instrument": args.instrument,
+                        "reuse": not args.no_reuse,
+                    })
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Track '{d['name']}' ready ({d.get('instrument', args.instrument)})"
+                    ))
+                elif args.track_cmd == "mix":
+                    muted = True if args.mute else (False if args.unmute else None)
+                    res = TrackProxy(studio, args.track).mix(
+                        volume=args.volume, pan=args.pan, muted=muted, mixer_channel=args.channel
+                    )
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Track '{d['track']}': vol={d['volume']:.1f} pan={d['pan']:.1f} "
+                        f"ch={d['mixer_channel']} muted={d['muted']}"
+                    ))
+
+            elif args.cmd == "pattern":
+                notes_list = _parse_notes_arg(args.notes)
+                if args.euclid:
+                    eparts = [int(x.strip()) for x in args.euclid.split(",")]
+                    pulses, steps_n = eparts[0], eparts[1]
+                    rot = eparts[2] if len(eparts) > 2 else 0
+                    steps_spec = euclid(pulses, steps_n, rot)
+                else:
+                    steps_spec = args.steps or "x...x...x...x..."
+                res = TrackProxy(studio, args.track).loop(
+                    notes_list,
+                    steps=steps_spec,
+                    bar=args.bar,
+                    bars=args.bars,
+                    gate=args.gate,
+                    volume=args.volume,
+                )
+                _emit(res, as_json=as_json, human_fn=lambda d: print(
+                    f"Wrote {d['note_count']} notes to '{d['track']}' (bars={args.bars})"
+                ))
+
+            elif args.cmd == "groove":
+                if args.groove_cmd == "styles":
+                    styles = studio.groove_styles()
+                    def _show_styles(items: list[dict]) -> None:
+                        for s in items:
+                            print(f"  {s['id']:10s}  {s['name']:20s}  {s['suggested_bpm']:3d} BPM  "
+                                  f"swing={s['default_swing']:.2f}  — {s['description']}")
+                    _emit(styles, as_json=as_json, human_fn=_show_styles)
+                elif args.groove_cmd == "apply":
+                    res = TrackProxy(studio, args.track).groove(
+                        args.style,
+                        complexity=args.complexity,
+                        intensity=args.intensity,
+                        swing=args.swing,
+                        humanize=args.humanize,
+                        fill=args.fill,
+                        bars=args.bars,
+                        bar=args.bar,
+                        seed=args.seed,
+                        kick=not args.no_kick,
+                        snare=not args.no_snare,
+                        hats=not args.no_hats,
+                        perc=not args.no_perc,
+                    )
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Applied '{d['style_name']}' groove ({d['note_count']} hits, {d['bars']} bars) "
+                        f"to '{d['track']}' (suggested {d['suggested_bpm']} BPM)"
+                    ))
+
+            elif args.cmd == "params":
+                plist = TrackProxy(studio, args.track).params()
+                flt = args.filter.lower()
+                if flt:
+                    plist = [x for x in plist if flt in x["name"].lower()]
+                def _show_params(items: list[dict]) -> None:
+                    for x in items:
+                        print(f"  {x['name']:28s} = {x['value']:8.3f}  [{x['min']} .. {x['max']}]")
+                _emit(plist, as_json=as_json, human_fn=_show_params)
+
+            elif args.cmd == "set":
+                kv = _parse_kv(args.assignments)
+                res = TrackProxy(studio, args.track).set(normalized=not args.raw, **kv)
+                def _show_set(items: list[dict]) -> None:
+                    for x in items:
+                        print(f"  {x['track']}::{x['param']} = {x['value']:.4f}")
+                _emit(res, as_json=as_json, human_fn=_show_set)
+
+            elif args.cmd == "mixer":
+                if args.mixer_cmd == "list":
+                    chans = studio.mixer()
+                    def _show_mixer(items: list[dict]) -> None:
+                        for c in items:
+                            sends_str = ", ".join(
+                                f"->{s['to']}({'SC' if s['sidechain'] else 'Main'} {s['amount']:.2f} pdc={s['pdc_delay_samples']})"
+                                for s in c.get("sends", [])
+                            ) or "(none)"
+                            mute = " [MUTE]" if c.get("muted") else ""
+                            print(f"  ch {c['index']:2d} {c['name']:14s} vol={c['volume']:.2f} "
+                                  f"pdc={c['output_latency_samples']:4d}smp{mute}  sends: {sends_str}")
+                    _emit(chans, as_json=as_json, human_fn=_show_mixer)
+                elif args.mixer_cmd == "add":
+                    res = studio.add_channel(args.name)
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Created mixer channel {d['index']} ('{d['name']}')"
+                    ))
+                elif args.mixer_cmd == "send":
+                    res = studio.send(args.from_ch, args.to_ch, amount=args.amount, sidechain=args.sidechain)
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Send ch {d['from']} -> ch {d['to']} ({'Sidechain Aux 3/4' if d['sidechain'] else 'Main'}) "
+                        f"amount={d['amount']:.2f} pdc_delay={d['pdc_delay_samples']}smp"
+                    ))
+                elif args.mixer_cmd == "sidechain":
+                    res = studio.sidechain(args.from_ch, args.to_ch, amount=args.amount)
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Sidechain ch {d['from']} -> ch {d['to']} (Aux 3/4) "
+                        f"amount={d['amount']:.2f} pdc_delay={d['pdc_delay_samples']}smp"
+                    ))
+                elif args.mixer_cmd == "unsend":
+                    res = studio.remove_send(args.from_ch, args.to_ch)
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Removed send ch {d['from']} -> ch {d['to']}"
+                    ))
+
+            elif args.cmd == "pdc":
+                res = studio.pdc()
+                def _show_pdc(d: dict) -> None:
+                    print(f"Total Master PDC: {d.get('total_latency_samples', 0)} samples "
+                          f"({d.get('total_latency_ms', 0.0):.2f} ms @ {int(d.get('sample_rate', 44100))} Hz)")
+                    for c in d.get("channels", []):
+                        print(f"  ch {c['index']:2d} {c['name']:14s} arrival={c['input_arrival_samples']:4d} "
+                              f"fx={c['fx_latency_samples']:4d} out={c['output_latency_samples']:4d}")
+                    for b in d.get("buses", []):
+                        if b.get("latency_samples", 0) > 0 or b.get("pdc_delay_samples", 0) > 0:
+                            print(f"  bus {b['name']:16s} -> ch {b['mixer_channel']} "
+                                  f"lat={b['latency_samples']:4d} comp_delay={b['pdc_delay_samples']:4d}")
+                _emit(res, as_json=as_json, human_fn=_show_pdc)
+
+            elif args.cmd == "rpc":
+                payload = json.loads(args.params_json)
+                if not isinstance(payload, dict):
+                    raise ValueError("params_json must decode to a JSON object")
+                res = studio.call(args.method, payload)
+                print(json.dumps(res, indent=2))
+
+        return 0
+    except (RpcError, ValueError, OSError, json.JSONDecodeError) as exc:
+        if args.as_json:
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        else:
+            print(f"openloops-cli error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

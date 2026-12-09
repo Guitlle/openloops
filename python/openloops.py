@@ -362,3 +362,7 @@ class Studio:
     def groove_styles(self) -> list[dict]:
         """List available GarageBand-style rhythm presets (id, name, suggested_bpm, default_swing)."""
         return self.call("list_groove_styles")["styles"]
+
+    def plugins(self) -> dict:
+        """List built-in instruments and discovered CLAP instruments & effects."""
+        return self.call("list_plugins")

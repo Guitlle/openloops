@@ -245,6 +245,7 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	}
 	if (method == "get_pdc") { return makeResult(id, handleGetPdc(params)); }
 	if (method == "list_groove_styles") { return makeResult(id, handleListGrooveStyles(params)); }
+	if (method == "list_plugins") { return makeResult(id, handleListPlugins(params)); }
 	if (method == "generate_groove")
 	{
 		const QJsonObject res = handleGenerateGroove(params);
@@ -808,6 +809,41 @@ QJsonObject OpenLoopsRpcServer::handleGenerateGroove(const QJsonObject& params)
 	res["suggested_bpm"] = info.suggestedBpm;
 	res["bars"] = std::clamp(gp.bars, 1, 8);
 	res["note_count"] = noteCount;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleListPlugins(const QJsonObject&)
+{
+	QJsonArray builtinInst;
+	for (const Plugin::Descriptor* d : getPluginFactory()->descriptors(Plugin::Type::Instrument))
+	{
+		if (!d || !d->name) { continue; }
+		QJsonObject o;
+		o["name"] = QString::fromUtf8(d->name);
+		o["display_name"] = d->displayName ? QString::fromUtf8(d->displayName) : o["name"].toString();
+		builtinInst.append(o);
+	}
+
+	QJsonArray clapInst;
+	QJsonArray clapFx;
+	if (auto* mgr = Engine::getClapManager())
+	{
+		for (const auto& [id, info] : mgr->plugins())
+		{
+			QJsonObject o;
+			o["id"] = QString::fromStdString(info.id);
+			o["name"] = QString::fromStdString(info.name);
+			o["vendor"] = QString::fromStdString(info.vendor);
+			o["version"] = QString::fromStdString(info.version);
+			if (info.isInstrument()) { clapInst.append(o); }
+			else { clapFx.append(o); }
+		}
+	}
+
+	QJsonObject res;
+	res["builtin_instruments"] = builtinInst;
+	res["clap_instruments"] = clapInst;
+	res["clap_effects"] = clapFx;
 	return res;
 }
 

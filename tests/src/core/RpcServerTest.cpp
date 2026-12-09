@@ -16,6 +16,8 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QEventLoop>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QProcess>
 #include <QTimer>
 #include <QtTest>
@@ -160,6 +162,99 @@ print("PYTHON_LIVE_CODING_OK")
 		QCOMPARE(clapClip->notes().size(), size_t{3});
 		QVERIFY(std::fabs(clapTrack->volumeModel()->value() - 80.0f) < 1e-3f);
 		QVERIFY(std::fabs(clapTrack->panningModel()->value() + 15.0f) < 1e-3f);
+	}
+
+	void openloopsCliEndToEnd()
+	{
+		OpenLoopsRpcServer server;
+		const QString sockName = QString("openloops-cli-test-%1").arg(QCoreApplication::applicationPid());
+		QVERIFY(server.start(sockName));
+
+		const QString cliPath = QStringLiteral(OPENLOOPS_PYTHON_DIR) + "/openloops_cli.py";
+		auto runCli = [&](const QStringList& args) -> QPair<int, QString> {
+			QProcess proc;
+			QStringList fullArgs;
+			fullArgs << cliPath << "--socket" << sockName << args;
+			proc.start("python3", fullArgs);
+			if (!proc.waitForStarted(5000)) { return {-1, "Failed to start python3"}; }
+
+			QEventLoop loop;
+			QTimer timeout;
+			timeout.setSingleShot(true);
+			connect(&proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &loop, &QEventLoop::quit);
+			connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+			timeout.start(10000);
+			if (proc.state() != QProcess::NotRunning) { loop.exec(); }
+
+			const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+			const QString err = QString::fromUtf8(proc.readAllStandardError());
+			return {proc.exitCode(), out + (err.isEmpty() ? QString() : ("\nSTDERR:\n" + err))};
+		};
+
+		// 1. ping & bpm & plugins
+		auto [c1, o1] = runCli({"--json", "ping"});
+		QVERIFY2(c1 == 0, qPrintable(o1));
+		QVERIFY(QJsonDocument::fromJson(o1.toUtf8()).object().value("pong").toBool());
+
+		auto [c2, o2] = runCli({"--json", "bpm", "126"});
+		QVERIFY2(c2 == 0, qPrintable(o2));
+		QCOMPARE(QJsonDocument::fromJson(o2.toUtf8()).object().value("bpm").toInt(), 126);
+
+		auto [c3, o3] = runCli({"--json", "plugins"});
+		QVERIFY2(c3 == 0, qPrintable(o3));
+		const QJsonObject plugObj = QJsonDocument::fromJson(o3.toUtf8()).object();
+		QVERIFY(!plugObj.value("clap_instruments").toArray().isEmpty());
+		QVERIFY(!plugObj.value("clap_effects").toArray().isEmpty());
+
+		// 2. track add + pattern + params + set
+		auto [c4, o4] = runCli({"--json", "track", "add", "CliBass", "sine_synth"});
+		QVERIFY2(c4 == 0, qPrintable(o4));
+
+		auto [c5, o5] = runCli({"--json", "pattern", "CliBass", "--notes", "F2,Ab2,Bb2,C3", "--euclid", "5,16"});
+		QVERIFY2(c5 == 0, qPrintable(o5));
+		QCOMPARE(QJsonDocument::fromJson(o5.toUtf8()).object().value("note_count").toInt(), 5);
+
+		auto [c6, o6] = runCli({"--json", "set", "CliBass", "gain=0.4"});
+		QVERIFY2(c6 == 0, qPrintable(o6));
+		QVERIFY(std::fabs(QJsonDocument::fromJson(o6.toUtf8()).array()[0].toObject().value("value").toDouble() - 0.4) < 1e-4);
+
+		// 3. groove styles + groove apply
+		auto [c7, o7] = runCli({"--json", "groove", "styles"});
+		QVERIFY2(c7 == 0, qPrintable(o7));
+		QCOMPARE(QJsonDocument::fromJson(o7.toUtf8()).array().size(), 5);
+
+		auto [c8, o8] = runCli({"--json", "track", "add", "CliDrums", "tripleoscillator"});
+		QVERIFY2(c8 == 0, qPrintable(o8));
+
+		auto [c9, o9] = runCli({"--json", "groove", "apply", "CliDrums", "trap", "--complexity", "0.7", "--bars", "2"});
+		QVERIFY2(c9 == 0, qPrintable(o9));
+		QVERIFY(QJsonDocument::fromJson(o9.toUtf8()).object().value("note_count").toInt() > 16);
+
+		// 4. mixer add + sidechain + pdc + status (human output) + raw rpc
+		auto [c10, o10] = runCli({"--json", "mixer", "add", "CliKick"});
+		QVERIFY2(c10 == 0, qPrintable(o10));
+		const int kickCh = QJsonDocument::fromJson(o10.toUtf8()).object().value("index").toInt();
+
+		auto [c11, o11] = runCli({"--json", "mixer", "add", "CliSub"});
+		QVERIFY2(c11 == 0, qPrintable(o11));
+		const int subCh = QJsonDocument::fromJson(o11.toUtf8()).object().value("index").toInt();
+
+		auto [c12, o12] = runCli({"--json", "mixer", "sidechain", QString::number(kickCh), QString::number(subCh)});
+		QVERIFY2(c12 == 0, qPrintable(o12));
+		QVERIFY(QJsonDocument::fromJson(o12.toUtf8()).object().value("sidechain").toBool());
+
+		auto [c13, o13] = runCli({"--json", "pdc"});
+		QVERIFY2(c13 == 0, qPrintable(o13));
+		QCOMPARE(QJsonDocument::fromJson(o13.toUtf8()).object().value("total_latency_samples").toInt(), 64);
+
+		auto [c14, o14] = runCli({"status"});
+		QVERIFY2(c14 == 0, qPrintable(o14));
+		QVERIFY(o14.contains("126 BPM"));
+		QVERIFY(o14.contains("CliBass"));
+
+		auto [c15, o15] = runCli({"rpc", "ping"});
+		QVERIFY2(c15 == 0, qPrintable(o15));
+		QVERIFY(QJsonDocument::fromJson(o15.toUtf8()).object().value("pong").toBool());
 	}
 };
 
