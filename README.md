@@ -1,5 +1,7 @@
 # OpenLoops Studio
 
+[![OpenLoops Studio CI](https://github.com/Guitlle/openloops/actions/workflows/ci.yml/badge.svg)](https://github.com/Guitlle/openloops/actions/workflows/ci.yml)
+
 **OpenLoops Studio** is a lean, modernized, open-source pattern-based Digital Audio Workstation forked from [LMMS](https://lmms.io) (`master` / post-`1.3.0-alpha.2`).
 
 ## Vision
@@ -49,10 +51,10 @@ With OpenLoops Studio running, control the session from any terminal or script (
 
 ## Roadmap
 
-* **`v0.1.0-alpha.1` (Released on `main`):** Lean Qt 6 fork, native **CLAP** host (lock-free RT queues, sample-accurate automation, polyphonic note expressions, multi-bus sidechaining), **Content & Plugin Manager**, **Rhythm & Groove Designer**, non-destructive **Track Freeze / Bounce-in-Place**, **`openloops-rpc` + `openloops-cli` + Python SDK**, full-graph **DAG PDC**, RT-safe `PlayHandle` retirement, and **`AsyncAudioJob`** bounce seam (15/15 CTest suites green, 0 compiler warnings).
+* **`v0.1.0-alpha.1` (Released on `main`):** Lean Qt 6 fork, native **CLAP** host (lock-free RT queues, sample-accurate automation, polyphonic note expressions, multi-bus sidechaining), 8-band **Visual Parametric EQ** with off-RT-thread FFT spectrum, **Content & Plugin Manager**, **Rhythm & Groove Designer**, non-destructive **Track Freeze / Bounce-in-Place**, **`openloops-rpc` + `openloops-cli` + Python SDK**, full-graph **DAG PDC**, RT-safe `PlayHandle` retirement, and **`AsyncAudioJob`** bounce seam (16/16 CTest suites green, 0 compiler warnings).
 * **`v0.1.0-alpha.2`:** VST3 host adapter, Clang `-DWANT_RTSAN=ON` CI verification, and GPU-accelerated Piano Roll / waveform polish.
 * **`v0.2.0-alpha.1`:** Self-contained `.olp` project bundles, lock-free Playlist audio recording, and FL-grade Piano Roll upgrades.
 
 ## License & Attribution
 
-OpenLoops Studio is forked from **LMMS** (Copyright © 2008–2026 LMMS Developers) and is licensed under the **GNU General Public License v2.0 or later** (see `LICENSE.txt`), compatible with GPL-3.0.
+OpenLoops Studio is forked from **LMMS** (Copyright © 2008–2026 LMMS Developers) and is licensed under the **GNU General Public License v2.0 or later** (see `LICENSE.txt`), compatible with GPL-3.0. LMMS maintainers and contributors are warmly welcome to cherry-pick any fixes, engine improvements, or plugins from OpenLoops Studio back upstream.

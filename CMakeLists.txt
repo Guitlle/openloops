@@ -60,7 +60,7 @@ STRING(TOUPPER          "${CMAKE_PROJECT_NAME}" PROJECT_NAME_UCASE)
 SET(PROJECT_YEAR 2026)
 
 SET(PROJECT_AUTHOR      "OpenLoops Studio Contributors (forked from LMMS Developers)")
-SET(PROJECT_URL         "https://github.com/openloops-daw/openloops")
+SET(PROJECT_URL         "https://github.com/Guitlle/openloops")
 SET(PROJECT_EMAIL       "")
 SET(PROJECT_DESCRIPTION "OpenLoops Studio - Lean open-source pattern-based DAW (forked from LMMS)")
 SET(PROJECT_COPYRIGHT   "2008-${PROJECT_YEAR} LMMS Developers & OpenLoops Studio Contributors")

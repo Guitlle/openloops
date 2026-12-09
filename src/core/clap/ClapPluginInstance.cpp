@@ -145,7 +145,7 @@ void ClapPluginInstance::initHostStruct()
 	m_host.host_data = this;
 	m_host.name = "OpenLoops Studio";
 	m_host.vendor = "OpenLoops Studio Contributors";
-	m_host.url = "https://github.com/openloops-daw/openloops";
+	m_host.url = "https://github.com/Guitlle/openloops";
 	m_host.version = LMMS_VERSION;
 	m_host.get_extension = &ClapPluginInstance::hostGetExtension;
 	m_host.request_restart = &ClapPluginInstance::hostRequestRestart;

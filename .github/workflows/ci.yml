@@ -1,0 +1,64 @@
+name: OpenLoops Studio CI
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-qt6:
+    name: Linux Qt 6 / C++20 Build & Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6 & Audio Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake \
+            ninja-build \
+            pkg-config \
+            qt6-base-dev \
+            qt6-svg-dev \
+            qt6-tools-dev \
+            libfftw3-dev \
+            libsndfile1-dev \
+            libsamplerate0-dev \
+            libfluidsynth-dev \
+            liblilv-dev \
+            lv2-dev \
+            libasound2-dev \
+            libjack-jackd2-dev \
+            portaudio19-dev \
+            libvorbis-dev \
+            libmp3lame-dev \
+            libogg-dev \
+            libflac-dev \
+            libx11-xcb-dev \
+            libgl1-mesa-dev \
+            python3
+
+      - name: Configure (CMake + Ninja)
+        run: cmake -B build -G Ninja
+
+      - name: Build OpenLoops Studio & Tests
+        run: cmake --build build -j$(nproc)
+
+      - name: Smoke Test CLI Binaries
+        run: |
+          ./build/openloops --version
+          ./openloops-cli --help
+
+      - name: Run Full CTest Suite (Headless Qt 6)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build/tests --output-on-failure
