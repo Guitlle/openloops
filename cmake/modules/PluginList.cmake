@@ -40,6 +40,7 @@ SET(LMMS_PLUGIN_LIST
 	PeakControllerEffect
 	ReverbSC
 	SlewDistortion
+	SoftClipper
 	SpectrumAnalyzer
 	# I/O & Open Plugin Formats
 	ClapEffect

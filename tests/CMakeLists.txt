@@ -17,6 +17,7 @@ set(LMMS_TESTS
 	src/core/ProjectVersionTest.cpp
 	src/core/RelativePathsTest.cpp
 	src/core/RpcServerTest.cpp
+	src/core/SoftClipperTest.cpp
 	src/core/SongEditorOpsTest.cpp
 	src/core/TimelineTest.cpp
 	src/core/TrackFreezeTest.cpp
@@ -65,5 +66,8 @@ add_dependencies(ParametricEqTest parametriceq)
 set_target_properties(ParametricEqTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(RpcServerTest openloops_test_clap clapinstrument tripleoscillator)
 set_target_properties(RpcServerTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(SoftClipperTest softclipper)
+target_link_libraries(SoftClipperTest PRIVATE hiir)
+set_target_properties(SoftClipperTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(TrackFreezeTest openloops_test_clap clapinstrument)
 set_target_properties(TrackFreezeTest PROPERTIES ENABLE_EXPORTS ON)
