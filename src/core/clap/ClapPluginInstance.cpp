@@ -994,10 +994,10 @@ bool ClapPluginInstance::openGui(QWidget* parentContainer)
 	const bool supportsNonFloating = m_extGui->is_api_supported(m_plugin, api, false);
 	const bool supportsFloating = m_extGui->is_api_supported(m_plugin, api, true);
 
-	qInfo() << "CLAP GUI open:" << QString::fromStdString(m_pluginId)
-			<< "wayland=" << onWayland
-			<< "nonFloating=" << supportsNonFloating
-			<< "floating=" << supportsFloating;
+	qDebug() << "CLAP GUI open:" << QString::fromStdString(m_pluginId)
+			 << "wayland=" << onWayland
+			 << "nonFloating=" << supportsNonFloating
+			 << "floating=" << supportsFloating;
 
 	// 1. Wayland path: NEVER pass Qt's Wayland winId() to CLAP_WINDOW_API_X11.
 	// Prefer a host-managed XWayland X11 window (supportsNonFloating) over plugin-managed
@@ -1099,12 +1099,14 @@ bool ClapPluginInstance::openGui(QWidget* parentContainer)
 					return false;
 				}
 
+				// Many embedded CLAP plugins (e.g. older clap-juce-extensions builds like Odin 2)
+				// make the editor visible inside set_parent() and leave guiShow() returning false
+				// (clap::helpers::Plugin's default). Call show() per spec, but do NOT tear down
+				// an already-attached embedded window if show() returns false.
 				if (m_extGui->show && !m_extGui->show(m_plugin))
 				{
-					qWarning() << "CLAP GUI: show() failed for" << QString::fromStdString(m_pluginId);
-					if (m_extGui->destroy) { m_extGui->destroy(m_plugin); }
-					m_eventSupport->destroyXWaylandWindow();
-					return false;
+					qDebug() << "CLAP GUI: show() returned false in embedded XWayland mode for"
+							 << QString::fromStdString(m_pluginId) << "(continuing — set_parent succeeded)";
 				}
 
 				// Re-check plugin size after set_parent()/show() in case it adjusted its scale/size
@@ -1136,9 +1138,9 @@ bool ClapPluginInstance::openGui(QWidget* parentContainer)
 				m_guiParentContainer = nullptr;
 				m_guiOpen = true;
 				m_guiFloating = true;
-				qInfo() << "CLAP GUI opened (xwayland):" << QString::fromStdString(m_pluginId)
-						<< "xwin=" << static_cast<qulonglong>(xwin)
-						<< "size=" << m_eventSupport->x11Width << "x" << m_eventSupport->x11Height;
+				qDebug() << "CLAP GUI opened (xwayland):" << QString::fromStdString(m_pluginId)
+						 << "xwin=" << static_cast<qulonglong>(xwin)
+						 << "size=" << m_eventSupport->x11Width << "x" << m_eventSupport->x11Height;
 				return true;
 			}
 		}
@@ -1164,7 +1166,7 @@ bool ClapPluginInstance::openGui(QWidget* parentContainer)
 			m_guiParentContainer = nullptr;
 			m_guiOpen = true;
 			m_guiFloating = true;
-			qInfo() << "CLAP GUI opened (floating):" << QString::fromStdString(m_pluginId);
+			qDebug() << "CLAP GUI opened (floating):" << QString::fromStdString(m_pluginId);
 			return true;
 		}
 
@@ -1213,8 +1215,13 @@ bool ClapPluginInstance::openGui(QWidget* parentContainer)
 
 	if (m_extGui->show && !m_extGui->show(m_plugin))
 	{
-		if (m_extGui->destroy) { m_extGui->destroy(m_plugin); }
-		return false;
+		if (floating)
+		{
+			if (m_extGui->destroy) { m_extGui->destroy(m_plugin); }
+			return false;
+		}
+		qDebug() << "CLAP GUI: show() returned false in embedded mode for"
+				 << QString::fromStdString(m_pluginId) << "(continuing — set_parent succeeded)";
 	}
 
 	m_guiParentContainer = floating ? nullptr : parentContainer;
@@ -1242,7 +1249,7 @@ void ClapPluginInstance::pumpXWaylandEvents()
 			&& m_eventSupport->wmDeleteAtom != 0
 			&& static_cast<Atom>(ev.xclient.data.l[0]) == m_eventSupport->wmDeleteAtom)
 		{
-			qInfo() << "CLAP GUI: WM_DELETE_WINDOW received for" << QString::fromStdString(m_pluginId);
+			qDebug() << "CLAP GUI: WM_DELETE_WINDOW received for" << QString::fromStdString(m_pluginId);
 			shouldClose = true;
 		}
 		else if (ev.type == ConfigureNotify
@@ -1265,12 +1272,12 @@ void ClapPluginInstance::pumpXWaylandEvents()
 		}
 		else if (ev.type == DestroyNotify && ev.xdestroywindow.window == m_eventSupport->x11Window)
 		{
-			qInfo() << "CLAP GUI: X11 DestroyNotify for host window" << QString::fromStdString(m_pluginId);
+			qDebug() << "CLAP GUI: X11 DestroyNotify for host window" << QString::fromStdString(m_pluginId);
 			shouldClose = true;
 		}
 		else if (ev.type == UnmapNotify && ev.xunmap.window == m_eventSupport->x11Window)
 		{
-			qInfo() << "CLAP GUI: X11 UnmapNotify for host window" << QString::fromStdString(m_pluginId);
+			qDebug() << "CLAP GUI: X11 UnmapNotify for host window" << QString::fromStdString(m_pluginId);
 		}
 	}
 	if (shouldClose && m_eventSupport && m_eventSupport->pumpTimer)
@@ -1286,7 +1293,7 @@ void ClapPluginInstance::pumpXWaylandEvents()
 void ClapPluginInstance::closeGui()
 {
 	if (!m_guiOpen || !m_plugin || !m_extGui) { return; }
-	qInfo() << "CLAP GUI close:" << QString::fromStdString(m_pluginId);
+	qDebug() << "CLAP GUI close:" << QString::fromStdString(m_pluginId);
 	if (m_extGui->hide) { m_extGui->hide(m_plugin); }
 	if (m_extGui->destroy) { m_extGui->destroy(m_plugin); }
 #ifdef OPENLOOPS_HAS_X11_HEADERS
@@ -1457,8 +1464,8 @@ bool ClapPluginInstance::hostGuiRequestResize(const clap_host_t* host, uint32_t 
 		return ok;
 	}
 
-	qInfo() << "CLAP GUI request_resize:" << QString::fromStdString(self->m_pluginId)
-			<< width << "x" << height;
+	qDebug() << "CLAP GUI request_resize:" << QString::fromStdString(self->m_pluginId)
+			 << width << "x" << height;
 
 #ifdef OPENLOOPS_HAS_X11_HEADERS
 	if (self->m_eventSupport && self->m_eventSupport->x11Display && self->m_eventSupport->x11Window != 0)
@@ -1509,8 +1516,8 @@ void ClapPluginInstance::hostGuiClosed(const clap_host_t* host, bool wasDestroye
 		return;
 	}
 
-	qInfo() << "CLAP GUI hostGuiClosed:" << QString::fromStdString(self->m_pluginId)
-			<< "wasDestroyed=" << wasDestroyed;
+	qDebug() << "CLAP GUI hostGuiClosed:" << QString::fromStdString(self->m_pluginId)
+			 << "wasDestroyed=" << wasDestroyed;
 
 	if (wasDestroyed)
 	{
