@@ -51,10 +51,7 @@ public:
 		showWithDelay(0, msec);
 	}
 
-	void moveGlobal(QWidget * w, const QPoint & offset)
-	{
-		move(w->mapToGlobal(QPoint(0, 0)) + offset);
-	}
+	void moveGlobal(QWidget * w, const QPoint & offset);
 
 	void show();
 	void hide();

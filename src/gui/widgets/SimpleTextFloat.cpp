@@ -24,9 +24,11 @@
 
 #include "SimpleTextFloat.h"
 
-#include <QTimer>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QTimer>
+#include <algorithm>
 
 #include "GuiApplication.h"
 #include "MainWindow.h"
@@ -34,10 +36,30 @@
 namespace lmms::gui
 {
 
+namespace
+{
+
+bool useInWindowOverlay()
+{
+	return QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
+}
+
+} // namespace
+
 
 SimpleTextFloat::SimpleTextFloat() :
-	QWidget(getGUI() ? getGUI()->mainWindow() : nullptr, Qt::ToolTip)
+	QWidget(
+		getGUI() ? getGUI()->mainWindow() : nullptr,
+		useInWindowOverlay() ? Qt::Widget : Qt::ToolTip)
 {
+	setAttribute(Qt::WA_TransparentForMouseEvents, true);
+	setAttribute(Qt::WA_ShowWithoutActivating, true);
+	if (useInWindowOverlay())
+	{
+		setAutoFillBackground(true);
+		hide();
+	}
+
 	QHBoxLayout * layout = new QHBoxLayout(this);
 	layout->setContentsMargins(3, 3, 3, 3);
 	setLayout(layout);
@@ -57,6 +79,42 @@ SimpleTextFloat::SimpleTextFloat() :
 void SimpleTextFloat::setText(const QString & text)
 {
 	m_textLabel->setText(text);
+	adjustSize();
+}
+
+void SimpleTextFloat::moveGlobal(QWidget * w, const QPoint & offset)
+{
+	if (!w)
+	{
+		return;
+	}
+
+	if (useInWindowOverlay())
+	{
+		QWidget* topWin = w->window();
+		if (!topWin && getGUI())
+		{
+			topWin = getGUI()->mainWindow();
+		}
+		if (topWin)
+		{
+			if (parentWidget() != topWin || isWindow())
+			{
+				setParent(topWin, Qt::Widget);
+			}
+			adjustSize();
+			QPoint localPos = w->mapTo(topWin, offset);
+			const int maxX = std::max(4, topWin->width() - width() - 4);
+			const int maxY = std::max(4, topWin->height() - height() - 4);
+			localPos.setX(std::clamp(localPos.x(), 4, maxX));
+			localPos.setY(std::clamp(localPos.y(), 4, maxY));
+			move(localPos);
+			raise();
+			return;
+		}
+	}
+
+	move(w->mapToGlobal(QPoint(0, 0)) + offset);
 }
 
 void SimpleTextFloat::showWithDelay(int msecBeforeDisplay, int msecDisplayTime)
@@ -79,6 +137,10 @@ void SimpleTextFloat::showWithDelay(int msecBeforeDisplay, int msecDisplayTime)
 void SimpleTextFloat::show()
 {
 	QWidget::show();
+	if (useInWindowOverlay())
+	{
+		raise();
+	}
 }
 
 void SimpleTextFloat::hide()

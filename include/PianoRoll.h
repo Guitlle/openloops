@@ -426,6 +426,7 @@ private:
 	// remember the last x and y of a mouse movement
 	int m_lastMouseX;
 	int m_lastMouseY;
+	bool m_mouseInside = false;
 
 	// x,y of when the user starts a drag
 	int m_moveStartX;

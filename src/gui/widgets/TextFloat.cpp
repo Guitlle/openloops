@@ -24,16 +24,28 @@
 
 #include "TextFloat.h"
 
-#include <QTimer>
+#include <QGuiApplication>
 #include <QHBoxLayout>
-#include <QVBoxLayout>
 #include <QLabel>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <algorithm>
 
 #include "GuiApplication.h"
 #include "MainWindow.h"
 
 namespace lmms::gui
 {
+
+namespace
+{
+
+bool useInWindowOverlay()
+{
+	return QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
+}
+
+} // namespace
 
 
 TextFloat::TextFloat() :
@@ -42,8 +54,18 @@ TextFloat::TextFloat() :
 }
 
 TextFloat::TextFloat(const QString & title, const QString & text, const QPixmap & pixmap) :
-	QWidget(getGUI()->mainWindow(), Qt::ToolTip)
+	QWidget(
+		getGUI() ? getGUI()->mainWindow() : nullptr,
+		useInWindowOverlay() ? Qt::Widget : Qt::ToolTip)
 {
+	setAttribute(Qt::WA_ShowWithoutActivating, true);
+	if (useInWindowOverlay())
+	{
+		setAttribute(Qt::WA_TransparentForMouseEvents, true);
+		setAutoFillBackground(true);
+		hide();
+	}
+
 	QHBoxLayout * mainLayout = new QHBoxLayout();
 	setLayout(mainLayout);
 
@@ -75,24 +97,66 @@ void TextFloat::setTitle(const QString & title)
 {
 	m_titleLabel->setText(title);
 	m_titleLabel->setHidden(title.isEmpty());
+	adjustSize();
 }
 
 void TextFloat::setText(const QString & text)
 {
 	m_textLabel->setText(text);
 	m_textLabel->setHidden(text.isEmpty());
+	adjustSize();
 }
 
 void TextFloat::setPixmap(const QPixmap & pixmap)
 {
 	m_pixmapLabel->setPixmap(pixmap);
 	m_pixmapLabel->setHidden(pixmap.isNull());
+	adjustSize();
+}
+
+void TextFloat::moveGlobal(QWidget * w, const QPoint & offset)
+{
+	if (!w)
+	{
+		return;
+	}
+
+	if (useInWindowOverlay())
+	{
+		QWidget* topWin = w->window();
+		if (!topWin && getGUI())
+		{
+			topWin = getGUI()->mainWindow();
+		}
+		if (topWin)
+		{
+			if (parentWidget() != topWin || isWindow())
+			{
+				setParent(topWin, Qt::Widget);
+			}
+			adjustSize();
+			QPoint localPos = w->mapTo(topWin, offset);
+			const int maxX = std::max(4, topWin->width() - width() - 4);
+			const int maxY = std::max(4, topWin->height() - height() - 4);
+			localPos.setX(std::clamp(localPos.x(), 4, maxX));
+			localPos.setY(std::clamp(localPos.y(), 4, maxY));
+			move(localPos);
+			raise();
+			return;
+		}
+	}
+
+	move(w->mapToGlobal(QPoint(0, 0)) + offset);
 }
 
 void TextFloat::setVisibilityTimeOut(int msecs)
 {
 	QTimer::singleShot(msecs, this, SLOT(hide()));
 	show();
+	if (useInWindowOverlay())
+	{
+		raise();
+	}
 }
 
 TextFloat * TextFloat::displayMessage(const QString & title,
@@ -109,7 +173,7 @@ TextFloat * TextFloat::displayMessage(const QString & title,
 	{
 		tf->moveGlobal(parent, QPoint(parent->width() + 2, 0));
 	}
-	else
+	else if (getGUI() && getGUI()->mainWindow())
 	{
 		// If no parent is given move the window to the lower left area of the main window
 		QWidget * mw = getGUI()->mainWindow();

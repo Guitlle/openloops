@@ -32,6 +32,7 @@
 #include <QVBoxLayout>
 
 #include "AutomatableButton.h"
+#include "DeviceRackDock.h"
 #include "EffectRackView.h"
 #include "embed.h"
 #include "GuiApplication.h"
@@ -223,13 +224,46 @@ void SampleTrackWindow::textChanged(const QString& new_name)
 
 void SampleTrackWindow::toggleVisibility(bool on)
 {
+	auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr;
+	if (mw && mw->isDockedWorkspace() && mw->deviceRackDock())
+	{
+		auto* rack = mw->deviceRackDock();
+		if (on)
+		{
+			rack->openDevice(
+				this,
+				qobject_cast<SubWindow*>(parentWidget()),
+				windowTitle(),
+				[this]() {
+					if (m_stv && m_stv->m_tlb)
+					{
+						m_stv->m_tlb->setChecked(false);
+					}
+				});
+			mw->showDeviceRackDock();
+		}
+		else if (rack->containsDevice(this))
+		{
+			rack->closeDevice(this);
+		}
+		else if (parentWidget())
+		{
+			parentWidget()->hide();
+			hide();
+		}
+		return;
+	}
+
 	if(on)
 	{
 		show();
-		parentWidget()->show();
-		parentWidget()->raise();
+		if (parentWidget())
+		{
+			parentWidget()->show();
+			parentWidget()->raise();
+		}
 	}
-	else
+	else if (parentWidget())
 	{
 		parentWidget()->hide();
 	}

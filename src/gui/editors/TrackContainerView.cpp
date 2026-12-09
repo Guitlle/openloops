@@ -98,8 +98,16 @@ TrackContainerView::TrackContainerView( TrackContainer * _tc ) :
 	layout->setSpacing( 0 );
 	layout->addWidget( m_scrollArea );
 
+	setAutoFillBackground(true);
+	m_scrollArea->setAutoFillBackground(true);
+	if (m_scrollArea->viewport())
+	{
+		m_scrollArea->viewport()->setAutoFillBackground(true);
+	}
+
 	// The widget that will contain all TrackViews
 	auto scrollContent = new QWidget;
+	scrollContent->setAutoFillBackground(true);
 	m_scrollLayout = new QVBoxLayout( scrollContent );
 	m_scrollLayout->setContentsMargins(0, 0, 0, 0);
 	m_scrollLayout->setSpacing( 0 );

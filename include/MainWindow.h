@@ -53,6 +53,7 @@ namespace gui
 
 class AudioToolsDialog;
 class CommandPalette;
+class DeviceRackDock;
 class GrooveDesignerDialog;
 class PluginView;
 class SessionTelemetryWidget;
@@ -87,6 +88,8 @@ public:
 	WorkspaceLayout activeWorkspaceLayout() const { return m_activeLayout; }
 
 	StudioDockWorkspace* dockWorkspace() const { return m_dockWorkspace; }
+	DeviceRackDock* deviceRackDock() const { return m_deviceRackDock; }
+	void showDeviceRackDock();
 	bool isDockedWorkspace() const { return m_dockedMode; }
 
 	QMdiArea* workspace()
@@ -262,6 +265,7 @@ private:
 
 	QStackedWidget* m_workspaceStack = nullptr;
 	StudioDockWorkspace* m_dockWorkspace = nullptr;
+	DeviceRackDock* m_deviceRackDock = nullptr;
 	MovableQMdiArea * m_workspace;
 	bool m_dockedMode = true;
 	bool m_finalized = false;

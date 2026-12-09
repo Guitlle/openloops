@@ -513,7 +513,7 @@ void PianoRoll::showPanTextFloat(panning_t pan, const QPoint &pos, int timeout)
 void PianoRoll::changeNoteEditMode( int i )
 {
 	m_noteEditMode = (NoteEditMode) i;
-	repaint();
+	update();
 }
 
 
@@ -1628,6 +1628,7 @@ void PianoRoll::keyReleaseEvent(QKeyEvent* ke )
 void PianoRoll::leaveEvent(QEvent * e )
 {
 	QWidget::leaveEvent( e );
+	m_mouseInside = false;
 	m_knifeHoverTickPos = -1;
 	m_knifeHoverKey = -1;
 	s_textFloat->hide();
@@ -2094,7 +2095,7 @@ void PianoRoll::mousePressEvent(QMouseEvent * me )
 				{
 					m_noteEditMode = (NoteEditMode) 0;
 				}
-				repaint();
+				update();
 			}
 			else if( me->buttons() == Qt::RightButton )
 			{
@@ -2548,7 +2549,7 @@ void PianoRoll::mouseReleaseEvent( QMouseEvent * me )
 
 	if( mustRepaint )
 	{
-		repaint();
+		update();
 	}
 }
 
@@ -2557,13 +2558,23 @@ void PianoRoll::mouseReleaseEvent( QMouseEvent * me )
 
 void PianoRoll::mouseMoveEvent( QMouseEvent * me )
 {
+	const auto pos = position(me);
+	m_mouseInside = true;
+
+	auto setCursorIfChanged = [this](Qt::CursorShape shape) {
+		if (cursor().shape() != shape)
+		{
+			setCursor(shape);
+		}
+	};
+
 	if( ! hasValidMidiClip() )
 	{
+		m_lastMouseX = pos.x();
+		m_lastMouseY = pos.y();
 		update();
 		return;
 	}
-
-	const auto pos = position(me);
 
 	if( m_action == Action::None && me->buttons() == 0 )
 	{
@@ -2571,7 +2582,9 @@ void PianoRoll::mouseMoveEvent( QMouseEvent * me )
 		// area show vertical size cursor.
 		if (pos.y() > keyAreaBottom() && pos.y() < noteEditTop())
 		{
-			setCursor( Qt::SizeVerCursor );
+			setCursorIfChanged(Qt::SizeVerCursor);
+			m_lastMouseX = pos.x();
+			m_lastMouseY = pos.y();
 			return;
 		}
 	}
@@ -2588,13 +2601,15 @@ void PianoRoll::mouseMoveEvent( QMouseEvent * me )
 			newHeight = height() - KEY_AREA_MIN_HEIGHT -
 				PR_TOP_MARGIN - PR_BOTTOM_MARGIN; // - NOTE_EDIT_RESIZE_BAR
 		}
-		// change m_notesEditHeight and then repaint
+		// change m_notesEditHeight and then update
 		m_notesEditHeight = qMax(NOTE_EDIT_MIN_HEIGHT, newHeight);
 		m_userSetNotesEditHeight = m_notesEditHeight;
 		m_stepRecorderWidget.setBottomMargin(PR_BOTTOM_MARGIN + m_notesEditHeight);
 		updateScrollbars();
 		updatePositionLineHeight();
-		repaint();
+		m_lastMouseX = pos.x();
+		m_lastMouseY = pos.y();
+		update();
 		return;
 	}
 
@@ -2811,12 +2826,12 @@ void PianoRoll::mouseMoveEvent( QMouseEvent * me )
 				bool atTail = note->length() > 0 && x > noteRightX - resizeGripWidth(*note);
 				Qt::CursorShape cursorShape = atTail ? Qt::SizeHorCursor :
 													Qt::SizeAllCursor;
-				setCursor( cursorShape );
+				setCursorIfChanged(cursorShape);
 			}
 			else
 			{
 				// the cursor is over no note, so restore cursor
-				setCursor( Qt::ArrowCursor );
+				setCursorIfChanged(Qt::ArrowCursor);
 			}
 		}
 		else if( me->buttons() & Qt::LeftButton &&
@@ -2898,12 +2913,12 @@ void PianoRoll::mouseMoveEvent( QMouseEvent * me )
 		{
 			// Is needed to restore cursor when it previously was set to
 			// Qt::SizeVerCursor (between keyAreaBottom and noteEditTop)
-			setCursor( Qt::ArrowCursor );
+			setCursorIfChanged(Qt::ArrowCursor);
 		}
 	}
 	else
 	{
-		setCursor( Qt::ArrowCursor );
+		setCursorIfChanged(Qt::ArrowCursor);
 	}
 
 	m_lastMouseX = pos.x();
@@ -4149,9 +4164,9 @@ void PianoRoll::paintEvent(QPaintEvent * pe )
 	currentKeyCol.setAlpha( 64 );
 
 	// horizontal line for the key under the cursor
-	if(hasValidMidiClip() && getGUI()->pianoRoll()->hasFocus())
+	if (hasValidMidiClip() && m_mouseInside && getGUI()->pianoRoll()->hasFocus())
 	{
-		int key_num = getKey( mapFromGlobal( QCursor::pos() ).y() );
+		int key_num = getKey(m_lastMouseY);
 		p.fillRect(
 			10,
 			yCoordOfKey(key_num) + 3,
@@ -4165,7 +4180,7 @@ void PianoRoll::paintEvent(QPaintEvent * pe )
 	p.fillRect( QRect( 0, keyAreaBottom(),
 					width()-PR_RIGHT_MARGIN, NOTE_EDIT_RESIZE_BAR ), editAreaCol );
 
-	if (getGUI()->pianoRoll()->hasFocus())
+	if (m_mouseInside && getGUI()->pianoRoll()->hasFocus())
 	{
 		const QPixmap * cursor = nullptr;
 		// draw current edit-mode-icon below the cursor
@@ -4201,7 +4216,7 @@ void PianoRoll::paintEvent(QPaintEvent * pe )
 				cursor = &m_toolStrum;
 				break;
 		}
-		QPoint mousePosition = mapFromGlobal( QCursor::pos() );
+		const QPoint mousePosition(m_lastMouseX, m_lastMouseY);
 		if( cursor != nullptr && mousePosition.y() > keyAreaTop() && mousePosition.x() > noteEditLeft())
 		{
 			p.drawPixmap( mousePosition + QPoint( 8, 8 ), *cursor );

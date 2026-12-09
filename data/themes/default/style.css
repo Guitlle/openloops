@@ -1354,3 +1354,37 @@ QMainWindow#studioDockWorkspace > QTabBar::tab:selected {
 	border-top: 2px solid #38BDF8;
 }
 
+QFrame#openloopsDeviceRackHeader {
+	background-color: #141A24;
+	border-bottom: 1px solid #263042;
+}
+
+QLabel#openloopsDeviceRackTitle {
+	color: #CBD5E1;
+	font-size: 11px;
+	font-weight: 700;
+}
+
+QWidget#openloopsDeviceRackHost {
+	background-color: #11151C;
+}
+
+QLabel#openloopsDeviceRackEmpty {
+	color: #64748B;
+	font-size: 11px;
+}
+
+QFrame#openloopsDeviceCard {
+	background-color: #18202C;
+	border: 1px solid #2A3548;
+	border-radius: 4px;
+}
+
+QFrame#openloopsDeviceCardBar {
+	background-color: #1E293B;
+	border-bottom: 1px solid #2A3548;
+	border-top-left-radius: 3px;
+	border-top-right-radius: 3px;
+}
+
+

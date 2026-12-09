@@ -72,11 +72,15 @@ MixerView::MixerView(Mixer* mixer) :
 	setWindowTitle(tr("Mixer"));
 	setWindowIcon(embed::getIconPixmap("mixer"));
 
-	// main-layout
-	auto ml = new QHBoxLayout{this};
+	// main-layout (adapts between TopToBottom side-panel and LeftToRight wide console)
+	m_outerLayout = new QBoxLayout(QBoxLayout::LeftToRight, this);
+	m_outerLayout->setContentsMargins(0, 4, 0, 0);
+	m_outerLayout->setSpacing(4);
 
-	// Set margins
-	ml->setContentsMargins(0, 4, 0, 0);
+	auto* stripsContainer = new QWidget(this);
+	auto* ml = new QHBoxLayout(stripsContainer);
+	ml->setContentsMargins(0, 0, 0, 0);
+	ml->setSpacing(2);
 
 	// Channel area
 	m_channelAreaWidget = new QWidget;
@@ -95,7 +99,7 @@ MixerView::MixerView(Mixer* mixer) :
 
 	// add master channel
 	m_mixerChannelViews.resize(mixer->numChannels());
-	MixerChannelView * masterView = new MixerChannelView(this, this, 0);
+	MixerChannelView * masterView = new MixerChannelView(stripsContainer, this, 0);
 	connectToSoloAndMute(0);
 	m_mixerChannelViews[0] = masterView;
 
@@ -128,11 +132,11 @@ MixerView::MixerView(Mixer* mixer) :
 		private:
 			MixerView* m_mv;
 	};
-	channelArea = new ChannelArea(this, this);
+	channelArea = new ChannelArea(stripsContainer, this);
 	channelArea->setWidget(m_channelAreaWidget);
 	channelArea->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	channelArea->setFrameStyle(QFrame::NoFrame);
-	channelArea->setMinimumWidth(mixerChannelSize.width() * 6);
+	channelArea->setMinimumWidth(mixerChannelSize.width() * 2);
 	channelArea->setWidgetResizable(true);
 
 	int const scrollBarExtent = style()->pixelMetric(QStyle::PM_ScrollBarExtent);
@@ -141,7 +145,7 @@ MixerView::MixerView(Mixer* mixer) :
 	ml->addWidget(channelArea, 1);
 
 	// show the add new mixer channel button
-	auto newChannelBtn = new QPushButton(embed::getIconPixmap("new_channel"), QString(), this);
+	auto newChannelBtn = new QPushButton(embed::getIconPixmap("new_channel"), QString(), stripsContainer);
 	newChannelBtn->setObjectName("newChannelBtn");
 	newChannelBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Expanding);
 	newChannelBtn->setFixedWidth(mixerChannelSize.width());
@@ -149,20 +153,22 @@ MixerView::MixerView(Mixer* mixer) :
 	connect(newChannelBtn, SIGNAL(clicked()), this, SLOT(addNewChannel()));
 	ml->addWidget(newChannelBtn, 0);
 
-
+	m_outerLayout->addWidget(stripsContainer, 1);
 	// add the stacked layout for the effect racks of mixer channels
-	ml->addWidget(m_racksWidget);
+	m_outerLayout->addWidget(m_racksWidget, 0);
+
+	setMinimumSize(280, 260);
+	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
 	setCurrentMixerChannel(m_mixerChannelViews[0]);
 
+	updateLayoutDirection();
 	updateGeometry();
 
 	auto* mainWindow = getGUI()->mainWindow();
 
 	// timer for updating faders
 	connect(mainWindow, &MainWindow::periodicUpdate, this, &MixerView::updateFaders);
-
-	layout()->setSizeConstraint(QLayout::SetMinimumSize);
 
 	// add ourself to workspace
 	mainWindow->addWindowedWidget(this);
@@ -172,6 +178,26 @@ MixerView::MixerView(Mixer* mixer) :
 
 	// we want to receive dataChanged-signals in order to update
 	setModel(mixer);
+}
+
+void MixerView::resizeEvent(QResizeEvent* event)
+{
+	QWidget::resizeEvent(event);
+	updateLayoutDirection();
+}
+
+void MixerView::updateLayoutDirection()
+{
+	if (!m_outerLayout)
+	{
+		return;
+	}
+	// Stack FX rack below channel strips when Mixer is docked in a narrow side panel
+	const auto targetDir = width() < 640 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
+	if (m_outerLayout->direction() != targetDir)
+	{
+		m_outerLayout->setDirection(targetDir);
+	}
 }
 
 

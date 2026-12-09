@@ -37,6 +37,7 @@
 #include "ComboBox.h"
 #include "ConfigManager.h"
 #include "DataFile.h"
+#include "DeviceRackDock.h"
 #include "EffectRackView.h"
 #include "embed.h"
 #include "Engine.h"
@@ -309,12 +310,17 @@ void InstrumentTrackWindow::resizeEvent(QResizeEvent * event) {
 
 InstrumentTrackWindow::~InstrumentTrackWindow()
 {
+	if (getGUI() && getGUI()->mainWindow() && getGUI()->mainWindow()->deviceRackDock())
+	{
+		getGUI()->mainWindow()->deviceRackDock()->detachDevice(this);
+	}
+
 	delete m_instrumentView;
 
-	if (parentWidget())
+	if (auto* sub = qobject_cast<SubWindow*>(parentWidget()))
 	{
-		parentWidget()->hide();
-		parentWidget()->deleteLater();
+		sub->hide();
+		sub->deleteLater();
 	}
 }
 
@@ -518,15 +524,48 @@ void InstrumentTrackWindow::textChanged( const QString& newName )
 
 void InstrumentTrackWindow::toggleVisibility( bool on )
 {
+	auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr;
+	if (mw && mw->isDockedWorkspace() && mw->deviceRackDock())
+	{
+		auto* rack = mw->deviceRackDock();
+		if (on)
+		{
+			rack->openDevice(
+				this,
+				qobject_cast<SubWindow*>(parentWidget()),
+				windowTitle(),
+				[this]() {
+					if (m_itv && m_itv->m_tlb)
+					{
+						m_itv->m_tlb->setChecked(false);
+					}
+				});
+			mw->showDeviceRackDock();
+		}
+		else if (rack->containsDevice(this))
+		{
+			rack->closeDevice(this);
+		}
+		else
+		{
+			if (parentWidget()) { parentWidget()->hide(); }
+			hide();
+		}
+		return;
+	}
+
 	if( on )
 	{
 		show();
-		parentWidget()->show();
-		parentWidget()->raise();
+		if (parentWidget())
+		{
+			parentWidget()->show();
+			parentWidget()->raise();
+		}
 	}
 	else
 	{
-		parentWidget()->hide();
+		if (parentWidget()) { parentWidget()->hide(); }
 		hide();
 	}
 }

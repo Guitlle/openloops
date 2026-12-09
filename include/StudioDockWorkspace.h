@@ -47,10 +47,11 @@ public:
 		AutomationEditor,
 		ControllerRack,
 		ProjectNotes,
+		DeviceRack,
 		Count
 	};
 
-	static constexpr int kStateVersion = 2;
+	static constexpr int kStateVersion = 3;
 
 	explicit StudioDockWorkspace(QWidget* parent = nullptr);
 	~StudioDockWorkspace() override = default;
@@ -71,6 +72,10 @@ public:
 	bool togglePanel(QWidget* content, bool forceShow = false);
 	void showPanel(PanelId id);
 
+	void movePanelToArea(PanelId id, Qt::DockWidgetArea area);
+	void tabPanelWith(PanelId id, PanelId target);
+	void togglePanelDockArea(PanelId id, Qt::DockWidgetArea primary, Qt::DockWidgetArea alternate);
+
 	QByteArray saveDockState() const;
 	bool restoreDockState(const QByteArray& state);
 
@@ -81,10 +86,15 @@ protected:
 	bool eventFilter(QObject* watched, QEvent* event) override;
 	void paintEvent(QPaintEvent* event) override;
 
+private slots:
+	void onDockTabChanged(int index);
+
 private:
 	bool isActiveTab(QDockWidget* dock) const;
 	void resetAllDocksForPreset();
 	void attachHiddenTab(QDockWidget* anchor, QDockWidget* hiddenDock);
+	void syncDockTabBars();
+	void repaintDock(QDockWidget* dock) const;
 
 	std::array<QDockWidget*, static_cast<size_t>(PanelId::Count)> m_docks{};
 	QHash<const QWidget*, PanelId> m_contentToPanel;

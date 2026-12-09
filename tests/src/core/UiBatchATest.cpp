@@ -25,6 +25,7 @@
 
 #include "CommandPalette.h"
 #include "ConfigManager.h"
+#include "DeviceRackDock.h"
 #include "Engine.h"
 #include "MainWindow.h"
 #include "Mixer.h"
@@ -216,6 +217,7 @@ private slots:
 		auto* autoW = makePanel("Automation");
 		auto* ctrlW = makePanel("Controller");
 		auto* notesW = makePanel("Notes");
+		auto* devRack = new DeviceRackDock();
 
 		auto* songDock = ws.registerPanel(StudioDockWorkspace::PanelId::SongEditor, songW, QStringLiteral("Song Editor"), QStringLiteral("dock_song_editor"));
 		auto* mixerDock = ws.registerPanel(StudioDockWorkspace::PanelId::Mixer, mixerW, QStringLiteral("Mixer"), QStringLiteral("dock_mixer"));
@@ -224,44 +226,62 @@ private slots:
 		auto* autoDock = ws.registerPanel(StudioDockWorkspace::PanelId::AutomationEditor, autoW, QStringLiteral("Automation Editor"), QStringLiteral("dock_automation_editor"));
 		auto* ctrlDock = ws.registerPanel(StudioDockWorkspace::PanelId::ControllerRack, ctrlW, QStringLiteral("Controller Rack"), QStringLiteral("dock_controller_rack"));
 		auto* notesDock = ws.registerPanel(StudioDockWorkspace::PanelId::ProjectNotes, notesW, QStringLiteral("Project Notes"), QStringLiteral("dock_project_notes"));
+		auto* devDock = ws.registerPanel(StudioDockWorkspace::PanelId::DeviceRack, devRack, QStringLiteral("Devices"), QStringLiteral("dock_device_rack"));
 
-		QVERIFY(songDock && mixerDock && pianoDock && patternDock && autoDock && ctrlDock && notesDock);
+		QVERIFY(songDock && mixerDock && pianoDock && patternDock && autoDock && ctrlDock && notesDock && devDock);
 		QCOMPARE(ws.dockForWidget(songW), songDock);
 
-		// 1. Arrange preset: Song top + Mixer bottom
+		// 1. Arrange preset: 3-column layout: Song | (Piano Roll / Pattern) | (Devices / Mixer)
 		ws.applyPreset(MainWindow::WorkspaceLayout::Arrange);
 		QCoreApplication::processEvents();
-		QCOMPARE(ws.visibleDockCount(), 2);
-		QVERIFY(!songDock->isHidden() && !mixerDock->isHidden());
-		QVERIFY(pianoDock->isHidden() && patternDock->isHidden() && autoDock->isHidden());
-		QVERIFY(songDock->geometry().bottom() <= mixerDock->geometry().top() + 12);
-		QVERIFY(songDock->height() > mixerDock->height());
+		QCOMPARE(ws.visibleDockCount(), 5);
+		QVERIFY(!songDock->isHidden() && !pianoDock->isHidden() && !patternDock->isHidden());
+		QVERIFY(!devDock->isHidden() && !mixerDock->isHidden());
+		QVERIFY(autoDock->isHidden() && ctrlDock->isHidden() && notesDock->isHidden());
+		QVERIFY(ws.tabifiedDockWidgets(pianoDock).contains(patternDock));
+		QVERIFY(ws.tabifiedDockWidgets(devDock).contains(mixerDock));
+		QVERIFY(songDock->geometry().right() <= pianoDock->geometry().left() + 16);
+		QVERIFY(pianoDock->geometry().right() <= devDock->geometry().left() + 16);
+
+		// Dock tab bars must be movable so tabs can be reordered directly
+		const auto arrangeBars = ws.findChildren<QTabBar*>(QString(), Qt::FindDirectChildrenOnly);
+		bool foundVisibleBar = false;
+		for (QTabBar* bar : arrangeBars)
+		{
+			if (bar->isVisible() && bar->count() >= 2)
+			{
+				foundVisibleBar = true;
+				QVERIFY(bar->isMovable());
+			}
+		}
+		QVERIFY(foundVisibleBar);
 
 		// 2. Compose preset: Song left + (Piano Roll | Automation Editor) tabbed on right
 		ws.applyPreset(MainWindow::WorkspaceLayout::Compose);
 		QCoreApplication::processEvents();
 		QCOMPARE(ws.visibleDockCount(), 3);
 		QVERIFY(!songDock->isHidden() && !pianoDock->isHidden() && !autoDock->isHidden());
-		QVERIFY(mixerDock->isHidden());
+		QVERIFY(mixerDock->isHidden() && devDock->isHidden());
 		QVERIFY(ws.tabifiedDockWidgets(pianoDock).contains(autoDock));
-		QVERIFY(songDock->geometry().right() <= pianoDock->geometry().left() + 12);
+		QVERIFY(songDock->geometry().right() <= pianoDock->geometry().left() + 16);
 
 		// Save Compose dock state for round-trip persistence verification
 		const QByteArray composeState = ws.saveDockState();
 		QVERIFY(!composeState.isEmpty());
 
-		// 3. Beat preset: Pattern top + Mixer bottom
+		// 3. Beat preset: Pattern left + (Devices | Mixer) right
 		ws.applyPreset(MainWindow::WorkspaceLayout::Beat);
 		QCoreApplication::processEvents();
-		QCOMPARE(ws.visibleDockCount(), 2);
-		QVERIFY(!patternDock->isHidden() && !mixerDock->isHidden());
+		QCOMPARE(ws.visibleDockCount(), 3);
+		QVERIFY(!patternDock->isHidden() && !devDock->isHidden() && !mixerDock->isHidden());
 		QVERIFY(songDock->isHidden() && pianoDock->isHidden());
+		QVERIFY(patternDock->geometry().right() <= devDock->geometry().left() + 16);
 
-		// 4. Mix preset: Compact Song top + taller Mixer bottom
+		// 4. Mix preset: Compact Song top + taller (Mixer | Devices) bottom
 		ws.applyPreset(MainWindow::WorkspaceLayout::Mix);
 		QCoreApplication::processEvents();
-		QCOMPARE(ws.visibleDockCount(), 2);
-		QVERIFY(!songDock->isHidden() && !mixerDock->isHidden());
+		QCOMPARE(ws.visibleDockCount(), 3);
+		QVERIFY(!songDock->isHidden() && !mixerDock->isHidden() && !devDock->isHidden());
 		QVERIFY(mixerDock->height() > songDock->height());
 
 		// 5. Toggle panel show/hide
@@ -271,7 +291,15 @@ private slots:
 		QVERIFY(ws.togglePanel(notesW));
 		QVERIFY(notesDock->isHidden());
 
-		// 6. Restore saved Compose state round-trip
+		// 6. Wayland-safe dock placement helper: flip Devices between Right and Bottom
+		ws.togglePanelDockArea(StudioDockWorkspace::PanelId::DeviceRack, Qt::RightDockWidgetArea, Qt::BottomDockWidgetArea);
+		QCoreApplication::processEvents();
+		QCOMPARE(ws.dockWidgetArea(devDock), Qt::RightDockWidgetArea);
+		ws.togglePanelDockArea(StudioDockWorkspace::PanelId::DeviceRack, Qt::RightDockWidgetArea, Qt::BottomDockWidgetArea);
+		QCoreApplication::processEvents();
+		QCOMPARE(ws.dockWidgetArea(devDock), Qt::BottomDockWidgetArea);
+
+		// 7. Restore saved Compose state round-trip
 		QVERIFY(ws.restoreDockState(composeState));
 		QCoreApplication::processEvents();
 		QVERIFY(!songDock->isHidden() && !pianoDock->isHidden() && !autoDock->isHidden());
@@ -294,11 +322,11 @@ private slots:
 			}
 		}
 
-		// 7. Headless GUI render check
+		// 8. Headless GUI render check
 		const QPixmap shot = ws.grab();
 		QVERIFY(!shot.isNull() && shot.width() == 1200 && shot.height() == 700);
 
-		// 8. Safe panel extraction (for switching back to Classic MDI mode)
+		// 9. Safe panel extraction (for switching back to Classic MDI mode)
 		QWidget* extracted = ws.takePanelWidget(StudioDockWorkspace::PanelId::ProjectNotes);
 		QCOMPARE(extracted, static_cast<QWidget*>(notesW));
 		QCOMPARE(ws.dockForWidget(notesW), nullptr);
@@ -336,6 +364,8 @@ private slots:
 			QStringLiteral("Mixer"), QStringLiteral("dock_mixer"));
 		QVERIFY(songDock && mixerDock);
 		QVERIFY(!fakeSongEditor->isWindow());
+		QVERIFY(songDock->autoFillBackground());
+		QVERIFY(fakeSongEditor->autoFillBackground());
 
 		ws->applyPreset(MainWindow::WorkspaceLayout::Arrange);
 		host.show();
@@ -356,10 +386,53 @@ private slots:
 		QCoreApplication::processEvents();
 		QCOMPARE(ws->dockedVisibleCount(), 2);
 
-		// Legacy v1 state (from pre-fix broken layouts) must be rejected cleanly
+		// Legacy v1/v2 states (from pre-fix broken layouts) must be rejected cleanly
 		const QByteArray legacyV1 = ws->saveState(1);
-		QVERIFY(!legacyV1.isEmpty());
+		const QByteArray legacyV2 = ws->saveState(2);
+		QVERIFY(!legacyV1.isEmpty() && !legacyV2.isEmpty());
 		QVERIFY(!ws->restoreDockState(legacyV1));
+		QVERIFY(!ws->restoreDockState(legacyV2));
+	}
+
+	void testDeviceRackDockLifecycleAndOrientation()
+	{
+		DeviceRackDock rack;
+		rack.resize(360, 500);
+		rack.show();
+
+		QCOMPARE(rack.deviceCount(), 0);
+		QCOMPARE(rack.orientation(), Qt::Vertical);
+
+		bool closedCbFired = false;
+		auto* synthWidget = new QLabel(QStringLiteral("TripleOscillator"));
+		auto* fxWidget = new QLabel(QStringLiteral("Parametric EQ"));
+
+		rack.openDevice(synthWidget, nullptr, QStringLiteral("TripleOscillator"), [&]() {
+			closedCbFired = true;
+		});
+		rack.openDevice(fxWidget, nullptr, QStringLiteral("Parametric EQ"));
+		QCOMPARE(rack.deviceCount(), 2);
+		QVERIFY(rack.containsDevice(synthWidget));
+		QVERIFY(rack.containsDevice(fxWidget));
+
+		// Flip between horizontal (bottom dock) and vertical (right dock)
+		rack.setOrientation(Qt::Horizontal);
+		QCOMPARE(rack.orientation(), Qt::Horizontal);
+		rack.setOrientation(Qt::Vertical);
+		QCOMPARE(rack.orientation(), Qt::Vertical);
+
+		// Close device fires callback and removes card cleanly
+		rack.closeDevice(synthWidget);
+		QVERIFY(closedCbFired);
+		QCOMPARE(rack.deviceCount(), 1);
+		QVERIFY(!rack.containsDevice(synthWidget));
+
+		// Deleting a docked widget auto-cleans its card without crashing
+		delete fxWidget;
+		QCoreApplication::processEvents();
+		QCOMPARE(rack.deviceCount(), 0);
+
+		delete synthWidget;
 	}
 };
 

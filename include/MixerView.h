@@ -31,6 +31,7 @@
 #include "ModelView.h"
 #include "SerializingObject.h"
 
+class QBoxLayout;
 class QDomDocument;  // IWYU pragma: keep
 class QDomElement;  // IWYU pragma: keep
 class QHBoxLayout;
@@ -105,17 +106,22 @@ private slots:
 	void toggledSolo();
 	void toggledMute();
 
+protected:
+	void resizeEvent(QResizeEvent* event) override;
+
 private:
 	Mixer* getMixer() const;
 	void updateAllMixerChannels();
 	void connectToSoloAndMute(int channelIndex);
 	void disconnectFromSoloAndMute(int channelIndex);
+	void updateLayoutDirection();
 
 private:
 	QVector<MixerChannelView*> m_mixerChannelViews;
 
 	MixerChannelView* m_currentMixerChannel;
 
+	QBoxLayout* m_outerLayout = nullptr;
 	QScrollArea* channelArea;
 	QHBoxLayout* chLayout;
 	QWidget* m_channelAreaWidget;

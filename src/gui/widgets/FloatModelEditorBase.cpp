@@ -242,7 +242,10 @@ void FloatModelEditorBase::mouseMoveEvent(QMouseEvent * me)
 		m_lastMousePos = pos;
 	}
 
-	showTextFloat();
+	if (!(m_interaction == InteractionType::MouseDrag && s_textFloat->source() == this && s_textFloat->isVisible()))
+	{
+		showTextFloat();
+	}
 }
 
 

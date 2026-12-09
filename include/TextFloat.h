@@ -53,10 +53,7 @@ public:
 						int timeout = 2000,
 						QWidget * parent = nullptr);
 
-	void moveGlobal(QWidget * w, const QPoint & offset)
-	{
-		move(w->mapToGlobal(QPoint(0, 0)) + offset);
-	}
+	void moveGlobal(QWidget * w, const QPoint & offset);
 
 
 protected:

@@ -30,6 +30,8 @@
 #include <QPushButton>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <cstdint>
 
 #include "ClipView.h"
 #include "ComboBox.h"
@@ -213,9 +215,12 @@ void PatternEditor::updatePosition()
 
 void PatternEditor::updatePixelsPerBar()
 {
-	setPixelsPerBar(m_maxClipLength != 0
-		? (width() - trackHeadWidth()) * TimePos::ticksPerBar() / m_maxClipLength
-		: (width() - trackHeadWidth()));
+	const int avail = std::max(64, width() - trackHeadWidth());
+	const int rawPpb = m_maxClipLength != 0
+		? static_cast<int>((static_cast<int64_t>(avail) * TimePos::ticksPerBar()) / m_maxClipLength)
+		: avail;
+	constexpr int kMaxPatternPixelsPerBar = 512;
+	setPixelsPerBar(std::clamp(rawPpb, 64, kMaxPatternPixelsPerBar));
 	m_timeLine->setPixelsPerBar(pixelsPerBar());
 }
 
