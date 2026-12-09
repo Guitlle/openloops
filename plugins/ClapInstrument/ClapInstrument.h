@@ -82,9 +82,11 @@ protected:
 
 private slots:
 	void toggleNativeGui(bool checked);
+	void automateLastTweaked();
 
 private:
 	QPushButton* m_uiBtn = nullptr;
+	QPushButton* m_automateBtn = nullptr;
 	QWidget* m_embedHost = nullptr;
 	QWidget* m_paramsScroll = nullptr;
 	QPointer<QDialog> m_guiWindow;

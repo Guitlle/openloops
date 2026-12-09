@@ -277,6 +277,12 @@ MidiEvent InstrumentTrack::applyMasterKey( const MidiEvent& event )
 		case MidiKeyPressure:
 			copy.setKey( masterKey( event.key() ) );
 			break;
+		case MidiMetaEvent:
+			if (event.metaEvent() == MidiNotePanning || event.metaEvent() == MidiNoteTuning)
+			{
+				copy.setKey( masterKey( event.key() ) );
+			}
+			break;
 		default:
 			break;
 	}
@@ -752,10 +758,19 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 			}
 		}
 
+		// Collect slide notes starting at cur_start so regular notes starting on the
+		// exact same tick are spawned first before slides attach to them.
+		struct PendingSlide
+		{
+			int targetKey;
+			int durationTicks;
+		};
+		std::vector<PendingSlide> pendingSlides;
+
 		while (nit != notes.end() && (*nit)->pos() < c->length() - c->startTimeOffset())
 		{
 			const auto currentNote = *nit;
-			// Skip any notes note at the current time pos or not overlapping with the start.
+			// Skip any notes not at the current time pos or not overlapping with the start.
 			if (!(currentNote->pos() == cur_start
 				|| (cur_start == -c->startTimeOffset() && (*nit)->pos() < cur_start && (*nit)->endPos() > cur_start)))
 			{
@@ -765,11 +780,20 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 
 			// Calculate the overlap of the note over the clip end.
 			const auto noteOverlap = std::max(0, currentNote->endPos() - (c->length() - c->startTimeOffset()));
+			const int remainingTicks = std::max(1, static_cast<int>(currentNote->endPos() - cur_start - noteOverlap));
+
+			if (currentNote->isSlide())
+			{
+				pendingSlides.push_back(PendingSlide{ currentNote->key(), remainingTicks });
+				++nit;
+				continue;
+			}
+
 			// If the note is a Step Note, frames will be 0 so the NotePlayHandle
 			// plays for the whole length of the sample
 			const auto noteFrames = currentNote->type() == Note::Type::Step
 				? 0
-				: (currentNote->endPos() - cur_start - noteOverlap) * frames_per_tick;
+				: remainingTicks * frames_per_tick;
 
 			NotePlayHandle* notePlayHandle = NotePlayHandleManager::acquire(this, _offset, noteFrames, *currentNote);
 			notePlayHandle->setPatternTrack(pattern_track);
@@ -784,6 +808,17 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 			Engine::audioEngine()->addPlayHandle( notePlayHandle );
 			played_a_note = true;
 			++nit;
+		}
+
+		for (const auto& slide : pendingSlides)
+		{
+			for (const auto& processHandle : m_processHandles)
+			{
+				if (processHandle && !processHandle->isReleased())
+				{
+					processHandle->startSlide(slide.targetKey, _start, slide.durationTicks);
+				}
+			}
 		}
 	}
 	unlock();

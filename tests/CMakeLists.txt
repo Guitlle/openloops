@@ -11,12 +11,14 @@ set(LMMS_TESTS
 	src/core/AudioRecorderTest.cpp
 	src/core/AudioToolsTest.cpp
 	src/core/AutomatableModelTest.cpp
+	src/core/AutomationOpsTest.cpp
 	src/core/ClapHostTest.cpp
 	src/core/ContentManagerTest.cpp
 	src/core/GrooveGeneratorTest.cpp
 	src/core/MathTest.cpp
 	src/core/MixerPdcTest.cpp
 	src/core/ParametricEqTest.cpp
+	src/core/PianoRollOpsTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/RelativePathsTest.cpp
 	src/core/RpcServerTest.cpp
@@ -62,6 +64,7 @@ endforeach()
 
 add_dependencies(AudioEffectsTest limiter stereoutility autofilter chorusflanger)
 set_target_properties(AudioEffectsTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(AutomationOpsTest openloops_test_clap)
 add_dependencies(ClapHostTest openloops_test_clap)
 add_dependencies(ContentManagerTest openloops_test_clap)
 add_dependencies(GrooveGeneratorTest audiofileprocessor)
@@ -70,6 +73,8 @@ add_dependencies(MixerPdcTest openloops_test_clap clapeffect clapinstrument)
 set_target_properties(MixerPdcTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(ParametricEqTest parametriceq)
 set_target_properties(ParametricEqTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(PianoRollOpsTest tripleoscillator)
+set_target_properties(PianoRollOpsTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(RpcServerTest openloops_test_clap clapinstrument tripleoscillator)
 set_target_properties(RpcServerTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(TrackFreezeTest openloops_test_clap clapinstrument)

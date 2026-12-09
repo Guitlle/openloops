@@ -245,8 +245,17 @@ public:
 		m_patternTrack = t;
 	}
 
-	/*! Process note detuning automation */
+	/*! Process note detuning automation and portamento/slide glides */
 	void processTimePos(const TimePos& time, float pitchValue, bool isRecording);
+
+	/*! Start gliding this note smoothly to targetKey over durationTicks starting at startTick */
+	void startSlide(int targetKey, const TimePos& startTick, int durationTicks);
+
+	/*! Current accumulated portamento/slide pitch offset in semitones */
+	float slideOffsetSemitones() const
+	{
+		return m_baseDetuning ? m_baseDetuning->slideOffset() : 0.0f;
+	}
 
 	/*! Updates total length (m_frames) depending on a new tempo */
 	void resize( const bpm_t newTempo );
@@ -284,13 +293,29 @@ private:
 			return m_value;
 		}
 
+		void setSlideOffset( float semitones )
+		{
+			m_slideOffset = semitones;
+		}
+
+		float slideOffset() const
+		{
+			return m_slideOffset;
+		}
+
+		float totalOffset() const
+		{
+			return m_value + m_slideOffset;
+		}
 
 	private:
 		float m_value;
+		float m_slideOffset{0.0f};
 
 	} ;
 
 	void updateFrequency();
+	void sendNoteTuningEvent(float semitones, f_cnt_t sampleOffset = 0);
 
 	InstrumentTrack* m_instrumentTrack;		// needed for calling
 											// InstrumentTrack::playNote
@@ -330,6 +355,14 @@ private:
 	Origin m_origin;
 
 	bool m_frequencyNeedsUpdate;				// used to update pitch
+
+	// Portamento / slide state (driven by overlapping slide notes)
+	bool m_slideActive{false};
+	float m_slideStartSemitones{0.0f};
+	float m_slideTargetSemitones{0.0f};
+	TimePos m_slideStartTick{0};
+	int m_slideDurationTicks{1};
+	float m_lastSentTuningSemitones{0.0f};
 } ;
 
 

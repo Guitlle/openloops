@@ -190,6 +190,17 @@ public:
 		setParam( 0, pitchBend );
 	}
 
+	//! Signed per-note pitch offset in cents (used with MidiNoteTuning meta events)
+	int16_t tuningCents() const
+	{
+		return param( 1 );
+	}
+
+	void setTuningCents( int16_t cents )
+	{
+		m_data.m_param[1] = cents;
+	}
+
 	auto sysExData() const -> const char* { return m_sysExData; }
 
 	Source source() const

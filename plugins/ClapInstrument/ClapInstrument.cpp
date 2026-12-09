@@ -24,12 +24,16 @@
 #include <QVBoxLayout>
 
 #include "AudioEngine.h"
+#include "AutomationClip.h"
 #include "ClapSubPluginFeatures.h"
 #include "Engine.h"
 #include "InstrumentPlayHandle.h"
 #include "InstrumentTrack.h"
 #include "Knob.h"
 #include "MidiEvent.h"
+#include "Song.h"
+#include "TextFloat.h"
+#include "TimeLineWidget.h"
 #include "embed.h"
 #include "plugin_export.h"
 
@@ -170,6 +174,12 @@ bool ClapInstrument::handleMidiEvent(const MidiEvent& event, const TimePos&, f_c
 			inst->pushNoteExpression(channel, event.key(), CLAP_NOTE_EXPRESSION_PAN, panNorm, -1, sampleOffset);
 			return true;
 		}
+		if (event.metaEvent() == MidiNoteTuning)
+		{
+			const double semitones = static_cast<double>(event.tuningCents()) / 100.0;
+			inst->pushNoteExpression(channel, event.key(), CLAP_NOTE_EXPRESSION_TUNING, semitones, -1, sampleOffset);
+			return true;
+		}
 		return false;
 	}
 	default:
@@ -226,6 +236,36 @@ ClapInstrumentView::ClapInstrumentView(ClapInstrument* instrument, QWidget* pare
 	auto* headerRow = new QHBoxLayout();
 	auto* titleLabel = new QLabel("<b>" + title + "</b>", this);
 	headerRow->addWidget(titleLabel, 1);
+
+	if (!instrument->paramBindings().empty())
+	{
+		m_automateBtn = new QPushButton(embed::getIconPixmap("automation"), tr("Automate"), this);
+		m_automateBtn->setToolTip(tr("Create an automation clip for the last-tweaked parameter in this CLAP plugin"));
+		connect(m_automateBtn, &QPushButton::clicked, this, &ClapInstrumentView::automateLastTweaked);
+		headerRow->addWidget(m_automateBtn);
+
+		auto updateAutoBtn = [this](const QString& paramName) {
+			if (!m_automateBtn) { return; }
+			if (paramName.isEmpty())
+			{
+				m_automateBtn->setText(tr("Automate"));
+				m_automateBtn->setToolTip(tr("Create an automation clip for the last-tweaked parameter"));
+			}
+			else
+			{
+				const QString shortName = paramName.size() > 16 ? paramName.left(15) + QStringLiteral("…") : paramName;
+				m_automateBtn->setText(tr("Auto: %1").arg(shortName));
+				m_automateBtn->setToolTip(tr("Create an automation clip for \"%1\" (last tweaked)").arg(paramName));
+			}
+		};
+		if (instrument->hasLastTweakedParam())
+		{
+			updateAutoBtn(instrument->lastTweakedParamName());
+		}
+		instrument->setLastTweakedCallback([updateAutoBtn](FloatModel*, const QString& name) {
+			updateAutoBtn(name);
+		});
+	}
 
 	if (inst && inst->hasGui())
 	{
@@ -295,6 +335,7 @@ ClapInstrumentView::~ClapInstrumentView()
 {
 	if (auto* instrument = castModel<ClapInstrument>())
 	{
+		instrument->setLastTweakedCallback(nullptr);
 		if (auto* inst = instrument->clapInstance())
 		{
 			inst->setGuiClosedCallback(nullptr);
@@ -306,6 +347,37 @@ ClapInstrumentView::~ClapInstrumentView()
 	{
 		m_guiWindow->close();
 		delete m_guiWindow;
+	}
+}
+
+void ClapInstrumentView::automateLastTweaked()
+{
+	auto* instrument = castModel<ClapInstrument>();
+	auto* song = Engine::getSong();
+	if (!instrument || !song) { return; }
+
+	FloatModel* target = instrument->lastTweakedModel();
+	if (!target) { return; }
+
+	TimePos startPos(0);
+	TimePos clipLen(4, 0);
+	if (const auto& timeline = song->getTimeline(Song::PlayMode::Song); timeline.loopEnabled())
+	{
+		const TimePos loopStart = timeline.loopBegin();
+		const TimePos loopEnd = timeline.loopEnd();
+		if (loopEnd > loopStart)
+		{
+			startPos = loopStart;
+			clipLen = std::max(TimePos(1, 0), TimePos(loopEnd - loopStart));
+		}
+	}
+
+	if (auto* clip = AutomationClip::createAutomationClipForModel(target, startPos, clipLen))
+	{
+		TextFloat::displayMessage(
+			tr("Automation Clip Created"),
+			tr("Automating \"%1\" in Song Editor").arg(clip->name()),
+			embed::getIconPixmap("automation"), 2600);
 	}
 }
 
