@@ -18,3 +18,7 @@ compile_commands.json
 # OpenLoops local builds
 build/
 build-*/
+
+# Python bytecode
+__pycache__/
+*.pyc
