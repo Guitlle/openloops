@@ -35,6 +35,7 @@ SET(LMMS_PLUGIN_LIST
 	Eq
 	FrequencyShifter
 	LOMM
+	Modulation
 	Oscilloscope
 	ParametricEq
 	PeakControllerEffect

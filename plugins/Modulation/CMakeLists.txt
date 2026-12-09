@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(modulation
+	ModulationDsp.h
+	ModulationControls.cpp
+	ModulationEffect.cpp
+	ModulationView.cpp
+	MOCFILES
+	ModulationControls.h
+	ModulationView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

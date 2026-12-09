@@ -13,6 +13,7 @@ set(LMMS_TESTS
 	src/core/GrooveGeneratorTest.cpp
 	src/core/MathTest.cpp
 	src/core/MixerPdcTest.cpp
+	src/core/ModulationTest.cpp
 	src/core/ParametricEqTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/RelativePathsTest.cpp
@@ -74,3 +75,5 @@ add_dependencies(TrackFreezeTest openloops_test_clap clapinstrument)
 set_target_properties(TrackFreezeTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(UtilityTest utility)
 set_target_properties(UtilityTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(ModulationTest modulation)
+set_target_properties(ModulationTest PROPERTIES ENABLE_EXPORTS ON)
