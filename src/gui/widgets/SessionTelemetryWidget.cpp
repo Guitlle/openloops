@@ -169,37 +169,63 @@ void SessionTelemetryWidget::updatePeakButton(float linearPeak)
 		m_clipped = true;
 	}
 
+	int band = 0;
+	QString label;
 	if (m_clipped)
 	{
-		m_peakBtn->setText(QString::asprintf("CLIP %+.1f", m_heldPeakDb));
-		m_peakBtn->setStyleSheet(QStringLiteral(
-			"QPushButton { background: #7F1D1D; color: #FEE2E2; border: 1px solid #EF4444;"
-			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
-		));
+		band = 3;
+		label = QString::asprintf("CLIP %+.1f", m_heldPeakDb);
 	}
 	else if (m_heldPeakDb > -6.0f)
 	{
-		m_peakBtn->setText(QString::asprintf("%+.1f dB", m_heldPeakDb));
-		m_peakBtn->setStyleSheet(QStringLiteral(
-			"QPushButton { background: #451A03; color: #FDE68A; border: 1px solid #F59E0B;"
-			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
-		));
+		band = 2;
+		label = QString::asprintf("%+.1f dB", m_heldPeakDb);
 	}
 	else if (m_heldPeakDb > -90.0f)
 	{
-		m_peakBtn->setText(QString::asprintf("%.1f dB", m_heldPeakDb));
-		m_peakBtn->setStyleSheet(QStringLiteral(
-			"QPushButton { background: #14261E; color: #6EE7B7; border: 1px solid #10B981;"
-			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
-		));
+		band = 1;
+		label = QString::asprintf("%.1f dB", m_heldPeakDb);
 	}
 	else
 	{
-		m_peakBtn->setText(QStringLiteral("-inf dB"));
-		m_peakBtn->setStyleSheet(QStringLiteral(
-			"QPushButton { background: #161E2B; color: #64748B; border: 1px solid #2A3548;"
-			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 600; }"
-		));
+		band = 0;
+		label = QStringLiteral("-inf dB");
+	}
+
+	if (m_peakBtn->text() != label)
+	{
+		m_peakBtn->setText(label);
+	}
+	if (band != m_lastPeakBand)
+	{
+		m_lastPeakBand = band;
+		switch (band)
+		{
+			case 3:
+				m_peakBtn->setStyleSheet(QStringLiteral(
+					"QPushButton { background: #7F1D1D; color: #FEE2E2; border: 1px solid #EF4444;"
+					"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+				));
+				break;
+			case 2:
+				m_peakBtn->setStyleSheet(QStringLiteral(
+					"QPushButton { background: #451A03; color: #FDE68A; border: 1px solid #F59E0B;"
+					"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+				));
+				break;
+			case 1:
+				m_peakBtn->setStyleSheet(QStringLiteral(
+					"QPushButton { background: #14261E; color: #6EE7B7; border: 1px solid #10B981;"
+					"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+				));
+				break;
+			default:
+				m_peakBtn->setStyleSheet(QStringLiteral(
+					"QPushButton { background: #161E2B; color: #64748B; border: 1px solid #2A3548;"
+					"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 600; }"
+				));
+				break;
+		}
 	}
 }
 
@@ -210,17 +236,22 @@ void SessionTelemetryWidget::updatePdcButton()
 	const int samples = mixer ? static_cast<int>(mixer->totalLatencySamples()) : 0;
 	const int sr = ae ? static_cast<int>(ae->outputSampleRate()) : 44100;
 
-	if (samples == m_lastPdcSamples) { return; }
+	if (samples == m_lastPdcSamples && sr == m_lastPdcSampleRate) { return; }
+	const bool stateChanged = (m_lastPdcSamples < 0) || ((samples > 0) != (m_lastPdcSamples > 0));
 	m_lastPdcSamples = samples;
+	m_lastPdcSampleRate = sr;
 
 	m_pdcBtn->setText(formatPdcBadge(samples, sr));
 	if (samples > 0)
 	{
-		m_pdcBtn->setStyleSheet(QStringLiteral(
-			"QPushButton { background: #0C2A3E; color: #38BDF8; border: 1px solid #0284C7;"
-			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
-			"QPushButton:hover { background: #0E3752; color: #FFFFFF; }"
-		));
+		if (stateChanged)
+		{
+			m_pdcBtn->setStyleSheet(QStringLiteral(
+				"QPushButton { background: #0C2A3E; color: #38BDF8; border: 1px solid #0284C7;"
+				"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+				"QPushButton:hover { background: #0E3752; color: #FFFFFF; }"
+			));
+		}
 		m_pdcBtn->setToolTip(tr("Total Master PDC: %1 samples (%2 ms @ %3 Hz) — click to open Mixer")
 			.arg(samples)
 			.arg(static_cast<double>(samples) * 1000.0 / std::max(8000, sr), 0, 'f', 2)
@@ -228,11 +259,14 @@ void SessionTelemetryWidget::updatePdcButton()
 	}
 	else
 	{
-		m_pdcBtn->setStyleSheet(QStringLiteral(
-			"QPushButton { background: #161E2B; color: #94A3B8; border: 1px solid #2A3548;"
-			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 600; }"
-			"QPushButton:hover { border-color: #38BDF8; color: #E2E8F0; }"
-		));
+		if (stateChanged)
+		{
+			m_pdcBtn->setStyleSheet(QStringLiteral(
+				"QPushButton { background: #161E2B; color: #94A3B8; border: 1px solid #2A3548;"
+				"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 600; }"
+				"QPushButton:hover { border-color: #38BDF8; color: #E2E8F0; }"
+			));
+		}
 		m_pdcBtn->setToolTip(tr("Zero active latency compensation — click to open Mixer"));
 	}
 }
@@ -242,66 +276,95 @@ void SessionTelemetryWidget::updateRecordButton()
 	auto* ae = Engine::audioEngine();
 	auto* rec = ae ? ae->audioRecorder() : nullptr;
 
+	int recState = 0; // 0=idle, 1=armed, 2=count-in, 3=wait-in, 4=recording
+	QString label;
+
 	if (rec && rec->isRecording())
 	{
 		if (rec->isInCountIn())
 		{
-			m_recBtn->setText(tr("COUNT %1").arg(rec->countInBeatsRemaining()));
-			m_recBtn->setStyleSheet(QStringLiteral(
-				"QPushButton { background: #78350F; color: #FEF3C7; border: 1px solid #F59E0B;"
-				"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
-			));
+			recState = 2;
+			label = tr("COUNT %1").arg(rec->countInBeatsRemaining());
 		}
 		else if (rec->isWaitingForInput())
 		{
-			m_recBtn->setText(QStringLiteral("WAIT IN"));
-			m_recBtn->setStyleSheet(QStringLiteral(
-				"QPushButton { background: #78350F; color: #FDE68A; border: 1px solid #F59E0B;"
-				"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
-			));
+			recState = 3;
+			label = QStringLiteral("WAIT IN");
 		}
 		else
 		{
+			recState = 4;
 			const int sec = static_cast<int>(rec->recordedSeconds());
-			m_recBtn->setText(QString::asprintf("REC %02d:%02d", sec / 60, sec % 60));
-			m_recBtn->setStyleSheet(QStringLiteral(
-				"QPushButton { background: #991B1B; color: #FFFFFF; border: 1px solid #F87171;"
-				"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
-			));
+			label = QString::asprintf("REC %02d:%02d", sec / 60, sec % 60);
 		}
-		return;
-	}
-
-	// Check if any SampleTrack is armed
-	bool anyArmed = false;
-	if (auto* song = Engine::getSong())
-	{
-		for (auto* trk : song->tracks())
-		{
-			if (auto* st = dynamic_cast<SampleTrack*>(trk); st && st->isRecordArmed())
-			{
-				anyArmed = true;
-				break;
-			}
-		}
-	}
-
-	if (anyArmed)
-	{
-		m_recBtn->setText(QStringLiteral("ARMED"));
-		m_recBtn->setStyleSheet(QStringLiteral(
-			"QPushButton { background: #4C1D24; color: #FDA4AF; border: 1px solid #F43F5E;"
-			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
-		));
 	}
 	else
 	{
-		m_recBtn->setText(QStringLiteral("REC"));
-		m_recBtn->setStyleSheet(QStringLiteral(
-			"QPushButton { background: #161E2B; color: #94A3B8; border: 1px solid #2A3548;"
-			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 600; }"
-			"QPushButton:hover { border-color: #F43F5E; color: #FDA4AF; }"
-		));
+		bool anyArmed = false;
+		if (auto* song = Engine::getSong())
+		{
+			for (auto* trk : song->tracks())
+			{
+				if (auto* st = dynamic_cast<SampleTrack*>(trk); st && st->isRecordArmed())
+				{
+					anyArmed = true;
+					break;
+				}
+			}
+		}
+		if (anyArmed)
+		{
+			recState = 1;
+			label = QStringLiteral("ARMED");
+		}
+		else
+		{
+			recState = 0;
+			label = QStringLiteral("REC");
+		}
+	}
+
+	if (m_recBtn->text() != label)
+	{
+		m_recBtn->setText(label);
+	}
+	if (recState != m_lastRecState)
+	{
+		m_lastRecState = recState;
+		switch (recState)
+		{
+			case 4:
+				m_recBtn->setStyleSheet(QStringLiteral(
+					"QPushButton { background: #991B1B; color: #FFFFFF; border: 1px solid #F87171;"
+					"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+				));
+				break;
+			case 3:
+				m_recBtn->setStyleSheet(QStringLiteral(
+					"QPushButton { background: #78350F; color: #FDE68A; border: 1px solid #F59E0B;"
+					"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+				));
+				break;
+			case 2:
+				m_recBtn->setStyleSheet(QStringLiteral(
+					"QPushButton { background: #78350F; color: #FEF3C7; border: 1px solid #F59E0B;"
+					"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+				));
+				break;
+			case 1:
+				m_recBtn->setStyleSheet(QStringLiteral(
+					"QPushButton { background: #4C1D24; color: #FDA4AF; border: 1px solid #F43F5E;"
+					"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+				));
+				break;
+			default:
+				m_recBtn->setStyleSheet(QStringLiteral(
+					"QPushButton { background: #161E2B; color: #94A3B8; border: 1px solid #2A3548;"
+					"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 600; }"
+					"QPushButton:hover { border-color: #F43F5E; color: #FDA4AF; }"
+				));
+				break;
+		}
 	}
 }
 
@@ -309,16 +372,21 @@ void SessionTelemetryWidget::refreshTelemetry()
 {
 	if (auto* song = Engine::getSong())
 	{
+		QString timeStr;
 		if (m_timeFormat == TimeFormat::BarsBeatsTicks)
 		{
-			m_timeBtn->setText(formatBarsBeatsTicks(
+			timeStr = formatBarsBeatsTicks(
 				song->getPlayPos().getTicks(),
 				song->ticksPerBar(),
-				song->getTimeSigModel().getNumerator()));
+				song->getTimeSigModel().getNumerator());
 		}
 		else
 		{
-			m_timeBtn->setText(formatMinutesSeconds(song->getMilliseconds()));
+			timeStr = formatMinutesSeconds(song->getMilliseconds());
+		}
+		if (m_timeBtn->text() != timeStr)
+		{
+			m_timeBtn->setText(timeStr);
 		}
 	}
 

@@ -256,6 +256,9 @@ void StudioDockWorkspace::applyPreset(MainWindow::WorkspaceLayout layout)
 		return;
 	}
 
+	const bool prevSuppress = m_suppressAutoRaise;
+	m_suppressAutoRaise = true;
+
 	QDockWidget* song = dockForPanel(PanelId::SongEditor);
 	QDockWidget* mixer = dockForPanel(PanelId::Mixer);
 	QDockWidget* piano = dockForPanel(PanelId::PianoRoll);
@@ -437,6 +440,7 @@ void StudioDockWorkspace::applyPreset(MainWindow::WorkspaceLayout layout)
 			break;
 	}
 
+	m_suppressAutoRaise = prevSuppress;
 	update();
 }
 
@@ -488,6 +492,10 @@ bool StudioDockWorkspace::togglePanel(QWidget* content, bool forceShow)
 	{
 		dock->show();
 		dock->raise();
+		if (dock->isFloating())
+		{
+			dock->activateWindow();
+		}
 		content->show();
 		if (content->isEnabled())
 		{
@@ -509,6 +517,10 @@ void StudioDockWorkspace::showPanel(PanelId id)
 	if (!dock) { return; }
 	dock->show();
 	dock->raise();
+	if (dock->isFloating())
+	{
+		dock->activateWindow();
+	}
 	if (dock->widget())
 	{
 		dock->widget()->show();
@@ -531,6 +543,8 @@ bool StudioDockWorkspace::restoreDockState(const QByteArray& state)
 	{
 		return false;
 	}
+	const bool prevSuppress = m_suppressAutoRaise;
+	m_suppressAutoRaise = true;
 	const bool ok = restoreState(state, kStateVersion);
 	if (ok)
 	{
@@ -543,6 +557,7 @@ bool StudioDockWorkspace::restoreDockState(const QByteArray& state)
 		}
 		update();
 	}
+	m_suppressAutoRaise = prevSuppress;
 	return ok;
 }
 
@@ -563,19 +578,25 @@ bool StudioDockWorkspace::eventFilter(QObject* watched, QEvent* event)
 {
 	if (event->type() == QEvent::Show)
 	{
-		if (auto* dock = qobject_cast<QDockWidget*>(watched))
+		if (!m_suppressAutoRaise && !event->spontaneous() && isVisible())
 		{
-			dock->raise();
-			if (dock->widget()) { dock->widget()->show(); }
+			if (auto* dock = qobject_cast<QDockWidget*>(watched))
+			{
+				dock->raise();
+				if (dock->widget()) { dock->widget()->show(); }
+			}
 		}
 	}
 	else if (event->type() == QEvent::FocusIn)
 	{
-		if (auto* w = qobject_cast<QWidget*>(watched))
+		if (!m_suppressAutoRaise)
 		{
-			if (QDockWidget* dock = dockForWidget(w); dock && !dock->isHidden())
+			if (auto* w = qobject_cast<QWidget*>(watched))
 			{
-				dock->raise();
+				if (QDockWidget* dock = dockForWidget(w); dock && !dock->isHidden())
+				{
+					dock->raise();
+				}
 			}
 		}
 	}

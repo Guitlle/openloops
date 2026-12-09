@@ -164,6 +164,11 @@ void SubWindow::setVisible(bool visible)
 		QMdiSubWindow::setVisible(visible);
 		return;
 	}
+	const bool dockedWorkspace = getGUI() && getGUI()->mainWindow() && getGUI()->mainWindow()->isDockedWorkspace();
+	if (visible && dockedWorkspace && !isDetached())
+	{
+		detach();
+	}
 	if (isDetached() || visible)
 	{
 		// When detached, top-level window is the child widget itself. (This is janky and is best changed at some point.)
@@ -312,8 +317,17 @@ void SubWindow::detach()
 {
 	if (!widget() || !isDetachable() || isDetached()) { return; }
 
-	const auto pos = mapToGlobal(widget()->pos());
 	const bool shown = isVisible();
+	QPoint pos = mapToGlobal(widget()->pos());
+	if (!shown && getGUI() && getGUI()->mainWindow() && getGUI()->mainWindow()->isDockedWorkspace())
+	{
+		const auto* mw = getGUI()->mainWindow();
+		const QSize sz = widget()->sizeHint().isValid() ? widget()->sizeHint() : widget()->size();
+		const QPoint center = mw->frameGeometry().isValid() ? mw->frameGeometry().center() : QPoint(640, 380);
+		pos = QPoint(
+			std::max(24, center.x() - sz.width() / 2),
+			std::max(24, center.y() - sz.height() / 2));
+	}
 
 	auto flags = windowFlags();
 	flags |= Qt::Window;
@@ -572,11 +586,10 @@ bool SubWindow::eventFilter(QObject* obj, QEvent* event)
 			{
 				if (getGUI() && getGUI()->mainWindow() && getGUI()->mainWindow()->isDockedWorkspace())
 				{
-					// In Docked Workspace mode, keep plugin/instrument windows detached and hide on close
-					// instead of re-attaching into the hidden classic MDI area.
-					if (widget()) { widget()->hide(); }
-					event->ignore();
-					return true;
+					// In Docked Workspace mode, keep plugin/instrument windows detached and allow
+					// widget()->closeEvent() to run so track toggle buttons uncheck while hiding.
+					event->accept();
+					return QMdiSubWindow::eventFilter(obj, event);
 				}
 				QString detachBehavior = ConfigManager::inst()->value("ui", "detachbehavior", "show");
 				if (detachBehavior == "show")

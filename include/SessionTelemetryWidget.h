@@ -77,6 +77,9 @@ private:
 	float m_heldPeakDb = -96.0f;
 	bool m_clipped = false;
 	int m_lastPdcSamples = -1;
+	int m_lastPdcSampleRate = -1;
+	int m_lastPeakBand = -1;
+	int m_lastRecState = -1;
 };
 
 } // namespace lmms::gui

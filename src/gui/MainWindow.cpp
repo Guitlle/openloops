@@ -1207,9 +1207,9 @@ void MainWindow::togglePatternEditorWin( bool forceShow )
 
 
 
-void MainWindow::toggleSongEditorWin()
+void MainWindow::toggleSongEditorWin( bool forceShow )
 {
-	toggleWindow( getGUI()->songEditor() );
+	toggleWindow( getGUI()->songEditor(), forceShow );
 }
 
 
@@ -1401,6 +1401,19 @@ void MainWindow::updateConfig( QAction * _who )
 void MainWindow::onToggleMetronome()
 {
 	Engine::getSong()->metronome().setActive(m_metronomeToggle->isChecked());
+}
+
+void MainWindow::toggleMetronome()
+{
+	if (m_metronomeToggle)
+	{
+		m_metronomeToggle->setChecked(!m_metronomeToggle->isChecked());
+		onToggleMetronome();
+	}
+	else if (auto* s = Engine::getSong())
+	{
+		s->metronome().setActive(!s->metronome().active());
+	}
 }
 
 
@@ -1630,7 +1643,10 @@ void MainWindow::showTool( QAction * _idx )
 	if (idx < 0 || idx >= m_tools.size()) { return; }
 	PluginView * p = m_tools[idx];
 	p->show();
-	p->parentWidget()->show();
+	if (auto* parent = p->parentWidget())
+	{
+		parent->show();
+	}
 	p->setFocus();
 }
 
@@ -2153,11 +2169,12 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 			}
 		}
 
-		// Detach any non-core SubWindows (plugins/instruments/microtuner) so they float cleanly over docks
+		// Detach all non-core SubWindows (plugins/instruments/microtuner/tools, visible or hidden)
+		// so they float cleanly above the docked workspace when shown.
 		for (QMdiSubWindow* mdiWin : m_workspace->subWindowList())
 		{
 			if (auto* sub = qobject_cast<SubWindow*>(mdiWin);
-				sub && sub->widget() && !m_coreEditorSubWindows.contains(sub->widget()) && sub->isVisible())
+				sub && sub->widget() && !m_coreEditorSubWindows.contains(sub->widget()))
 			{
 				sub->setDetached(true);
 			}

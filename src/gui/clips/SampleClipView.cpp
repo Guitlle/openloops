@@ -827,7 +827,11 @@ void SampleClipView::setAutomationGhost()
 {
 	auto aEditor = gui::getGUI()->automationEditor();
 	aEditor->setGhostSample(m_clip);
-	aEditor->parentWidget()->show();
+	if (auto* parent = aEditor->parentWidget())
+	{
+		parent->show();
+		parent->raise();
+	}
 	aEditor->show();
 	aEditor->setFocus();
 }

@@ -59,7 +59,7 @@ void addNativeInstrumentTrack(const QString& pluginName, const QString& displayN
 	}
 	if (auto* gui = getGUI(); gui && gui->mainWindow())
 	{
-		gui->mainWindow()->toggleSongEditorWin();
+		gui->mainWindow()->toggleSongEditorWin(true);
 	}
 }
 
@@ -78,6 +78,10 @@ void addClapInstrumentTrack(const QString& clapId, const QString& displayName)
 	if (!displayName.isEmpty())
 	{
 		track->setName(displayName);
+	}
+	if (auto* gui = getGUI(); gui && gui->mainWindow())
+	{
+		gui->mainWindow()->toggleSongEditorWin(true);
 	}
 }
 
@@ -197,7 +201,6 @@ CommandPalette::CommandPalette(QWidget* parent)
 	m_listWidget = new QListWidget(this);
 	m_listWidget->setUniformItemSizes(true);
 	m_listWidget->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	connect(m_listWidget, &QListWidget::itemActivated, this, &CommandPalette::onItemActivated);
 	connect(m_listWidget, &QListWidget::itemClicked, this, &CommandPalette::onItemActivated);
 	root->addWidget(m_listWidget, 1);
 
@@ -495,12 +498,7 @@ void CommandPalette::rebuildDefaultItems()
 			tr("Enable or disable the metronome click"),
 			QStringLiteral("SESSION"),
 			QString(),
-			[]() {
-				if (auto* s = Engine::getSong())
-				{
-					s->metronome().setActive(!s->metronome().active());
-				}
-			}
+			[mw]() { mw->toggleMetronome(); }
 		});
 		items.push_back({QStringLiteral("session.save"), tr("Save Project"), tr("Save current project"), QStringLiteral("SESSION"), QStringLiteral("Ctrl+S"), [mw]() { mw->saveProject(); }});
 		items.push_back({QStringLiteral("session.new"), tr("New Project"), tr("Create a new empty project"), QStringLiteral("SESSION"), QStringLiteral("Ctrl+N"), [mw]() { mw->createNewProject(); }});
@@ -700,6 +698,7 @@ void CommandPalette::onQueryChanged(const QString& text)
 
 void CommandPalette::onItemActivated()
 {
+	if (!isVisible()) { return; }
 	executeSelected();
 }
 

@@ -87,6 +87,7 @@ private:
 
 	std::array<QDockWidget*, static_cast<size_t>(PanelId::Count)> m_docks{};
 	QHash<const QWidget*, PanelId> m_contentToPanel;
+	bool m_suppressAutoRaise = false;
 };
 
 } // namespace lmms::gui

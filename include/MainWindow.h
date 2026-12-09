@@ -202,13 +202,14 @@ public slots:
 	void help();
 	void toggleAutomationEditorWin();
 	void togglePatternEditorWin(bool forceShow = false);
-	void toggleSongEditorWin();
+	void toggleSongEditorWin(bool forceShow = false);
 	void toggleProjectNotesWin();
 	void toggleMicrotunerWin();
 	void toggleMixerWin();
 	void togglePianoRollWin();
 	void toggleControllerRack();
 	void toggleFullscreen();
+	void toggleMetronome();
 
 	void updatePlayPauseIcons();
 

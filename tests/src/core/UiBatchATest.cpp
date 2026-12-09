@@ -18,6 +18,7 @@
 #include <QLabel>
 #include <QPixmap>
 #include <QRect>
+#include <QTabBar>
 #include <QtTest>
 
 #include "CommandPalette.h"
@@ -274,6 +275,22 @@ private slots:
 		QVERIFY(!songDock->isHidden() && !pianoDock->isHidden() && !autoDock->isHidden());
 		QVERIFY(patternDock->isHidden() && mixerDock->isHidden());
 		QVERIFY(ws.tabifiedDockWidgets(pianoDock).contains(autoDock));
+
+		// Regression check: hiding & re-showing the workspace must NOT scramble active tab order
+		ws.hide();
+		QCoreApplication::processEvents();
+		ws.show();
+		QCoreApplication::processEvents();
+		QVERIFY(!pianoDock->isHidden() && !autoDock->isHidden());
+		QVERIFY(ws.tabifiedDockWidgets(pianoDock).contains(autoDock));
+		const auto tabBars = ws.findChildren<QTabBar*>(QString(), Qt::FindDirectChildrenOnly);
+		for (QTabBar* bar : tabBars)
+		{
+			if (bar->isVisible() && bar->count() >= 2)
+			{
+				QCOMPARE(bar->tabText(bar->currentIndex()), QStringLiteral("Piano Roll"));
+			}
+		}
 
 		// 7. Headless GUI render check
 		const QPixmap shot = ws.grab();
