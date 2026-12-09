@@ -170,6 +170,12 @@ bool ClapInstrument::handleMidiEvent(const MidiEvent& event, const TimePos&, f_c
 			inst->pushNoteExpression(channel, event.key(), CLAP_NOTE_EXPRESSION_PAN, panNorm, -1, sampleOffset);
 			return true;
 		}
+		if (event.metaEvent() == MidiNoteTuning)
+		{
+			const double semitones = static_cast<double>(event.tuningCents()) / 100.0;
+			inst->pushNoteExpression(channel, event.key(), CLAP_NOTE_EXPRESSION_TUNING, semitones, -1, sampleOffset);
+			return true;
+		}
 		return false;
 	}
 	default:

@@ -124,6 +124,10 @@ public:
 	Type type() const { return m_type; }
 	inline void setType(Type t) { m_type = t; }
 
+	//! True when this note acts as a portamento/slide target for overlapping notes
+	inline bool isSlide() const { return m_slide; }
+	inline void setSlide(bool slide) { m_slide = slide; }
+
 	//! Types of per-note automation. Currently only detuning/pitch bending is supported.
 	enum class ParameterType
 	{
@@ -277,6 +281,7 @@ private:
 	std::shared_ptr<DetuningHelper> m_detuning;
 
 	Type m_type = Type::Regular;
+	bool m_slide = false;
 };
 
 using NoteVector = std::vector<Note*>;

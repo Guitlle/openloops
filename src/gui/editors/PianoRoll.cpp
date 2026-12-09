@@ -37,9 +37,11 @@
 #include <QMargins>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QStyleOption>
 #include <QToolButton>
 
@@ -1016,12 +1018,12 @@ void PianoRoll::drawNoteRect( QPainter & p, int x, int y,
 	float leftPercent = qMin<float>( 1.0f, leftPanSpan / panningRange * 2.0f );
 	float rightPercent = qMin<float>( 1.0f, rightPanSpan / panningRange * 2.0f );
 
-	QColor col{noteCol};
+	QColor col{n->isSlide() ? QColor(14, 165, 233) : noteCol};
 	QPen pen;
 
 	if( n->selected() )
 	{
-		col = QColor( selCol );
+		col = n->isSlide() ? QColor(56, 189, 248) : QColor( selCol );
 	}
 
 	const int borderWidth = borders ? 1 : 0;
@@ -1075,7 +1077,8 @@ void PianoRoll::drawNoteRect( QPainter & p, int x, int y,
 			QRect const boundingRect = fontMetrics.boundingRect(QChar::fromLatin1('H'));
 			int const yOffset = (noteHeight - boundingRect.top() - boundingRect.bottom()) / 2;
 
-			if (textSize.width() < noteWidth - xOffset)
+			const int rightReserve = n->isSlide() ? std::min(noteHeight, 12) + 4 : 0;
+			if (textSize.width() < noteWidth - xOffset - rightReserve)
 			{
 				p.setPen(noteTextColor);
 				p.setFont(noteFont);
@@ -1084,6 +1087,24 @@ void PianoRoll::drawNoteRect( QPainter & p, int x, int y,
 				p.drawText(textStart, noteKeyString);
 			}
 		}
+		p.restore();
+	}
+
+	// Draw crisp portamento/slide triangle badge inside slide notes
+	if (n->isSlide() && noteWidth >= 6 && noteHeight >= 5)
+	{
+		p.save();
+		p.setRenderHint(QPainter::Antialiasing, true);
+		const int triSize = std::min({noteHeight - 3, noteWidth - 4, 10});
+		const int rightEdge = x + noteWidth - 3;
+		const int bottomEdge = y + noteHeight - 2;
+		QPolygonF tri;
+		tri << QPointF(rightEdge - triSize, bottomEdge)
+			<< QPointF(rightEdge, bottomEdge - triSize)
+			<< QPointF(rightEdge, bottomEdge);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(240, 249, 255, 235));
+		p.drawPolygon(tri);
 		p.restore();
 	}
 
@@ -1607,6 +1628,8 @@ void PianoRoll::keyReleaseEvent(QKeyEvent* ke )
 void PianoRoll::leaveEvent(QEvent * e )
 {
 	QWidget::leaveEvent( e );
+	m_knifeHoverTickPos = -1;
+	m_knifeHoverKey = -1;
 	s_textFloat->hide();
 	update(); // cleaning inner mouse-related graphics
 }
@@ -1866,6 +1889,7 @@ void PianoRoll::mousePressEvent(QMouseEvent * me )
 					new_note.setSelected( true );
 					new_note.setPanning( m_lastNotePanning );
 					new_note.setVolume( m_lastNoteVolume );
+					new_note.setSlide( m_slideMode );
 					created_new_note = m_midiClip->addNote( new_note );
 
 					if (drawingNote) { m_drawingNewNote = created_new_note; }
@@ -2093,6 +2117,25 @@ void PianoRoll::mouseDoubleClickEvent(QMouseEvent * me )
 
 	const auto pos = position(me);
 
+	// Double-click any note in the piano grid (Draw or Select mode) to toggle Portamento/Slide
+	if (me->button() == Qt::LeftButton
+		&& (m_editMode == EditMode::Draw || m_editMode == EditMode::Select)
+		&& pos.x() > m_whiteKeyWidth
+		&& pos.y() > PR_TOP_MARGIN && pos.y() < keyAreaBottom())
+	{
+		if (Note* clicked = noteUnderMouse())
+		{
+			m_midiClip->addJournalCheckPoint();
+			clicked->setSlide(!clicked->isSlide());
+			m_midiClip->dataChanged();
+			Engine::getSong()->setModified();
+			showTextFloat(clicked->isSlide() ? tr("Slide Note: ON") : tr("Slide Note: OFF"),
+				pos + QPoint(12, -14), 900);
+			update();
+			return;
+		}
+	}
+
 	// if they clicked in the note edit area, enter value for the volume bar
 	if (pos.x() > noteEditLeft() && pos.x() < noteEditRight()
 		&& pos.y() > noteEditTop() && pos.y() < noteEditBottom())
@@ -2244,23 +2287,28 @@ void PianoRoll::setKnifeAction()
 	if (m_editMode != EditMode::Knife)
 	{
 		m_knifeMode = m_editMode;
-		m_editMode = EditMode::Knife;
+		m_ctrlMode = m_editMode = EditMode::Knife;
 		m_action = Action::Knife;
 		m_knifeDown = false;
 		setCursor(Qt::ArrowCursor);
+		emit editModeChanged(static_cast<int>(m_editMode));
 		update();
 
-		TextFloat::displayMessage(tr("Knife Tool"),
-			tr("Click and drag over notes to cut along a line\nHold Shift to automatically remove short ends"),
+		TextFloat::displayMessage(tr("Slice / Knife Tool"),
+			tr("Click a note to slice vertically, or drag across notes to slice along a line\nHold Ctrl/Alt for free cut, Shift to trim short ends"),
 			embed::getIconPixmap("edit_knife"), 4000);
 	}
 }
 
 void PianoRoll::cancelKnifeAction()
 {
-	m_editMode = m_knifeMode;
+	const EditMode restore = (m_knifeMode == EditMode::Knife) ? EditMode::Draw : m_knifeMode;
+	m_ctrlMode = m_editMode = restore;
 	m_action = Action::None;
 	m_knifeDown = false;
+	m_knifeHoverTickPos = -1;
+	m_knifeHoverKey = -1;
+	emit editModeChanged(static_cast<int>(m_editMode));
 	update();
 }
 
@@ -2280,9 +2328,10 @@ void PianoRoll::setStrumAction()
 
 void PianoRoll::cancelStrumAction()
 {
-	m_editMode = m_strumMode;
+	m_ctrlMode = m_editMode = m_strumMode;
 	m_action = Action::None;
 	m_strumEnabled = false;
+	emit editModeChanged(static_cast<int>(m_editMode));
 	update();
 }
 
@@ -2419,12 +2468,28 @@ void PianoRoll::mouseReleaseEvent( QMouseEvent * me )
 		{
 			m_strumEnabled = false;
     }
-		else if (m_action == Action::Knife && hasValidMidiClip())
+		else if (m_action == Action::Knife && m_knifeDown && hasValidMidiClip())
 		{
-			bool deleteShortEnds = me->modifiers() & Qt::ShiftModifier;
+			const bool deleteShortEnds = me->modifiers() & Qt::ShiftModifier;
 			const NoteVector selectedNotes = getSelectedNotes();
-			m_midiClip->splitNotesAlongLine(!selectedNotes.empty() ? selectedNotes : m_midiClip->notes(), TimePos(m_knifeStartTickPos), m_knifeStartKey, TimePos(m_knifeEndTickPos), m_knifeEndKey, deleteShortEnds);
+			const NoteVector& targetNotes = !selectedNotes.empty() ? selectedNotes : m_midiClip->notes();
+			if (m_knifeStartKey == m_knifeEndKey && m_knifeStartTickPos == m_knifeEndTickPos)
+			{
+				// Single-click slice directly on the clicked key row
+				m_midiClip->splitNotesAlongLine(targetNotes,
+					TimePos(m_knifeStartTickPos), m_knifeClickedKey,
+					TimePos(m_knifeStartTickPos), m_knifeClickedKey,
+					deleteShortEnds);
+			}
+			else
+			{
+				m_midiClip->splitNotesAlongLine(targetNotes,
+					TimePos(m_knifeStartTickPos), m_knifeStartKey,
+					TimePos(m_knifeEndTickPos), m_knifeEndKey,
+					deleteShortEnds);
+			}
 			m_knifeDown = false;
+			Engine::getSong()->setModified();
 		}
 
 		if( m_action == Action::MoveNote || m_action == Action::ResizeNote )
@@ -2960,16 +3025,29 @@ void PianoRoll::updateKnifePos(QMouseEvent* me, bool initial)
 	int mouseTickPos = mouseViewportPosX * TimePos::ticksPerBar() / m_ppb + m_currentPosition;
 	int mouseKey = std::round(1.f * mouseViewportPosY / m_keyLineHeight) + m_startKey - 1;
 
-	// If ctrl is not pressed, quantize the position
-	if (!(me->modifiers() & Qt::ControlModifier))
+	// If neither Ctrl nor Alt is pressed, quantize the cut position
+	if (!(me->modifiers() & (Qt::ControlModifier | Qt::AltModifier)))
 	{
 		mouseTickPos = std::round(1.f * mouseTickPos / quantization()) * quantization();
+	}
+	mouseTickPos = std::max(0, mouseTickPos);
+
+	if (pos.x() > m_whiteKeyWidth && pos.y() > PR_TOP_MARGIN && pos.y() < keyAreaBottom())
+	{
+		m_knifeHoverTickPos = mouseTickPos;
+		m_knifeHoverKey = getKey(pos.y());
+	}
+	else
+	{
+		m_knifeHoverTickPos = -1;
+		m_knifeHoverKey = -1;
 	}
 
 	if (initial)
 	{
 		m_knifeStartTickPos = mouseTickPos;
 		m_knifeStartKey = mouseKey;
+		m_knifeClickedKey = getKey(pos.y());
 	}
 	m_knifeEndTickPos = mouseTickPos;
 	m_knifeEndKey = mouseKey;
@@ -3872,6 +3950,43 @@ void PianoRoll::paintEvent(QPaintEvent * pe )
 			}
 		}
 
+		// Draw dashed cyan portamento glide preview curves from overlapping regular notes to slide notes
+		{
+			p.save();
+			p.setRenderHint(QPainter::Antialiasing, true);
+			QPen glidePen(QColor(56, 189, 248, 175), 1.5, Qt::DashLine);
+			p.setPen(glidePen);
+			p.setBrush(Qt::NoBrush);
+
+			const auto& allNotes = m_midiClip->notes();
+			for (const Note* slideNote : allNotes)
+			{
+				if (!slideNote->isSlide() || slideNote->length() <= 0) { continue; }
+				const int sx1 = xCoordOfTick(slideNote->pos());
+				const int sx2 = xCoordOfTick(slideNote->endPos());
+				if (sx2 < m_whiteKeyWidth || sx1 > width()) { continue; }
+				const float sy2 = static_cast<float>(noteYPos(slideNote->key())) + m_keyLineHeight * 0.5f;
+
+				for (const Note* srcNote : allNotes)
+				{
+					if (srcNote->isSlide() || srcNote->length() <= 0) { continue; }
+					if (srcNote->pos() <= slideNote->pos() && srcNote->endPos() > slideNote->pos())
+					{
+						const float sy1 = static_cast<float>(noteYPos(srcNote->key())) + m_keyLineHeight * 0.5f;
+						QPainterPath path(QPointF(sx1, sy1));
+						const float midX = 0.5f * (sx1 + sx2);
+						path.cubicTo(QPointF(midX, sy1), QPointF(midX, sy2), QPointF(sx2, sy2));
+						p.drawPath(path);
+
+						p.setBrush(QColor(56, 189, 248, 220));
+						p.drawEllipse(QPointF(sx2, sy2), 2.5, 2.5);
+						p.setBrush(Qt::NoBrush);
+					}
+				}
+			}
+			p.restore();
+		}
+
 		// draw clip bounds
 		p.fillRect(
 			xCoordOfTick(m_midiClip->length() - m_midiClip->startTimeOffset()),
@@ -3888,16 +4003,75 @@ void PianoRoll::paintEvent(QPaintEvent * pe )
 			m_outOfBoundsShade
 		);
 
-		// -- Knife tool (draw cut line)
-		if (m_action == Action::Knife && m_knifeDown)
+		// -- Knife / Slice tool visuals (hover snap guide + active drag cut line with intersection dots)
+		if (m_editMode == EditMode::Knife)
 		{
-			int x1 = xCoordOfTick(m_knifeStartTickPos);
-			int y1 = y_base - (m_knifeStartKey - m_startKey + 1) * m_keyLineHeight;
-			int x2 = xCoordOfTick(m_knifeEndTickPos);
-			int y2 = y_base - (m_knifeEndKey - m_startKey + 1) * m_keyLineHeight;
+			const QColor cutCol = m_knifeCutLineColor.alpha() > 0 && m_knifeCutLineColor != QColor(0, 0, 0)
+				? m_knifeCutLineColor
+				: QColor(56, 189, 248);
 
-			p.setPen(QPen(m_knifeCutLineColor, 1));
-			p.drawLine(x1, y1, x2, y2);
+			if (m_knifeDown)
+			{
+				p.save();
+				p.setRenderHint(QPainter::Antialiasing, true);
+				if (m_knifeStartKey == m_knifeEndKey && m_knifeStartTickPos == m_knifeEndTickPos)
+				{
+					// Single-click vertical slice guide on the clicked key row
+					const int cx = xCoordOfTick(m_knifeStartTickPos);
+					const int cy = noteYPos(m_knifeClickedKey);
+					p.setPen(QPen(cutCol, 2));
+					p.drawLine(cx, cy, cx, cy + m_keyLineHeight);
+				}
+				else
+				{
+					const int x1 = xCoordOfTick(m_knifeStartTickPos);
+					const int y1 = y_base - (m_knifeStartKey - m_startKey + 1) * m_keyLineHeight;
+					const int x2 = xCoordOfTick(m_knifeEndTickPos);
+					const int y2 = y_base - (m_knifeEndKey - m_startKey + 1) * m_keyLineHeight;
+
+					p.setPen(QPen(QColor(cutCol.red(), cutCol.green(), cutCol.blue(), 90), 4));
+					p.drawLine(x1, y1, x2, y2);
+					p.setPen(QPen(cutCol, 1.5, Qt::DashLine));
+					p.drawLine(x1, y1, x2, y2);
+
+					// Draw intersection dots on every note that will be sliced
+					if (m_knifeStartKey != m_knifeEndKey)
+					{
+						const float slope = 1.f * (m_knifeEndTickPos - m_knifeStartTickPos) / (m_knifeEndKey - m_knifeStartKey);
+						const auto [minK, maxK] = std::minmax(m_knifeStartKey, m_knifeEndKey);
+						const NoteVector sel = getSelectedNotes();
+						const NoteVector& target = !sel.empty() ? sel : m_midiClip->notes();
+						p.setPen(Qt::NoPen);
+						p.setBrush(QColor(248, 250, 252, 240));
+						for (const Note* n : target)
+						{
+							if (n->key() <= minK || n->key() > maxK) { continue; }
+							const int intercept = static_cast<int>(slope * (n->key() - 0.5f - m_knifeStartKey) + m_knifeStartTickPos);
+							if (n->pos() < intercept && n->endPos() > intercept)
+							{
+								const int ix = xCoordOfTick(intercept);
+								const float iy = static_cast<float>(noteYPos(n->key())) + m_keyLineHeight * 0.5f;
+								p.drawEllipse(QPointF(ix, iy), 3.0, 3.0);
+							}
+						}
+					}
+				}
+				p.restore();
+			}
+			else if (m_knifeHoverTickPos >= 0)
+			{
+				p.save();
+				const int hx = xCoordOfTick(m_knifeHoverTickPos);
+				p.setPen(QPen(QColor(cutCol.red(), cutCol.green(), cutCol.blue(), 80), 1, Qt::DotLine));
+				p.drawLine(hx, keyAreaTop(), hx, keyAreaBottom());
+				if (m_knifeHoverKey >= 0)
+				{
+					const int hy = noteYPos(m_knifeHoverKey);
+					p.setPen(QPen(QColor(cutCol.red(), cutCol.green(), cutCol.blue(), 210), 2));
+					p.drawLine(hx, hy, hx, hy + m_keyLineHeight);
+				}
+				p.restore();
+			}
 		}
 		// -- End knife tool
 
@@ -4550,13 +4724,84 @@ void PianoRoll::verScrolled( int new_pos )
 
 void PianoRoll::setEditMode(int mode)
 {
-	if (static_cast<EditMode>(mode) == EditMode::Detuning)
+	const auto newMode = static_cast<EditMode>(mode);
+	if (newMode == EditMode::Knife)
+	{
+		if (m_editMode != EditMode::Knife)
+		{
+			m_knifeMode = m_editMode;
+		}
+		m_ctrlMode = m_editMode = EditMode::Knife;
+		m_action = Action::Knife;
+		m_knifeDown = false;
+		setCursor(Qt::ArrowCursor);
+		TextFloat::displayMessage(tr("Slice / Knife Tool"),
+			tr("Click a note to slice vertically, or drag across notes to slice along a line\nHold Ctrl/Alt for free cut, Shift to trim short ends"),
+			embed::getIconPixmap("edit_knife"), 4000);
+		emit editModeChanged(mode);
+		update();
+		return;
+	}
+
+	if (m_editMode == EditMode::Knife)
+	{
+		m_action = Action::None;
+		m_knifeDown = false;
+		m_knifeHoverTickPos = -1;
+		m_knifeHoverKey = -1;
+	}
+
+	if (newMode == EditMode::Detuning)
 	{
 		TextFloat::displayMessage(tr("Pitch Bending"),
 			tr("Click and drag on a note or selection to edit its detuning curve\nShift-click to open the note in Automation Editor"),
 			embed::getIconPixmap("automation"), 4000);
 	}
-	m_ctrlMode = m_editMode = (EditMode) mode;
+	m_ctrlMode = m_editMode = newMode;
+	emit editModeChanged(mode);
+	update();
+}
+
+void PianoRoll::setSlideMode(bool enabled)
+{
+	if (m_slideMode == enabled) { return; }
+	m_slideMode = enabled;
+	emit slideModeChanged(m_slideMode);
+	TextFloat::displayMessage(tr("Portamento / Slide Notes"),
+		m_slideMode
+			? tr("Slide Mode ON — new notes act as pitch glide targets for overlapping notes.\nDouble-click any existing note to toggle Slide.")
+			: tr("Slide Mode OFF — drawing regular notes."),
+		embed::getIconPixmap("automation"), 2500);
+	update();
+}
+
+void PianoRoll::toggleSlideOnSelectedNotes()
+{
+	if (!hasValidMidiClip()) { return; }
+
+	const NoteVector selected = getSelectedNotes();
+	if (selected.empty())
+	{
+		// Nothing selected: toggle drawing mode for convenience
+		setSlideMode(!m_slideMode);
+		return;
+	}
+
+	// If any selected note is not yet a slide note, enable slide on all; otherwise clear slide on all
+	const bool enable = std::ranges::any_of(selected, [](const Note* n) { return !n->isSlide(); });
+
+	m_midiClip->addJournalCheckPoint();
+	for (Note* n : selected)
+	{
+		n->setSlide(enable);
+	}
+	m_midiClip->dataChanged();
+	Engine::getSong()->setModified();
+	TextFloat::displayMessage(tr("Portamento / Slide Notes"),
+		enable ? tr("Marked %1 note(s) as Slide").arg(selected.size())
+			   : tr("Cleared Slide on %1 note(s)").arg(selected.size()),
+		embed::getIconPixmap("automation"), 1800);
+	update();
 }
 
 
@@ -5205,11 +5450,12 @@ PianoRollWindow::PianoRollWindow() :
 	DropToolBar *notesActionsToolBar = addDropToolBarToTop( tr( "Edit actions" ) );
 
 	// init edit-buttons at the top
-	auto editModeGroup = new ActionGroup(this);
-	QAction* drawAction = editModeGroup->addAction( embed::getIconPixmap( "edit_draw" ), tr( "Draw mode (Shift+D)" ) );
-	QAction* eraseAction = editModeGroup->addAction( embed::getIconPixmap( "edit_erase" ), tr("Erase mode (Shift+E)" ) );
-	QAction* selectAction = editModeGroup->addAction( embed::getIconPixmap( "edit_select" ), tr( "Select mode (Shift+S)" ) );
-	QAction* pitchBendAction = editModeGroup->addAction( embed::getIconPixmap( "automation" ), tr("Pitch Bend mode (Shift+T)" ) );
+	m_editModeGroup = new ActionGroup(this);
+	QAction* drawAction = m_editModeGroup->addAction( embed::getIconPixmap( "edit_draw" ), tr( "Draw mode (Shift+D)" ) );
+	QAction* eraseAction = m_editModeGroup->addAction( embed::getIconPixmap( "edit_erase" ), tr("Erase mode (Shift+E)" ) );
+	QAction* selectAction = m_editModeGroup->addAction( embed::getIconPixmap( "edit_select" ), tr( "Select mode (Shift+S)" ) );
+	QAction* pitchBendAction = m_editModeGroup->addAction( embed::getIconPixmap( "automation" ), tr("Pitch Bend mode (Shift+T)" ) );
+	QAction* sliceAction = m_editModeGroup->addAction( embed::getIconPixmap( "edit_knife" ), tr("Slice / Knife mode (Shift+K)" ) );
 
 	drawAction->setChecked( true );
 
@@ -5217,8 +5463,43 @@ PianoRollWindow::PianoRollWindow() :
 	eraseAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_E));
 	selectAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_S));
 	pitchBendAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_T));
+	sliceAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_K));
 
-	connect( editModeGroup, SIGNAL(triggered(int)), m_editor, SLOT(setEditMode(int)));
+	connect( m_editModeGroup, SIGNAL(triggered(int)), m_editor, SLOT(setEditMode(int)));
+	connect( m_editor, &PianoRoll::editModeChanged, this, [this](int mode) {
+		if (!m_editModeGroup) { return; }
+		const auto acts = m_editModeGroup->actions();
+		if (mode >= 0 && mode < acts.size())
+		{
+			QSignalBlocker blocker(m_editModeGroup);
+			acts.at(mode)->setChecked(true);
+		}
+	});
+
+	// Crisp vector portamento/slide triangle icon for the 1-click Slide Note toggle
+	auto makeSlideIcon = []() -> QIcon {
+		QPixmap pm(20, 20);
+		pm.fill(Qt::transparent);
+		QPainter p(&pm);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		QPolygonF tri;
+		tri << QPointF(3.0, 16.5) << QPointF(17.0, 4.0) << QPointF(17.0, 16.5);
+		p.setPen(QPen(QColor(56, 189, 248), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		p.setBrush(QColor(14, 165, 233, 180));
+		p.drawPolygon(tri);
+		return QIcon(pm);
+	};
+
+	m_slideModeAction = new QAction(makeSlideIcon(),
+		tr("Slide / Portamento note mode (Shift+L) — double-click any note to toggle Slide"), this);
+	m_slideModeAction->setCheckable(true);
+	m_slideModeAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_L));
+	connect(m_slideModeAction, &QAction::toggled, m_editor, &PianoRoll::setSlideMode);
+	connect(m_editor, &PianoRoll::slideModeChanged, this, [this](bool enabled) {
+		if (!m_slideModeAction) { return; }
+		QSignalBlocker blocker(m_slideModeAction);
+		m_slideModeAction->setChecked(enabled);
+	});
 
 	// Quantize combo button
 	auto quantizeButton = new QToolButton(notesActionsToolBar);
@@ -5242,6 +5523,9 @@ PianoRollWindow::PianoRollWindow() :
 	notesActionsToolBar->addAction( eraseAction );
 	notesActionsToolBar->addAction( selectAction );
 	notesActionsToolBar->addAction( pitchBendAction );
+	notesActionsToolBar->addAction( sliceAction );
+	notesActionsToolBar->addSeparator();
+	notesActionsToolBar->addAction( m_slideModeAction );
 	notesActionsToolBar->addSeparator();
 	notesActionsToolBar->addWidget(quantizeButton);
 
@@ -5300,9 +5584,9 @@ PianoRollWindow::PianoRollWindow() :
 	connect(glueAction, SIGNAL(triggered()), m_editor, SLOT(glueNotes()));
 	glueAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_G));
 
-	auto knifeAction = new QAction(embed::getIconPixmap("edit_knife"), tr("Knife"), noteToolsButton);
-	connect(knifeAction, &QAction::triggered, m_editor, &PianoRoll::setKnifeAction);
-	knifeAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_K));
+	auto toggleSlideAction = new QAction(makeSlideIcon(), tr("Toggle Slide on Selected"), noteToolsButton);
+	connect(toggleSlideAction, &QAction::triggered, m_editor, &PianoRoll::toggleSlideOnSelectedNotes);
+	toggleSlideAction->setShortcut(keySequence(Qt::ALT, Qt::Key_L));
 
 	auto strumAction = new QAction(embed::getIconPixmap("arp_free"), tr("Strum"), noteToolsButton);
 	connect(strumAction, &QAction::triggered, m_editor, &PianoRoll::setStrumAction);
@@ -5327,7 +5611,7 @@ PianoRollWindow::PianoRollWindow() :
 	reverseAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_R));
 
 	noteToolsButton->addAction(glueAction);
-	noteToolsButton->addAction(knifeAction);
+	noteToolsButton->addAction(toggleSlideAction);
 	noteToolsButton->addAction(strumAction);
 	noteToolsButton->addAction(fillAction);
 	noteToolsButton->addAction(cutOverlapsAction);
