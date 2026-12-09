@@ -26,10 +26,12 @@
 #ifndef REVERBSC_H
 #define REVERBSC_H
 
+#include "AirwindowsReverbs.h"
 #include "Effect.h"
 #include "ReverbSCControls.h"
 
 #include <array>
+#include <memory>
 #include <vector>
 
 extern "C" {
@@ -67,6 +69,12 @@ private:
 	sp_revsc *revsc;
 	sp_dcblock *dcblk[2];
 	QMutex mutex;
+
+	// Pre-allocated Airwindows MIT reverb engines (zero RT heap allocations)
+	std::unique_ptr<airwindows::GalacticReverb> m_galactic;
+	std::unique_ptr<airwindows::KPlateAReverb> m_kPlateA;
+	std::unique_ptr<airwindows::ClearCoatReverb> m_clearCoat;
+	int m_lastMode = 0;
 
 	// Pre-delay stereo ring buffer (up to 150 ms)
 	std::vector<std::array<float, 2>> m_preDelayBuf;

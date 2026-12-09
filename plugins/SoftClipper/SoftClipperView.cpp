@@ -104,6 +104,13 @@ void SoftClipperCanvas::paintEvent(QPaintEvent*)
 	p.setPen(QColor(148, 163, 184));
 	p.setFont(QFont(QStringLiteral("Sans"), 8));
 	p.drawText(curveRect.adjusted(6, 4, -6, -4), Qt::AlignTop | Qt::AlignLeft, tr("Transfer Curve"));
+	if (isAirwindowsCurve(params.curve))
+	{
+		p.setPen(QColor(56, 217, 245, 210));
+		p.setFont(QFont(QStringLiteral("Sans"), 7));
+		p.drawText(curveRect.adjusted(6, 4, -6, -4), Qt::AlignBottom | Qt::AlignRight,
+			tr("Airwindows (MIT) — Chris Johnson"));
+	}
 
 	// 2. Scrolling Waveform Panel
 	p.setPen(QPen(QColor(36, 46, 62), 1.0));
@@ -174,7 +181,19 @@ SoftClipperView::SoftClipperView(SoftClipperControls* controls)
 	auto* topRow = new QHBoxLayout();
 	topRow->addWidget(new QLabel(tr("Curve:")));
 	m_curveCombo = new QComboBox();
-	m_curveCombo->addItems({tr("Soft (Tanh)"), tr("Hard Brickwall"), tr("Cubic"), tr("Tube (Asym)"), tr("Analog Tape")});
+	m_curveCombo->addItems({
+		tr("Soft (Tanh)"),
+		tr("Hard Brickwall"),
+		tr("Cubic"),
+		tr("Tube (Asym)"),
+		tr("Analog Tape"),
+		tr("PurestDrive (Airwindows)"),
+		tr("Mackity Crunch (Airwindows)"),
+		tr("ClipOnly2 (Airwindows)")
+	});
+	m_curveCombo->setToolTip(tr(
+		"Waveshaper / saturation character.\n"
+		"Airwindows modes (PurestDrive, Mackity, ClipOnly2) are MIT-licensed algorithms by Chris Johnson."));
 	topRow->addWidget(m_curveCombo);
 
 	topRow->addWidget(new QLabel(tr("Oversample:")));

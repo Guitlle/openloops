@@ -105,11 +105,12 @@ OpenLoops Studio ships with **35 lean, curated built-in plugins** (9 Instruments
 
 ## Saturation & Lo-Fi Color
 
-### `SoftClipper` — Oversampled 5-Curve Clipper & Saturator
+### `SoftClipper` — Oversampled 8-Curve Clipper & Saturator
 * **DSP Highlights:** Selectable **1× / 2× / 4× / 8×** `hiir` SSE2 halfband oversampling (default 2×) eliminates aliasing on aggressive drum bus clipping, with post-clip DC blocker and guaranteed ceiling clamp. Includes live transfer-curve + clipped-waveform visualizer.
+* **Airwindows Character Modes (MIT, by Chris Johnson):** Adds **`PurestDrive`** (slew-sensitive sine harmonic warmth), **`Mackity`** (90s console preamp overdrive with pre/post filtering), and **`ClipOnly2`** (slew-smoothing mastering peak clipper) alongside the 5 core waveshapers.
 * **Parameters:**
   * **Drive** (`-12..+24 dB`), **Ceiling** (`-24..0 dB`, default `-0.1 dB`)
-  * **Curve** (5 shapes: `Hard`, `Soft`, `Tanh`, `Tape`, `TubeAsym`), **Knee** (`0–1`)
+  * **Curve** (8 shapes: `Soft (Tanh)`, `Hard Brickwall`, `Cubic`, `Tube (Asym)`, `Analog Tape`, `PurestDrive (Airwindows)`, `Mackity Crunch (Airwindows)`, `ClipOnly2 (Airwindows)`), **Knee** (`0–1`)
   * **Oversampling** (`1x`, `2x`, `4x`, `8x`), **Output Gain** (`-24..+12 dB`), **Auto Gain**, **Mix** (`0–100%`).
 
 ### `LoFiColor` — 5-Module Retro Texture Processor
@@ -135,10 +136,14 @@ OpenLoops Studio ships with **35 lean, curated built-in plugins** (9 Instruments
   * **LP** (`500–20000 Hz`, default `20000 Hz`): Feedback low-pass damping for warm dub/tape echoes.
   * **DUCK** (`0–100%`, default `0%`): Dry-triggered input ducking that automatically dips wet echoes while a vocal or lead is playing.
 
-### `ReverbSC` — Sean Costello FDN Reverb *(Upgraded)*
-* Lush 8-delay Feedback Delay Network reverb with DC blocking.
-* **Core Controls (top row):** **Input** (`-60..+15 dB`), **Size** (`0–1`), **Color** (`100–15000 Hz` internal LP damping), **Output** (`-60..+15 dB`).
-* **New Controls (bottom row, transparent defaults for existing projects):**
+### `ReverbSC` — Multi-Mode Studio Reverb *(Sean Costello FDN + Airwindows MIT)*
+* **4 Selectable Reverb Engines** (all sharing Pre-Delay, DC Block, Low-Cut HPF, Stereo Width, and Input Ducking; defaults to `Classic FDN` for 100% backward compatibility):
+  * **Classic FDN (Costello):** Lush 8-delay Feedback Delay Network reverb by Sean Costello.
+  * **Galactic (Airwindows, MIT):** 12-delay Householder ambient/space reverb with quadrature stereo vibrato by Chris Johnson.
+  * **Plate A (Airwindows, MIT):** Vintage EMT-style 5×5 Householder studio plate reverb with early-reflection allpass diffusion by Chris Johnson.
+  * **ClearCoat (Airwindows, MIT):** Crisp 16-delay 4×4 Householder studio room/hall ambience with SubTight low-end control by Chris Johnson.
+* **Core Controls (top row):** **Mode**, **Input** (`-60..+15 dB`), **Size** (`0–1`), **Color** (`100–15000 Hz` tone damping), **Output** (`-60..+15 dB`).
+* **Shaping Controls (bottom row):**
   * **Pre-Dly** (`0–150 ms`, default `0 ms`): Separates dry transients from reverb bloom.
   * **LowCut** (`20–800 Hz`, default `20 Hz`): 12 dB/oct Butterworth high-pass filter on the wet reverb tail.
   * **Width** (`0–200%`, default `100%`): Mid/Side stereo width (`0%` = pure mono reverb, `200%` = extra-wide).

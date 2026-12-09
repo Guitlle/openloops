@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "AirwindowsClippers.h"
 #include "OversamplingHelpers.h"
 #include "SampleFrame.h"
 
@@ -32,8 +33,20 @@ enum class ClipCurve : int
 	Hard = 1,
 	Cubic = 2,
 	TubeAsym = 3,
-	Tape = 4
+	Tape = 4,
+	PurestDrive = 5,
+	Mackity = 6,
+	ClipOnly2 = 7
 };
+
+constexpr int kClipCurveMaxIndex = static_cast<int>(ClipCurve::ClipOnly2);
+
+inline constexpr bool isAirwindowsCurve(ClipCurve curve) noexcept
+{
+	return curve == ClipCurve::PurestDrive
+		|| curve == ClipCurve::Mackity
+		|| curve == ClipCurve::ClipOnly2;
+}
 
 struct SoftClipperParams
 {
@@ -47,7 +60,7 @@ struct SoftClipperParams
 	float mix = 1.0f;           // 0.0 .. 1.0
 };
 
-//! Pure scalar waveshaper evaluated at normalized ceiling c > 0.
+//! Pure scalar waveshaper evaluated at normalized ceiling c > 0 (also used for GUI transfer curve plot).
 inline float shapeClipSample(float x, float ceiling, ClipCurve curve, float knee) noexcept
 {
 	const float c = std::max(ceiling, 1e-5f);
@@ -132,6 +145,33 @@ inline float shapeClipSample(float x, float ceiling, ClipCurve curve, float knee
 		const float au = std::abs(u);
 		const float denom = std::pow(1.0f + std::pow(au, p), 1.0f / p);
 		y = u / std::max(denom, 1.0f);
+		break;
+	}
+	case ClipCurve::PurestDrive:
+	{
+		// Steady-state Airwindows PurestDrive transfer curve preview
+		constexpr float kHalfPi = 1.57079632679f;
+		const float dry = std::clamp(u, -kHalfPi, kHalfPi);
+		const float intensity = 0.25f + 0.75f * k;
+		const float shaped = std::sin(dry);
+		const float apply = std::abs(shaped) * intensity;
+		y = std::clamp(dry * (1.0f - apply) + shaped * apply, -1.0f, 1.0f);
+		break;
+	}
+	case ClipCurve::Mackity:
+	{
+		// Airwindows Mackity quintic transfer curve preview
+		const float trim = 0.85f + 1.15f * k;
+		const float s = std::clamp(u * trim, -1.0f, 1.0f);
+		const float s2 = s * s;
+		y = std::clamp((s - (s2 * s2 * s) * 0.1768f) * 1.18f, -1.0f, 1.0f);
+		break;
+	}
+	case ClipCurve::ClipOnly2:
+	{
+		// Airwindows ClipOnly2 mastering ceiling (-0.2 dB refclip)
+		constexpr float kRefClip = 0.9549925859f;
+		y = std::clamp(u, -kRefClip, kRefClip);
 		break;
 	}
 	}
@@ -229,6 +269,7 @@ public:
 			m_downsampler[static_cast<size_t>(ch)].setup(m_osStages, m_sampleRate, passband);
 			m_dcX[static_cast<size_t>(ch)] = 0.0f;
 			m_dcY[static_cast<size_t>(ch)] = 0.0f;
+			m_awState[static_cast<size_t>(ch)].reset();
 		}
 		// 1-pole DC blocker at ~10 Hz (removes any residual DC from asymmetric tube clipping)
 		m_dcR = std::exp(-2.0f * 3.14159265358979323846f * 10.0f / m_sampleRate);
@@ -243,6 +284,7 @@ public:
 			m_downsampler[static_cast<size_t>(ch)].reset();
 			m_dcX[static_cast<size_t>(ch)] = 0.0f;
 			m_dcY[static_cast<size_t>(ch)] = 0.0f;
+			m_awState[static_cast<size_t>(ch)].reset();
 		}
 		m_inPeak.store(0.0f, std::memory_order_relaxed);
 		m_outPeak.store(0.0f, std::memory_order_relaxed);
@@ -259,6 +301,12 @@ public:
 		{
 			setup(sampleRate, targetStages);
 		}
+		if (p.curve != m_lastCurve)
+		{
+			m_awState[0].reset();
+			m_awState[1].reset();
+			m_lastCurve = p.curve;
+		}
 
 		const float driveLin = std::pow(10.0f, p.driveDb / 20.0f);
 		const float ceilingLin = std::pow(10.0f, std::clamp(p.ceilingDb, -24.0f, 0.0f) / 20.0f);
@@ -267,7 +315,24 @@ public:
 		const float wet = std::clamp(p.mix, 0.0f, 1.0f);
 		const float dry = 1.0f - wet;
 		const int osFactor = 1 << m_osStages;
+		const double effectiveSr = static_cast<double>(m_sampleRate) * static_cast<double>(osFactor);
 		const bool useDcBlock = (p.curve == ClipCurve::TubeAsym);
+		const float invCeil = 1.0f / std::max(ceilingLin, 1e-5f);
+
+		auto processSample = [&](float sample, size_t ch) noexcept -> float
+		{
+			switch (p.curve)
+			{
+			case ClipCurve::PurestDrive:
+				return m_awState[ch].processPurestDrive(sample * invCeil, p.knee) * ceilingLin;
+			case ClipCurve::Mackity:
+				return m_awState[ch].processMackity(sample * invCeil, p.knee, effectiveSr) * ceilingLin;
+			case ClipCurve::ClipOnly2:
+				return m_awState[ch].processClipOnly2(sample * invCeil, effectiveSr) * ceilingLin;
+			default:
+				return shapeClipSample(sample, ceilingLin, p.curve, p.knee);
+			}
+		};
 
 		float blockInPeak = 0.0f;
 		float blockOutPeak = 0.0f;
@@ -285,29 +350,29 @@ public:
 
 			for (int ch = 0; ch < 2; ++ch)
 			{
+				const size_t chIdx = static_cast<size_t>(ch);
 				const float inS = drivenStereo[ch];
 				float outS = 0.0f;
 
 				if (m_osStages == 0)
 				{
-					outS = shapeClipSample(inS, ceilingLin, p.curve, p.knee);
+					outS = processSample(inS, chIdx);
 				}
 				else
 				{
-					m_upsampler[static_cast<size_t>(ch)].processSample(osBuf.data(), inS);
+					m_upsampler[chIdx].processSample(osBuf.data(), inS);
 					for (int k = 0; k < osFactor; ++k)
 					{
-						osBuf[static_cast<size_t>(k)] =
-							shapeClipSample(osBuf[static_cast<size_t>(k)], ceilingLin, p.curve, p.knee);
+						osBuf[static_cast<size_t>(k)] = processSample(osBuf[static_cast<size_t>(k)], chIdx);
 					}
-					outS = m_downsampler[static_cast<size_t>(ch)].processSample(osBuf.data());
+					outS = m_downsampler[chIdx].processSample(osBuf.data());
 				}
 
 				if (useDcBlock)
 				{
-					const float dcOut = outS - m_dcX[static_cast<size_t>(ch)] + m_dcR * m_dcY[static_cast<size_t>(ch)];
-					m_dcX[static_cast<size_t>(ch)] = outS;
-					m_dcY[static_cast<size_t>(ch)] = dcOut;
+					const float dcOut = outS - m_dcX[chIdx] + m_dcR * m_dcY[chIdx];
+					m_dcX[chIdx] = outS;
+					m_dcY[chIdx] = dcOut;
 					outS = dcOut;
 				}
 
@@ -360,8 +425,10 @@ private:
 	float m_sampleRate = 44100.0f;
 	int m_osStages = 1;
 	float m_dcR = 0.9985f;
+	ClipCurve m_lastCurve = ClipCurve::SoftTanh;
 	std::array<float, 2> m_dcX = {0.0f, 0.0f};
 	std::array<float, 2> m_dcY = {0.0f, 0.0f};
+	std::array<airwindows::ClipperChannelState, 2> m_awState{};
 	std::array<Upsampler<kMaxOsStages>, 2> m_upsampler;
 	std::array<Downsampler<kMaxOsStages>, 2> m_downsampler;
 

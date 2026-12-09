@@ -40,8 +40,8 @@ Plugin::Descriptor PLUGIN_EXPORT reverbsc_plugin_descriptor =
 {
 	LMMS_STRINGIFY( PLUGIN_NAME ),
 	"ReverbSC",
-	QT_TRANSLATE_NOOP( "PluginBrowser", "Reverb algorithm by Sean Costello" ),
-	"Paul Batchelor",
+	QT_TRANSLATE_NOOP( "PluginBrowser", "Multi-mode reverb: Sean Costello FDN + Airwindows Galactic, Plate A & ClearCoat (MIT)" ),
+	"Paul Batchelor, Chris Johnson (Airwindows)",
 	0x0123,
 	Plugin::Type::Effect,
 	new PixmapLoader("lmms-plugin-logo"),
@@ -53,7 +53,10 @@ Plugin::Descriptor PLUGIN_EXPORT reverbsc_plugin_descriptor =
 
 ReverbSCEffect::ReverbSCEffect( Model* parent, const Descriptor::SubPluginFeatures::Key* key ) :
 	Effect( &reverbsc_plugin_descriptor, parent, key ),
-	m_reverbSCControls( this )
+	m_reverbSCControls( this ),
+	m_galactic( std::make_unique<airwindows::GalacticReverb>() ),
+	m_kPlateA( std::make_unique<airwindows::KPlateAReverb>() ),
+	m_clearCoat( std::make_unique<airwindows::ClearCoatReverb>() )
 {
 	sp_create(&sp);
 	sp->sr = Engine::audioEngine()->outputSampleRate();
@@ -91,6 +94,10 @@ void ReverbSCEffect::initAuxState(float sr)
 	m_duckEnv = 0.0f;
 	m_lowCutHz = -1.0f;
 	updateLowCutCoeffs(m_reverbSCControls.m_lowCutModel.value(), safeSr);
+
+	if (m_galactic) { m_galactic->reset(static_cast<double>(safeSr)); }
+	if (m_kPlateA) { m_kPlateA->reset(static_cast<double>(safeSr)); }
+	if (m_clearCoat) { m_clearCoat->reset(static_cast<double>(safeSr)); }
 }
 
 void ReverbSCEffect::updateLowCutCoeffs(float freqHz, float sr)
@@ -123,6 +130,15 @@ Effect::ProcessStatus ReverbSCEffect::processImpl(SampleFrame* buf, const f_cnt_
 	const float d = dryLevel();
 	const float w = wetLevel();
 	const float sr = std::max(8000.0f, static_cast<float>(sp->sr));
+
+	const int mode = std::clamp(m_reverbSCControls.m_modeModel.value(), 0, 3);
+	if (mode != m_lastMode)
+	{
+		m_lastMode = mode;
+		if (mode == 1 && m_galactic) { m_galactic->reset(static_cast<double>(sr)); }
+		else if (mode == 2 && m_kPlateA) { m_kPlateA->reset(static_cast<double>(sr)); }
+		else if (mode == 3 && m_clearCoat) { m_clearCoat->reset(static_cast<double>(sr)); }
+	}
 
 	SPFLOAT tmpL, tmpR;
 	SPFLOAT dcblkL, dcblkR;
@@ -174,16 +190,28 @@ Effect::ProcessStatus ReverbSCEffect::processImpl(SampleFrame* buf, const f_cnt_
 			m_preDelayWrite = (m_preDelayWrite + 1) % preBufLen;
 		}
 
-		revsc->feedback = (SPFLOAT)(sizeBuf ?
-			sizeBuf->values()[f]
-			: m_reverbSCControls.m_sizeModel.value());
+		const float sizeVal = sizeBuf ? sizeBuf->values()[f] : m_reverbSCControls.m_sizeModel.value();
+		const float colorVal = colorBuf ? colorBuf->values()[f] : m_reverbSCControls.m_colorModel.value();
 
-		revsc->lpfreq = (SPFLOAT)(colorBuf ?
-			colorBuf->values()[f]
-			: m_reverbSCControls.m_colorModel.value());
+		if (mode == 1 && m_galactic)
+		{
+			m_galactic->processSample(s[0], s[1], sizeVal, colorVal, tmpL, tmpR);
+		}
+		else if (mode == 2 && m_kPlateA)
+		{
+			m_kPlateA->processSample(s[0], s[1], sizeVal, colorVal, tmpL, tmpR);
+		}
+		else if (mode == 3 && m_clearCoat)
+		{
+			m_clearCoat->processSample(s[0], s[1], sizeVal, colorVal, tmpL, tmpR);
+		}
+		else
+		{
+			revsc->feedback = static_cast<SPFLOAT>(sizeVal);
+			revsc->lpfreq = static_cast<SPFLOAT>(colorVal);
+			sp_revsc_compute(sp, revsc, &s[0], &s[1], &tmpL, &tmpR);
+		}
 
-
-		sp_revsc_compute(sp, revsc, &s[0], &s[1], &tmpL, &tmpR);
 		sp_dcblock_compute(sp, dcblk[0], &tmpL, &dcblkL);
 		sp_dcblock_compute(sp, dcblk[1], &tmpR, &dcblkR);
 

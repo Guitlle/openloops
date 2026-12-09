@@ -56,7 +56,15 @@ AboutDialog::AboutDialog(QWidget* parent) :
 
 	authorLabel->setPlainText( embed::getText( "AUTHORS" ) );
 
-	licenseLabel->setPlainText( embed::getText( "LICENSE.txt" ) );
+	const QString airwindowsNotice = QStringLiteral(
+		"\n\n====================================================================\n"
+		"Third-Party DSP Attribution: Airwindows (MIT License)\n"
+		"====================================================================\n"
+		"Selected DSP modes in SoftClipper (PurestDrive, Mackity, ClipOnly2)\n"
+		"and ReverbSC (Galactic, kPlateA, ClearCoat) are ported from\n"
+		"Airwindows by Chris Johnson (https://github.com/airwindows/airwindows)\n"
+		"under the MIT License. See THIRD_PARTY_LICENSES.md for full text.\n");
+	licenseLabel->setPlainText( embed::getText( "LICENSE.txt" ) + airwindowsNotice );
 
 	involvedLabel->setPlainText( embed::getText( "CONTRIBUTORS" ) );
 }

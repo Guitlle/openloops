@@ -58,7 +58,7 @@ private slots:
 		const float ceilDb = -6.0f;
 		const float ceilLin = std::pow(10.0f, ceilDb / 20.0f);
 
-		for (int c = 0; c <= 4; ++c)
+		for (int c = 0; c <= kClipCurveMaxIndex; ++c)
 		{
 			for (int os = 0; os <= 3; ++os)
 			{
@@ -86,8 +86,8 @@ private slots:
 					QVERIFY(std::isfinite(sf[0]) && std::isfinite(sf[1]));
 					maxOut = std::max(maxOut, std::max(std::abs(sf[0]), std::abs(sf[1])));
 				}
-				// Oversampling filter overshoot on non-hard curves stays tightly bounded; Hard enforces exact ceiling
-				const float tol = (p.curve == ClipCurve::Hard) ? 1.001f : 1.15f;
+				// Oversampling filter overshoot on non-hard curves stays tightly bounded; Hard/ClipOnly2 enforce exact ceiling
+				const float tol = (p.curve == ClipCurve::Hard || p.curve == ClipCurve::ClipOnly2) ? 1.001f : 1.15f;
 				QVERIFY2(maxOut <= ceilLin * tol,
 					qPrintable(QString("curve=%1 os=%2 maxOut=%3 ceil=%4").arg(c).arg(os).arg(maxOut).arg(ceilLin)));
 				QVERIFY(maxOut > ceilLin * 0.4f);

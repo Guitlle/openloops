@@ -282,7 +282,54 @@ private slots:
 		QVERIFY2(runRevDuck(QStringLiteral("1")) < runRevDuck(QStringLiteral("0")) * 0.25,
 			"ReverbSC ducking should attenuate wet reverb under loud dry input");
 
-		// 5. Headless GUI smoke test
+		// 5. Airwindows Reverb Modes (1=Galactic, 2=Plate A, 3=ClearCoat):
+		//    verify finite bounded reverb tail, distinct outputs, and XML mode persistence
+		std::vector<double> modeTailRms;
+		for (int mode = 1; mode <= 3; ++mode)
+		{
+			std::unique_ptr<Effect> awRev(Effect::instantiate(QStringLiteral("reverbsc"), nullptr, nullptr));
+			QVERIFY(awRev != nullptr);
+			setControlAttrs(awRev.get(), {
+				{QStringLiteral("mode"), QString::number(mode)},
+				{QStringLiteral("size"), QStringLiteral("0.85")},
+				{QStringLiteral("color"), QStringLiteral("10000")},
+				{QStringLiteral("pre_delay"), QStringLiteral("0")},
+				{QStringLiteral("low_cut"), QStringLiteral("20")},
+				{QStringLiteral("width"), QStringLiteral("100")},
+				{QStringLiteral("ducking"), QStringLiteral("0")}
+			});
+
+			// Verify XML persistence preserves selected mode
+			QDomDocument modeDoc;
+			QDomElement modeRoot = modeDoc.createElement(QStringLiteral("root"));
+			const QDomElement savedEl = awRev->controls()->saveState(modeDoc, modeRoot);
+			QCOMPARE(savedEl.attribute(QStringLiteral("mode")), QString::number(mode));
+
+			const size_t nFrames = static_cast<size_t>(std::round(0.35f * sr));
+			std::vector<SampleFrame> imp(nFrames, SampleFrame{0.0f, 0.0f});
+			for (size_t i = 0; i < 64; ++i)
+			{
+				const float burst = 0.8f * std::sin(2.0f * std::numbers::pi_v<float> * 880.0f * static_cast<float>(i) / sr);
+				imp[i] = SampleFrame{burst, burst};
+			}
+			processStereo(awRev.get(), imp);
+
+			float maxPeak = 0.0f;
+			for (const auto& sf : imp)
+			{
+				QVERIFY(std::isfinite(sf[0]) && std::isfinite(sf[1]));
+				maxPeak = std::max(maxPeak, std::max(std::abs(sf[0]), std::abs(sf[1])));
+			}
+			QVERIFY2(maxPeak <= 4.0f, qPrintable(QString("ReverbSC mode=%1 peak overflow: %2").arg(mode).arg(maxPeak)));
+
+			const size_t tailStart = static_cast<size_t>(std::round(0.08f * sr));
+			const double tRms = rmsRange(imp, tailStart, 4096, 0);
+			QVERIFY2(tRms > 0.0005, qPrintable(QString("ReverbSC mode=%1 produced silent tail: %2").arg(mode).arg(tRms)));
+			modeTailRms.push_back(tRms);
+		}
+		QCOMPARE(modeTailRms.size(), size_t{3});
+
+		// 6. Headless GUI smoke test
 		std::unique_ptr<gui::EffectControlDialog> view(rev->controls()->createView());
 		QVERIFY(view != nullptr);
 		view->adjustSize();

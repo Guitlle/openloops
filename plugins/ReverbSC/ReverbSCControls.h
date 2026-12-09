@@ -25,6 +25,7 @@
 #ifndef REVERBSC_CONTROLS_H
 #define REVERBSC_CONTROLS_H
 
+#include "ComboBoxModel.h"
 #include "EffectControls.h"
 #include "ReverbSCControlDialog.h"
 
@@ -39,6 +40,14 @@ class ReverbSCControls : public EffectControls
 {
 	Q_OBJECT
 public:
+	enum class ReverbMode : int
+	{
+		ClassicFDN = 0,
+		Galactic = 1,
+		KPlateA = 2,
+		ClearCoat = 3
+	};
+
 	ReverbSCControls( ReverbSCEffect* effect );
 	~ReverbSCControls() override = default;
 
@@ -51,7 +60,7 @@ public:
 
 	int controlCount() override
 	{
-		return 8;
+		return 9;
 	}
 
 	gui::EffectControlDialog* createView() override
@@ -66,6 +75,7 @@ private slots:
 
 private:
 	ReverbSCEffect* m_effect;
+	ComboBoxModel m_modeModel;
 	FloatModel m_inputGainModel;
 	FloatModel m_sizeModel;
 	FloatModel m_colorModel;

@@ -25,11 +25,15 @@
 
 #include "ReverbSCControlDialog.h"
 
+#include "ComboBox.h"
 #include "embed.h"
 #include "Knob.h"
 #include "ReverbSCControls.h"
 
 #include <QGridLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QVBoxLayout>
 
 namespace lmms::gui
 {
@@ -43,11 +47,30 @@ ReverbSCControlDialog::ReverbSCControlDialog( ReverbSCControls* controls ) :
 	pal.setBrush( backgroundRole(), PLUGIN_NAME::getIconPixmap( "artwork" ) );
 	setPalette( pal );
 
-	auto knobLayout = new QGridLayout(this);
-	knobLayout->setContentsMargins(12, 10, 12, 10);
+	auto* root = new QVBoxLayout(this);
+	root->setContentsMargins(10, 8, 10, 8);
+	root->setSpacing(6);
+
+	auto* modeRow = new QHBoxLayout();
+	modeRow->setSpacing(6);
+	auto* modeLabel = new QLabel(tr("Mode:"), this);
+	modeLabel->setStyleSheet(QStringLiteral("color: #CBD5E1; font-size: 10px; font-weight: 600;"));
+	auto* modeCombo = new ComboBox(this, tr("Reverb mode"));
+	modeCombo->setModel(&controls->m_modeModel);
+	modeCombo->setFixedHeight(ComboBox::DEFAULT_HEIGHT);
+	modeCombo->setToolTip(tr(
+		"Reverb engine:\n"
+		"• Classic FDN — Sean Costello\n"
+		"• Galactic, Plate A, ClearCoat — Airwindows (MIT) by Chris Johnson"));
+	modeRow->addWidget(modeLabel);
+	modeRow->addWidget(modeCombo, 1);
+	root->addLayout(modeRow);
+
+	auto* knobLayout = new QGridLayout();
+	knobLayout->setContentsMargins(2, 2, 2, 0);
 	knobLayout->setHorizontalSpacing(14);
-	knobLayout->setVerticalSpacing(10);
-	setFixedSize(224, 126);
+	knobLayout->setVerticalSpacing(8);
+	setFixedSize(236, 158);
 
 	auto inputGainKnob = new Knob(KnobType::Bright26, tr("Input"), this);
 	inputGainKnob->setModel( &controls->m_inputGainModel );
@@ -90,6 +113,8 @@ ReverbSCControlDialog::ReverbSCControlDialog( ReverbSCControls* controls ) :
 	knobLayout->addWidget(lowCutKnob, 1, 1, Qt::AlignCenter);
 	knobLayout->addWidget(widthKnob, 1, 2, Qt::AlignCenter);
 	knobLayout->addWidget(duckKnob, 1, 3, Qt::AlignCenter);
+
+	root->addLayout(knobLayout);
 }
 
 

@@ -35,6 +35,7 @@ namespace lmms
 ReverbSCControls::ReverbSCControls( ReverbSCEffect* effect ) :
 	EffectControls( effect ),
 	m_effect( effect ),
+	m_modeModel( this, tr( "Reverb mode" ) ),
 	m_inputGainModel( 0.0f, -60.0f, 15, 0.1f, this, tr( "Input gain" ) ),
 	m_sizeModel( 0.89f, 0.0f, 1.0f, 0.01f, this, tr( "Size" ) ),
 	m_colorModel( 10000.0f, 100.0f, 15000.0f, 0.1f, this, tr( "Color" ) ),
@@ -44,6 +45,12 @@ ReverbSCControls::ReverbSCControls( ReverbSCEffect* effect ) :
 	m_widthModel( 100.0f, 0.0f, 200.0f, 1.0f, this, tr( "Stereo width" ) ),
 	m_duckingModel( 0.0f, 0.0f, 1.0f, 0.01f, this, tr( "Ducking" ) )
 {
+	m_modeModel.addItem( tr( "Classic FDN (Costello)" ) );
+	m_modeModel.addItem( tr( "Galactic (Airwindows)" ) );
+	m_modeModel.addItem( tr( "Plate A (Airwindows)" ) );
+	m_modeModel.addItem( tr( "ClearCoat (Airwindows)" ) );
+	m_modeModel.setValue( 0 );
+
 	m_lowCutModel.setScaleLogarithmic( true );
 	connect( Engine::audioEngine(), SIGNAL( sampleRateChanged() ), this, SLOT( changeSampleRate() ));
 }
@@ -54,6 +61,7 @@ void ReverbSCControls::changeControl()
 
 void ReverbSCControls::loadSettings( const QDomElement& _this )
 {
+	m_modeModel.loadSettings( _this, "mode" );
 	m_inputGainModel.loadSettings( _this, "input_gain" );
 	m_sizeModel.loadSettings( _this, "size" );
 	m_colorModel.loadSettings( _this, "color" );
@@ -66,6 +74,7 @@ void ReverbSCControls::loadSettings( const QDomElement& _this )
 
 void ReverbSCControls::saveSettings( QDomDocument& doc, QDomElement& _this )
 {
+	m_modeModel.saveSettings( doc, _this, "mode" );
 	m_inputGainModel.saveSettings( doc, _this, "input_gain" ); 
 	m_sizeModel.saveSettings( doc, _this, "size" ); 
 	m_colorModel.saveSettings( doc, _this, "color" );

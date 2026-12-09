@@ -27,7 +27,7 @@ SoftClipperControls::SoftClipperControls(SoftClipperEffect* effect)
 	, m_effect(effect)
 	, m_drive(0.0f, -12.0f, 24.0f, 0.1f, this, tr("Drive"))
 	, m_ceiling(-0.1f, -24.0f, 0.0f, 0.1f, this, tr("Ceiling"))
-	, m_curve(0, 0, 4, this, tr("Curve"))
+	, m_curve(0, 0, kClipCurveMaxIndex, this, tr("Curve"))
 	, m_knee(0.5f, 0.0f, 1.0f, 0.01f, this, tr("Knee"))
 	, m_oversample(1, 0, 3, this, tr("Oversampling"))
 	, m_outputGain(0.0f, -24.0f, 12.0f, 0.1f, this, tr("Output Gain"))
@@ -52,7 +52,7 @@ SoftClipperParams SoftClipperControls::currentParams() const noexcept
 	SoftClipperParams p;
 	p.driveDb = m_drive.value();
 	p.ceilingDb = m_ceiling.value();
-	p.curve = static_cast<ClipCurve>(std::clamp(m_curve.value(), 0, 4));
+	p.curve = static_cast<ClipCurve>(std::clamp(m_curve.value(), 0, kClipCurveMaxIndex));
 	p.knee = m_knee.value();
 	p.oversampleStages = std::clamp(m_oversample.value(), 0, SoftClipperDsp::kMaxOsStages);
 	p.outputGainDb = m_outputGain.value();
