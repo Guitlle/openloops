@@ -364,6 +364,33 @@ class Studio:
         payload = {"name": name} if name else {}
         return self.call("create_mixer_channel", payload)
 
+    def set_mixer_channel(
+        self,
+        channel: int,
+        *,
+        volume: float | None = None,
+        pan: float | None = None,
+        stereo_separation: float | None = None,
+        invert_phase: bool | None = None,
+        swap_stereo: bool | None = None,
+        muted: bool | None = None,
+    ) -> dict:
+        """Configure mixer channel volume, pan (-100..+100), stereo separation (-100..+100), polarity, L/R swap, and mute."""
+        payload: dict = {"channel": int(channel)}
+        if volume is not None:
+            payload["volume"] = float(volume)
+        if pan is not None:
+            payload["pan"] = float(pan)
+        if stereo_separation is not None:
+            payload["stereo_separation"] = float(stereo_separation)
+        if invert_phase is not None:
+            payload["invert_phase"] = bool(invert_phase)
+        if swap_stereo is not None:
+            payload["swap_stereo"] = bool(swap_stereo)
+        if muted is not None:
+            payload["muted"] = bool(muted)
+        return self.call("set_mixer_channel", payload)
+
     def send(self, from_ch: int, to_ch: int, amount: float = 1.0, *, sidechain: bool = False) -> dict:
         """Create or update a mixer send (set sidechain=True for Aux 3/4 sidechain routing)."""
         return self.call("add_send", {
@@ -426,6 +453,6 @@ class Studio:
         return self.call("record_stop", {"create_clip": bool(create_clip)})
 
     def clip_audio_tools(self, track: str, op: str = "analyze", *, clip_index: int = 0, **kwargs) -> dict:
-        """Run audio clip analysis or non-destructive/offline tools (analyze, normalize, trim_silence, remove_dc, set_props)."""
+        """Run audio clip analysis or non-destructive/offline tools (analyze, normalize, trim_silence, remove_dc, fit_bars, time_stretch, fit_tempo, pitch_shift, set_props)."""
         payload = {"track": track, "clip_index": int(clip_index), "op": op, **kwargs}
         return self.call("clip_audio_tools", payload)

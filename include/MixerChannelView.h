@@ -113,6 +113,10 @@ private:
 	int m_sendButtonStackedIndex = -1;
 
 	Knob* m_sendKnob;
+	Knob* m_panKnob = nullptr;
+	Knob* m_stereoWidthKnob = nullptr;
+	AutomatableButton* m_invertPhaseButton = nullptr;
+	AutomatableButton* m_swapStereoButton = nullptr;
 	LcdWidget* m_channelNumberLcd;
 	QLabel* m_pdcLabel = nullptr;
 	int m_lastDisplayedPdcSamples = -1;

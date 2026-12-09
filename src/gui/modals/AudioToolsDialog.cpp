@@ -559,6 +559,77 @@ void AudioToolsDialog::buildUi()
 	toolsRow1->addWidget(analyzeBtn);
 	waveVBox->addLayout(toolsRow1);
 
+	// Time-Stretching & Pitch-Shifting (WSOLA, pitch-independent)
+	auto* toolsRow2 = new QHBoxLayout();
+	toolsRow2->addWidget(new QLabel(tr("Time & Pitch (WSOLA):"), waveGroup));
+
+	auto* fitBarsCombo = new QComboBox(waveGroup);
+	fitBarsCombo->addItem(tr("1/2 Bar"), 0.5);
+	fitBarsCombo->addItem(tr("1 Bar"), 1.0);
+	fitBarsCombo->addItem(tr("2 Bars"), 2.0);
+	fitBarsCombo->addItem(tr("4 Bars"), 4.0);
+	fitBarsCombo->addItem(tr("8 Bars"), 8.0);
+	fitBarsCombo->setCurrentIndex(1);
+	auto* fitBarsBtn = new QPushButton(tr("Fit to Bars"), waveGroup);
+	connect(fitBarsBtn, &QPushButton::clicked, this, [this, fitBarsCombo]() {
+		auto buf = activeBuffer();
+		if (!buf || buf->empty()) { return; }
+		Song* song = Engine::getSong();
+		const double bpm = song ? static_cast<double>(song->getTempo()) : 120.0;
+		const int num = song ? song->getTimeSigModel().getNumerator() : 4;
+		const int den = song ? song->getTimeSigModel().getDenominator() : 4;
+		const double bars = fitBarsCombo->currentData().toDouble();
+		applyBufferEdit(AudioTools::fitToBars(*buf, bars, bpm, num, den));
+	});
+
+	auto* matchBpmBtn = new QPushButton(tr("Match Project BPM"), waveGroup);
+	connect(matchBpmBtn, &QPushButton::clicked, this, [this]() {
+		auto buf = activeBuffer();
+		if (!buf || buf->empty()) { return; }
+		const float detected = AudioTools::estimateBpm(*buf);
+		if (detected > 20.0f)
+		{
+			const double targetBpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
+			applyBufferEdit(AudioTools::fitToTempo(*buf, detected, targetBpm));
+		}
+	});
+
+	auto* stretchSpin = new QDoubleSpinBox(waveGroup);
+	stretchSpin->setRange(0.25, 4.0);
+	stretchSpin->setSingleStep(0.05);
+	stretchSpin->setValue(1.0);
+	stretchSpin->setSuffix(QStringLiteral("x"));
+	auto* stretchBtn = new QPushButton(tr("Stretch"), waveGroup);
+	connect(stretchBtn, &QPushButton::clicked, this, [this, stretchSpin]() {
+		auto buf = activeBuffer();
+		if (!buf || buf->empty()) { return; }
+		applyBufferEdit(AudioTools::timeStretch(*buf, stretchSpin->value()));
+	});
+
+	auto* shiftPitchSpin = new QDoubleSpinBox(waveGroup);
+	shiftPitchSpin->setRange(-24.0, 24.0);
+	shiftPitchSpin->setSingleStep(1.0);
+	shiftPitchSpin->setValue(0.0);
+	shiftPitchSpin->setSuffix(QStringLiteral(" st"));
+	auto* shiftPitchBtn = new QPushButton(tr("Pitch Shift (Keep Len)"), waveGroup);
+	connect(shiftPitchBtn, &QPushButton::clicked, this, [this, shiftPitchSpin]() {
+		auto buf = activeBuffer();
+		if (!buf || buf->empty()) { return; }
+		applyBufferEdit(AudioTools::pitchShiftPreserveDuration(*buf, static_cast<float>(shiftPitchSpin->value())));
+	});
+
+	toolsRow2->addWidget(fitBarsCombo);
+	toolsRow2->addWidget(fitBarsBtn);
+	toolsRow2->addWidget(matchBpmBtn);
+	toolsRow2->addSpacing(6);
+	toolsRow2->addWidget(stretchSpin);
+	toolsRow2->addWidget(stretchBtn);
+	toolsRow2->addSpacing(6);
+	toolsRow2->addWidget(shiftPitchSpin);
+	toolsRow2->addWidget(shiftPitchBtn);
+	toolsRow2->addStretch(1);
+	waveVBox->addLayout(toolsRow2);
+
 	root->addWidget(waveGroup, 1);
 
 	// ------------------------------------------------------------------

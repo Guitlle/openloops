@@ -155,6 +155,26 @@ public:
 	static std::shared_ptr<const SampleBuffer> monoSum(
 		const SampleBuffer& buf, f_cnt_t startFrame = 0, f_cnt_t endFrame = kEndOfBuffer);
 
+	//! Pitch-independent WSOLA time-stretching (stretchRatio > 1.0 = longer/slower, < 1.0 = shorter/faster).
+	static std::shared_ptr<const SampleBuffer> timeStretch(
+		const SampleBuffer& buf, double stretchRatio);
+
+	//! Time-stretch buffer to an exact target frame count while preserving pitch.
+	static std::shared_ptr<const SampleBuffer> fitToFrames(
+		const SampleBuffer& buf, f_cnt_t targetFrames);
+
+	//! Time-stretch buffer to fit an exact musical bar length at the given BPM and time signature.
+	static std::shared_ptr<const SampleBuffer> fitToBars(
+		const SampleBuffer& buf, double bars, double bpm, int timeSigNum = 4, int timeSigDen = 4);
+
+	//! Time-stretch buffer from sourceBpm to targetBpm while preserving pitch.
+	static std::shared_ptr<const SampleBuffer> fitToTempo(
+		const SampleBuffer& buf, double sourceBpm, double targetBpm);
+
+	//! Pitch-shift by semitones (-24..+24) while preserving clip duration (WSOLA + Sinc resample).
+	static std::shared_ptr<const SampleBuffer> pitchShiftPreserveDuration(
+		const SampleBuffer& buf, float semitones);
+
 	//! Write a SampleBuffer to a 32-bit float stereo WAV file via libsndfile.
 	static bool writeWavFile(const SampleBuffer& buf, const QString& filePath, QString* errorOut = nullptr);
 };

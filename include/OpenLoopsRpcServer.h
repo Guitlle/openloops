@@ -72,6 +72,7 @@ private:
 	QJsonObject handleSetTrackMix(const QJsonObject& params);
 	QJsonObject handleCreateMixerChannel(const QJsonObject& params);
 	QJsonObject handleListMixer(const QJsonObject& params);
+	QJsonObject handleSetMixerChannel(const QJsonObject& params);
 	QJsonObject handleAddSend(const QJsonObject& params);
 	QJsonObject handleRemoveSend(const QJsonObject& params);
 	QJsonObject handleGetPdc(const QJsonObject& params);

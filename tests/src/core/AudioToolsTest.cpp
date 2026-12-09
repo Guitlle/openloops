@@ -19,8 +19,10 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include "AudioBuffer.h"
 #include "AudioTools.h"
 #include "Engine.h"
+#include "Mixer.h"
 #include "Sample.h"
 #include "SampleBuffer.h"
 #include "SampleClip.h"
@@ -211,6 +213,93 @@ private slots:
 		QCOMPARE(loaded->declickMode(), DeclickMode::Generic);
 		QCOMPARE(loaded->invertPhase(), true);
 		QCOMPARE(loaded->swapStereo(), true);
+	}
+
+	void wsolaTimeStretchFitToBarsAndPitchShiftKeepDuration()
+	{
+		// 1. WSOLA time-stretch 1.5x on 440 Hz sine: duration scales 1.5x, pitch stays ~440 Hz
+		auto a4 = makeSineBuffer(440.0f, 0.7f, 24000, 48000);
+		auto stretched = AudioTools::timeStretch(*a4, 1.5);
+		QCOMPARE(static_cast<int>(stretched->size()), 36000);
+		const PitchEstimate pStretched = AudioTools::estimatePitch(*stretched);
+		QVERIFY(pStretched.valid);
+		QVERIFY2(std::abs(pStretched.frequencyHz - 440.0f) < 10.0f,
+			qPrintable(QStringLiteral("Stretched pitch drifted: %1 Hz").arg(pStretched.frequencyHz)));
+
+		// 2. Fit to exact musical bar length (2 bars @ 120 BPM in 4/4 = 4.0 seconds @ 48 kHz = 192000 frames)
+		auto fit = AudioTools::fitToBars(*a4, 1.0, 120.0, 4, 4);
+		QCOMPARE(static_cast<int>(fit->size()), 96000);
+
+		// 3. Pitch-shift +12 semitones while preserving exact frame count (220 Hz -> ~440 Hz)
+		auto a3 = makeSineBuffer(220.0f, 0.7f, 24000, 48000);
+		auto shifted = AudioTools::pitchShiftPreserveDuration(*a3, 12.0f);
+		QCOMPARE(shifted->size(), a3->size());
+		const PitchEstimate pShifted = AudioTools::estimatePitch(*shifted, 2000, 22000);
+		QVERIFY(pShifted.valid);
+		QVERIFY2(std::abs(pShifted.frequencyHz - 440.0f) < 15.0f,
+			qPrintable(QStringLiteral("Pitch-shifted freq=%1 Hz").arg(pShifted.frequencyHz)));
+	}
+
+	void mixerStripPanStereoSeparationPhaseSwapAndXml()
+	{
+		Mixer* mixer = Engine::mixer();
+		QVERIFY(mixer != nullptr);
+		const int chIdx = mixer->createChannel();
+		MixerChannel* ch = mixer->mixerChannel(chIdx);
+		QVERIFY(ch != nullptr);
+
+		const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+		auto feedAndProcess = [&](float l, float r) {
+			mixer->prepareMasterMix();
+			AudioBuffer ab(fpp);
+			ab.allocateInterleavedBuffer();
+			auto frames = ab.interleavedBuffer().asSampleFrames();
+			for (f_cnt_t i = 0; i < fpp; ++i) { frames[i] = SampleFrame{l, r}; }
+			toPlanar(ab.interleavedBuffer(), ab.groupBuffers(0));
+			ab.updateSilenceFlags(0b11);
+			mixer->mixToChannel(ab, chIdx, false);
+			std::vector<SampleFrame> out(static_cast<size_t>(fpp), SampleFrame{0.0f, 0.0f});
+			mixer->masterMix(out.data());
+			return out[0];
+		};
+
+		// 1. Stereo Separation = -100% merges to mono (0.8, 0.2 -> 0.5, 0.5)
+		ch->m_stereoWidthModel.setValue(-100.0f);
+		auto sMono = feedAndProcess(0.8f, 0.2f);
+		QVERIFY(std::abs(sMono[0] - 0.5f) < 1e-4f);
+		QVERIFY(std::abs(sMono[1] - 0.5f) < 1e-4f);
+		QVERIFY(ch->stereoCorrelation() > 0.99f);
+
+		// 2. Hard left pan (-100%) silences right channel, preserves left
+		ch->m_stereoWidthModel.setValue(0.0f);
+		ch->m_panModel.setValue(-100.0f);
+		auto sLeft = feedAndProcess(0.6f, 0.4f);
+		QVERIFY(std::abs(sLeft[0] - 0.6f) < 1e-4f);
+		QVERIFY(std::abs(sLeft[1]) < 1e-4f);
+
+		// 3. Swap L/R + Invert Polarity
+		ch->m_panModel.setValue(0.0f);
+		ch->m_swapStereoModel.setValue(true);
+		ch->m_invertPhaseModel.setValue(true);
+		auto sInvSwap = feedAndProcess(0.3f, 0.7f);
+		QVERIFY(std::abs(sInvSwap[0] - (-0.7f)) < 1e-4f);
+		QVERIFY(std::abs(sInvSwap[1] - (-0.3f)) < 1e-4f);
+
+		// 4. XML save & reload round-trip
+		ch->m_panModel.setValue(35.0f);
+		ch->m_stereoWidthModel.setValue(-50.0f);
+		QDomDocument doc;
+		QDomElement elem = doc.createElement("mixer");
+		mixer->saveSettings(doc, elem);
+		mixer->clear();
+		mixer->loadSettings(elem);
+
+		MixerChannel* reloaded = mixer->mixerChannel(chIdx);
+		QVERIFY(reloaded != nullptr);
+		QVERIFY(std::abs(reloaded->m_panModel.value() - 35.0f) < 0.01f);
+		QVERIFY(std::abs(reloaded->m_stereoWidthModel.value() - (-50.0f)) < 0.01f);
+		QCOMPARE(reloaded->m_invertPhaseModel.value(), true);
+		QCOMPARE(reloaded->m_swapStereoModel.value(), true);
 	}
 };
 

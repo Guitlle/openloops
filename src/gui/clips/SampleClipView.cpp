@@ -164,6 +164,40 @@ void SampleClipView::constructContextMenu(QMenu* cm)
 	auto* trimAct = cm->addAction(tr("Trim leading/trailing silence"), this, &SampleClipView::trimClipSilence);
 	trimAct->setEnabled(hasSample);
 
+	auto* fitMenu = cm->addMenu(tr("Fit to tempo (keep pitch)"));
+	fitMenu->setEnabled(hasSample);
+	for (double bars : {0.5, 1.0, 2.0, 4.0, 8.0})
+	{
+		const QString label = bars < 1.0 ? tr("Fit to 1/2 Bar") : tr("Fit to %1 Bar%2").arg(static_cast<int>(bars)).arg(bars > 1.0 ? QStringLiteral("s") : QStringLiteral(""));
+		fitMenu->addAction(label, this, [this, bars]() {
+			if (m_clip->sample().sampleSize() == 0) { return; }
+			Song* song = Engine::getSong();
+			const double bpm = song ? static_cast<double>(song->getTempo()) : 120.0;
+			const int num = song ? song->getTimeSigModel().getNumerator() : 4;
+			const int den = song ? song->getTimeSigModel().getDenominator() : 4;
+			auto stretched = AudioTools::fitToBars(m_clip->sample().buffer(), bars, bpm, num, den);
+			m_clip->setSampleBuffer(stretched);
+			m_clip->setAutoResize(true);
+			m_clip->updateLength();
+			update();
+		});
+	}
+	fitMenu->addSeparator();
+	fitMenu->addAction(tr("Auto-match project BPM"), this, [this]() {
+		if (m_clip->sample().sampleSize() == 0) { return; }
+		Song* song = Engine::getSong();
+		const double targetBpm = song ? static_cast<double>(song->getTempo()) : 120.0;
+		const float detectedBpm = AudioTools::estimateBpm(m_clip->sample().buffer());
+		if (detectedBpm > 20.0f)
+		{
+			auto stretched = AudioTools::fitToTempo(m_clip->sample().buffer(), detectedBpm, targetBpm);
+			m_clip->setSampleBuffer(stretched);
+			m_clip->setAutoResize(true);
+			m_clip->updateLength();
+			update();
+		}
+	});
+
 	cm->addAction(
 		embed::getIconPixmap("flip_x"),
 		tr("Reverse sample"),

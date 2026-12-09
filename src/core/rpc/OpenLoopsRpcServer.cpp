@@ -237,6 +237,12 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 		return makeResult(id, res);
 	}
 	if (method == "list_mixer") { return makeResult(id, handleListMixer(params)); }
+	if (method == "set_mixer_channel")
+	{
+		const QJsonObject res = handleSetMixerChannel(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
 	if (method == "add_send")
 	{
 		const QJsonObject res = handleAddSend(params);
@@ -685,6 +691,11 @@ QJsonObject OpenLoopsRpcServer::handleListMixer(const QJsonObject&)
 			obj["index"] = i;
 			obj["name"] = ch->m_name;
 			obj["volume"] = static_cast<double>(ch->m_volumeModel.value());
+			obj["pan"] = static_cast<double>(ch->m_panModel.value());
+			obj["stereo_separation"] = static_cast<double>(ch->m_stereoWidthModel.value());
+			obj["invert_phase"] = ch->m_invertPhaseModel.value();
+			obj["swap_stereo"] = ch->m_swapStereoModel.value();
+			obj["correlation"] = static_cast<double>(ch->stereoCorrelation());
 			obj["muted"] = ch->m_muteModel.value();
 			obj["fx_latency_samples"] = static_cast<int>(ch->m_fxChain.latencySamples());
 			obj["input_arrival_samples"] = static_cast<int>(ch->inputArrivalLatencySamples());
@@ -694,6 +705,35 @@ QJsonObject OpenLoopsRpcServer::handleListMixer(const QJsonObject&)
 		}
 	}
 	return QJsonObject{ {"channels", channels} };
+}
+
+QJsonObject OpenLoopsRpcServer::handleSetMixerChannel(const QJsonObject& params)
+{
+	auto* mixer = Engine::mixer();
+	const int chIdx = params.value("channel").toInt(-1);
+	if (!mixer || chIdx < 0 || chIdx >= mixer->numChannels())
+	{
+		return QJsonObject{ {"_error", QStringLiteral("Invalid mixer channel index")} };
+	}
+
+	MixerChannel* ch = mixer->mixerChannel(chIdx);
+	if (params.contains("volume")) { ch->m_volumeModel.setValue(static_cast<float>(params.value("volume").toDouble())); }
+	if (params.contains("pan")) { ch->m_panModel.setValue(static_cast<float>(params.value("pan").toDouble())); }
+	if (params.contains("stereo_separation")) { ch->m_stereoWidthModel.setValue(static_cast<float>(params.value("stereo_separation").toDouble())); }
+	if (params.contains("invert_phase")) { ch->m_invertPhaseModel.setValue(params.value("invert_phase").toBool()); }
+	if (params.contains("swap_stereo")) { ch->m_swapStereoModel.setValue(params.value("swap_stereo").toBool()); }
+	if (params.contains("muted")) { ch->m_muteModel.setValue(params.value("muted").toBool()); }
+
+	QJsonObject res;
+	res["index"] = chIdx;
+	res["name"] = ch->m_name;
+	res["volume"] = static_cast<double>(ch->m_volumeModel.value());
+	res["pan"] = static_cast<double>(ch->m_panModel.value());
+	res["stereo_separation"] = static_cast<double>(ch->m_stereoWidthModel.value());
+	res["invert_phase"] = ch->m_invertPhaseModel.value();
+	res["swap_stereo"] = ch->m_swapStereoModel.value();
+	res["muted"] = ch->m_muteModel.value();
+	return res;
 }
 
 QJsonObject OpenLoopsRpcServer::handleAddSend(const QJsonObject& params)
@@ -1157,6 +1197,39 @@ QJsonObject OpenLoopsRpcServer::handleClipAudioTools(const QJsonObject& params)
 	else if (op == "remove_dc")
 	{
 		clip->setSampleBuffer(AudioTools::removeDcOffset(clip->sample().buffer()));
+	}
+	else if (op == "fit_bars")
+	{
+		const double bars = params.value("bars").toDouble(1.0);
+		const double bpm = params.value("bpm").toDouble(static_cast<double>(song->getTempo()));
+		const int num = song->getTimeSigModel().getNumerator();
+		const int den = song->getTimeSigModel().getDenominator();
+		clip->setSampleBuffer(AudioTools::fitToBars(clip->sample().buffer(), bars, bpm, num, den));
+		clip->setAutoResize(true);
+		clip->updateLength();
+	}
+	else if (op == "time_stretch")
+	{
+		const double ratio = params.value("ratio").toDouble(1.0);
+		clip->setSampleBuffer(AudioTools::timeStretch(clip->sample().buffer(), ratio));
+		clip->setAutoResize(true);
+		clip->updateLength();
+	}
+	else if (op == "fit_tempo")
+	{
+		const double srcBpm = params.value("source_bpm").toDouble(AudioTools::estimateBpm(clip->sample().buffer()));
+		const double dstBpm = params.value("target_bpm").toDouble(static_cast<double>(song->getTempo()));
+		if (srcBpm > 1.0)
+		{
+			clip->setSampleBuffer(AudioTools::fitToTempo(clip->sample().buffer(), srcBpm, dstBpm));
+			clip->setAutoResize(true);
+			clip->updateLength();
+		}
+	}
+	else if (op == "pitch_shift")
+	{
+		const float semitones = static_cast<float>(params.value("semitones").toDouble(0.0));
+		clip->setSampleBuffer(AudioTools::pitchShiftPreserveDuration(clip->sample().buffer(), semitones));
 	}
 	else if (op == "set_props")
 	{

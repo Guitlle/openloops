@@ -23,6 +23,7 @@
 #include <QFileInfo>
 #include <sndfile.h>
 
+#include "AudioResampler.h"
 #include "SampleBuffer.h"
 
 namespace lmms
@@ -566,6 +567,231 @@ std::shared_ptr<const SampleBuffer> AudioTools::monoSum(
 		out[i][1] = m;
 	}
 	return std::make_shared<const SampleBuffer>(std::move(out), buf.sampleRate());
+}
+
+std::shared_ptr<const SampleBuffer> AudioTools::timeStretch(
+	const SampleBuffer& buf, double stretchRatio)
+{
+	const size_t inLen = buf.size();
+	const int sr = buf.sampleRate() > 0 ? buf.sampleRate() : 44100;
+	if (inLen == 0)
+	{
+		return std::make_shared<const SampleBuffer>(std::vector<SampleFrame>{}, sr);
+	}
+
+	const double ratio = std::clamp(stretchRatio, 0.25, 4.0);
+	if (std::abs(ratio - 1.0) < 1e-4 || inLen < 64)
+	{
+		std::vector<SampleFrame> copy(buf.begin(), buf.end());
+		return std::make_shared<const SampleBuffer>(std::move(copy), sr);
+	}
+
+	const size_t outLen = std::max<size_t>(1, static_cast<size_t>(std::llround(static_cast<double>(inLen) * ratio)));
+
+	// WSOLA parameters: ~32 ms Hann window, 50% synthesis hop (exact constant overlap-add unity sum)
+	size_t winSize = static_cast<size_t>(std::lround(0.032 * static_cast<double>(sr)));
+	winSize = std::clamp<size_t>(winSize, 128, 2048);
+	if (winSize > inLen) { winSize = inLen; }
+	winSize &= ~size_t{1}; // enforce even window size
+	if (winSize < 16)
+	{
+		std::vector<SampleFrame> copy(buf.begin(), buf.end());
+		return std::make_shared<const SampleBuffer>(std::move(copy), sr);
+	}
+
+	const size_t hopS = winSize / 2;
+	const int searchDelta = static_cast<int>(std::max<size_t>(16, std::min<size_t>(hopS / 2, static_cast<size_t>(sr / 100))));
+
+	std::vector<float> hann(winSize);
+	for (size_t i = 0; i < winSize; ++i)
+	{
+		hann[i] = 0.5f * (1.0f - std::cos(2.0f * std::numbers::pi_v<float> * static_cast<float>(i) / static_cast<float>(winSize)));
+	}
+
+	const SampleFrame* inData = buf.data();
+	auto monoAt = [inData, inLen](size_t idx) noexcept -> float {
+		if (idx >= inLen) { return 0.0f; }
+		return 0.5f * (inData[idx][0] + inData[idx][1]);
+	};
+
+	std::vector<SampleFrame> out(outLen, SampleFrame{0.0f, 0.0f});
+	std::vector<float> weightSum(outLen, 0.0f);
+
+	// Place first grain at frame 0
+	const size_t firstCopy = std::min(winSize, std::min(inLen, outLen));
+	for (size_t i = 0; i < firstCopy; ++i)
+	{
+		const float w = hann[i];
+		out[i][0] += inData[i][0] * w;
+		out[i][1] += inData[i][1] * w;
+		weightSum[i] += w;
+	}
+
+	size_t prevSrcPos = 0;
+	for (size_t outPos = hopS; outPos < outLen; outPos += hopS)
+	{
+		const int idealSrc = static_cast<int>(std::llround(static_cast<double>(outPos) / ratio));
+		const size_t naturalCont = prevSrcPos + hopS;
+
+		// Search around idealSrc for highest normalized cross-correlation with naturalCont
+		int bestSrc = std::clamp(idealSrc, 0, static_cast<int>(inLen > 1 ? inLen - 1 : 0));
+		if (naturalCont + hopS < inLen)
+		{
+			const int minCand = std::max(0, idealSrc - searchDelta);
+			const int maxCand = std::min(static_cast<int>(inLen - hopS), idealSrc + searchDelta);
+			if (maxCand >= minCand)
+			{
+				const size_t corrLen = std::min<size_t>(hopS, 256);
+				const size_t stride = std::max<size_t>(1, hopS / corrLen);
+
+				double refEnergy = 0.0;
+				for (size_t i = 0; i < hopS; i += stride)
+				{
+					const double r = monoAt(naturalCont + i);
+					refEnergy += r * r;
+				}
+
+				if (refEnergy > 1e-10)
+				{
+					double bestScore = -2.0;
+					for (int cand = minCand; cand <= maxCand; ++cand)
+					{
+						double dot = 0.0;
+						double candEnergy = 0.0;
+						for (size_t i = 0; i < hopS; i += stride)
+						{
+							const double a = monoAt(naturalCont + i);
+							const double b = monoAt(static_cast<size_t>(cand) + i);
+							dot += a * b;
+							candEnergy += b * b;
+						}
+						const double denom = std::sqrt(refEnergy * candEnergy);
+						const double score = denom > 1e-10 ? (dot / denom) : 0.0;
+						if (score > bestScore)
+						{
+							bestScore = score;
+							bestSrc = cand;
+						}
+					}
+				}
+			}
+		}
+
+		const size_t srcPos = static_cast<size_t>(std::max(0, bestSrc));
+		const size_t maxK = std::min(winSize, outLen - outPos);
+		for (size_t k = 0; k < maxK; ++k)
+		{
+			const size_t sIdx = srcPos + k;
+			if (sIdx >= inLen) { break; }
+			const float w = hann[k];
+			out[outPos + k][0] += inData[sIdx][0] * w;
+			out[outPos + k][1] += inData[sIdx][1] * w;
+			weightSum[outPos + k] += w;
+		}
+		prevSrcPos = srcPos;
+	}
+
+	// Normalize overlap-add boundary edges cleanly
+	for (size_t i = 0; i < outLen; ++i)
+	{
+		if (weightSum[i] > 1e-4f)
+		{
+			const float inv = 1.0f / weightSum[i];
+			out[i][0] *= inv;
+			out[i][1] *= inv;
+		}
+	}
+
+	return std::make_shared<const SampleBuffer>(std::move(out), sr);
+}
+
+std::shared_ptr<const SampleBuffer> AudioTools::fitToFrames(
+	const SampleBuffer& buf, f_cnt_t targetFrames)
+{
+	if (buf.empty() || targetFrames == 0)
+	{
+		return std::make_shared<const SampleBuffer>(std::vector<SampleFrame>{}, buf.sampleRate());
+	}
+	const double ratio = static_cast<double>(targetFrames) / static_cast<double>(buf.size());
+	auto stretched = timeStretch(buf, ratio);
+	if (stretched->size() == targetFrames)
+	{
+		return stretched;
+	}
+	// Exact frame count match (pad or trim by 1-2 rounding frames if needed)
+	std::vector<SampleFrame> exact(static_cast<size_t>(targetFrames), SampleFrame{0.0f, 0.0f});
+	const size_t copyCount = std::min<size_t>(stretched->size(), exact.size());
+	std::copy_n(stretched->data(), copyCount, exact.data());
+	return std::make_shared<const SampleBuffer>(std::move(exact), buf.sampleRate());
+}
+
+std::shared_ptr<const SampleBuffer> AudioTools::fitToBars(
+	const SampleBuffer& buf, double bars, double bpm, int timeSigNum, int timeSigDen)
+{
+	const int sr = buf.sampleRate() > 0 ? buf.sampleRate() : 44100;
+	const double safeBpm = std::clamp(bpm, 20.0, 400.0);
+	const double safeBars = std::clamp(bars, 0.0625, 64.0);
+	const double quarterNotesPerBar = static_cast<double>(std::max(1, timeSigNum)) * (4.0 / static_cast<double>(std::max(1, timeSigDen)));
+	const double seconds = safeBars * quarterNotesPerBar * (60.0 / safeBpm);
+	const f_cnt_t targetFrames = static_cast<f_cnt_t>(std::max<double>(1.0, std::llround(seconds * static_cast<double>(sr))));
+	return fitToFrames(buf, targetFrames);
+}
+
+std::shared_ptr<const SampleBuffer> AudioTools::fitToTempo(
+	const SampleBuffer& buf, double sourceBpm, double targetBpm)
+{
+	if (buf.empty() || sourceBpm <= 1.0 || targetBpm <= 1.0)
+	{
+		std::vector<SampleFrame> copy(buf.begin(), buf.end());
+		return std::make_shared<const SampleBuffer>(std::move(copy), buf.sampleRate());
+	}
+	const double stretchRatio = sourceBpm / targetBpm;
+	return timeStretch(buf, stretchRatio);
+}
+
+std::shared_ptr<const SampleBuffer> AudioTools::pitchShiftPreserveDuration(
+	const SampleBuffer& buf, float semitones)
+{
+	const int sr = buf.sampleRate() > 0 ? buf.sampleRate() : 44100;
+	if (buf.empty() || std::abs(semitones) < 1e-3f)
+	{
+		std::vector<SampleFrame> copy(buf.begin(), buf.end());
+		return std::make_shared<const SampleBuffer>(std::move(copy), sr);
+	}
+
+	const float clampedSt = std::clamp(semitones, -24.0f, 24.0f);
+	const double pitchFactor = std::pow(2.0, static_cast<double>(clampedSt) / 12.0);
+	const size_t targetFrames = buf.size();
+
+	// Step 1: Time-stretch by pitchFactor (preserves original pitch, scales length by pitchFactor)
+	auto stretched = timeStretch(buf, pitchFactor);
+	if (!stretched || stretched->empty())
+	{
+		return stretched;
+	}
+
+	// Step 2: Resample by 1 / pitchFactor using high-quality Sinc resampler to shift pitch & restore exact length
+	AudioResampler resampler(AudioResampler::Mode::SincBest, 2);
+	const double resampleRatio = 1.0 / pitchFactor;
+	resampler.setRatio(resampleRatio);
+
+	std::vector<SampleFrame> out(targetFrames, SampleFrame{0.0f, 0.0f});
+	size_t inOffset = 0;
+	size_t outOffset = 0;
+
+	while (outOffset < targetFrames && inOffset < stretched->size())
+	{
+		const size_t inRem = stretched->size() - inOffset;
+		const size_t outRem = targetFrames - outOffset;
+		const auto [used, gen] = resampler.process(
+			{const_cast<float*>(&stretched->data()[inOffset][0]), 2, static_cast<f_cnt_t>(inRem)},
+			{&out[outOffset][0], 2, static_cast<f_cnt_t>(outRem)});
+		inOffset += used;
+		outOffset += gen;
+		if (used == 0 && gen == 0) { break; }
+	}
+
+	return std::make_shared<const SampleBuffer>(std::move(out), sr);
 }
 
 bool AudioTools::writeWavFile(const SampleBuffer& buf, const QString& filePath, QString* errorOut)
