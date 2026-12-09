@@ -329,6 +329,7 @@ public:
 	Metronome& metronome() { return m_metronome; }
 
 	void removeOldAutomatedValue(AutomatableModel* am);
+	void clearRecordingFlag();
 
 public slots:
 	void playSong();

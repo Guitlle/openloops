@@ -1039,6 +1039,12 @@ QJsonObject OpenLoopsRpcServer::handleRecordStatus(const QJsonObject&)
 	res["latency_comp_enabled"] = rec && rec->isLatencyCompEnabled();
 	res["latency_offset_ms"] = rec ? static_cast<double>(rec->latencyOffsetMs()) : 0.0;
 	res["latency_comp_frames"] = (rec && ae) ? static_cast<int>(rec->effectiveLatencyCompFrames(ae->inputSampleRate())) : 0;
+	res["loop_auto_takes"] = rec && rec->isLoopAutoTakeLanes();
+	res["punch_in_out"] = rec && rec->isPunchInOutEnabled();
+	res["punch_in_tick"] = rec ? static_cast<int>(rec->punchInPos().getTicks()) : -1;
+	res["punch_out_tick"] = rec ? static_cast<int>(rec->punchOutPos().getTicks()) : -1;
+	res["waiting_for_punch_in"] = rec && rec->isWaitingForPunchIn();
+	res["punch_active"] = rec && rec->isPunchActive();
 	res["retro_enabled"] = rec && rec->isRetroCaptureEnabled();
 	res["retro_available_seconds"] = rec ? rec->retroAvailableSeconds() : 0.0;
 	res["take_number"] = rec ? rec->takeNumber() : 1;
@@ -1118,6 +1124,12 @@ QJsonObject OpenLoopsRpcServer::handleRecordStart(const QJsonObject& params)
 	if (params.contains("count_in_bars")) { rec->setCountInBars(params.value("count_in_bars").toInt(0)); }
 	if (params.contains("latency_comp")) { rec->setLatencyCompEnabled(params.value("latency_comp").toBool(true)); }
 	if (params.contains("latency_offset_ms")) { rec->setLatencyOffsetMs(static_cast<float>(params.value("latency_offset_ms").toDouble(0.0))); }
+	if (params.contains("loop_auto_takes")) { rec->setLoopAutoTakeLanes(params.value("loop_auto_takes").toBool(true)); }
+	if (params.contains("punch_in_out")) { rec->setPunchInOutEnabled(params.value("punch_in_out").toBool(false)); }
+	if (params.contains("punch_in_tick") && params.contains("punch_out_tick"))
+	{
+		rec->setPunchRange(TimePos(params.value("punch_in_tick").toInt(-1)), TimePos(params.value("punch_out_tick").toInt(-1)));
+	}
 	if (params.contains("auto_threshold_db"))
 	{
 		rec->setAutoThresholdDb(static_cast<float>(params.value("auto_threshold_db").toDouble(-36.0)));

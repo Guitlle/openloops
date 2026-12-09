@@ -18,6 +18,8 @@
 #include <QPointer>
 #include <QString>
 
+class QTimer;
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -103,6 +105,22 @@ public:
 	double retroAvailableSeconds() const noexcept;
 	void clearRetroBuffer() noexcept;
 
+	//! Loop-Recording Auto-Take Lanes: automatically split each loop cycle into sequential Take Lanes (1..N).
+	void setLoopAutoTakeLanes(bool enabled) noexcept;
+	bool isLoopAutoTakeLanes() const noexcept;
+
+	//! Auto Punch-In / Punch-Out: capture audio only inside [punchIn, punchOut) (defaults to Song loop range).
+	void setPunchInOutEnabled(bool enabled) noexcept;
+	bool isPunchInOutEnabled() const noexcept;
+	void setPunchRange(const TimePos& inPos, const TimePos& outPos) noexcept;
+	TimePos punchInPos() const noexcept;
+	TimePos punchOutPos() const noexcept;
+	bool isWaitingForPunchIn() const noexcept;
+	bool isPunchActive() const noexcept;
+
+	//! Arm an explicit active punch window for the current recording session (called by Song::playAndRecord).
+	void armPunchWindow(tick_t punchInTick, tick_t punchOutTick, bool stopOnPunchOut, tick_t initialPlayheadTick) noexcept;
+
 	//! Dump the last `maxSeconds` from the always-listening rolling input buffer to a WAV clip on targetTrack.
 	RecordingResult dumpRetrospectiveCapture(
 		SampleTrack* targetTrack,
@@ -123,9 +141,12 @@ public:
 	//! When useTakeLanes is true, places each finished take on sequential Take Lanes (1, 2, 3...) for swipe comping.
 	RecordingResult splitTake(const TimePos& nextStartPos, bool mutePreviousClip = false, bool useTakeLanes = false);
 
+	//! Drain any lock-free RT transport notifications (loop wrap auto-take split, punch-out auto-stop) on the main thread.
+	void processPendingTransportEvents();
+
 	bool isRecording() const noexcept { return m_recording.load(std::memory_order_acquire); }
 	bool isInCountIn() const noexcept { return m_recording.load(std::memory_order_acquire) && m_countInRemainingFrames.load(std::memory_order_relaxed) > 0; }
-	bool isWaitingForInput() const noexcept { return m_recording.load(std::memory_order_acquire) && !isInCountIn() && !m_triggered.load(std::memory_order_relaxed); }
+	bool isWaitingForInput() const noexcept { return m_recording.load(std::memory_order_acquire) && !isInCountIn() && !isWaitingForPunchIn() && !m_triggered.load(std::memory_order_relaxed); }
 	int countInBeatsRemaining() const noexcept;
 	int takeNumber() const noexcept { return m_takeNumber; }
 	f_cnt_t framesRecorded() const noexcept { return static_cast<f_cnt_t>(m_framesRecorded.load(std::memory_order_relaxed)); }
@@ -134,8 +155,10 @@ public:
 	QString currentWavPath() const { return m_wavPath; }
 	SampleTrack* targetTrack() const;
 
-	// ---- Real-time audio thread entry point (wait-free, zero allocations) ----
+	// ---- Real-time audio thread entry points (wait-free, zero allocations) ----
 	void captureBlock(const SampleFrame* src, f_cnt_t frames) noexcept;
+	void updateTransportTickRT(tick_t currentTick) noexcept;
+	void notifyLoopWrapRT(tick_t loopBeginTick) noexcept;
 
 	// ---- Live input monitor buffer (populated during renderStageNoteSetup before renderStageEffects) ----
 	const SampleFrame* monitorBuffer() const noexcept { return m_monitorBuffer.data(); }
@@ -152,11 +175,19 @@ public:
 signals:
 	void recordingStarted(const QString& wavPath);
 	void recordingStopped(const QString& wavPath, int framesRecorded);
+	void takeAutoSplit(int completedTakeLane, int nextTakeNumber);
 
 private:
 	void writerThreadLoop();
 	void drainRingToDisk(SNDFILE* sf, std::vector<SampleFrame>& chunkBuf);
 	static void atomicMaxFloat(std::atomic<float>& target, float value) noexcept;
+	bool startRecordingInternal(
+		SampleTrack* targetTrack,
+		const TimePos& startPos,
+		sample_rate_t sampleRate,
+		const QString& outputDir,
+		const std::vector<SampleFrame>* seedFrames,
+		bool isContinuationTake = false);
 
 	// Pre-allocated lock-free SPSC disk streaming ringbuffer
 	std::vector<SampleFrame> m_diskRing;
@@ -182,6 +213,22 @@ private:
 	std::atomic<float> m_autoThresholdLinear{0.0158489f};
 	std::atomic<bool> m_latencyCompEnabled{true};
 	std::atomic<float> m_latencyOffsetMs{0.0f};
+	std::atomic<bool> m_loopAutoTakeLanes{true};
+	std::atomic<bool> m_punchInOutEnabled{false};
+	std::atomic<int> m_configPunchInTick{-1};
+	std::atomic<int> m_configPunchOutTick{-1};
+
+	// Active RT Punch-In/Out & Loop-Split coordination (strictly lock-free)
+	std::atomic<bool> m_punchWindowArmed{false};
+	std::atomic<bool> m_punchActive{true};
+	std::atomic<bool> m_punchHasEntered{false};
+	std::atomic<bool> m_stopOnPunchOut{false};
+	std::atomic<int> m_activePunchInTick{0};
+	std::atomic<int> m_activePunchOutTick{0};
+	std::atomic<bool> m_pendingLoopSplit{false};
+	std::atomic<int> m_pendingSplitTick{0};
+	std::atomic<uint64_t> m_pendingSplitFrame{0};
+	std::atomic<bool> m_pendingPunchStop{false};
 
 	// Atomic metering & counters
 	std::atomic<float> m_inputPeakL{0.0f};
@@ -211,6 +258,7 @@ private:
 	TimePos m_startPos{0};
 	int m_takeNumber = 1;
 	QPointer<SampleTrack> m_targetTrack;
+	QTimer* m_transportPollTimer = nullptr;
 };
 
 } // namespace lmms

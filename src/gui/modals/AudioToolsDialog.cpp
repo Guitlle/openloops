@@ -590,6 +590,29 @@ void AudioToolsDialog::buildUi()
 		}
 	});
 
+	recOptsRow->addSpacing(8);
+	m_loopAutoTakesCheck = new QCheckBox(tr("Loop Takes"), recGroup);
+	m_loopAutoTakesCheck->setChecked(true);
+	m_loopAutoTakesCheck->setToolTip(tr("Automatically split each Song loop cycle into sequential Take Lanes (1..N) for swipe comping"));
+	connect(m_loopAutoTakesCheck, &QCheckBox::toggled, this, [](bool en) {
+		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
+		{
+			ae->audioRecorder()->setLoopAutoTakeLanes(en);
+		}
+	});
+	recOptsRow->addWidget(m_loopAutoTakesCheck);
+
+	m_punchInOutCheck = new QCheckBox(tr("Auto Punch"), recGroup);
+	m_punchInOutCheck->setChecked(false);
+	m_punchInOutCheck->setToolTip(tr("Auto Punch-In / Punch-Out between Song Loop markers with pre-roll & post-roll"));
+	connect(m_punchInOutCheck, &QCheckBox::toggled, this, [](bool en) {
+		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
+		{
+			ae->audioRecorder()->setPunchInOutEnabled(en);
+		}
+	});
+	recOptsRow->addWidget(m_punchInOutCheck);
+
 	recOptsRow->addStretch(1);
 
 	m_dumpRetroBtn = new QPushButton(tr("⏪ Dump Last 20s"), recGroup);
@@ -1156,6 +1179,10 @@ void AudioToolsDialog::onMeterTimer()
 		if (rec->isInCountIn())
 		{
 			m_recordTimeLabel->setText(tr("IN: %1").arg(rec->countInBeatsRemaining()));
+		}
+		else if (rec->isWaitingForPunchIn())
+		{
+			m_recordTimeLabel->setText(tr("PUNCH WAIT"));
 		}
 		else if (rec->isWaitingForInput())
 		{

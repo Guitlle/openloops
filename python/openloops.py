@@ -438,9 +438,13 @@ class Studio:
         auto_threshold_db: float | None = None,
         latency_comp: bool | None = None,
         latency_offset_ms: float | None = None,
+        loop_auto_takes: bool | None = None,
+        punch_in_out: bool | None = None,
+        punch_in_tick: int | None = None,
+        punch_out_tick: int | None = None,
         output_dir: str | None = None,
     ) -> dict:
-        """Start lock-free WAV recording onto an armed SampleTrack (optional count-in, auto-threshold, & latency comp)."""
+        """Start lock-free WAV recording onto an armed SampleTrack (optional count-in, auto-threshold, latency comp, loop auto-takes, & auto punch-in/out)."""
         payload: dict = {}
         if track is not None:
             payload["track"] = track
@@ -457,6 +461,14 @@ class Studio:
             payload["latency_comp"] = bool(latency_comp)
         if latency_offset_ms is not None:
             payload["latency_offset_ms"] = float(latency_offset_ms)
+        if loop_auto_takes is not None:
+            payload["loop_auto_takes"] = bool(loop_auto_takes)
+        if punch_in_out is not None:
+            payload["punch_in_out"] = bool(punch_in_out)
+        if punch_in_tick is not None:
+            payload["punch_in_tick"] = int(punch_in_tick)
+        if punch_out_tick is not None:
+            payload["punch_out_tick"] = int(punch_out_tick)
         if output_dir is not None:
             payload["output_dir"] = output_dir
         return self.call("record_start", payload)

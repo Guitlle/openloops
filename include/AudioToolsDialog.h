@@ -122,6 +122,8 @@ private:
 	QDoubleSpinBox* m_autoThreshSpin = nullptr;
 	QCheckBox* m_latencyCompCheck = nullptr;
 	QDoubleSpinBox* m_latencyOffsetSpin = nullptr;
+	QCheckBox* m_loopAutoTakesCheck = nullptr;
+	QCheckBox* m_punchInOutCheck = nullptr;
 	QPushButton* m_dumpRetroBtn = nullptr;
 	QCheckBox* m_monitorCheck = nullptr;
 	QPushButton* m_recordBtn = nullptr;
