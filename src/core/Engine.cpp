@@ -30,6 +30,7 @@
 #include "Mixer.h"
 #include "Ladspa2LMMS.h"
 #include "Lv2Manager.h"
+#include "OpenLoopsRpcServer.h"
 #include "PatternStore.h"
 #include "Plugin.h"
 #include "PresetPreviewPlayHandle.h"
@@ -51,6 +52,7 @@ ProjectJournal * Engine::s_projectJournal = nullptr;
 Lv2Manager * Engine::s_lv2Manager = nullptr;
 #endif
 ClapManager * Engine::s_clapManager = nullptr;
+OpenLoopsRpcServer * Engine::s_rpcServer = nullptr;
 Ladspa2LMMS * Engine::s_ladspaManager = nullptr;
 void* Engine::s_dndPluginKey = nullptr;
 
@@ -91,6 +93,12 @@ void Engine::init( bool renderOnly )
 
 	emit engine->initProgress(tr("Launching audio engine threads"));
 	s_audioEngine->startProcessing();
+
+	s_rpcServer = new OpenLoopsRpcServer;
+	if (!renderOnly && qgetenv("OPENLOOPS_DISABLE_RPC").isEmpty())
+	{
+		s_rpcServer->start();
+	}
 }
 
 
@@ -98,6 +106,8 @@ void Engine::init( bool renderOnly )
 
 void Engine::destroy()
 {
+	deleteHelper( &s_rpcServer );
+
 	s_projectJournal->stopAllJournalling();
 	s_audioEngine->stopProcessing();
 

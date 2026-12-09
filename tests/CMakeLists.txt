@@ -11,11 +11,12 @@ set(LMMS_TESTS
 	src/core/MathTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/RelativePathsTest.cpp
+	src/core/RpcServerTest.cpp
 	src/core/TimelineTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
-# Spec-compliant CLAP test plugin bundle used by ClapHostTest
+# Spec-compliant CLAP test plugin bundle used by ClapHostTest and RpcServerTest
 add_library(openloops_test_clap MODULE clap_test_plugin/OpenLoopsTestClap.cpp)
 target_include_directories(openloops_test_clap PRIVATE "${CMAKE_SOURCE_DIR}/src/3rdparty/clap/include")
 target_compile_features(openloops_test_clap PRIVATE cxx_std_20)
@@ -42,7 +43,12 @@ foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)
 	)
 
 	target_compile_features(${LMMS_TEST_NAME} PRIVATE cxx_std_20)
-	target_compile_definitions(${LMMS_TEST_NAME} PRIVATE LMMS_TESTING)
+	target_compile_definitions(${LMMS_TEST_NAME} PRIVATE
+		LMMS_TESTING
+		OPENLOOPS_PYTHON_DIR="${CMAKE_SOURCE_DIR}/python"
+	)
 endforeach()
 
 add_dependencies(ClapHostTest openloops_test_clap)
+add_dependencies(RpcServerTest openloops_test_clap clapinstrument tripleoscillator)
+set_target_properties(RpcServerTest PROPERTIES ENABLE_EXPORTS ON)

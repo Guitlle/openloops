@@ -93,6 +93,11 @@ public:
 		return s_clapManager;
 	}
 
+	static class OpenLoopsRpcServer * getRpcServer()
+	{
+		return s_rpcServer;
+	}
+
 	static Ladspa2LMMS * getLADSPAManager()
 	{
 		return s_ladspaManager;
@@ -147,6 +152,7 @@ private:
 	static class Lv2Manager* s_lv2Manager;
 #endif
 	static class ClapManager* s_clapManager;
+	static class OpenLoopsRpcServer* s_rpcServer;
 	static Ladspa2LMMS* s_ladspaManager;
 	static void* s_dndPluginKey;
 

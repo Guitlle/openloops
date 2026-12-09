@@ -1,0 +1,287 @@
+"""
+openloops.py - Ergonomic Python live-coding & scaffolding DSL for OpenLoops Studio.
+
+Hides raw JSON-RPC details behind a FoxDot / Sonic Pi-style interface:
+  - Musical note names, scales, chords, step strings ("x...x...x...x..."),
+    and Euclidean rhythm generators (euclid(5, 16))
+  - Fuzzy normalized parameter control (bass.set(cutoff=0.35, res=0.7))
+  - Works with both native OpenLoops instruments and CLAP synths
+  - Zero external dependencies (Python standard library only)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import tempfile
+from typing import Iterable, Sequence, Union
+
+TICKS_PER_BAR = 192
+
+_NOTE_OFFSETS = {
+    "C": 0, "C#": 1, "DB": 1,
+    "D": 2, "D#": 3, "EB": 3,
+    "E": 4, "FB": 4, "E#": 5,
+    "F": 5, "F#": 6, "GB": 6,
+    "G": 7, "G#": 8, "AB": 8,
+    "A": 9, "A#": 10, "BB": 10,
+    "B": 11, "CB": 11,
+}
+
+_SCALES = {
+    "major": [0, 2, 4, 5, 7, 9, 11],
+    "minor": [0, 2, 3, 5, 7, 8, 10],
+    "dorian": [0, 2, 3, 5, 7, 9, 10],
+    "phrygian": [0, 1, 3, 5, 7, 8, 10],
+    "lydian": [0, 2, 4, 6, 7, 9, 11],
+    "mixolydian": [0, 2, 4, 5, 7, 9, 10],
+    "pentatonic_minor": [0, 3, 5, 7, 10],
+    "pentatonic_major": [0, 2, 4, 7, 9],
+    "harmonic_minor": [0, 2, 3, 5, 7, 8, 11],
+    "blues": [0, 3, 5, 6, 7, 10],
+}
+
+_CHORDS = {
+    "maj": [0, 4, 7],
+    "min": [0, 3, 7],
+    "dim": [0, 3, 6],
+    "aug": [0, 4, 8],
+    "sus2": [0, 2, 7],
+    "sus4": [0, 5, 7],
+    "maj7": [0, 4, 7, 11],
+    "min7": [0, 3, 7, 10],
+    "dom7": [0, 4, 7, 10],
+    "min9": [0, 3, 7, 10, 14],
+    "maj9": [0, 4, 7, 11, 14],
+}
+
+
+def note(spec: Union[int, str]) -> int:
+    """Convert a note name like 'F#3' or 'Bb2' into a MIDI key (C4 = 60)."""
+    if isinstance(spec, int):
+        return spec
+    m = re.fullmatch(r"\s*([A-Ga-g][#bB]?)(-?\d+)\s*", spec)
+    if not m:
+        raise ValueError(f"Invalid note name: {spec!r}")
+    name = m.group(1).upper()
+    octave = int(m.group(2))
+    return (octave + 1) * 12 + _NOTE_OFFSETS[name]
+
+
+def scale(root: Union[int, str], kind: str = "minor", octaves: int = 1) -> list[int]:
+    """Generate MIDI note numbers for a scale (e.g. scale('F2', 'minor'))."""
+    r = note(root)
+    intervals = _SCALES[kind.lower()]
+    return [r + 12 * o + iv for o in range(octaves) for iv in intervals]
+
+
+def chord(root: Union[int, str], quality: str = "min7") -> list[int]:
+    """Generate MIDI note numbers for a chord (e.g. chord('F3', 'min7'))."""
+    r = note(root)
+    return [r + iv for iv in _CHORDS[quality.lower()]]
+
+
+def euclid(pulses: int, steps: int, rotation: int = 0) -> str:
+    """Bjorklund Euclidean rhythm as a step string (e.g. euclid(5, 16) -> 'x..x..x..x..x...')."""
+    if steps <= 0:
+        return ""
+    pulses = max(0, min(pulses, steps))
+    if pulses == 0:
+        return "." * steps
+    pattern = ["x" if ((i * pulses) % steps) < pulses else "." for i in range(steps)]
+    if rotation:
+        rot = rotation % steps
+        pattern = pattern[-rot:] + pattern[:-rot]
+    return "".join(pattern)
+
+
+def _resolve_socket_path(socket_name: str) -> str:
+    if os.path.isabs(socket_name) or os.sep in socket_name:
+        return socket_name
+    return os.path.join(tempfile.gettempdir(), socket_name)
+
+
+class RpcError(RuntimeError):
+    pass
+
+
+class TrackProxy:
+    """Ergonomic handle to an OpenLoops InstrumentTrack (native or CLAP)."""
+
+    def __init__(self, studio: "Studio", name: str):
+        self._studio = studio
+        self.name = name
+
+    def loop(
+        self,
+        notes: Union[int, str, Sequence[Union[int, str, Sequence[Union[int, str]]]]],
+        steps: Union[str, Sequence[int]] = "x...x...x...x...",
+        *,
+        bar: int = 0,
+        bars: int = 1,
+        gate: float = 0.85,
+        volume: int = 100,
+    ) -> dict:
+        """
+        Write a rhythmic/melodic loop into a Piano Roll MidiClip.
+
+        Examples:
+            kick.loop("C3", steps="x...x...x...x...")
+            bass.loop(scale("F2", "minor")[:4], steps=euclid(7, 16))
+            pad.loop([chord("F3", "min7"), chord("Ab3", "maj7")], steps="x.......x.......")
+        """
+        if isinstance(notes, (int, str)):
+            melody = [notes]
+        else:
+            melody = list(notes)
+
+        if isinstance(steps, str):
+            grid = [c for c in steps if not c.isspace()]
+            active = [c not in (".", "-", "_", "0") for c in grid]
+            accent = [c in ("X", "!", "*") for c in grid]
+        else:
+            active = [bool(x) for x in steps]
+            accent = [False] * len(active)
+
+        n_steps = max(1, len(active))
+        total_ticks = bars * TICKS_PER_BAR
+        step_ticks = total_ticks / n_steps
+        note_len = max(1, int(round(step_ticks * gate)))
+
+        note_objs = []
+        melody_idx = 0
+        for i, hit in enumerate(active):
+            if not hit:
+                continue
+            item = melody[melody_idx % len(melody)]
+            melody_idx += 1
+            keys = [note(k) for k in item] if isinstance(item, (list, tuple)) else [note(item)]
+            start = int(round(i * step_ticks))
+            vel = min(200, int(volume * (1.25 if accent[i] else 1.0)))
+            for k in keys:
+                note_objs.append({
+                    "key": k,
+                    "start": start,
+                    "length": note_len,
+                    "volume": vel,
+                })
+
+        return self._studio.call("set_pattern", {
+            "track": self.name,
+            "bar": bar,
+            "bars": bars,
+            "notes": note_objs,
+        })
+
+    def params(self) -> list[dict]:
+        """List all automatable parameters on this track (native or CLAP)."""
+        return self._studio.call("list_params", {"track": self.name})["params"]
+
+    def set(self, *, normalized: bool = True, **kwargs: float) -> list[dict]:
+        """
+        Fuzzy-set parameters by name (normalized 0.0..1.0 by default for fast live coding).
+
+        Example:
+            bass.set(cutoff=0.4, res=0.75)
+            synth.set(gain=0.3, normalized=False)
+        """
+        results = []
+        for pname, val in kwargs.items():
+            res = self._studio.call("set_param", {
+                "track": self.name,
+                "param": pname.replace("_", " "),
+                "value": float(val),
+                "normalized": normalized,
+            })
+            results.append(res)
+        return results
+
+    def mix(
+        self,
+        *,
+        volume: float | None = None,
+        pan: float | None = None,
+        muted: bool | None = None,
+        mixer_channel: int | None = None,
+    ) -> dict:
+        payload: dict = {"track": self.name}
+        if volume is not None:
+            payload["volume"] = volume
+        if pan is not None:
+            payload["pan"] = pan
+        if muted is not None:
+            payload["muted"] = muted
+        if mixer_channel is not None:
+            payload["mixer_channel"] = mixer_channel
+        return self._studio.call("set_track_mix", payload)
+
+
+class Studio:
+    """Connection to a running OpenLoops Studio instance via local JSON-RPC."""
+
+    def __init__(self, socket_name: str | None = None, timeout: float = 5.0):
+        name = socket_name or os.environ.get("OPENLOOPS_RPC_SOCKET", "openloops-rpc")
+        self._path = _resolve_socket_path(name)
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._sock.settimeout(timeout)
+        self._sock.connect(self._path)
+        self._rfile = self._sock.makefile("r", encoding="utf-8")
+        self._next_id = 1
+
+    def close(self) -> None:
+        try:
+            self._rfile.close()
+        finally:
+            self._sock.close()
+
+    def __enter__(self) -> "Studio":
+        return self
+
+    def __exit__(self, *args) -> None:
+        self.close()
+
+    def call(self, method: str, params: dict | None = None) -> dict:
+        req = {
+            "jsonrpc": "2.0",
+            "id": self._next_id,
+            "method": method,
+            "params": params or {},
+        }
+        self._next_id += 1
+        wire = (json.dumps(req, separators=(",", ":")) + "\n").encode("utf-8")
+        self._sock.sendall(wire)
+        line = self._rfile.readline()
+        if not line:
+            raise RpcError("OpenLoops RPC connection closed")
+        resp = json.loads(line)
+        if "error" in resp:
+            err = resp["error"]
+            raise RpcError(f"RPC error {err.get('code')}: {err.get('message')}")
+        return resp["result"]
+
+    def ping(self) -> dict:
+        return self.call("ping")
+
+    def state(self) -> dict:
+        return self.call("get_state")
+
+    @property
+    def bpm(self) -> int:
+        return self.state()["bpm"]
+
+    @bpm.setter
+    def bpm(self, value: int) -> None:
+        self.call("set_bpm", {"bpm": int(value)})
+
+    def play(self) -> None:
+        self.call("play")
+
+    def stop(self) -> None:
+        self.call("stop")
+
+    def track(self, name: str, instrument: str = "tripleoscillator", *, reuse: bool = True) -> TrackProxy:
+        """Create or reuse an instrument track (supports native names OR CLAP plugin IDs/names)."""
+        self.call("add_track", {"name": name, "instrument": instrument, "reuse": reuse})
+        return TrackProxy(self, name)

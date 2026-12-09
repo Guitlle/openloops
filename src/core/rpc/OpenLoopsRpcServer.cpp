@@ -1,0 +1,629 @@
+/*
+ * OpenLoopsRpcServer.cpp - Local JSON-RPC 2.0 control server for live coding & scaffolding
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include "OpenLoopsRpcServer.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include <QDebug>
+#include <QJsonArray>
+#include <QJsonDocument>
+
+#include "AutomatableModel.h"
+#include "ClapManager.h"
+#include "Engine.h"
+#include "Instrument.h"
+#include "InstrumentTrack.h"
+#include "MidiClip.h"
+#include "Note.h"
+#include "Plugin.h"
+#include "PluginFactory.h"
+#include "Song.h"
+#include "Track.h"
+#include "lmmsversion.h"
+
+namespace lmms
+{
+
+namespace
+{
+
+QJsonObject makeResult(const QJsonValue& id, const QJsonValue& result)
+{
+	QJsonObject resp;
+	resp["jsonrpc"] = "2.0";
+	resp["id"] = id;
+	resp["result"] = result;
+	return resp;
+}
+
+QJsonObject makeError(const QJsonValue& id, int code, const QString& message)
+{
+	QJsonObject err;
+	err["code"] = code;
+	err["message"] = message;
+	QJsonObject resp;
+	resp["jsonrpc"] = "2.0";
+	resp["id"] = id;
+	resp["error"] = err;
+	return resp;
+}
+
+} // namespace
+
+OpenLoopsRpcServer::OpenLoopsRpcServer(QObject* parent)
+	: QObject(parent)
+{
+	connect(&m_server, &QLocalServer::newConnection,
+		this, &OpenLoopsRpcServer::onNewConnection);
+}
+
+OpenLoopsRpcServer::~OpenLoopsRpcServer()
+{
+	stop();
+}
+
+QString OpenLoopsRpcServer::defaultSocketName()
+{
+	const QByteArray env = qgetenv("OPENLOOPS_RPC_SOCKET");
+	if (!env.isEmpty())
+	{
+		return QString::fromLocal8Bit(env);
+	}
+	return QStringLiteral("openloops-rpc");
+}
+
+bool OpenLoopsRpcServer::start(const QString& socketName)
+{
+	stop();
+	m_socketName = socketName;
+	QLocalServer::removeServer(m_socketName);
+
+	if (!m_server.listen(m_socketName))
+	{
+		qWarning() << "OpenLoops RPC: Failed to listen on" << m_socketName
+				   << ":" << m_server.errorString();
+		return false;
+	}
+	qDebug() << "OpenLoops RPC listening on" << m_server.fullServerName();
+	return true;
+}
+
+void OpenLoopsRpcServer::stop()
+{
+	for (auto it = m_buffers.begin(); it != m_buffers.end(); ++it)
+	{
+		if (QLocalSocket* sock = it.key())
+		{
+			sock->disconnect(this);
+			sock->close();
+			sock->deleteLater();
+		}
+	}
+	m_buffers.clear();
+
+	if (m_server.isListening())
+	{
+		m_server.close();
+	}
+	if (!m_socketName.isEmpty())
+	{
+		QLocalServer::removeServer(m_socketName);
+		m_socketName.clear();
+	}
+}
+
+void OpenLoopsRpcServer::onNewConnection()
+{
+	while (QLocalSocket* client = m_server.nextPendingConnection())
+	{
+		m_buffers.insert(client, QByteArray());
+		connect(client, &QLocalSocket::readyRead,
+			this, &OpenLoopsRpcServer::onClientReadyRead);
+		connect(client, &QLocalSocket::disconnected,
+			this, &OpenLoopsRpcServer::onClientDisconnected);
+	}
+}
+
+void OpenLoopsRpcServer::onClientReadyRead()
+{
+	auto* client = qobject_cast<QLocalSocket*>(sender());
+	if (!client) { return; }
+
+	QByteArray& buf = m_buffers[client];
+	buf.append(client->readAll());
+
+	int nlIdx = -1;
+	while ((nlIdx = buf.indexOf('\n')) != -1)
+	{
+		const QByteArray line = buf.left(nlIdx).trimmed();
+		buf.remove(0, nlIdx + 1);
+		if (line.isEmpty()) { continue; }
+
+		QJsonParseError parseErr{};
+		const QJsonDocument doc = QJsonDocument::fromJson(line, &parseErr);
+		QJsonObject resp;
+		if (parseErr.error != QJsonParseError::NoError || !doc.isObject())
+		{
+			resp = makeError(QJsonValue::Null, -32700,
+				QStringLiteral("Parse error: %1").arg(parseErr.errorString()));
+		}
+		else
+		{
+			resp = dispatchRequest(doc.object());
+		}
+
+		QByteArray wire = QJsonDocument(resp).toJson(QJsonDocument::Compact);
+		wire.append('\n');
+		client->write(wire);
+		client->flush();
+	}
+}
+
+void OpenLoopsRpcServer::onClientDisconnected()
+{
+	auto* client = qobject_cast<QLocalSocket*>(sender());
+	if (!client) { return; }
+	m_buffers.remove(client);
+	client->deleteLater();
+}
+
+QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
+{
+	const QJsonValue id = request.value("id");
+	const QString method = request.value("method").toString();
+	const QJsonObject params = request.value("params").toObject();
+
+	if (method == "ping") { return makeResult(id, handlePing(params)); }
+	if (method == "get_state") { return makeResult(id, handleGetState(params)); }
+	if (method == "set_bpm") { return makeResult(id, handleSetBpm(params)); }
+	if (method == "play") { return makeResult(id, handlePlay(params)); }
+	if (method == "stop") { return makeResult(id, handleStop(params)); }
+	if (method == "add_track")
+	{
+		const QJsonObject res = handleAddTrack(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "set_pattern")
+	{
+		const QJsonObject res = handleSetPattern(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "list_params")
+	{
+		const QJsonObject res = handleListParams(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "set_param")
+	{
+		const QJsonObject res = handleSetParam(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "set_track_mix")
+	{
+		const QJsonObject res = handleSetTrackMix(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+
+	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
+}
+
+// ============================================================================
+// Method Handlers
+// ============================================================================
+
+QJsonObject OpenLoopsRpcServer::handlePing(const QJsonObject&)
+{
+	QJsonObject res;
+	res["pong"] = true;
+	res["app"] = QStringLiteral("OpenLoops Studio");
+	res["version"] = QStringLiteral(LMMS_VERSION);
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleGetState(const QJsonObject&)
+{
+	QJsonObject res;
+	auto* song = Engine::getSong();
+	if (song)
+	{
+		res["bpm"] = static_cast<int>(song->getTempo());
+		res["is_playing"] = song->isPlaying();
+		res["ticks_per_bar"] = DefaultTicksPerBar;
+		res["tsig_num"] = song->getTimeSigModel().getNumerator();
+		res["tsig_denom"] = song->getTimeSigModel().getDenominator();
+
+		QJsonArray tracks;
+		int idx = 0;
+		for (Track* t : song->tracks())
+		{
+			if (t->type() != Track::Type::Instrument) { continue; }
+			auto* it = static_cast<InstrumentTrack*>(t);
+			QJsonObject obj;
+			obj["index"] = idx++;
+			obj["name"] = it->name();
+			obj["instrument"] = it->instrument() ? it->instrument()->nodeName() : QString();
+			obj["volume"] = it->volumeModel()->value();
+			obj["pan"] = it->panningModel()->value();
+			obj["muted"] = it->isMuted();
+			obj["mixer_channel"] = it->mixerChannelModel()->value();
+			tracks.append(obj);
+		}
+		res["tracks"] = tracks;
+	}
+
+	QJsonArray clapPlugins;
+	if (auto* mgr = Engine::getClapManager())
+	{
+		for (const auto& [id, info] : mgr->plugins())
+		{
+			QJsonObject p;
+			p["id"] = QString::fromStdString(id);
+			p["name"] = QString::fromStdString(info.name);
+			p["vendor"] = QString::fromStdString(info.vendor);
+			p["type"] = info.isInstrument() ? "instrument" : "effect";
+			clapPlugins.append(p);
+		}
+	}
+	res["clap_plugins"] = clapPlugins;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleSetBpm(const QJsonObject& params)
+{
+	auto* song = Engine::getSong();
+	if (song && params.contains("bpm"))
+	{
+		const int bpm = std::clamp(params["bpm"].toInt(120), 10, 999);
+		song->tempoModel().setValue(bpm);
+	}
+	QJsonObject res;
+	res["bpm"] = song ? static_cast<int>(song->getTempo()) : 120;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handlePlay(const QJsonObject&)
+{
+	if (auto* song = Engine::getSong())
+	{
+		song->playSong();
+	}
+	return QJsonObject{ {"is_playing", true} };
+}
+
+QJsonObject OpenLoopsRpcServer::handleStop(const QJsonObject&)
+{
+	if (auto* song = Engine::getSong())
+	{
+		song->stop();
+	}
+	return QJsonObject{ {"is_playing", false} };
+}
+
+QJsonObject OpenLoopsRpcServer::handleAddTrack(const QJsonObject& params)
+{
+	auto* song = Engine::getSong();
+	if (!song) { return QJsonObject{ {"_error", "Song not initialized"} }; }
+
+	const QString name = params.value("name").toString("Track");
+	const QString instQuery = params.value("instrument").toString("tripleoscillator");
+
+	// Reuse existing track with same name if requested (idempotent live coding!)
+	if (params.value("reuse").toBool(true))
+	{
+		if (InstrumentTrack* existing = findInstrumentTrack(name))
+		{
+			QJsonObject res;
+			res["name"] = existing->name();
+			res["reused"] = true;
+			res["instrument"] = existing->instrument() ? existing->instrument()->nodeName() : QString();
+			return res;
+		}
+	}
+
+	auto* track = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+	if (!track) { return QJsonObject{ {"_error", "Failed to create InstrumentTrack"} }; }
+
+	// Check if instQuery matches a discovered CLAP instrument (exact ID or fuzzy name)
+	QString matchedClapId;
+	if (auto* clapMgr = Engine::getClapManager())
+	{
+		if (const auto* exact = clapMgr->getPluginInfo(instQuery.toStdString());
+			exact && exact->isInstrument())
+		{
+			matchedClapId = QString::fromStdString(exact->id);
+		}
+		else
+		{
+			const QString qLower = instQuery.toLower();
+			for (const auto& [cid, info] : clapMgr->plugins())
+			{
+				if (!info.isInstrument()) { continue; }
+				const QString idQ = QString::fromStdString(cid).toLower();
+				const QString nameQ = QString::fromStdString(info.name).toLower();
+				if (idQ.contains(qLower) || nameQ.contains(qLower))
+				{
+					matchedClapId = QString::fromStdString(cid);
+					break;
+				}
+			}
+		}
+	}
+
+	Instrument* loaded = nullptr;
+	if (!matchedClapId.isEmpty())
+	{
+		Plugin::Descriptor::SubPluginFeatures::Key key;
+		key.name = matchedClapId;
+		key.attributes["id"] = matchedClapId;
+		loaded = track->loadInstrument("clapinstrument", &key);
+	}
+	else
+	{
+		loaded = track->loadInstrument(instQuery);
+	}
+
+	track->setName(name);
+
+	QJsonObject res;
+	res["name"] = track->name();
+	res["reused"] = false;
+	res["loaded"] = loaded != nullptr;
+	res["instrument"] = loaded ? loaded->nodeName() : QString();
+	if (!matchedClapId.isEmpty()) { res["clap_id"] = matchedClapId; }
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleSetPattern(const QJsonObject& params)
+{
+	InstrumentTrack* track = findInstrumentTrack(params.value("track"));
+	if (!track)
+	{
+		return QJsonObject{ {"_error", "Track not found"} };
+	}
+
+	const int bar = std::max(0, params.value("bar").toInt(0));
+	const int bars = std::max(1, params.value("bars").toInt(1));
+	const TimePos clipPos(bar, 0);
+
+	MidiClip* clip = nullptr;
+	for (Clip* c : track->getClips())
+	{
+		if (c->startPosition() == clipPos)
+		{
+			clip = dynamic_cast<MidiClip*>(c);
+			break;
+		}
+	}
+	if (!clip)
+	{
+		clip = dynamic_cast<MidiClip*>(track->createClip(clipPos));
+	}
+	if (!clip)
+	{
+		return QJsonObject{ {"_error", "Failed to create MidiClip"} };
+	}
+
+	clip->clearNotes();
+
+	const QJsonArray notesArr = params.value("notes").toArray();
+	int added = 0;
+	for (const QJsonValue& nv : notesArr)
+	{
+		if (!nv.isObject()) { continue; }
+		const QJsonObject no = nv.toObject();
+		const int key = std::clamp(no.value("key").toInt(DefaultKey), 0, NumKeys - 1);
+		const int startTicks = std::max(0, no.value("start").toInt(0));
+		const int lengthTicks = std::max(1, no.value("length").toInt(DefaultTicksPerBar / 16));
+		const int vol = std::clamp<int>(no.value("volume").toInt(DefaultVolume), 0, static_cast<int>(MaxVolume));
+		const int pan = std::clamp<int>(no.value("pan").toInt(DefaultPanning), static_cast<int>(PanningLeft), static_cast<int>(PanningRight));
+
+		Note note(TimePos(lengthTicks), TimePos(startTicks), key, vol, pan);
+		clip->addNote(note, false);
+		++added;
+	}
+
+	clip->changeLength(TimePos(bars, 0));
+
+	QJsonObject res;
+	res["track"] = track->name();
+	res["bar"] = bar;
+	res["bars"] = bars;
+	res["note_count"] = added;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleListParams(const QJsonObject& params)
+{
+	InstrumentTrack* track = findInstrumentTrack(params.value("track"));
+	if (!track) { return QJsonObject{ {"_error", "Track not found"} }; }
+
+	const auto models = collectTrackParams(track);
+	QJsonArray arr;
+	for (int i = 0; i < models.size(); ++i)
+	{
+		AutomatableModel* m = models[i];
+		QJsonObject p;
+		p["index"] = i;
+		p["name"] = m->displayName();
+		p["value"] = static_cast<double>(m->value<float>());
+		p["min"] = static_cast<double>(m->minValue<float>());
+		p["max"] = static_cast<double>(m->maxValue<float>());
+		arr.append(p);
+	}
+
+	QJsonObject res;
+	res["track"] = track->name();
+	res["params"] = arr;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleSetParam(const QJsonObject& params)
+{
+	InstrumentTrack* track = findInstrumentTrack(params.value("track"));
+	if (!track) { return QJsonObject{ {"_error", "Track not found"} }; }
+
+	const auto models = collectTrackParams(track);
+	AutomatableModel* target = nullptr;
+	const QJsonValue paramRef = params.value("param");
+
+	if (paramRef.isDouble())
+	{
+		const int idx = paramRef.toInt(-1);
+		if (idx >= 0 && idx < models.size()) { target = models[idx]; }
+	}
+	else if (paramRef.isString())
+	{
+		const QString needle = paramRef.toString().toLower().trimmed();
+		// Exact match first, then substring match
+		for (AutomatableModel* m : models)
+		{
+			if (m->displayName().toLower() == needle)
+			{
+				target = m;
+				break;
+			}
+		}
+		if (!target)
+		{
+			for (AutomatableModel* m : models)
+			{
+				if (m->displayName().toLower().contains(needle))
+				{
+					target = m;
+					break;
+				}
+			}
+		}
+	}
+
+	if (!target)
+	{
+		return QJsonObject{ {"_error", QStringLiteral("Parameter not found: %1").arg(paramRef.toVariant().toString())} };
+	}
+
+	const double rawVal = params.value("value").toDouble(0.0);
+	const bool normalized = params.value("normalized").toBool(false);
+	const float minV = target->minValue<float>();
+	const float maxV = target->maxValue<float>();
+	const float applied = normalized
+		? minV + static_cast<float>(std::clamp(rawVal, 0.0, 1.0)) * (maxV - minV)
+		: std::clamp(static_cast<float>(rawVal), minV, maxV);
+
+	target->setValue(applied);
+
+	QJsonObject res;
+	res["track"] = track->name();
+	res["param"] = target->displayName();
+	res["value"] = static_cast<double>(target->value<float>());
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleSetTrackMix(const QJsonObject& params)
+{
+	InstrumentTrack* track = findInstrumentTrack(params.value("track"));
+	if (!track) { return QJsonObject{ {"_error", "Track not found"} }; }
+
+	if (params.contains("volume"))
+	{
+		track->volumeModel()->setValue(static_cast<float>(params["volume"].toDouble()));
+	}
+	if (params.contains("pan"))
+	{
+		track->panningModel()->setValue(static_cast<float>(params["pan"].toDouble()));
+	}
+	if (params.contains("muted"))
+	{
+		track->setMuted(params["muted"].toBool());
+	}
+	if (params.contains("mixer_channel"))
+	{
+		track->mixerChannelModel()->setValue(params["mixer_channel"].toInt());
+	}
+
+	QJsonObject res;
+	res["track"] = track->name();
+	res["volume"] = track->volumeModel()->value();
+	res["pan"] = track->panningModel()->value();
+	res["muted"] = track->isMuted();
+	res["mixer_channel"] = track->mixerChannelModel()->value();
+	return res;
+}
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+InstrumentTrack* OpenLoopsRpcServer::findInstrumentTrack(const QJsonValue& trackRef) const
+{
+	auto* song = Engine::getSong();
+	if (!song) { return nullptr; }
+
+	QList<InstrumentTrack*> instTracks;
+	for (Track* t : song->tracks())
+	{
+		if (t->type() == Track::Type::Instrument)
+		{
+			instTracks.append(static_cast<InstrumentTrack*>(t));
+		}
+	}
+
+	if (trackRef.isDouble())
+	{
+		const int idx = trackRef.toInt(-1);
+		return (idx >= 0 && idx < instTracks.size()) ? instTracks[idx] : nullptr;
+	}
+	if (trackRef.isString())
+	{
+		const QString needle = trackRef.toString();
+		for (InstrumentTrack* it : instTracks)
+		{
+			if (it->name().compare(needle, Qt::CaseInsensitive) == 0)
+			{
+				return it;
+			}
+		}
+	}
+	return nullptr;
+}
+
+QList<AutomatableModel*> OpenLoopsRpcServer::collectTrackParams(InstrumentTrack* track) const
+{
+	QList<AutomatableModel*> result;
+	if (!track) { return result; }
+
+	if (Instrument* inst = track->instrument())
+	{
+		const auto children = inst->findChildren<AutomatableModel*>();
+		for (AutomatableModel* m : children)
+		{
+			if (!m->displayName().isEmpty())
+			{
+				result.append(m);
+			}
+		}
+	}
+	// Always expose track-level volume/pan/pitch as well
+	result.append(track->volumeModel());
+	result.append(track->panningModel());
+	result.append(track->pitchModel());
+	return result;
+}
+
+} // namespace lmms

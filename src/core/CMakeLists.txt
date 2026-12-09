@@ -112,6 +112,8 @@ set(LMMS_SRCS
 	core/clap/ClapPluginInstance.cpp
 	core/clap/ClapSubPluginFeatures.cpp
 
+	core/rpc/OpenLoopsRpcServer.cpp
+
 	core/lv2/Lv2Basics.cpp
 	core/lv2/Lv2ControlBase.cpp
 	core/lv2/Lv2Evbuf.cpp

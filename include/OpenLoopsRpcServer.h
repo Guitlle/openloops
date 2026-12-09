@@ -1,0 +1,84 @@
+/*
+ * OpenLoopsRpcServer.h - Local JSON-RPC 2.0 control server for live coding & scaffolding
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#ifndef OPENLOOPS_RPC_SERVER_H
+#define OPENLOOPS_RPC_SERVER_H
+
+#include <QHash>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QObject>
+#include <QString>
+
+#include "lmms_export.h"
+
+namespace lmms
+{
+
+class AutomatableModel;
+class InstrumentTrack;
+
+/**
+ * Newline-delimited JSON-RPC 2.0 server over QLocalServer (Unix socket / named pipe).
+ *
+ * Designed as the thin command seam underneath:
+ *  - High-level Python / FoxDot / Sonic Pi-style live-coding DSLs
+ *  - External AI / MCP project scaffolding adapters
+ *  - Automated headless testing
+ */
+class LMMS_EXPORT OpenLoopsRpcServer : public QObject
+{
+	Q_OBJECT
+public:
+	explicit OpenLoopsRpcServer(QObject* parent = nullptr);
+	~OpenLoopsRpcServer() override;
+
+	bool start(const QString& socketName = defaultSocketName());
+	void stop();
+	bool isListening() const { return m_server.isListening(); }
+	QString fullServerName() const { return m_server.fullServerName(); }
+
+	static QString defaultSocketName();
+
+	//! Dispatch a single JSON-RPC request object (exposed for direct unit testing)
+	QJsonObject dispatchRequest(const QJsonObject& request);
+
+private slots:
+	void onNewConnection();
+	void onClientReadyRead();
+	void onClientDisconnected();
+
+private:
+	QJsonObject handlePing(const QJsonObject& params);
+	QJsonObject handleGetState(const QJsonObject& params);
+	QJsonObject handleSetBpm(const QJsonObject& params);
+	QJsonObject handlePlay(const QJsonObject& params);
+	QJsonObject handleStop(const QJsonObject& params);
+	QJsonObject handleAddTrack(const QJsonObject& params);
+	QJsonObject handleSetPattern(const QJsonObject& params);
+	QJsonObject handleListParams(const QJsonObject& params);
+	QJsonObject handleSetParam(const QJsonObject& params);
+	QJsonObject handleSetTrackMix(const QJsonObject& params);
+
+	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef) const;
+	QList<AutomatableModel*> collectTrackParams(InstrumentTrack* track) const;
+
+	QLocalServer m_server;
+	QString m_socketName;
+	QHash<QLocalSocket*, QByteArray> m_buffers;
+};
+
+} // namespace lmms
+
+#endif // OPENLOOPS_RPC_SERVER_H
