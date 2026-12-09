@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(transientshaper
+	TransientShaperDsp.h
+	TransientShaperControls.cpp
+	TransientShaperEffect.cpp
+	TransientShaperView.cpp
+	MOCFILES
+	TransientShaperControls.h
+	TransientShaperView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

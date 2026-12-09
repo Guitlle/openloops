@@ -38,6 +38,7 @@ SET(LMMS_PLUGIN_LIST
 	FrequencyShifter
 	Limiter
 	LOMM
+	NoiseGate
 	Oscilloscope
 	ParametricEq
 	PeakControllerEffect
@@ -45,6 +46,7 @@ SET(LMMS_PLUGIN_LIST
 	SlewDistortion
 	SpectrumAnalyzer
 	StereoUtility
+	TransientShaper
 	# I/O & Open Plugin Formats
 	ClapEffect
 	ClapInstrument

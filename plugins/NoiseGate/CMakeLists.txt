@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(noisegate
+	NoiseGateDsp.h
+	NoiseGateControls.cpp
+	NoiseGateEffect.cpp
+	NoiseGateView.cpp
+	MOCFILES
+	NoiseGateControls.h
+	NoiseGateView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

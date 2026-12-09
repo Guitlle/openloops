@@ -31,7 +31,9 @@
 #include "../../../plugins/AutoFilter/AutoFilterDsp.h"
 #include "../../../plugins/ChorusFlanger/ChorusFlangerDsp.h"
 #include "../../../plugins/Limiter/LimiterDsp.h"
+#include "../../../plugins/NoiseGate/NoiseGateDsp.h"
 #include "../../../plugins/StereoUtility/StereoUtilityDsp.h"
+#include "../../../plugins/TransientShaper/TransientShaperDsp.h"
 
 using namespace lmms;
 
@@ -189,6 +191,14 @@ private slots:
 		std::unique_ptr<Effect> mod(Effect::instantiate("chorusflanger", nullptr, nullptr));
 		QVERIFY(mod != nullptr);
 		QVERIFY(mod->isOkay());
+
+		std::unique_ptr<Effect> gate(Effect::instantiate("noisegate", nullptr, nullptr));
+		QVERIFY(gate != nullptr);
+		QVERIFY(gate->isOkay());
+
+		std::unique_ptr<Effect> ts(Effect::instantiate("transientshaper", nullptr, nullptr));
+		QVERIFY(ts != nullptr);
+		QVERIFY(ts->isOkay());
 	}
 
 	void autoFilterSvfStopbandAndModulation()
@@ -278,6 +288,111 @@ private slots:
 			// Stereo spread on mono input must generate real L/R stereo width!
 			QVERIFY2(diffEnergy > 1e-3, qPrintable(QStringLiteral("Mode %1 produced no stereo width").arg(static_cast<int>(mode))));
 		}
+	}
+
+	void noiseGateHysteresisAndExternalSidechain()
+	{
+		constexpr double sr = 48000.0;
+		StereoNoiseGateDsp gate;
+		StereoNoiseGateDsp::Params p;
+		p.thresholdDb = -20.0f; // 0.1 linear
+		p.hysteresisDb = 6.0f;  // closes below -26 dB (~0.05)
+		p.floorDb = -60.0f;
+		p.ratio = 20.0f;        // hard gate
+		p.attackMs = 0.5f;
+		p.holdMs = 0.0f;
+		p.releaseMs = 15.0f;
+		p.scHpfHz = 20.0f;      // bypassed
+
+		// 1. Quiet noise floor (-40 dB = 0.01) stays gated closed
+		std::vector<SampleFrame> quiet(4096, SampleFrame{0.01f, 0.01f});
+		gate.processBlock(quiet.data(), nullptr, 4096, sr, p);
+		QCOMPARE(gate.gateState(), GateState::Closed);
+		QVERIFY2(std::abs(quiet.back()[0]) < 0.0002f, qPrintable(QStringLiteral("Gate leak: %1").arg(quiet.back()[0])));
+
+		// 2. Loud burst (-6 dB = 0.5) opens gate cleanly
+		std::vector<SampleFrame> loud(2048, SampleFrame{0.5f, 0.5f});
+		gate.processBlock(loud.data(), nullptr, 2048, sr, p);
+		QCOMPARE(gate.gateState(), GateState::Open);
+		QVERIFY(std::abs(loud.back()[0] - 0.5f) < 0.02f);
+
+		// 3. Hysteresis zone (-23 dB = 0.07, between -26 dB close and -20 dB open) keeps gate OPEN!
+		std::vector<SampleFrame> hyst(2048, SampleFrame{0.07f, 0.07f});
+		gate.processBlock(hyst.data(), nullptr, 2048, sr, p);
+		QCOMPARE(gate.gateState(), GateState::Open);
+
+		// 4. External sidechain (Aux 3/4): silent sidechain closes gate even on loud main pad!
+		std::vector<SampleFrame> pad(4096, SampleFrame{0.5f, 0.5f});
+		std::vector<SampleFrame> scSilent(4096, SampleFrame{0.0f, 0.0f});
+		gate.processBlock(pad.data(), scSilent.data(), 4096, sr, p);
+		QCOMPARE(gate.gateState(), GateState::Closed);
+		QVERIFY(std::abs(pad.back()[0]) < 0.005f);
+
+		// Loud sidechain trigger re-opens the pad
+		std::vector<SampleFrame> pad2(2048, SampleFrame{0.5f, 0.5f});
+		std::vector<SampleFrame> scTrig(2048, SampleFrame{0.6f, 0.6f});
+		gate.processBlock(pad2.data(), scTrig.data(), 2048, sr, p);
+		QCOMPARE(gate.gateState(), GateState::Open);
+		QVERIFY(std::abs(pad2.back()[0] - 0.5f) < 0.02f);
+	}
+
+	void transientShaperAttackAndSustain()
+	{
+		constexpr double sr = 48000.0;
+		constexpr int total = 12000; // 250 ms percussive hit + tail
+
+		auto makeDrumHit = [&]() {
+			std::vector<SampleFrame> buf(total, SampleFrame{0.0f, 0.0f});
+			for (int i = 0; i < total; ++i)
+			{
+				// Leading silence (20 ms) -> sharp attack + long 200 ms decaying tail
+				if (i >= 960)
+				{
+					const float t = static_cast<float>(i - 960);
+					const float env = 0.35f * std::exp(-t / 4800.0f);
+					const float s = env * std::sin(2.0f * std::numbers::pi_v<float> * 220.0f * t / static_cast<float>(sr));
+					buf[static_cast<size_t>(i)] = SampleFrame{s, s};
+				}
+			}
+			return buf;
+		};
+
+		auto rmsRange = [](const std::vector<SampleFrame>& b, int s, int e) {
+			double sum = 0.0;
+			for (int i = s; i < e; ++i) { sum += b[static_cast<size_t>(i)][0] * b[static_cast<size_t>(i)][0]; }
+			return std::sqrt(sum / (e - s));
+		};
+
+		const auto dry = makeDrumHit();
+		const double dryAttackRms = rmsRange(dry, 960, 1600);
+		const double dryTailRms = rmsRange(dry, 4000, 9000);
+
+		// 1. Positive Attack (+80%) punches attack transient clearly above dry
+		auto boosted = dry;
+		StereoTransientShaperDsp tsBoost;
+		StereoTransientShaperDsp::Params pb;
+		pb.attackPct = 80.0f;
+		pb.sustainPct = 0.0f;
+		pb.softClip = true;
+		tsBoost.processBlock(boosted.data(), total, sr, pb);
+		const double boostAttackRms = rmsRange(boosted, 960, 1600);
+		QVERIFY2(boostAttackRms > dryAttackRms * 1.25,
+			qPrintable(QStringLiteral("Attack boost too weak: dry=%1 boosted=%2").arg(dryAttackRms).arg(boostAttackRms)));
+		for (const auto& f : boosted)
+		{
+			QVERIFY(std::isfinite(f[0]) && std::abs(f[0]) <= 1.001f);
+		}
+
+		// 2. Negative Sustain (-80%) tightens/reduces tail energy clearly below dry
+		auto tight = dry;
+		StereoTransientShaperDsp tsTight;
+		StereoTransientShaperDsp::Params pt;
+		pt.attackPct = 0.0f;
+		pt.sustainPct = -80.0f;
+		tsTight.processBlock(tight.data(), total, sr, pt);
+		const double tightTailRms = rmsRange(tight, 4000, 9000);
+		QVERIFY2(tightTailRms < dryTailRms * 0.70,
+			qPrintable(QStringLiteral("Sustain cut too weak: dry=%1 tight=%2").arg(dryTailRms).arg(tightTailRms)));
 	}
 };
 
