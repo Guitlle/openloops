@@ -1,0 +1,205 @@
+/*
+ * ClapControlBase.cpp - Shared model/parameter/state bridge for CLAP instruments & effects
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include "ClapControlBase.h"
+
+#include <cmath>
+
+#include <QByteArray>
+
+#include "AudioEngine.h"
+#include "ClapManager.h"
+#include "Engine.h"
+#include "Song.h"
+
+namespace lmms
+{
+
+ClapControlBase::ClapControlBase(Model* ownerModel, const QString& pluginId)
+	: m_ownerModel(ownerModel)
+	, m_pluginId(pluginId)
+{
+	auto* ae = Engine::audioEngine();
+	const double sr = ae ? static_cast<double>(ae->outputSampleRate()) : 44100.0;
+	const uint32_t fpp = ae ? static_cast<uint32_t>(ae->framesPerPeriod()) : 256u;
+	reload(sr, fpp);
+}
+
+ClapControlBase::~ClapControlBase() = default;
+
+void ClapControlBase::reload(double sampleRate, uint32_t framesPerPeriod)
+{
+	m_params.clear();
+	m_paramIndexById.clear();
+	m_instance.reset();
+
+	auto* mgr = Engine::getClapManager();
+	if (!mgr || m_pluginId.isEmpty()) { return; }
+
+	m_instance = mgr->createInstance(m_pluginId.toStdString());
+	if (!m_instance || !m_instance->isValid()) { return; }
+
+	const uint32_t maxFrames = std::max(framesPerPeriod, 64u);
+	if (m_instance->activate(sampleRate, 1, maxFrames))
+	{
+		m_instance->startProcessing();
+	}
+
+	buildParamModels();
+}
+
+void ClapControlBase::buildParamModels()
+{
+	if (!m_instance) { return; }
+
+	auto infos = m_instance->queryParams();
+	m_params.reserve(infos.size());
+
+	for (auto& info : infos)
+	{
+		if (info.isHidden()) { continue; }
+
+		double curVal = info.defaultValue;
+		m_instance->getParamValue(info.id, curVal);
+
+		const float minV = static_cast<float>(info.minValue);
+		const float maxV = static_cast<float>(info.maxValue > info.minValue ? info.maxValue : info.minValue + 1.0);
+		const float step = info.isStepped() ? 1.0f : (maxV - minV) / 1000.0f;
+		const float initV = static_cast<float>(std::clamp(curVal, info.minValue, info.maxValue));
+
+		ParamBinding binding;
+		binding.info = info;
+		binding.model = std::make_unique<FloatModel>(
+			initV, minV, maxV, step,
+			m_ownerModel, QString::fromStdString(info.name));
+		binding.lastSentValue = initV;
+
+		m_paramIndexById[info.id] = m_params.size();
+		m_params.push_back(std::move(binding));
+	}
+}
+
+void ClapControlBase::syncModelsToClap()
+{
+	if (!m_instance) { return; }
+
+	for (auto& p : m_params)
+	{
+		if (p.info.isReadOnly()) { continue; }
+		const float v = p.model->value();
+		if (v != p.lastSentValue)
+		{
+			p.lastSentValue = v;
+			m_instance->setParamValue(p.info.id, static_cast<double>(v), 0);
+		}
+	}
+}
+
+void ClapControlBase::syncClapToModels()
+{
+	if (!m_instance) { return; }
+	for (auto& p : m_params)
+	{
+		double val = 0.0;
+		if (m_instance->getParamValue(p.info.id, val))
+		{
+			const float fv = static_cast<float>(val);
+			if (std::fabs(fv - p.lastSentValue) > 1e-6f)
+			{
+				p.lastSentValue = fv;
+				p.model->setValue(fv);
+			}
+		}
+	}
+}
+
+ClapTransportInfo ClapControlBase::currentTransport() const
+{
+	ClapTransportInfo info;
+	if (auto* song = Engine::getSong())
+	{
+		info.tempo = static_cast<double>(song->getTempo());
+		info.isPlaying = song->isPlaying();
+		const auto& tsig = song->getTimeSigModel();
+		info.tsigNum = static_cast<uint16_t>(std::max(1, tsig.getNumerator()));
+		info.tsigDenom = static_cast<uint16_t>(std::max(1, tsig.getDenominator()));
+		const double ticksPerBeat = static_cast<double>(DefaultTicksPerBar) / static_cast<double>(info.tsigNum);
+		info.songPosBeats = static_cast<double>(song->getPlayPos().getTicks()) / ticksPerBeat;
+		info.barNumber = song->getPlayPos().getBar();
+		info.barStartBeats = static_cast<double>(info.barNumber) * static_cast<double>(info.tsigNum);
+	}
+	return info;
+}
+
+void ClapControlBase::saveClapSettings(QDomDocument& doc, QDomElement& parent) const
+{
+	parent.setAttribute("id", m_pluginId);
+
+	for (const auto& p : m_params)
+	{
+		p.model->saveSettings(doc, parent, QString("param_%1").arg(p.info.id));
+	}
+
+	if (m_instance && m_instance->supportsState())
+	{
+		const auto stateBytes = m_instance->saveState();
+		if (!stateBytes.empty())
+		{
+			const QByteArray raw(
+				reinterpret_cast<const char*>(stateBytes.data()),
+				static_cast<qsizetype>(stateBytes.size()));
+			parent.setAttribute("clap_state", QString::fromLatin1(raw.toBase64()));
+		}
+	}
+}
+
+void ClapControlBase::loadClapSettings(const QDomElement& parent)
+{
+	const QString savedId = parent.attribute("id");
+	if (!savedId.isEmpty() && savedId != m_pluginId)
+	{
+		m_pluginId = savedId;
+		auto* ae = Engine::audioEngine();
+		const double sr = ae ? static_cast<double>(ae->outputSampleRate()) : 44100.0;
+		const uint32_t fpp = ae ? static_cast<uint32_t>(ae->framesPerPeriod()) : 256u;
+		reload(sr, fpp);
+	}
+
+	if (m_instance && m_instance->supportsState() && parent.hasAttribute("clap_state"))
+	{
+		const QByteArray decoded = QByteArray::fromBase64(parent.attribute("clap_state").toLatin1());
+		if (!decoded.isEmpty())
+		{
+			m_instance->loadState(std::span<const uint8_t>(
+				reinterpret_cast<const uint8_t*>(decoded.constData()),
+				static_cast<size_t>(decoded.size())));
+			syncClapToModels();
+		}
+	}
+
+	for (auto& p : m_params)
+	{
+		const QString attrName = QString("param_%1").arg(p.info.id);
+		if (parent.hasAttribute(attrName))
+		{
+			p.model->loadSettings(parent, attrName);
+			p.lastSentValue = p.model->value();
+			if (m_instance)
+			{
+				m_instance->setParamValue(p.info.id, static_cast<double>(p.lastSentValue), 0);
+			}
+		}
+	}
+}
+
+} // namespace lmms

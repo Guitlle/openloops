@@ -9,7 +9,10 @@ IF(LMMS_BUILD_APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 	SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libc++")
 ENDIF()
 
-include_directories("${CMAKE_BINARY_DIR}/src")
+include_directories(
+	"${CMAKE_BINARY_DIR}/src"
+	"${CMAKE_SOURCE_DIR}/src/3rdparty/clap/include"
+)
 
 # See cmake/modules/PluginList.cmake
 FOREACH(PLUGIN ${PLUGIN_LIST})

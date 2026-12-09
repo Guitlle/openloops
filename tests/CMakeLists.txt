@@ -7,11 +7,22 @@ set(LMMS_TESTS
 	src/core/ArrayVectorTest.cpp
 	src/core/AudioBufferTest.cpp
 	src/core/AutomatableModelTest.cpp
+	src/core/ClapHostTest.cpp
 	src/core/MathTest.cpp
 	src/core/ProjectVersionTest.cpp
 	src/core/RelativePathsTest.cpp
 	src/core/TimelineTest.cpp
 	src/tracks/AutomationTrackTest.cpp
+)
+
+# Spec-compliant CLAP test plugin bundle used by ClapHostTest
+add_library(openloops_test_clap MODULE clap_test_plugin/OpenLoopsTestClap.cpp)
+target_include_directories(openloops_test_clap PRIVATE "${CMAKE_SOURCE_DIR}/src/3rdparty/clap/include")
+target_compile_features(openloops_test_clap PRIVATE cxx_std_20)
+set_target_properties(openloops_test_clap PROPERTIES
+	PREFIX ""
+	SUFFIX ".clap"
+	LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/clap_test_plugins"
 )
 
 foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)
@@ -33,3 +44,5 @@ foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)
 	target_compile_features(${LMMS_TEST_NAME} PRIVATE cxx_std_20)
 	target_compile_definitions(${LMMS_TEST_NAME} PRIVATE LMMS_TESTING)
 endforeach()
+
+add_dependencies(ClapHostTest openloops_test_clap)

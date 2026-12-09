@@ -1,0 +1,281 @@
+/*
+ * ClapPluginInstance.h - Native CLAP plugin instance host wrapper
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#ifndef OPENLOOPS_CLAP_PLUGIN_INSTANCE_H
+#define OPENLOOPS_CLAP_PLUGIN_INSTANCE_H
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <span>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <clap/clap.h>
+
+#include "LmmsTypes.h"
+#include "SampleFrame.h"
+#include "lmms_export.h"
+
+class QWidget;
+
+namespace lmms
+{
+
+struct ClapLibraryHandle;
+
+struct LMMS_EXPORT ClapParamInfo
+{
+	clap_id id = CLAP_INVALID_ID;
+	std::string name;
+	std::string module;
+	double minValue = 0.0;
+	double maxValue = 1.0;
+	double defaultValue = 0.0;
+	clap_param_info_flags flags = 0;
+
+	bool isAutomatable() const { return (flags & CLAP_PARAM_IS_AUTOMATABLE) != 0; }
+	bool isStepped() const { return (flags & CLAP_PARAM_IS_STEPPED) != 0; }
+	bool isHidden() const { return (flags & CLAP_PARAM_IS_HIDDEN) != 0; }
+	bool isReadOnly() const { return (flags & CLAP_PARAM_IS_READONLY) != 0; }
+	bool isModulatable() const { return (flags & CLAP_PARAM_IS_MODULATABLE) != 0; }
+};
+
+struct LMMS_EXPORT ClapTransportInfo
+{
+	double tempo = 120.0;
+	double songPosBeats = 0.0;
+	double barStartBeats = 0.0;
+	int32_t barNumber = 0;
+	uint16_t tsigNum = 4;
+	uint16_t tsigDenom = 4;
+	bool isPlaying = false;
+	bool isLoopActive = false;
+	double loopStartBeats = 0.0;
+	double loopEndBeats = 0.0;
+};
+
+/**
+ * Clean CLAP-based plugin instance seam.
+ *
+ * Enforces explicit CLAP lifecycle state transitions:
+ *   Created -> Initialized -> Activated -> Processing
+ * and isolates real-time audio processing from Qt/UI state.
+ */
+class LMMS_EXPORT ClapPluginInstance
+{
+public:
+	enum class State
+	{
+		Created,
+		Initialized,
+		Activated,
+		Processing
+	};
+
+	using ParamChangedCallback = std::function<void(clap_id, double)>;
+	using GuiResizeCallback = std::function<void(uint32_t, uint32_t)>;
+	using GuiClosedCallback = std::function<void()>;
+
+	ClapPluginInstance(
+		std::shared_ptr<ClapLibraryHandle> library,
+		const std::string& pluginId);
+	~ClapPluginInstance();
+
+	ClapPluginInstance(const ClapPluginInstance&) = delete;
+	ClapPluginInstance& operator=(const ClapPluginInstance&) = delete;
+
+	bool isValid() const { return m_plugin != nullptr && m_state != State::Created; }
+	State state() const { return m_state.load(std::memory_order_acquire); }
+	const std::string& pluginId() const { return m_pluginId; }
+	const clap_plugin_descriptor_t* descriptor() const { return m_plugin ? m_plugin->desc : nullptr; }
+
+	// Lifecycle [main-thread]
+	bool activate(double sampleRate, uint32_t minFrames, uint32_t maxFrames);
+	void deactivate();
+	bool startProcessing();
+	void stopProcessing();
+
+	// Audio processing [audio-thread]
+	void process(
+		const SampleFrame* input,
+		SampleFrame* output,
+		uint32_t frames,
+		const ClapTransportInfo& transport = {});
+
+	// Note & MIDI event queueing (thread-safe -> drained on audio thread)
+	void pushNoteOn(int16_t channel, int16_t key, double velocity, int32_t noteId = -1, uint32_t sampleOffset = 0);
+	void pushNoteOff(int16_t channel, int16_t key, double velocity = 0.0, int32_t noteId = -1, uint32_t sampleOffset = 0);
+	void pushNoteExpression(int16_t channel, int16_t key, clap_note_expression exprId, double value, int32_t noteId = -1, uint32_t sampleOffset = 0);
+	void pushMidi(uint8_t status, uint8_t data1, uint8_t data2, uint32_t sampleOffset = 0);
+
+	// Parameters
+	std::vector<ClapParamInfo> queryParams() const;
+	bool getParamValue(clap_id id, double& outValue) const;
+	void setParamValue(clap_id id, double value, uint32_t sampleOffset = 0);
+	void flushParams();
+	std::string paramValueToText(clap_id id, double value) const;
+
+	void setParamChangedCallback(ParamChangedCallback cb);
+
+	// Latency reporting (for future DAG PDC)
+	uint32_t latencySamples() const { return m_latencySamples.load(std::memory_order_relaxed); }
+
+	// State serialization (CLAP_EXT_STATE)
+	bool supportsState() const { return m_extState != nullptr; }
+	std::vector<uint8_t> saveState() const;
+	bool loadState(std::span<const uint8_t> data);
+
+	// Native GUI (CLAP_EXT_GUI)
+	bool hasGui() const;
+	bool openGui(QWidget* parentContainer = nullptr);
+	void closeGui();
+	bool isGuiOpen() const { return m_guiOpen; }
+	bool getGuiSize(uint32_t& width, uint32_t& height) const;
+	void setGuiResizeCallback(GuiResizeCallback cb) { m_guiResizeCb = std::move(cb); }
+	void setGuiClosedCallback(GuiClosedCallback cb) { m_guiClosedCb = std::move(cb); }
+
+	// Call periodically from main thread to service host->request_callback()
+	void processMainThreadCallbacks();
+
+	// Audio port counts
+	uint32_t audioInputPortCount() const { return m_audioInPorts; }
+	uint32_t audioOutputPortCount() const { return m_audioOutPorts; }
+
+private:
+	struct QueuedEvent
+	{
+		union
+		{
+			clap_event_header_t header;
+			clap_event_note_t note;
+			clap_event_note_expression_t expr;
+			clap_event_param_value_t paramValue;
+			clap_event_midi_t midi;
+		};
+	};
+
+	class InputEventList
+	{
+	public:
+		InputEventList();
+		void clear() { m_events.clear(); }
+		void push(const QueuedEvent& ev) { m_events.push_back(ev); }
+		void sortByTime();
+		const clap_input_events_t* clapList() const { return &m_vtable; }
+
+	private:
+		static uint32_t sizeCb(const clap_input_events_t* list);
+		static const clap_event_header_t* getCb(const clap_input_events_t* list, uint32_t index);
+
+		std::vector<QueuedEvent> m_events;
+		clap_input_events_t m_vtable{};
+	};
+
+	class OutputEventList
+	{
+	public:
+		OutputEventList();
+		void clear() { m_events.clear(); }
+		const std::vector<QueuedEvent>& events() const { return m_events; }
+		const clap_output_events_t* clapList() const { return &m_vtable; }
+
+	private:
+		static bool tryPushCb(const clap_output_events_t* list, const clap_event_header_t* event);
+
+		std::vector<QueuedEvent> m_events;
+		clap_output_events_t m_vtable{};
+	};
+
+	void initHostStruct();
+	void queryExtensions();
+	void updateLatency();
+	void drainPendingEventsInto(InputEventList& dst);
+	void dispatchOutputEvents(const OutputEventList& out);
+
+	// CLAP host callbacks
+	static const void* hostGetExtension(const clap_host_t* host, const char* extensionId);
+	static void hostRequestRestart(const clap_host_t* host);
+	static void hostRequestProcess(const clap_host_t* host);
+	static void hostRequestCallback(const clap_host_t* host);
+
+	// Host extension structs
+	static void hostLog(const clap_host_t* host, clap_log_severity severity, const char* msg);
+	static bool hostIsMainThread(const clap_host_t* host);
+	static bool hostIsAudioThread(const clap_host_t* host);
+	static void hostParamsRescan(const clap_host_t* host, clap_param_rescan_flags flags);
+	static void hostParamsClear(const clap_host_t* host, clap_id paramId, clap_param_clear_flags flags);
+	static void hostParamsRequestFlush(const clap_host_t* host);
+	static void hostLatencyChanged(const clap_host_t* host);
+	static void hostStateMarkDirty(const clap_host_t* host);
+	static void hostGuiResizeHintsChanged(const clap_host_t* host);
+	static bool hostGuiRequestResize(const clap_host_t* host, uint32_t width, uint32_t height);
+	static bool hostGuiRequestShow(const clap_host_t* host);
+	static bool hostGuiRequestHide(const clap_host_t* host);
+	static void hostGuiClosed(const clap_host_t* host, bool wasDestroyed);
+
+	std::shared_ptr<ClapLibraryHandle> m_library;
+	std::string m_pluginId;
+	clap_host_t m_host{};
+	const clap_plugin_t* m_plugin = nullptr;
+
+	// Plugin extensions
+	const clap_plugin_audio_ports_t* m_extAudioPorts = nullptr;
+	const clap_plugin_note_ports_t* m_extNotePorts = nullptr;
+	const clap_plugin_params_t* m_extParams = nullptr;
+	const clap_plugin_state_t* m_extState = nullptr;
+	const clap_plugin_latency_t* m_extLatency = nullptr;
+	const clap_plugin_gui_t* m_extGui = nullptr;
+
+	// State & threading
+	std::atomic<State> m_state{State::Created};
+	std::thread::id m_mainThreadId;
+	std::atomic<std::thread::id> m_audioThreadId{};
+	std::atomic<bool> m_callbackRequested{false};
+	std::atomic<bool> m_flushRequested{false};
+	std::atomic<uint32_t> m_latencySamples{0};
+
+	// Audio buffers (pre-allocated on activate)
+	double m_sampleRate = 44100.0;
+	uint32_t m_maxFrames = 0;
+	int64_t m_steadyTime = 0;
+	uint32_t m_audioInPorts = 0;
+	uint32_t m_audioOutPorts = 0;
+	std::vector<float> m_inLeft;
+	std::vector<float> m_inRight;
+	std::vector<float> m_outLeft;
+	std::vector<float> m_outRight;
+
+	// Events
+	mutable std::mutex m_pendingMutex;
+	std::vector<QueuedEvent> m_pendingEvents;
+	InputEventList m_inEvents;
+	OutputEventList m_outEvents;
+
+	// Callbacks
+	mutable std::mutex m_callbackMutex;
+	ParamChangedCallback m_paramChangedCb;
+	GuiResizeCallback m_guiResizeCb;
+	GuiClosedCallback m_guiClosedCb;
+
+	// GUI state
+	bool m_guiOpen = false;
+	bool m_guiFloating = false;
+};
+
+} // namespace lmms
+
+#endif // OPENLOOPS_CLAP_PLUGIN_INSTANCE_H

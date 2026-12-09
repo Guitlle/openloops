@@ -41,6 +41,8 @@ SET(LMMS_PLUGIN_LIST
 	SlewDistortion
 	SpectrumAnalyzer
 	# I/O & Open Plugin Formats
+	ClapEffect
+	ClapInstrument
 	Lv2Effect
 	Lv2Instrument
 	MidiExport

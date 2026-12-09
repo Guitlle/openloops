@@ -25,6 +25,7 @@
 
 #include "Engine.h"
 #include "AudioEngine.h"
+#include "ClapManager.h"
 #include "ConfigManager.h"
 #include "Mixer.h"
 #include "Ladspa2LMMS.h"
@@ -49,6 +50,7 @@ ProjectJournal * Engine::s_projectJournal = nullptr;
 #ifdef LMMS_HAVE_LV2
 Lv2Manager * Engine::s_lv2Manager = nullptr;
 #endif
+ClapManager * Engine::s_clapManager = nullptr;
 Ladspa2LMMS * Engine::s_ladspaManager = nullptr;
 void* Engine::s_dndPluginKey = nullptr;
 
@@ -76,6 +78,8 @@ void Engine::init( bool renderOnly )
 	s_lv2Manager = new Lv2Manager;
 	s_lv2Manager->initPlugins();
 #endif
+	s_clapManager = new ClapManager;
+	s_clapManager->scanPlugins();
 	s_ladspaManager = new Ladspa2LMMS;
 
 	s_projectJournal->setJournalling( true );
@@ -109,6 +113,7 @@ void Engine::destroy()
 #ifdef LMMS_HAVE_LV2
 	deleteHelper( &s_lv2Manager );
 #endif
+	deleteHelper( &s_clapManager );
 	deleteHelper( &s_ladspaManager );
 
 	//delete ConfigManager::inst();

@@ -1,0 +1,226 @@
+/*
+ * ClapEffect.cpp - Native CLAP audio effect plugin for OpenLoops Studio
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include "ClapEffect.h"
+
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QVBoxLayout>
+
+#include "AudioEngine.h"
+#include "ClapSubPluginFeatures.h"
+#include "Engine.h"
+#include "Knob.h"
+#include "embed.h"
+#include "plugin_export.h"
+
+namespace lmms
+{
+
+extern "C"
+{
+
+Plugin::Descriptor PLUGIN_EXPORT clapeffect_plugin_descriptor = {
+	LMMS_STRINGIFY(PLUGIN_NAME),
+	"CLAP",
+	QT_TRANSLATE_NOOP("PluginBrowser",
+		"Native CLAP audio effect host for OpenLoops Studio."),
+	"OpenLoops Studio Contributors",
+	0x0100,
+	Plugin::Type::Effect,
+	new PluginPixmapLoader("logo"),
+	nullptr,
+	new ClapSubPluginFeatures(Plugin::Type::Effect)
+};
+
+} // extern "C"
+
+ClapFxControls::ClapFxControls(ClapEffect* effect, const QString& pluginId)
+	: EffectControls(effect)
+	, ClapControlBase(this, pluginId)
+{
+	connect(Engine::audioEngine(), &AudioEngine::sampleRateChanged,
+		this, &ClapFxControls::onSampleRateChanged);
+}
+
+void ClapFxControls::onSampleRateChanged()
+{
+	auto* ae = Engine::audioEngine();
+	if (!ae) { return; }
+	reload(static_cast<double>(ae->outputSampleRate()),
+		static_cast<uint32_t>(ae->framesPerPeriod()));
+}
+
+void ClapFxControls::saveSettings(QDomDocument& doc, QDomElement& parent)
+{
+	saveClapSettings(doc, parent);
+}
+
+void ClapFxControls::loadSettings(const QDomElement& parent)
+{
+	loadClapSettings(parent);
+}
+
+gui::EffectControlDialog* ClapFxControls::createView()
+{
+	return new gui::ClapFxControlDialog(this);
+}
+
+namespace gui
+{
+
+ClapFxControlDialog::ClapFxControlDialog(ClapFxControls* controls)
+	: EffectControlDialog(controls)
+	, m_controls(controls)
+{
+	auto* root = new QVBoxLayout(this);
+	root->setContentsMargins(8, 8, 8, 8);
+	root->setSpacing(6);
+
+	auto* inst = controls->clapInstance();
+	QString title = controls->pluginId();
+	if (inst && inst->descriptor() && inst->descriptor()->name)
+	{
+		title = QString::fromUtf8(inst->descriptor()->name);
+	}
+
+	auto* headerRow = new QHBoxLayout();
+	headerRow->addWidget(new QLabel("<b>" + title + "</b>", this), 1);
+
+	if (inst && inst->hasGui())
+	{
+		auto* uiBtn = new QPushButton(tr("Show UI"), this);
+		uiBtn->setCheckable(true);
+		connect(uiBtn, &QPushButton::toggled, this, &ClapFxControlDialog::toggleNativeGui);
+		headerRow->addWidget(uiBtn);
+	}
+	root->addLayout(headerRow);
+
+	auto* scroll = new QScrollArea(this);
+	scroll->setWidgetResizable(true);
+	auto* gridHost = new QWidget(scroll);
+	auto* grid = new QGridLayout(gridHost);
+	grid->setSpacing(6);
+
+	const auto& params = controls->paramBindings();
+	const int cols = 4;
+	const size_t maxDisplayed = std::min<size_t>(params.size(), 64);
+	for (size_t i = 0; i < maxDisplayed; ++i)
+	{
+		auto* knob = new Knob(KnobType::Bright26, gridHost);
+		knob->setModel(params[i].model.get());
+		knob->setLabel(QString::fromStdString(params[i].info.name));
+		knob->setHintText(QString::fromStdString(params[i].info.name) + ":", "");
+		grid->addWidget(knob, static_cast<int>(i / cols), static_cast<int>(i % cols));
+	}
+
+	scroll->setWidget(gridHost);
+	root->addWidget(scroll, 1);
+	resize(360, 220);
+}
+
+ClapFxControlDialog::~ClapFxControlDialog()
+{
+	if (m_controls)
+	{
+		if (auto* inst = m_controls->clapInstance())
+		{
+			inst->closeGui();
+		}
+	}
+	if (m_guiWindow)
+	{
+		m_guiWindow->close();
+		delete m_guiWindow;
+	}
+}
+
+void ClapFxControlDialog::toggleNativeGui(bool checked)
+{
+	if (!m_controls) { return; }
+	auto* inst = m_controls->clapInstance();
+	if (!inst) { return; }
+
+	if (checked)
+	{
+		if (!m_guiWindow)
+		{
+			m_guiWindow = new QDialog(this);
+			m_guiWindow->setAttribute(Qt::WA_NativeWindow, true);
+			if (inst->descriptor() && inst->descriptor()->name)
+			{
+				m_guiWindow->setWindowTitle(QString::fromUtf8(inst->descriptor()->name));
+			}
+		}
+		m_guiWindow->show();
+		if (!inst->openGui(m_guiWindow))
+		{
+			m_guiWindow->hide();
+		}
+	}
+	else
+	{
+		inst->closeGui();
+		if (m_guiWindow) { m_guiWindow->hide(); }
+	}
+}
+
+} // namespace gui
+
+ClapEffect::ClapEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key)
+	: Effect(&clapeffect_plugin_descriptor, parent, key)
+	, m_controls(this, key ? key->attributes["id"] : QString())
+	, m_tmpOutput(Engine::audioEngine()->framesPerPeriod())
+{
+}
+
+Effect::ProcessStatus ClapEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+{
+	auto* inst = m_controls.clapInstance();
+	if (!inst || !inst->isValid()) { return ProcessStatus::ContinueIfNotQuiet; }
+
+	if (static_cast<size_t>(frames) > m_tmpOutput.size())
+	{
+		m_tmpOutput.resize(static_cast<size_t>(frames));
+	}
+
+	m_controls.syncModelsToClap();
+	inst->process(buf, m_tmpOutput.data(), static_cast<uint32_t>(frames), m_controls.currentTransport());
+
+	const bool corrupt = wetLevel() < 0;
+	const float d = corrupt ? 1.0f : dryLevel();
+	const float w = corrupt ? 0.0f : wetLevel();
+	for (f_cnt_t f = 0; f < frames; ++f)
+	{
+		buf[f][0] = d * buf[f][0] + w * m_tmpOutput[f][0];
+		buf[f][1] = d * buf[f][1] + w * m_tmpOutput[f][1];
+	}
+
+	return ProcessStatus::ContinueIfNotQuiet;
+}
+
+extern "C"
+{
+
+PLUGIN_EXPORT Plugin* lmms_plugin_main(Model* parent, void* data)
+{
+	using KeyType = Plugin::Descriptor::SubPluginFeatures::Key;
+	return new ClapEffect(parent, static_cast<const KeyType*>(data));
+}
+
+} // extern "C"
+
+} // namespace lmms
