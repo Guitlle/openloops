@@ -1,0 +1,196 @@
+/*
+ * UiBatchATest.cpp - Unit & headless GUI tests for Workspace Layout Presets,
+ *                    Command Palette (Ctrl+K), and Session Telemetry Widget
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include <QApplication>
+#include <QDir>
+#include <QPixmap>
+#include <QRect>
+#include <QtTest>
+
+#include "CommandPalette.h"
+#include "ConfigManager.h"
+#include "Engine.h"
+#include "MainWindow.h"
+#include "Mixer.h"
+#include "PluginFactory.h"
+#include "SampleTrack.h"
+#include "SessionTelemetryWidget.h"
+#include "Song.h"
+
+using namespace lmms;
+using namespace lmms::gui;
+
+class UiBatchATest : public QObject
+{
+	Q_OBJECT
+
+private slots:
+	void initTestCase()
+	{
+		qputenv("OPENLOOPS_DISABLE_RPC", "1");
+		QDir::addSearchPath("plugins", QCoreApplication::applicationDirPath() + "/../plugins");
+		ConfigManager::inst()->setValue("app", "configured", "1");
+		ConfigManager::inst()->setValue("audioengine", "audiodev", "Dummy (no sound output)");
+		Engine::init(true);
+		getPluginFactory()->discoverPlugins();
+	}
+
+	void cleanupTestCase()
+	{
+		if (auto* song = Engine::getSong())
+		{
+			song->clearProject();
+		}
+		Engine::destroy();
+	}
+
+	void testWorkspaceLayoutPresetGeometry()
+	{
+		const QRect bounds(0, 0, 1280, 720);
+
+		// Arrange: Song top + Mixer bottom, non-overlapping and inside bounds
+		const auto arrange = MainWindow::computeWorkspaceLayoutRects(MainWindow::WorkspaceLayout::Arrange, bounds);
+		QVERIFY(arrange.song.isValid() && arrange.mixer.isValid());
+		QVERIFY(arrange.pianoRoll.isEmpty() && arrange.pattern.isEmpty());
+		QVERIFY(bounds.contains(arrange.song) && bounds.contains(arrange.mixer));
+		QVERIFY(!arrange.song.intersects(arrange.mixer));
+		QVERIFY(arrange.song.height() > arrange.mixer.height());
+
+		// Compose: Song left + Piano Roll right, side-by-side
+		const auto compose = MainWindow::computeWorkspaceLayoutRects(MainWindow::WorkspaceLayout::Compose, bounds);
+		QVERIFY(compose.song.isValid() && compose.pianoRoll.isValid());
+		QVERIFY(compose.mixer.isEmpty() && compose.pattern.isEmpty());
+		QVERIFY(bounds.contains(compose.song) && bounds.contains(compose.pianoRoll));
+		QVERIFY(!compose.song.intersects(compose.pianoRoll));
+		QVERIFY(compose.song.right() < compose.pianoRoll.left());
+
+		// Beat: Pattern top + Mixer bottom
+		const auto beat = MainWindow::computeWorkspaceLayoutRects(MainWindow::WorkspaceLayout::Beat, bounds);
+		QVERIFY(beat.pattern.isValid() && beat.mixer.isValid());
+		QVERIFY(beat.song.isEmpty() && beat.pianoRoll.isEmpty());
+		QVERIFY(bounds.contains(beat.pattern) && bounds.contains(beat.mixer));
+		QVERIFY(!beat.pattern.intersects(beat.mixer));
+
+		// Mix: Compact Song top + taller Mixer bottom
+		const auto mix = MainWindow::computeWorkspaceLayoutRects(MainWindow::WorkspaceLayout::Mix, bounds);
+		QVERIFY(mix.song.isValid() && mix.mixer.isValid());
+		QVERIFY(bounds.contains(mix.song) && bounds.contains(mix.mixer));
+		QVERIFY(!mix.song.intersects(mix.mixer));
+		QVERIFY(mix.mixer.height() > mix.song.height() * 1.8);
+
+		// Free: returns empty rects (leaves windows untouched)
+		const auto freeRects = MainWindow::computeWorkspaceLayoutRects(MainWindow::WorkspaceLayout::Free, bounds);
+		QVERIFY(freeRects.song.isEmpty() && freeRects.mixer.isEmpty());
+	}
+
+	void testCommandPaletteFuzzyMatchingExecutionAndGui()
+	{
+		// Fuzzy score ordering: exact > prefix > word-substring > subsequence > non-match
+		const int sExact = CommandPalette::fuzzyMatchScore(QStringLiteral("drumrack"), QStringLiteral("DrumRack"));
+		const int sPrefix = CommandPalette::fuzzyMatchScore(QStringLiteral("drum"), QStringLiteral("DrumRack"));
+		const int sWord = CommandPalette::fuzzyMatchScore(QStringLiteral("drum"), QStringLiteral("Add Instrument: DrumRack"));
+		const int sSubseq = CommandPalette::fuzzyMatchScore(QStringLiteral("drk"), QStringLiteral("DrumRack"));
+		const int sNone = CommandPalette::fuzzyMatchScore(QStringLiteral("zzz"), QStringLiteral("DrumRack"));
+
+		QVERIFY(sExact > sPrefix);
+		QVERIFY(sPrefix > sWord);
+		QVERIFY(sWord > sSubseq);
+		QVERIFY(sSubseq > 0);
+		QCOMPARE(sNone, -1);
+
+		// Palette with discovered plugins + custom execution check
+		CommandPalette palette;
+		palette.rebuildDefaultItems();
+		QVERIFY2(palette.visibleItemCount() >= 10, "Expected built-in plugins discovered in CommandPalette");
+
+		palette.applyFilter(QStringLiteral("drumrack"));
+		QVERIFY(palette.visibleItemCount() >= 1);
+		QVERIFY(palette.visibleItemTitle(0).contains(QStringLiteral("DrumRack"), Qt::CaseInsensitive));
+
+		palette.applyFilter(QStringLiteral("lofi"));
+		QVERIFY(palette.visibleItemCount() >= 1);
+		const QString topLofi = palette.visibleItemTitle(0);
+		QVERIFY2(topLofi.contains(QStringLiteral("Lo-Fi"), Qt::CaseInsensitive)
+			|| topLofi.contains(QStringLiteral("LoFi"), Qt::CaseInsensitive),
+			qPrintable(QStringLiteral("Expected Lo-Fi Color at top, got: ") + topLofi));
+
+		// Custom action execution
+		bool triggered = false;
+		palette.setItems({
+			{QStringLiteral("a"), QStringLiteral("Freeze Selected Track"), QStringLiteral("Bounce"), QStringLiteral("SESSION"), QString(), [&]() { triggered = true; }},
+			{QStringLiteral("b"), QStringLiteral("Open Mixer"), QStringLiteral("View"), QStringLiteral("VIEW"), QStringLiteral("Ctrl+5"), nullptr}
+		});
+		palette.applyFilter(QStringLiteral("frz"));
+		QCOMPARE(palette.visibleItemCount(), 1);
+		QVERIFY(palette.executeRow(0));
+		QVERIFY(triggered);
+
+		// Headless GUI render check
+		const QPixmap shot = palette.grab();
+		QVERIFY(!shot.isNull() && shot.width() >= 500 && shot.height() >= 380);
+	}
+
+	void testSessionTelemetryFormattingStateAndGui()
+	{
+		QCOMPARE(SessionTelemetryWidget::formatBarsBeatsTicks(0, 192, 4), QStringLiteral("001:1:000"));
+		QCOMPARE(SessionTelemetryWidget::formatBarsBeatsTicks(192 + 48 + 12, 192, 4), QStringLiteral("002:2:012"));
+		QCOMPARE(SessionTelemetryWidget::formatMinutesSeconds(65432), QStringLiteral("01:05.432"));
+		QCOMPARE(SessionTelemetryWidget::formatPdcBadge(0, 48000), QStringLiteral("PDC 0.0ms"));
+		QCOMPARE(SessionTelemetryWidget::formatPdcBadge(480, 48000), QStringLiteral("PDC 10.0ms"));
+
+		SessionTelemetryWidget widget;
+		widget.refreshTelemetry();
+		QCOMPARE(widget.timeFormat(), SessionTelemetryWidget::TimeFormat::BarsBeatsTicks);
+		QCOMPARE(widget.timeText(), QStringLiteral("001:1:000"));
+
+		widget.toggleTimeFormat();
+		QCOMPARE(widget.timeFormat(), SessionTelemetryWidget::TimeFormat::MinutesSeconds);
+		QCOMPARE(widget.timeText(), QStringLiteral("00:00.000"));
+
+		// Verify Master clip latch + reset
+		if (auto* mixer = Engine::mixer(); mixer && mixer->numChannels() > 0)
+		{
+			mixer->mixerChannel(0)->m_peakLeft = 1.25f;
+			widget.refreshTelemetry();
+			QVERIFY(widget.isClipped());
+			QVERIFY(widget.peakText().startsWith(QStringLiteral("CLIP")));
+
+			mixer->mixerChannel(0)->m_peakLeft = 0.0f;
+			widget.resetPeakHold();
+			QVERIFY(!widget.isClipped());
+			QCOMPARE(widget.peakText(), QStringLiteral("-inf dB"));
+		}
+
+		// Verify ARMED status pill when a SampleTrack is armed
+		if (auto* song = Engine::getSong())
+		{
+			auto* st = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+			QVERIFY(st != nullptr);
+			st->setRecordArmed(true);
+			widget.refreshTelemetry();
+			QCOMPARE(widget.recordText(), QStringLiteral("ARMED"));
+			st->setRecordArmed(false);
+			widget.refreshTelemetry();
+			QCOMPARE(widget.recordText(), QStringLiteral("REC"));
+		}
+
+		// Headless GUI render check
+		widget.adjustSize();
+		const QPixmap shot = widget.grab();
+		QVERIFY(!shot.isNull() && shot.width() >= 250 && shot.height() >= 24);
+	}
+};
+
+QTEST_MAIN(UiBatchATest)
+#include "UiBatchATest.moc"

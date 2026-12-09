@@ -121,3 +121,20 @@ Open via **`Tools → Content & Plugin Manager...`**:
 * **Starter Catalog:** One-click download & install for curated open SoundFonts and free CLAP instruments/effects defined in `data/content/catalog.json`.
 * **Local Package Import:** Import `.clap` bundles, `.sf2`/`.sf3` SoundFonts, or archives (`.deb`, `.zip`, `.tar.gz`, `.tar.xz`, `.tar.bz2`) directly into your OpenLoops user plugin directory.
 * **Instant Hot-Reload:** Newly installed or rescanned CLAP instruments appear immediately in the Instrument Plugins sidebar without restarting OpenLoops Studio.
+
+---
+
+## 7. Workspace Layouts, Command Palette (`Ctrl+K`) & Live Telemetry
+
+* **Workspace Layout Presets:** Use the segmented toolbar switcher or **`View → Workspace Layout`** to tile your editors automatically (and auto-reflow when resizing the main window):
+  * **`Arrange` (`Alt+1`):** Song Editor (top) + Mixer (bottom)
+  * **`Compose` (`Alt+2`):** Song Editor (left) + Piano Roll (right)
+  * **`Beat` (`Alt+3`):** Pattern Editor (top) + Mixer (bottom)
+  * **`Mix` (`Alt+4`):** Compact Song timeline (top) + Full-height Mixer (bottom)
+  * **`Free`:** Manual overlapping window positioning
+* **Quick Command Palette (`Ctrl+K`):** Press `Ctrl+K` (or click **`Quick Ctrl+K`**) from anywhere to fuzzy-search and immediately add built-in or CLAP instruments, insert built-in or CLAP effects onto the active mixer channel, switch workspace layouts, open tools, or trigger transport/session commands.
+* **Live Session Telemetry Bar:** Right inside the top toolbar:
+  * **Position Pill:** Click to switch between `Bars:Beats:Ticks` and `Min:Sec.ms`.
+  * **Master Peak / Clip Pill:** Shows live peak hold in dBFS and latches red on `CLIP`; click to reset.
+  * **PDC Pill:** Shows total Master DAG PDC latency in milliseconds (hover for sample count, click to open Mixer).
+  * **REC Pill:** Shows `ARMED`, `COUNT`, `WAIT IN`, or live `REC MM:SS` timer; click to open Audio Recorder & Editor.

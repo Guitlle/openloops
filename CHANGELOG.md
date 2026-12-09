@@ -37,7 +37,11 @@ All notable changes in **OpenLoops Studio** (forked from LMMS `master` / post-`1
 
 ---
 
-### Workflow & Editor Upgrades
+### Workflow, UI & Editor Upgrades
+* **Workspace Layout Presets (`MainWindow`):** 1-click tiled layouts in the toolbar and `View → Workspace Layout` (`Arrange` `Alt+1`, `Compose` `Alt+2`, `Beat` `Alt+3`, `Mix` `Alt+4`, plus `Free` manual mode) with automatic reflow on workspace resize.
+* **Quick Command Palette (`Ctrl+K`, `CommandPalette`):** Fuzzy-search launcher to add any built-in or CLAP instrument, insert any built-in or CLAP effect onto the active mixer channel, switch workspace layouts, open studio tools, or run transport/session actions.
+* **Live Session Telemetry Bar (`SessionTelemetryWidget`):** Compact toolbar strip showing clickable `Bars:Beats:Ticks` / `Min:Sec` position, Master Peak & click-to-reset Clip indicator, live full-graph DAG PDC latency pill, and live Recording/Armed status pill.
+* **OpenLoops Dark Theme Polish (`data/themes/default/style.css`):** Unified modern slate-dark surfaces (`#0f131a` / `#141922` / `#1b2230`) with cyan (`#38bdf8`) focus & active accents across toolbars, sidebar, menus, inputs, and subwindows.
 * **Automation Tier 1:** 1-click automation clip creation from any automatable control, CLAP last-tweaked parameter capture, per-segment curve bending, and inline Song Editor automation editing.
 * **Automation Tier 2:** Shape/LFO generators, Ramer–Douglas–Peucker (RDP) point simplification, range scaling, and multi-point selection/editing.
 * **Piano Roll:** 1-click Portamento/Slide notes and Slice/Knife tool polish.

@@ -30,6 +30,7 @@ set(LMMS_TESTS
 	src/core/StockFxUpgradesTest.cpp
 	src/core/TimelineTest.cpp
 	src/core/TrackFreezeTest.cpp
+	src/core/UiBatchATest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
@@ -96,3 +97,5 @@ add_dependencies(StockFxUpgradesTest delay reverbsc compressor)
 set_target_properties(StockFxUpgradesTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(TrackFreezeTest openloops_test_clap clapinstrument)
 set_target_properties(TrackFreezeTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(UiBatchATest drumrack loficolor)
+set_target_properties(UiBatchATest PROPERTIES ENABLE_EXPORTS ON)

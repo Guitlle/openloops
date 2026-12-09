@@ -1,0 +1,339 @@
+/*
+ * SessionTelemetryWidget.cpp - Compact live Transport, Master Peak/Clip, DAG PDC & Recording status bar
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include "SessionTelemetryWidget.h"
+
+#include "AudioEngine.h"
+#include "AudioRecorder.h"
+#include "Engine.h"
+#include "Mixer.h"
+#include "SampleTrack.h"
+#include "Song.h"
+
+#include <QHBoxLayout>
+#include <QPushButton>
+#include <algorithm>
+#include <cmath>
+
+namespace lmms::gui
+{
+
+SessionTelemetryWidget::SessionTelemetryWidget(QWidget* parent)
+	: QFrame(parent)
+{
+	setObjectName(QStringLiteral("openloopsTelemetry"));
+	setFixedHeight(28);
+	setStyleSheet(QStringLiteral(
+		"QFrame#openloopsTelemetry {"
+		"  background-color: #0F131A;"
+		"  border: 1px solid #263042;"
+		"  border-radius: 5px;"
+		"}"
+	));
+
+	auto* layout = new QHBoxLayout(this);
+	layout->setContentsMargins(5, 2, 5, 2);
+	layout->setSpacing(5);
+
+	m_timeBtn = new QPushButton(QStringLiteral("001:1:000"), this);
+	m_timeBtn->setFlat(true);
+	m_timeBtn->setCursor(Qt::PointingHandCursor);
+	m_timeBtn->setFixedHeight(22);
+	m_timeBtn->setMinimumWidth(78);
+	m_timeBtn->setToolTip(tr("Song position (click to switch Bars:Beats:Ticks / Min:Sec)"));
+	m_timeBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #161E2B; color: #E2E8F0; border: 1px solid #2A3548;"
+		"  border-radius: 3px; padding: 0 7px; font-family: monospace; font-size: 11px; font-weight: 700; }"
+		"QPushButton:hover { border-color: #38BDF8; color: #FFFFFF; }"
+	));
+	connect(m_timeBtn, &QPushButton::clicked, this, &SessionTelemetryWidget::toggleTimeFormat);
+	layout->addWidget(m_timeBtn);
+
+	m_peakBtn = new QPushButton(QStringLiteral("-inf dB"), this);
+	m_peakBtn->setFlat(true);
+	m_peakBtn->setCursor(Qt::PointingHandCursor);
+	m_peakBtn->setFixedHeight(22);
+	m_peakBtn->setMinimumWidth(72);
+	m_peakBtn->setToolTip(tr("Master peak hold & clip indicator (click to reset)"));
+	connect(m_peakBtn, &QPushButton::clicked, this, &SessionTelemetryWidget::resetPeakHold);
+	layout->addWidget(m_peakBtn);
+
+	m_pdcBtn = new QPushButton(QStringLiteral("PDC 0.0ms"), this);
+	m_pdcBtn->setFlat(true);
+	m_pdcBtn->setCursor(Qt::PointingHandCursor);
+	m_pdcBtn->setFixedHeight(22);
+	m_pdcBtn->setMinimumWidth(76);
+	m_pdcBtn->setToolTip(tr("Full-graph Plugin Delay Compensation latency (click to open Mixer)"));
+	connect(m_pdcBtn, &QPushButton::clicked, this, &SessionTelemetryWidget::pdcClicked);
+	layout->addWidget(m_pdcBtn);
+
+	m_recBtn = new QPushButton(QStringLiteral("REC IDLE"), this);
+	m_recBtn->setFlat(true);
+	m_recBtn->setCursor(Qt::PointingHandCursor);
+	m_recBtn->setFixedHeight(22);
+	m_recBtn->setMinimumWidth(68);
+	m_recBtn->setToolTip(tr("Live audio recording status (click to open Audio Recorder & Editor)"));
+	connect(m_recBtn, &QPushButton::clicked, this, &SessionTelemetryWidget::recordClicked);
+	layout->addWidget(m_recBtn);
+
+	updatePeakButton(0.0f);
+	updatePdcButton();
+	updateRecordButton();
+}
+
+void SessionTelemetryWidget::setTimeFormat(TimeFormat fmt)
+{
+	m_timeFormat = fmt;
+	refreshTelemetry();
+}
+
+void SessionTelemetryWidget::toggleTimeFormat()
+{
+	m_timeFormat = (m_timeFormat == TimeFormat::BarsBeatsTicks)
+		? TimeFormat::MinutesSeconds
+		: TimeFormat::BarsBeatsTicks;
+	refreshTelemetry();
+}
+
+void SessionTelemetryWidget::resetPeakHold()
+{
+	m_heldPeakLin = 0.0f;
+	m_heldPeakDb = -96.0f;
+	m_clipped = false;
+	updatePeakButton(0.0f);
+}
+
+QString SessionTelemetryWidget::timeText() const { return m_timeBtn ? m_timeBtn->text() : QString(); }
+QString SessionTelemetryWidget::peakText() const { return m_peakBtn ? m_peakBtn->text() : QString(); }
+QString SessionTelemetryWidget::pdcText() const { return m_pdcBtn ? m_pdcBtn->text() : QString(); }
+QString SessionTelemetryWidget::recordText() const { return m_recBtn ? m_recBtn->text() : QString(); }
+
+QString SessionTelemetryWidget::formatBarsBeatsTicks(int totalTicks, int ticksPerBar, int beatsPerBar)
+{
+	const int safeTicks = std::max(0, totalTicks);
+	const int safeTpb = std::max(1, ticksPerBar);
+	const int safeBeats = std::max(1, beatsPerBar);
+	const int ticksPerBeat = std::max(1, safeTpb / safeBeats);
+
+	const int bar = (safeTicks / safeTpb) + 1;
+	const int remBar = safeTicks % safeTpb;
+	const int beat = (remBar / ticksPerBeat) + 1;
+	const int tick = remBar % ticksPerBeat;
+
+	return QString::asprintf("%03d:%d:%03d", bar, beat, tick);
+}
+
+QString SessionTelemetryWidget::formatMinutesSeconds(int totalMs)
+{
+	const int safeMs = std::max(0, totalMs);
+	const int mins = safeMs / 60000;
+	const int secs = (safeMs / 1000) % 60;
+	const int ms = safeMs % 1000;
+	return QString::asprintf("%02d:%02d.%03d", mins, secs, ms);
+}
+
+QString SessionTelemetryWidget::formatPdcBadge(int latencySamples, int sampleRate)
+{
+	const int samples = std::max(0, latencySamples);
+	const double sr = static_cast<double>(std::max(8000, sampleRate));
+	const double ms = (static_cast<double>(samples) * 1000.0) / sr;
+	return QString::asprintf("PDC %.1fms", ms);
+}
+
+void SessionTelemetryWidget::updatePeakButton(float linearPeak)
+{
+	if (linearPeak > m_heldPeakLin)
+	{
+		m_heldPeakLin = linearPeak;
+		m_heldPeakDb = (m_heldPeakLin > 1e-5f) ? (20.0f * std::log10(m_heldPeakLin)) : -96.0f;
+	}
+	else if (!m_clipped && m_heldPeakLin > 1e-5f)
+	{
+		// Gentle decay when not clipped
+		m_heldPeakLin *= 0.96f;
+		m_heldPeakDb = (m_heldPeakLin > 1e-5f) ? (20.0f * std::log10(m_heldPeakLin)) : -96.0f;
+	}
+
+	if (linearPeak >= 1.0f)
+	{
+		m_clipped = true;
+	}
+
+	if (m_clipped)
+	{
+		m_peakBtn->setText(QString::asprintf("CLIP %+.1f", m_heldPeakDb));
+		m_peakBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: #7F1D1D; color: #FEE2E2; border: 1px solid #EF4444;"
+			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+		));
+	}
+	else if (m_heldPeakDb > -6.0f)
+	{
+		m_peakBtn->setText(QString::asprintf("%+.1f dB", m_heldPeakDb));
+		m_peakBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: #451A03; color: #FDE68A; border: 1px solid #F59E0B;"
+			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+		));
+	}
+	else if (m_heldPeakDb > -90.0f)
+	{
+		m_peakBtn->setText(QString::asprintf("%.1f dB", m_heldPeakDb));
+		m_peakBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: #14261E; color: #6EE7B7; border: 1px solid #10B981;"
+			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+		));
+	}
+	else
+	{
+		m_peakBtn->setText(QStringLiteral("-inf dB"));
+		m_peakBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: #161E2B; color: #64748B; border: 1px solid #2A3548;"
+			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 600; }"
+		));
+	}
+}
+
+void SessionTelemetryWidget::updatePdcButton()
+{
+	auto* mixer = Engine::mixer();
+	auto* ae = Engine::audioEngine();
+	const int samples = mixer ? static_cast<int>(mixer->totalLatencySamples()) : 0;
+	const int sr = ae ? static_cast<int>(ae->outputSampleRate()) : 44100;
+
+	if (samples == m_lastPdcSamples) { return; }
+	m_lastPdcSamples = samples;
+
+	m_pdcBtn->setText(formatPdcBadge(samples, sr));
+	if (samples > 0)
+	{
+		m_pdcBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: #0C2A3E; color: #38BDF8; border: 1px solid #0284C7;"
+			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+			"QPushButton:hover { background: #0E3752; color: #FFFFFF; }"
+		));
+		m_pdcBtn->setToolTip(tr("Total Master PDC: %1 samples (%2 ms @ %3 Hz) — click to open Mixer")
+			.arg(samples)
+			.arg(static_cast<double>(samples) * 1000.0 / std::max(8000, sr), 0, 'f', 2)
+			.arg(sr));
+	}
+	else
+	{
+		m_pdcBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: #161E2B; color: #94A3B8; border: 1px solid #2A3548;"
+			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 600; }"
+			"QPushButton:hover { border-color: #38BDF8; color: #E2E8F0; }"
+		));
+		m_pdcBtn->setToolTip(tr("Zero active latency compensation — click to open Mixer"));
+	}
+}
+
+void SessionTelemetryWidget::updateRecordButton()
+{
+	auto* ae = Engine::audioEngine();
+	auto* rec = ae ? ae->audioRecorder() : nullptr;
+
+	if (rec && rec->isRecording())
+	{
+		if (rec->isInCountIn())
+		{
+			m_recBtn->setText(tr("COUNT %1").arg(rec->countInBeatsRemaining()));
+			m_recBtn->setStyleSheet(QStringLiteral(
+				"QPushButton { background: #78350F; color: #FEF3C7; border: 1px solid #F59E0B;"
+				"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+			));
+		}
+		else if (rec->isWaitingForInput())
+		{
+			m_recBtn->setText(QStringLiteral("WAIT IN"));
+			m_recBtn->setStyleSheet(QStringLiteral(
+				"QPushButton { background: #78350F; color: #FDE68A; border: 1px solid #F59E0B;"
+				"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+			));
+		}
+		else
+		{
+			const int sec = static_cast<int>(rec->recordedSeconds());
+			m_recBtn->setText(QString::asprintf("REC %02d:%02d", sec / 60, sec % 60));
+			m_recBtn->setStyleSheet(QStringLiteral(
+				"QPushButton { background: #991B1B; color: #FFFFFF; border: 1px solid #F87171;"
+				"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+			));
+		}
+		return;
+	}
+
+	// Check if any SampleTrack is armed
+	bool anyArmed = false;
+	if (auto* song = Engine::getSong())
+	{
+		for (auto* trk : song->tracks())
+		{
+			if (auto* st = dynamic_cast<SampleTrack*>(trk); st && st->isRecordArmed())
+			{
+				anyArmed = true;
+				break;
+			}
+		}
+	}
+
+	if (anyArmed)
+	{
+		m_recBtn->setText(QStringLiteral("ARMED"));
+		m_recBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: #4C1D24; color: #FDA4AF; border: 1px solid #F43F5E;"
+			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+		));
+	}
+	else
+	{
+		m_recBtn->setText(QStringLiteral("REC"));
+		m_recBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: #161E2B; color: #94A3B8; border: 1px solid #2A3548;"
+			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 600; }"
+			"QPushButton:hover { border-color: #F43F5E; color: #FDA4AF; }"
+		));
+	}
+}
+
+void SessionTelemetryWidget::refreshTelemetry()
+{
+	if (auto* song = Engine::getSong())
+	{
+		if (m_timeFormat == TimeFormat::BarsBeatsTicks)
+		{
+			m_timeBtn->setText(formatBarsBeatsTicks(
+				song->getPlayPos().getTicks(),
+				song->ticksPerBar(),
+				song->getTimeSigModel().getNumerator()));
+		}
+		else
+		{
+			m_timeBtn->setText(formatMinutesSeconds(song->getMilliseconds()));
+		}
+	}
+
+	float masterPeak = 0.0f;
+	if (auto* mixer = Engine::mixer(); mixer && mixer->numChannels() > 0)
+	{
+		auto* master = mixer->mixerChannel(0);
+		if (master)
+		{
+			masterPeak = std::max(master->m_peakLeft, master->m_peakRight);
+		}
+	}
+	updatePeakButton(masterPeak);
+	updatePdcButton();
+	updateRecordButton();
+}
+
+} // namespace lmms::gui

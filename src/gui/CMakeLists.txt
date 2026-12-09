@@ -78,6 +78,7 @@ SET(LMMS_SRCS
 
 	gui/modals/AboutDialog.cpp
 	gui/modals/AudioToolsDialog.cpp
+	gui/modals/CommandPalette.cpp
 	gui/modals/ContentManagerDialog.cpp
 	gui/modals/ColorChooser.cpp
 	gui/modals/ControllerConnectionDialog.cpp
@@ -124,6 +125,7 @@ SET(LMMS_SRCS
 	gui/widgets/Oscilloscope.cpp
 	gui/widgets/PeakIndicator.cpp
 	gui/widgets/PixmapButton.cpp
+	gui/widgets/SessionTelemetryWidget.cpp
 	gui/widgets/SimpleTextFloat.cpp
 	gui/widgets/TabBar.cpp
 	gui/widgets/TabWidget.cpp

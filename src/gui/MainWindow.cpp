@@ -38,6 +38,7 @@
 
 #include "AboutDialog.h"
 #include "AudioToolsDialog.h"
+#include "CommandPalette.h"
 #include "ContentManagerDialog.h"
 #include "GrooveDesignerDialog.h"
 #include "AutomationEditor.h"
@@ -67,6 +68,7 @@
 #include "ProjectRenderer.h"
 #include "RecentProjectsMenu.h"
 #include "RemotePluginBase.h"
+#include "SessionTelemetryWidget.h"
 #include "SetupDialog.h"
 #include "SideBar.h"
 #include "SongEditor.h"
@@ -235,11 +237,26 @@ MainWindow::MainWindow() :
 	maximized = isMaximized();
 	new QShortcut(QKeySequence(Qt::Key_F11), this, SLOT(toggleFullscreen()));
 
+	auto* cmdPaletteSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_K), this);
+	cmdPaletteSc->setContext(Qt::ApplicationShortcut);
+	connect(cmdPaletteSc, &QShortcut::activated, this, &MainWindow::showCommandPalette);
+
+	auto bindLayoutShortcut = [this](Qt::Key key, WorkspaceLayout layout) {
+		auto* sc = new QShortcut(QKeySequence(Qt::ALT | key), this);
+		sc->setContext(Qt::ApplicationShortcut);
+		connect(sc, &QShortcut::activated, this, [this, layout]() { applyWorkspaceLayout(layout); });
+	};
+	bindLayoutShortcut(Qt::Key_1, WorkspaceLayout::Arrange);
+	bindLayoutShortcut(Qt::Key_2, WorkspaceLayout::Compose);
+	bindLayoutShortcut(Qt::Key_3, WorkspaceLayout::Beat);
+	bindLayoutShortcut(Qt::Key_4, WorkspaceLayout::Mix);
+
 	if (ConfigManager::inst()->value("tooltips", "disabled").toInt())
 	{
 		qApp->installEventFilter(this);
 	}
 
+	m_workspace->installEventFilter(this);
 	installEventFilter(this);
 }
 
@@ -374,15 +391,14 @@ void MainWindow::finalize()
 	{
 		m_toolsMenu->addSeparator();
 	}
-	auto openContentManager = [this]() {
-		ContentManagerDialog dlg(this);
-		dlg.exec();
-	};
+	auto* cmdPaletteAct = m_toolsMenu->addAction(tr("Command Palette..."), this, &MainWindow::showCommandPalette);
+	cmdPaletteAct->setShortcut(keySequence(Qt::CTRL, Qt::Key_K));
+	m_toolsMenu->addSeparator();
 	auto* audioToolsAct = m_toolsMenu->addAction(tr("Audio Recorder && Editor..."), this, [this]() { showAudioTools(nullptr); });
 	audioToolsAct->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_R));
 	auto* grooveAct = m_toolsMenu->addAction(tr("Rhythm & Groove Designer..."), this, &MainWindow::showGrooveDesigner);
 	grooveAct->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_G));
-	auto* contentAct = m_toolsMenu->addAction(tr("Content & Plugin Manager..."), this, openContentManager);
+	auto* contentAct = m_toolsMenu->addAction(tr("Content & Plugin Manager..."), this, &MainWindow::showContentManager);
 	contentAct->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_P));
 	menuBar()->addMenu(m_toolsMenu);
 	connect( m_toolsMenu, SIGNAL(triggered(QAction*)),
@@ -490,32 +506,92 @@ void MainWindow::finalize()
 
 	// Quick-access OpenLoops Studio buttons on the top toolbar
 	const QString quickBtnStyle = QStringLiteral(
-		"QPushButton { background: #1E293B; color: #E2E8F0; border: 1px solid #334155; "
-		"border-radius: 4px; padding: 2px 9px; font-size: 11px; font-weight: 600; }"
-		"QPushButton:hover { background: #263549; border-color: #38BDF8; color: #FFFFFF; }"
+		"QPushButton { background: #1B2434; color: #E2E8F0; border: 1px solid #2E3B52; "
+		"border-radius: 4px; padding: 2px 8px; font-size: 11px; font-weight: 600; }"
+		"QPushButton:hover { background: #243247; border-color: #38BDF8; color: #FFFFFF; }"
 		"QPushButton:pressed { background: #0EA5E9; color: #0F172A; }");
-	auto* audioToolsBtn = new QPushButton(tr("Audio Rec / Editor"), m_toolBar);
-	audioToolsBtn->setToolTip(tr("Open Live Audio Recorder & Clip Editor (Ctrl+Shift+R)"));
-	audioToolsBtn->setStyleSheet(quickBtnStyle);
-	audioToolsBtn->setFixedHeight(26);
-	connect(audioToolsBtn, &QPushButton::clicked, this, [this]() { showAudioTools(nullptr); });
 
-	auto* grooveBtn = new QPushButton(tr("Groove Designer"), m_toolBar);
+	auto* grooveBtn = new QPushButton(tr("Groove"), m_toolBar);
 	grooveBtn->setToolTip(tr("Open Rhythm & Groove Designer (Ctrl+Shift+G)"));
 	grooveBtn->setStyleSheet(quickBtnStyle);
 	grooveBtn->setFixedHeight(26);
 	connect(grooveBtn, &QPushButton::clicked, this, &MainWindow::showGrooveDesigner);
 
-	auto* contentBtn = new QPushButton(tr("Plugins & Content"), m_toolBar);
+	auto* contentBtn = new QPushButton(tr("Plugins"), m_toolBar);
 	contentBtn->setToolTip(tr("Open Content & Plugin Manager (Ctrl+Shift+P)"));
 	contentBtn->setStyleSheet(quickBtnStyle);
 	contentBtn->setFixedHeight(26);
-	connect(contentBtn, &QPushButton::clicked, this, openContentManager);
+	connect(contentBtn, &QPushButton::clicked, this, &MainWindow::showContentManager);
 
-	addSpacingToToolBar(10);
-	const int olToolsCol = addWidgetToToolBar(grooveBtn, 0);
-	addWidgetToToolBar(contentBtn, 1, olToolsCol);
-	addWidgetToToolBar(audioToolsBtn, 0);
+	auto* audioToolsBtn = new QPushButton(tr("Audio Rec"), m_toolBar);
+	audioToolsBtn->setToolTip(tr("Open Live Audio Recorder & Clip Editor (Ctrl+Shift+R)"));
+	audioToolsBtn->setStyleSheet(quickBtnStyle);
+	audioToolsBtn->setFixedHeight(26);
+	connect(audioToolsBtn, &QPushButton::clicked, this, [this]() { showAudioTools(nullptr); });
+
+	auto* cmdBtn = new QPushButton(tr("Quick  Ctrl+K"), m_toolBar);
+	cmdBtn->setToolTip(tr("Open Command Palette & Quick Plugin Launcher (Ctrl+K)"));
+	cmdBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #132238; color: #7DD3FC; border: 1px solid #0284C7; "
+		"border-radius: 4px; padding: 2px 9px; font-size: 11px; font-weight: 700; }"
+		"QPushButton:hover { background: #1A3354; border-color: #38BDF8; color: #FFFFFF; }"
+		"QPushButton:pressed { background: #0EA5E9; color: #0F172A; }"));
+	cmdBtn->setFixedHeight(26);
+	connect(cmdBtn, &QPushButton::clicked, this, &MainWindow::showCommandPalette);
+
+	// Compact segmented Workspace Layout switcher (Arrange | Compose | Beat | Mix)
+	auto* layoutBar = new QFrame(m_toolBar);
+	layoutBar->setObjectName(QStringLiteral("openloopsLayoutBar"));
+	layoutBar->setFixedHeight(26);
+	layoutBar->setStyleSheet(QStringLiteral(
+		"QFrame#openloopsLayoutBar { background: #0F131A; border: 1px solid #263042; border-radius: 4px; }"
+		"QFrame#openloopsLayoutBar QPushButton { background: transparent; color: #94A3B8; border: none;"
+		"  border-radius: 3px; padding: 1px 7px; font-size: 10px; font-weight: 600; }"
+		"QFrame#openloopsLayoutBar QPushButton:hover { background: #1B2434; color: #E2E8F0; }"
+		"QFrame#openloopsLayoutBar QPushButton:checked { background: #0EA5E9; color: #0F172A; font-weight: 700; }"));
+	auto* layoutBarHbox = new QHBoxLayout(layoutBar);
+	layoutBarHbox->setContentsMargins(2, 2, 2, 2);
+	layoutBarHbox->setSpacing(2);
+
+	struct LayoutBtnSpec { const char* label; const char* tip; WorkspaceLayout layout; };
+	const LayoutBtnSpec specs[4] = {
+		{"Arrange", "Tile Song Editor above Mixer (Alt+1)", WorkspaceLayout::Arrange},
+		{"Compose", "Split Song Editor and Piano Roll side-by-side (Alt+2)", WorkspaceLayout::Compose},
+		{"Beat",    "Tile Pattern Editor above Mixer (Alt+3)", WorkspaceLayout::Beat},
+		{"Mix",     "Compact Song timeline above full Mixer (Alt+4)", WorkspaceLayout::Mix}
+	};
+	for (int i = 0; i < 4; ++i)
+	{
+		auto* b = new QPushButton(tr(specs[i].label), layoutBar);
+		b->setCheckable(true);
+		b->setFixedHeight(20);
+		b->setToolTip(tr(specs[i].tip));
+		const WorkspaceLayout target = specs[i].layout;
+		connect(b, &QPushButton::clicked, this, [this, target]() { applyWorkspaceLayout(target); });
+		layoutBarHbox->addWidget(b);
+		m_layoutButtons[static_cast<size_t>(i)] = b;
+	}
+
+	// Compact live Session Telemetry strip (Bar:Beat/MM:SS, Master Peak/Clip, DAG PDC, REC)
+	m_telemetryWidget = new SessionTelemetryWidget(m_toolBar);
+	connect(m_telemetryWidget, &SessionTelemetryWidget::pdcClicked, this, &MainWindow::toggleMixerWin);
+	connect(m_telemetryWidget, &SessionTelemetryWidget::recordClicked, this, [this]() { showAudioTools(nullptr); });
+
+	// Pack Row 0 (action buttons + layout switcher) & Row 1 (telemetry strip) cleanly into two toolbar columns
+	auto* topRowWidget = new QWidget(m_toolBar);
+	auto* topRowHbox = new QHBoxLayout(topRowWidget);
+	topRowHbox->setContentsMargins(0, 2, 0, 1);
+	topRowHbox->setSpacing(4);
+	topRowHbox->addWidget(cmdBtn);
+	topRowHbox->addWidget(grooveBtn);
+	topRowHbox->addWidget(audioToolsBtn);
+	topRowHbox->addWidget(contentBtn);
+	topRowHbox->addSpacing(4);
+	topRowHbox->addWidget(layoutBar);
+
+	addSpacingToToolBar(8);
+	const int olStripCol = addWidgetToToolBar(topRowWidget, 0);
+	addWidgetToToolBar(m_telemetryWidget, 1, olStripCol);
 	m_toolBarLayout->setColumnStretch( 100, 1 );
 
 	// setup-dialog opened before?
@@ -1159,6 +1235,21 @@ void MainWindow::updateViewMenu()
 		);
 
 	m_viewMenu->addSeparator();
+
+	auto* layoutMenu = m_viewMenu->addMenu(tr("Workspace Layout"));
+	auto addLayoutAct = [this, layoutMenu](const QString& text, WorkspaceLayout layout) {
+		auto* act = layoutMenu->addAction(text, this, [this, layout]() { applyWorkspaceLayout(layout); });
+		act->setCheckable(true);
+		act->setChecked(m_activeLayout == layout);
+	};
+	addLayoutAct(tr("Arrange (Song + Mixer)\tAlt+1"), WorkspaceLayout::Arrange);
+	addLayoutAct(tr("Compose (Song + Piano Roll)\tAlt+2"), WorkspaceLayout::Compose);
+	addLayoutAct(tr("Beat (Pattern + Mixer)\tAlt+3"), WorkspaceLayout::Beat);
+	addLayoutAct(tr("Mix (Compact Song + Full Mixer)\tAlt+4"), WorkspaceLayout::Mix);
+	layoutMenu->addSeparator();
+	addLayoutAct(tr("Free (Manual Windows)"), WorkspaceLayout::Free);
+
+	m_viewMenu->addSeparator();
 	
 	m_viewMenu->addAction(embed::getIconPixmap( "fullscreen" ),
 				tr( "Fullscreen" ) + "\tF11",
@@ -1374,6 +1465,13 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 		return false;
 	};
 
+	// Reflow active tiled workspace layout on MDI workspace resize
+	if (watched == m_workspace && event->type() == QEvent::Resize && m_activeLayout != WorkspaceLayout::Free)
+	{
+		applyWorkspaceLayout(m_activeLayout);
+		return QObject::eventFilter(watched, event);
+	}
+
 	// Clear modifiers when the window has been unfocused (install event filter on the window itself)
 	if (dynamic_cast<MainWindow*>(watched) != nullptr && isWinDeactivate(event))
 	{
@@ -1451,6 +1549,11 @@ void MainWindow::keyReleaseEvent( QKeyEvent * _ke )
 void MainWindow::timerEvent( QTimerEvent * _te)
 {
 	emit periodicUpdate();
+	if (m_telemetryWidget && (++m_telemetryTickCounter >= 4))
+	{
+		m_telemetryTickCounter = 0;
+		m_telemetryWidget->refreshTelemetry();
+	}
 }
 
 
@@ -1785,6 +1888,123 @@ void MainWindow::MovableQMdiArea::mouseReleaseEvent(QMouseEvent* event)
 {
 	setCursor(Qt::ArrowCursor);
 	m_isBeingMoved = false;
+}
+
+MainWindow::WorkspaceLayoutRects MainWindow::computeWorkspaceLayoutRects(
+	WorkspaceLayout layout, const QRect& bounds)
+{
+	WorkspaceLayoutRects r;
+	if (layout == WorkspaceLayout::Free || !bounds.isValid() || bounds.width() < 64 || bounds.height() < 64)
+	{
+		return r;
+	}
+
+	constexpr int pad = 6;
+	constexpr int gap = 6;
+	const int x = bounds.x() + pad;
+	const int y = bounds.y() + pad;
+	const int w = std::max(40, bounds.width() - 2 * pad);
+	const int h = std::max(40, bounds.height() - 2 * pad);
+
+	switch (layout)
+	{
+		case WorkspaceLayout::Arrange:
+		{
+			const int songH = std::max(20, static_cast<int>(h * 0.62) - gap / 2);
+			const int mixH = std::max(20, h - songH - gap);
+			r.song = QRect(x, y, w, songH);
+			r.mixer = QRect(x, y + songH + gap, w, mixH);
+			break;
+		}
+		case WorkspaceLayout::Compose:
+		{
+			const int songW = std::max(20, static_cast<int>(w * 0.46) - gap / 2);
+			const int prW = std::max(20, w - songW - gap);
+			r.song = QRect(x, y, songW, h);
+			r.pianoRoll = QRect(x + songW + gap, y, prW, h);
+			break;
+		}
+		case WorkspaceLayout::Beat:
+		{
+			const int patH = std::max(20, static_cast<int>(h * 0.54) - gap / 2);
+			const int mixH = std::max(20, h - patH - gap);
+			r.pattern = QRect(x, y, w, patH);
+			r.mixer = QRect(x, y + patH + gap, w, mixH);
+			break;
+		}
+		case WorkspaceLayout::Mix:
+		{
+			const int songH = std::max(20, static_cast<int>(h * 0.30) - gap / 2);
+			const int mixH = std::max(20, h - songH - gap);
+			r.song = QRect(x, y, w, songH);
+			r.mixer = QRect(x, y + songH + gap, w, mixH);
+			break;
+		}
+		case WorkspaceLayout::Free:
+			break;
+	}
+	return r;
+}
+
+void MainWindow::applyWorkspaceLayout(WorkspaceLayout layout)
+{
+	m_activeLayout = layout;
+
+	for (size_t i = 0; i < m_layoutButtons.size(); ++i)
+	{
+		if (m_layoutButtons[i])
+		{
+			m_layoutButtons[i]->setChecked(static_cast<int>(layout) == static_cast<int>(i) + 1);
+		}
+	}
+
+	if (layout == WorkspaceLayout::Free || !m_workspace || !getGUI())
+	{
+		return;
+	}
+
+	const QRect bounds = m_workspace->viewport()->rect();
+	const auto rects = computeWorkspaceLayoutRects(layout, bounds);
+
+	auto placeEditor = [](QWidget* editor, const QRect& target) {
+		if (!editor || !editor->parentWidget()) { return; }
+		auto* sub = editor->parentWidget();
+		if (target.isValid() && !target.isEmpty())
+		{
+			sub->showNormal();
+			sub->setGeometry(target);
+			sub->raise();
+		}
+		else
+		{
+			sub->hide();
+		}
+	};
+
+	placeEditor(getGUI()->songEditor(), rects.song);
+	placeEditor(getGUI()->mixerView(), rects.mixer);
+	placeEditor(getGUI()->pianoRoll(), rects.pianoRoll);
+	placeEditor(getGUI()->patternEditor(), rects.pattern);
+
+	if (getGUI()->automationEditor() && getGUI()->automationEditor()->parentWidget())
+	{
+		getGUI()->automationEditor()->parentWidget()->hide();
+	}
+}
+
+void MainWindow::showContentManager()
+{
+	ContentManagerDialog dlg(this);
+	dlg.exec();
+}
+
+void MainWindow::showCommandPalette()
+{
+	if (!m_commandPalette)
+	{
+		m_commandPalette = new CommandPalette(this);
+	}
+	m_commandPalette->openCentered();
 }
 
 } // namespace lmms::gui

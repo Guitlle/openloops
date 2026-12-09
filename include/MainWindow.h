@@ -31,12 +31,15 @@
 #include <QMainWindow>
 #include <QMdiArea>
 #include <QPointer>
+#include <QRect>
+#include <array>
 
 #include "ConfigManager.h"
 
 class QAction;
 class QDomElement;
 class QGridLayout;
+class QPushButton;
 
 namespace lmms
 {
@@ -47,16 +50,39 @@ namespace gui
 {
 
 class AudioToolsDialog;
+class CommandPalette;
 class GrooveDesignerDialog;
 class PluginView;
+class SessionTelemetryWidget;
 class SubWindow;
 class ToolButton;
 
 
-class MainWindow : public QMainWindow
+class LMMS_EXPORT MainWindow : public QMainWindow
 {
 	Q_OBJECT
 public:
+	enum class WorkspaceLayout
+	{
+		Free = 0,
+		Arrange,
+		Compose,
+		Beat,
+		Mix
+	};
+
+	struct WorkspaceLayoutRects
+	{
+		QRect song;
+		QRect mixer;
+		QRect pianoRoll;
+		QRect pattern;
+	};
+
+	static WorkspaceLayoutRects computeWorkspaceLayoutRects(WorkspaceLayout layout, const QRect& bounds);
+
+	WorkspaceLayout activeWorkspaceLayout() const { return m_activeLayout; }
+
 	QMdiArea* workspace()
 	{
 		return static_cast<QMdiArea*>(m_workspace);
@@ -161,6 +187,9 @@ public slots:
 	void showSettingsDialog();
 	void showGrooveDesigner();
 	void showAudioTools(lmms::SampleClip* clip = nullptr);
+	void showContentManager();
+	void showCommandPalette();
+	void applyWorkspaceLayout(WorkspaceLayout layout);
 	void aboutLMMS();
 	void help();
 	void toggleAutomationEditorWin();
@@ -254,6 +283,11 @@ private:
 	ToolButton * m_metronomeToggle;
 	QPointer<GrooveDesignerDialog> m_grooveDesignerDialog;
 	QPointer<AudioToolsDialog> m_audioToolsDialog;
+	QPointer<CommandPalette> m_commandPalette;
+	SessionTelemetryWidget* m_telemetryWidget = nullptr;
+	WorkspaceLayout m_activeLayout = WorkspaceLayout::Free;
+	std::array<QPushButton*, 4> m_layoutButtons{};
+	int m_telemetryTickCounter = 0;
 
 	SessionState m_session;
 	
