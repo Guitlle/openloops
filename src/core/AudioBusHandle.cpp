@@ -32,6 +32,7 @@
 #include "AudioDevice.h"
 #include "AudioEngine.h"
 #include "EffectChain.h"
+#include "Instrument.h"
 #include "Mixer.h"
 #include "Engine.h"
 #include "MixHelpers.h"
@@ -243,12 +244,39 @@ void AudioBusHandle::doProcessing()
 
 	// handle effects
 	const bool anyOutputAfterEffects = processEffects();
-	if (anyOutputAfterEffects || m_bufferUsage)
+	const bool hasAudio = anyOutputAfterEffects || m_bufferUsage;
+	const bool hasPdcTail = m_pdcDelay.hasBufferedSignal();
+	if (hasAudio || hasPdcTail)
 	{
-		// TODO: improve the flow here - convert to pull model
-		Engine::mixer()->mixToChannel(m_buffer, m_nextMixerChannel); // send output to mixer
+		if (m_pdcDelay.delaySamples() > 0)
+		{
+			auto buf = m_buffer.interleavedBuffer().asSampleFrames();
+			m_pdcDelay.process(buf.data(), buf.data(), fpp);
+			toPlanar(m_buffer.interleavedBuffer(), m_buffer.groupBuffers(0));
+			m_buffer.updateAllSilenceFlags();
+		}
+		if (m_nextMixerChannel >= 0 && m_nextMixerChannel < Engine::mixer()->numChannels())
+		{
+			// Bus has already aligned its output to nextMixerChannel's arrival time
+			Engine::mixer()->mixToChannel(m_buffer, m_nextMixerChannel, true);
+		}
 		m_bufferUsage = false;
 	}
+}
+
+f_cnt_t AudioBusHandle::latencySamples() const
+{
+	if (m_mutedModel && m_mutedModel->value()) { return 0; }
+	f_cnt_t total = m_staticSourceLatency.load(std::memory_order_relaxed);
+	if (const Instrument* inst = m_instrument.load(std::memory_order_acquire))
+	{
+		total += std::max<f_cnt_t>(0, inst->latencySamples());
+	}
+	if (m_effects)
+	{
+		total += std::max<f_cnt_t>(0, m_effects->latencySamples());
+	}
+	return total;
 }
 
 

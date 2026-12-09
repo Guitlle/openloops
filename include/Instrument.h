@@ -120,6 +120,12 @@ public:
 		return 0.f;
 	}
 
+	//! Algorithmic / lookahead processing latency in samples (for automatic full-graph PDC).
+	virtual f_cnt_t latencySamples() const
+	{
+		return 0;
+	}
+
 	// Converts the desired release time in milliseconds to the corresponding
 	// number of frames depending on the sample rate.
 	f_cnt_t desiredReleaseFrames() const

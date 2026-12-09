@@ -26,6 +26,7 @@
 
 #include <QDomElement>
 
+#include "AudioBusHandle.h"
 #include "AudioEngine.h"
 #include "AudioEngineWorkerThread.h"
 #include "Mixer.h"
@@ -43,11 +44,12 @@ namespace lmms
 {
 
 
-MixerRoute::MixerRoute( MixerChannel * from, MixerChannel * to, float amount ) :
+MixerRoute::MixerRoute( MixerChannel * from, MixerChannel * to, float amount, bool isSidechain ) :
 	m_from( from ),
 	m_to( to ),
 	m_amount(amount, 0, 1, 0.001f, nullptr,
-			tr("Amount to send from channel %1 to channel %2").arg(m_from->index()).arg(m_to->index()))
+			tr("Amount to send from channel %1 to channel %2").arg(m_from->index()).arg(m_to->index())),
+	m_isSidechain( isSidechain )
 {
 	//qDebug( "created: %d to %d", m_from->m_channelIndex, m_to->m_channelIndex );
 	// create send amount model
@@ -74,8 +76,11 @@ MixerChannel::MixerChannel( int idx, Model * _parent ) :
 	m_lock(),
 	m_queued( false ),
 	m_dependenciesMet(0),
-	m_channelIndex(idx)
+	m_channelIndex(idx),
+	m_compensatedDirectBuf(static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()), SampleFrame{0.0f, 0.0f})
 {
+	// Group 1 (channels 2-3): stereo sidechain / aux input bus
+	m_buffer.addGroup(2);
 	m_buffer.allocateInterleavedBuffer();
 }
 
@@ -169,15 +174,26 @@ void MixerChannel::doProcessing()
 
 	if( m_muted == false )
 	{
-		// 1. Compensate direct-to-channel audio (tracks mixed via mixToChannel)
-		//    so it aligns with any delayed incoming mixer sends.
+		// 1. Compensate uncompensated direct-to-channel audio (raw mixToChannel(..., false))
+		//    so it aligns with delayed incoming mixer sends and AudioBusHandles.
 		if (m_directPdcDelay.delaySamples() > 0
 			&& (m_buffer.hasAnySignal() || m_directPdcDelay.hasBufferedSignal()))
 		{
 			auto directBuf = m_buffer.interleavedBuffer().asSampleFrames();
 			m_directPdcDelay.process(directBuf.data(), directBuf.data(), fpp);
 			toPlanar(m_buffer.interleavedBuffer(), m_buffer.groupBuffers(0));
-			m_buffer.updateAllSilenceFlags();
+			m_buffer.updateSilenceFlags(0b11);
+		}
+
+		// 2. Sum already-compensated AudioBusHandle inputs (each bus applied its own PDC delay).
+		if (m_hasCompensatedDirect)
+		{
+			auto directBuf = m_buffer.interleavedBuffer().asSampleFrames();
+			MixHelpers::add(directBuf.data(), m_compensatedDirectBuf.data(), fpp);
+			std::fill_n(m_compensatedDirectBuf.begin(), static_cast<size_t>(fpp), SampleFrame{0.0f, 0.0f});
+			m_hasCompensatedDirect = false;
+			toPlanar(m_buffer.interleavedBuffer(), m_buffer.groupBuffers(0));
+			m_buffer.updateSilenceFlags(0b11);
 		}
 
 		for( MixerRoute * senderRoute : m_receives )
@@ -187,14 +203,12 @@ void MixerChannel::doProcessing()
 			if( ! sendModel ) qFatal( "Error: no send model found from %d to %d", senderRoute->senderIndex(), m_channelIndex );
 
 			const bool routeHasDelay = senderRoute->pdcDelaySamples() > 0;
-			const bool hasSignal = sender->m_buffer.hasAnySignal()
+			const bool hasSignal = sender->m_buffer.hasSignal(0b11)
 				|| sender->m_stillRunning
 				|| senderRoute->pdcDelayLine().hasBufferedSignal();
 
 			if (hasSignal)
 			{
-				auto buffer = m_buffer.interleavedBuffer().asSampleFrames();
-
 				// figure out if we're getting sample-exact input
 				ValueBuffer * sendBuf = sendModel->valueBuffer();
 				ValueBuffer * volBuf = sender->m_volumeModel.valueBuffer();
@@ -213,34 +227,85 @@ void MixerChannel::doProcessing()
 					srcFrames = scratch.data();
 				}
 
-				// use sample-exact mixing if sample-exact values are available
-				if( ! volBuf && ! sendBuf ) // neither volume nor send has sample-exact data...
+				if (senderRoute->isSidechain())
 				{
-					const float v = sender->m_volumeModel.value() * sendModel->value();
-					MixHelpers::addMultiplied(buffer.data(), srcFrames, v, fpp);
-				}
-				else if( volBuf && sendBuf ) // both volume and send have sample-exact data
-				{
-					MixHelpers::addMultipliedByBuffers(buffer.data(), srcFrames, volBuf, sendBuf, fpp);
-				}
-				else if( volBuf ) // volume has sample-exact data but send does not
-				{
-					const float v = sendModel->value();
-					MixHelpers::addMultipliedByBuffer(buffer.data(), srcFrames, v, volBuf, fpp);
-				}
-				else // vice versa
-				{
-					const float v = sender->m_volumeModel.value();
-					MixHelpers::addMultipliedByBuffer(buffer.data(), srcFrames, v, sendBuf, fpp);
-				}
-				toPlanar(m_buffer.interleavedBuffer(), m_buffer.groupBuffers(0));
-				if (routeHasDelay)
-				{
-					m_buffer.updateAllSilenceFlags();
+					// Route into group 1 (aux/sidechain stereo channels 2-3) without bleeding into main mix
+					auto scGroup = m_buffer.groupBuffers(1);
+					float* scL = scGroup.buffer(0).data();
+					float* scR = scGroup.buffer(1).data();
+					if (!volBuf && !sendBuf)
+					{
+						const float v = sender->m_volumeModel.value() * sendModel->value();
+						for (f_cnt_t f = 0; f < fpp; ++f)
+						{
+							scL[f] += srcFrames[f][0] * v;
+							scR[f] += srcFrames[f][1] * v;
+						}
+					}
+					else if (volBuf && sendBuf)
+					{
+						for (f_cnt_t f = 0; f < fpp; ++f)
+						{
+							const float v = volBuf->values()[f] * sendBuf->values()[f];
+							scL[f] += srcFrames[f][0] * v;
+							scR[f] += srcFrames[f][1] * v;
+						}
+					}
+					else if (volBuf)
+					{
+						const float s = sendModel->value();
+						for (f_cnt_t f = 0; f < fpp; ++f)
+						{
+							const float v = volBuf->values()[f] * s;
+							scL[f] += srcFrames[f][0] * v;
+							scR[f] += srcFrames[f][1] * v;
+						}
+					}
+					else
+					{
+						const float vol = sender->m_volumeModel.value();
+						for (f_cnt_t f = 0; f < fpp; ++f)
+						{
+							const float v = vol * sendBuf->values()[f];
+							scL[f] += srcFrames[f][0] * v;
+							scR[f] += srcFrames[f][1] * v;
+						}
+					}
+					m_buffer.updateSilenceFlags(0b1100);
 				}
 				else
 				{
-					m_buffer.mixSilenceFlags(sender->m_buffer);
+					auto buffer = m_buffer.interleavedBuffer().asSampleFrames();
+
+					// use sample-exact mixing if sample-exact values are available
+					if( ! volBuf && ! sendBuf ) // neither volume nor send has sample-exact data...
+					{
+						const float v = sender->m_volumeModel.value() * sendModel->value();
+						MixHelpers::addMultiplied(buffer.data(), srcFrames, v, fpp);
+					}
+					else if( volBuf && sendBuf ) // both volume and send have sample-exact data
+					{
+						MixHelpers::addMultipliedByBuffers(buffer.data(), srcFrames, volBuf, sendBuf, fpp);
+					}
+					else if( volBuf ) // volume has sample-exact data but send does not
+					{
+						const float v = sendModel->value();
+						MixHelpers::addMultipliedByBuffer(buffer.data(), srcFrames, v, volBuf, fpp);
+					}
+					else // vice versa
+					{
+						const float v = sender->m_volumeModel.value();
+						MixHelpers::addMultipliedByBuffer(buffer.data(), srcFrames, v, sendBuf, fpp);
+					}
+					toPlanar(m_buffer.interleavedBuffer(), m_buffer.groupBuffers(0));
+					if (routeHasDelay)
+					{
+						m_buffer.updateSilenceFlags(0b11);
+					}
+					else
+					{
+						m_buffer.mixSilenceFlags(sender->m_buffer);
+					}
 				}
 			}
 		}
@@ -300,6 +365,7 @@ int Mixer::createChannel()
 	m_mixerChannels.push_back( new MixerChannel( index, this ) );
 	m_pdcInDegree.reserve(m_mixerChannels.size());
 	m_pdcTopoOrder.reserve(m_mixerChannels.size());
+	m_pdcBusArrival.reserve(m_mixerChannels.size());
 
 	// reset channel state
 	clearChannel( index );
@@ -450,7 +516,7 @@ void Mixer::moveChannelRight( int index )
 
 
 MixerRoute * Mixer::createChannelSend( mix_ch_t fromChannel, mix_ch_t toChannel,
-								float amount )
+								float amount, bool isSidechain )
 {
 //	qDebug( "requested: %d to %d", fromChannel, toChannel );
 	// find the existing connection
@@ -461,25 +527,26 @@ MixerRoute * Mixer::createChannelSend( mix_ch_t fromChannel, mix_ch_t toChannel,
 	{
 		if (send->receiver() == to)
 		{
-			// simply adjust the amount
+			// simply adjust the amount and sidechain flag
 			send->amount()->setValue(amount);
+			send->setSidechain(isSidechain);
 			return send;
 		}
 	}
 
 	// connection does not exist. create a new one
-	return createRoute( from, to, amount );
+	return createRoute( from, to, amount, isSidechain );
 }
 
 
-MixerRoute * Mixer::createRoute( MixerChannel * from, MixerChannel * to, float amount )
+MixerRoute * Mixer::createRoute( MixerChannel * from, MixerChannel * to, float amount, bool isSidechain )
 {
 	if( from == to )
 	{
 		return nullptr;
 	}
 	Engine::audioEngine()->requestChangeInModel();
-	auto route = new MixerRoute(from, to, amount);
+	auto route = new MixerRoute(from, to, amount, isSidechain);
 
 	// add us to from's sends
 	from->m_sends.push_back(route);
@@ -598,18 +665,32 @@ FloatModel * Mixer::channelSendModel( mix_ch_t fromChannel, mix_ch_t toChannel )
 
 
 
-void Mixer::mixToChannel(const AudioBuffer& buffer, mix_ch_t dest)
+void Mixer::mixToChannel(const AudioBuffer& buffer, mix_ch_t dest, bool alreadyCompensated)
 {
 	const auto channel = m_mixerChannels[dest];
 	if (!channel->m_muteModel.value())
 	{
 		channel->m_lock.lock();
-		MixHelpers::add(channel->m_buffer.groupBuffers(0), buffer.groupBuffers(0));
+		if (alreadyCompensated)
+		{
+			const f_cnt_t fpp = buffer.frames();
+			if (static_cast<f_cnt_t>(channel->m_compensatedDirectBuf.size()) < fpp)
+			{
+				channel->m_compensatedDirectBuf.resize(static_cast<size_t>(fpp), SampleFrame{0.0f, 0.0f});
+			}
+			const auto src = buffer.interleavedBuffer().asSampleFrames();
+			MixHelpers::add(channel->m_compensatedDirectBuf.data(), src.data(), fpp);
+			channel->m_hasCompensatedDirect = true;
+		}
+		else
+		{
+			MixHelpers::add(channel->m_buffer.groupBuffers(0), buffer.groupBuffers(0));
 
-		// Copy the planar buffer to the temporary interleaved buffer so they stay in sync
-		toInterleaved(channel->m_buffer.groupBuffers(0), channel->m_buffer.interleavedBuffer());
+			// Copy the planar buffer to the temporary interleaved buffer so they stay in sync
+			toInterleaved(channel->m_buffer.groupBuffers(0), channel->m_buffer.interleavedBuffer());
 
-		channel->m_buffer.mixSilenceFlags(buffer);
+			channel->m_buffer.mixSilenceFlags(buffer);
+		}
 		channel->m_lock.unlock();
 	}
 }
@@ -625,8 +706,22 @@ void Mixer::recalculateLatencyCompensation()
 	const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
 
 	m_pdcInDegree.assign(n, 0);
+	m_pdcBusArrival.assign(n, 0);
 	m_pdcTopoOrder.clear();
 
+	// 1. Gather maximum latency of all AudioBusHandles (instruments + track FX) feeding each channel
+	const auto& buses = Engine::audioEngine()->audioBusHandles();
+	for (const AudioBusHandle* bus : buses)
+	{
+		if (!bus) { continue; }
+		const mix_ch_t dest = bus->nextMixerChannel();
+		if (dest >= 0 && static_cast<size_t>(dest) < n)
+		{
+			m_pdcBusArrival[dest] = std::max(m_pdcBusArrival[dest], bus->latencySamples());
+		}
+	}
+
+	// 2. Kahn's topological sort across the MixerChannel DAG
 	for (size_t i = 0; i < n; ++i)
 	{
 		m_pdcInDegree[i] = m_mixerChannels[i]->m_receives.size();
@@ -643,8 +738,8 @@ void Mixer::recalculateLatencyCompensation()
 		MixerChannel* ch = m_mixerChannels[idx];
 		const bool chMuted = ch->m_muteModel.value();
 
-		// Highest arrival latency among all unmuted incoming routes
-		f_cnt_t inputArrival = 0;
+		// Highest arrival latency among direct AudioBusHandles AND all unmuted incoming routes
+		f_cnt_t inputArrival = m_pdcBusArrival[idx];
 		for (const MixerRoute* route : ch->m_receives)
 		{
 			const MixerChannel* sender = route->sender();
@@ -658,10 +753,10 @@ void Mixer::recalculateLatencyCompensation()
 		const f_cnt_t effectiveArrival = chMuted ? 0 : inputArrival;
 		const f_cnt_t outputLatency = chMuted ? 0 : (effectiveArrival + ownLatency);
 
-		// Direct-to-channel tracks arrive at t=0, so delay them by effectiveArrival
+		// Raw uncompensated mixToChannel(..., false) tracks arrive at t=0, so delay them by effectiveArrival
 		ch->setLatencyInfo(effectiveArrival, outputLatency);
 
-		// Compensate each incoming route so every sender arrives simultaneously at effectiveArrival
+		// Compensate every incoming route (both main sends and sidechain sends) so all arrive at effectiveArrival
 		for (MixerRoute* route : ch->m_receives)
 		{
 			const MixerChannel* sender = route->sender();
@@ -682,6 +777,25 @@ void Mixer::recalculateLatencyCompensation()
 					m_pdcTopoOrder.push_back(static_cast<size_t>(recIdx));
 				}
 			}
+		}
+	}
+
+	// 3. Assign per-bus PDC delay so every AudioBusHandle aligns with its destination channel's arrival latency
+	for (AudioBusHandle* bus : buses)
+	{
+		if (!bus) { continue; }
+		const mix_ch_t dest = bus->nextMixerChannel();
+		if (dest >= 0 && static_cast<size_t>(dest) < n)
+		{
+			const MixerChannel* targetCh = m_mixerChannels[dest];
+			const f_cnt_t busDelay = targetCh->m_muteModel.value()
+				? 0
+				: std::max<f_cnt_t>(0, targetCh->inputArrivalLatencySamples() - bus->latencySamples());
+			bus->setPdcDelay(busDelay);
+		}
+		else
+		{
+			bus->setPdcDelay(0);
 		}
 	}
 }
@@ -770,6 +884,12 @@ void Mixer::masterMix( SampleFrame* _buf )
 	for( int i = 0; i < numChannels(); ++i)
 	{
 		m_mixerChannels[i]->m_buffer.silenceAllChannels();
+		if (m_mixerChannels[i]->m_hasCompensatedDirect)
+		{
+			std::fill(m_mixerChannels[i]->m_compensatedDirectBuf.begin(),
+				m_mixerChannels[i]->m_compensatedDirectBuf.end(), SampleFrame{0.0f, 0.0f});
+			m_mixerChannels[i]->m_hasCompensatedDirect = false;
+		}
 		m_mixerChannels[i]->reset();
 		m_mixerChannels[i]->m_queued = false;
 		m_mixerChannels[i]->m_dependenciesMet = 0;
@@ -851,6 +971,10 @@ void Mixer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 			mixch.appendChild( sendsDom );
 
 			sendsDom.setAttribute("channel", send->receiverIndex());
+			if (send->isSidechain())
+			{
+				sendsDom.setAttribute("sidechain", 1);
+			}
 			send->amount()->saveSettings(_doc, sendsDom, "amount");
 		}
 	}
@@ -908,8 +1032,9 @@ void Mixer::loadSettings( const QDomElement & _this )
 			if( chDataItem.nodeName() == QString( "send" ) )
 			{
 				int sendTo = chDataItem.attribute( "channel" ).toInt();
+				const bool isSidechain = chDataItem.attribute("sidechain", "0").toInt() != 0;
 				allocateChannelsTo( sendTo ) ;
-				MixerRoute * mxr = createChannelSend( num, sendTo, 1.0f );
+				MixerRoute * mxr = createChannelSend( num, sendTo, 1.0f, isSidechain );
 				if( mxr ) mxr->amount()->loadSettings( chDataItem, "amount" );
 			}
 		}

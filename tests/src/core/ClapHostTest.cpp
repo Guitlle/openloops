@@ -11,7 +11,9 @@
  * version 2 of the License, or (at your option) any later version.
  */
 
+#include <atomic>
 #include <cmath>
+#include <thread>
 #include <vector>
 
 #include <QCoreApplication>
@@ -154,6 +156,91 @@ private slots:
 		QVERIFY(fx->loadState(savedState));
 		QVERIFY(fx->getParamValue(params[0].id, val));
 		QVERIFY(std::fabs(val - 2.0) < 1e-6);
+	}
+
+	void sidechainDuckerMultiBus()
+	{
+		ClapManager mgr;
+		mgr.clear();
+		mgr.scanDirectory(testClapDir());
+
+		auto sc = mgr.createInstance("org.openloops.test.sidechain_ducker");
+		QVERIFY(sc != nullptr);
+		QCOMPARE(sc->audioInputPortCount(), 2u);
+		QCOMPARE(sc->audioOutputPortCount(), 1u);
+		QVERIFY(sc->hasSidechainInput());
+
+		QVERIFY(sc->activate(48000.0, 1, 64));
+		QVERIFY(sc->startProcessing());
+
+		std::vector<SampleFrame> mainIn(64, SampleFrame{0.8f, -0.8f});
+		std::vector<SampleFrame> scIn(64, SampleFrame{0.0f, 0.0f});
+		std::vector<SampleFrame> out(64, SampleFrame{0.0f, 0.0f});
+
+		// Sample 0..19: sc=0.0 -> gain=1.0; Sample 20..39: sc=0.5 -> gain=0.5; Sample 40..63: sc=1.0 -> gain=0.0
+		for (size_t i = 20; i < 40; ++i) { scIn[i] = SampleFrame{0.5f, 0.5f}; }
+		for (size_t i = 40; i < 64; ++i) { scIn[i] = SampleFrame{1.0f, 0.0f}; }
+
+		sc->process(mainIn.data(), out.data(), 64, {}, scIn.data());
+
+		for (size_t i = 0; i < 20; ++i)
+		{
+			QVERIFY(std::fabs(out[i][0] - 0.8f) < 1e-5f);
+			QVERIFY(std::fabs(out[i][1] + 0.8f) < 1e-5f);
+		}
+		for (size_t i = 20; i < 40; ++i)
+		{
+			QVERIFY(std::fabs(out[i][0] - 0.4f) < 1e-5f);
+			QVERIFY(std::fabs(out[i][1] + 0.4f) < 1e-5f);
+		}
+		for (size_t i = 40; i < 64; ++i)
+		{
+			QVERIFY(std::fabs(out[i][0]) < 1e-5f);
+			QVERIFY(std::fabs(out[i][1]) < 1e-5f);
+		}
+	}
+
+	void lockFreeConcurrentEventStress()
+	{
+		ClapManager mgr;
+		mgr.clear();
+		mgr.scanDirectory(testClapDir());
+
+		auto fx = mgr.createInstance("org.openloops.test.gain_fx");
+		QVERIFY(fx != nullptr);
+		QVERIFY(fx->activate(48000.0, 1, 64));
+		QVERIFY(fx->startProcessing());
+
+		const auto params = fx->queryParams();
+		QCOMPARE(params.size(), size_t{1});
+		const clap_id gainId = params[0].id;
+
+		std::atomic<bool> producerDone{false};
+		std::thread producer([&]() {
+			for (int i = 0; i < 400; ++i)
+			{
+				const bool isLast = (i == 399);
+				const double v = isLast ? 1.75 : (0.5 + 0.001 * i);
+				const uint32_t offset = isLast ? 63u : static_cast<uint32_t>(i % 63);
+				fx->setParamValue(gainId, v, offset);
+			}
+			producerDone.store(true, std::memory_order_release);
+		});
+
+		std::vector<SampleFrame> in(64, SampleFrame{1.0f, 1.0f});
+		std::vector<SampleFrame> out(64, SampleFrame{0.0f, 0.0f});
+		while (!producerDone.load(std::memory_order_acquire))
+		{
+			fx->process(in.data(), out.data(), 64);
+		}
+		producer.join();
+
+		// Drain any final queued events in one last audio block
+		fx->process(in.data(), out.data(), 64);
+
+		double finalGain = 0.0;
+		QVERIFY(fx->getParamValue(gainId, finalGain));
+		QVERIFY2(std::fabs(finalGain - 1.75) < 1e-5, qPrintable(QString("finalGain=%1").arg(finalGain)));
 	}
 };
 

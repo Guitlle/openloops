@@ -27,6 +27,7 @@
 #include <clap/clap.h>
 
 #include "LmmsTypes.h"
+#include "LockFreeRingQueue.h"
 #include "SampleFrame.h"
 #include "lmms_export.h"
 
@@ -114,9 +115,10 @@ public:
 		const SampleFrame* input,
 		SampleFrame* output,
 		uint32_t frames,
-		const ClapTransportInfo& transport = {});
+		const ClapTransportInfo& transport = {},
+		const SampleFrame* sidechainInput = nullptr);
 
-	// Note & MIDI event queueing (thread-safe -> drained on audio thread)
+	// Note & MIDI event queueing (lock-free, thread-safe -> drained on audio thread)
 	void pushNoteOn(int16_t channel, int16_t key, double velocity, int32_t noteId = -1, uint32_t sampleOffset = 0);
 	void pushNoteOff(int16_t channel, int16_t key, double velocity = 0.0, int32_t noteId = -1, uint32_t sampleOffset = 0);
 	void pushNoteExpression(int16_t channel, int16_t key, clap_note_expression exprId, double value, int32_t noteId = -1, uint32_t sampleOffset = 0);
@@ -131,7 +133,7 @@ public:
 
 	void setParamChangedCallback(ParamChangedCallback cb);
 
-	// Latency reporting (for future DAG PDC)
+	// Latency reporting (used by automatic DAG PDC)
 	uint32_t latencySamples() const { return m_latencySamples.load(std::memory_order_relaxed); }
 
 	// State serialization (CLAP_EXT_STATE)
@@ -148,12 +150,13 @@ public:
 	void setGuiResizeCallback(GuiResizeCallback cb) { m_guiResizeCb = std::move(cb); }
 	void setGuiClosedCallback(GuiClosedCallback cb) { m_guiClosedCb = std::move(cb); }
 
-	// Call periodically from main thread to service host->request_callback()
+	// Call periodically from main thread to service host->request_callback() and param feedback
 	void processMainThreadCallbacks();
 
 	// Audio port counts
 	uint32_t audioInputPortCount() const { return m_audioInPorts; }
 	uint32_t audioOutputPortCount() const { return m_audioOutPorts; }
+	bool hasSidechainInput() const { return m_audioInPorts >= 2; }
 
 private:
 	struct QueuedEvent
@@ -168,12 +171,26 @@ private:
 		};
 	};
 
+	struct ParamChangeEvent
+	{
+		clap_id id = CLAP_INVALID_ID;
+		double value = 0.0;
+	};
+
+	static constexpr size_t kMaxEventsPerBlock = 2048;
+
 	class InputEventList
 	{
 	public:
 		InputEventList();
 		void clear() { m_events.clear(); }
-		void push(const QueuedEvent& ev) { m_events.push_back(ev); }
+		void push(const QueuedEvent& ev)
+		{
+			if (m_events.size() < m_events.capacity())
+			{
+				m_events.push_back(ev);
+			}
+		}
 		void sortByTime();
 		const clap_input_events_t* clapList() const { return &m_vtable; }
 
@@ -204,7 +221,8 @@ private:
 	void queryExtensions();
 	void updateLatency();
 	void drainPendingEventsInto(InputEventList& dst);
-	void dispatchOutputEvents(const OutputEventList& out);
+	void queueOutputParamEvents(const OutputEventList& out);
+	void drainOutputParamCallbacks();
 
 	// CLAP host callbacks
 	static const void* hostGetExtension(const clap_host_t* host, const char* extensionId);
@@ -256,16 +274,18 @@ private:
 	uint32_t m_audioOutPorts = 0;
 	std::vector<float> m_inLeft;
 	std::vector<float> m_inRight;
+	std::vector<float> m_sidechainLeft;
+	std::vector<float> m_sidechainRight;
 	std::vector<float> m_outLeft;
 	std::vector<float> m_outRight;
 
-	// Events
-	mutable std::mutex m_pendingMutex;
-	std::vector<QueuedEvent> m_pendingEvents;
+	// Lock-free RT event queues (zero mutexes / zero allocations on the RT audio thread)
+	LockFreeRingQueue<QueuedEvent, kMaxEventsPerBlock> m_pendingEvents;
+	LockFreeRingQueue<ParamChangeEvent, 512> m_outParamEvents;
 	InputEventList m_inEvents;
 	OutputEventList m_outEvents;
 
-	// Callbacks
+	// Callbacks (invoked on main thread only)
 	mutable std::mutex m_callbackMutex;
 	ParamChangedCallback m_paramChangedCb;
 	GuiResizeCallback m_guiResizeCb;

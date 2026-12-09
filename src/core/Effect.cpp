@@ -117,7 +117,7 @@ bool Effect::processAudioBuffer(AudioBuffer& inOut)
 		return false;
 	}
 
-	const auto status = processImpl(inOut.interleavedBuffer().asSampleFrames().data(), inOut.frames());
+	const auto status = processAudioBufferImpl(inOut);
 
 	// Copy interleaved plugin output to planar
 	toPlanar(inOut.interleavedBuffer(), inOut.groupBuffers(0));
@@ -143,6 +143,11 @@ bool Effect::processAudioBuffer(AudioBuffer& inOut)
 	}
 
 	return isAwake();
+}
+
+Effect::ProcessStatus Effect::processAudioBufferImpl(AudioBuffer& inOut)
+{
+	return processImpl(inOut.interleavedBuffer().asSampleFrames().data(), inOut.frames());
 }
 
 

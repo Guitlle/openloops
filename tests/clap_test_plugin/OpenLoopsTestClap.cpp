@@ -419,14 +419,130 @@ const void* fxGetExtension(const clap_plugin_t*, const char* id)
 void fxOnMainThread(const clap_plugin_t*) {}
 
 // ============================================================================
+// 3. Test Sidechain Ducker (2-input-bus CLAP Audio Effect: Main + Sidechain)
+// ============================================================================
+
+struct TestSidechainDucker
+{
+	clap_plugin_t plugin{};
+	const clap_host_t* host = nullptr;
+};
+
+const char* const kScFeatures[] = {
+	CLAP_PLUGIN_FEATURE_AUDIO_EFFECT,
+	CLAP_PLUGIN_FEATURE_COMPRESSOR,
+	CLAP_PLUGIN_FEATURE_STEREO,
+	nullptr
+};
+
+const clap_plugin_descriptor_t kScDescriptor = {
+	CLAP_VERSION,
+	"org.openloops.test.sidechain_ducker",
+	"OpenLoops Test Sidechain Ducker",
+	"OpenLoops Studio",
+	"https://github.com/openloops-daw/openloops",
+	"",
+	"",
+	"1.0.0",
+	"Minimal 2-bus CLAP sidechain ducker for automated multi-bus and PDC testing.",
+	kScFeatures
+};
+
+uint32_t scAudioPortsCount(const clap_plugin_t*, bool isInput) { return isInput ? 2 : 1; }
+bool scAudioPortsGet(const clap_plugin_t*, uint32_t index, bool isInput, clap_audio_port_info_t* info)
+{
+	*info = {};
+	if (isInput)
+	{
+		if (index == 0)
+		{
+			info->id = 0;
+			std::snprintf(info->name, sizeof(info->name), "Main In");
+			info->channel_count = 2;
+			info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+			info->port_type = CLAP_PORT_STEREO;
+			info->in_place_pair = 0;
+			return true;
+		}
+		if (index == 1)
+		{
+			info->id = 1;
+			std::snprintf(info->name, sizeof(info->name), "Sidechain In");
+			info->channel_count = 2;
+			info->flags = 0;
+			info->port_type = CLAP_PORT_STEREO;
+			info->in_place_pair = CLAP_INVALID_ID;
+			return true;
+		}
+		return false;
+	}
+	if (index != 0) { return false; }
+	info->id = 0;
+	std::snprintf(info->name, sizeof(info->name), "Main Out");
+	info->channel_count = 2;
+	info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+	info->port_type = CLAP_PORT_STEREO;
+	info->in_place_pair = 0;
+	return true;
+}
+const clap_plugin_audio_ports_t kScAudioPorts = { &scAudioPortsCount, &scAudioPortsGet };
+
+uint32_t scLatencyGet(const clap_plugin_t*) { return 0; }
+const clap_plugin_latency_t kScLatency = { &scLatencyGet };
+
+bool scInit(const clap_plugin_t*) { return true; }
+void scDestroy(const clap_plugin_t* p) { delete static_cast<TestSidechainDucker*>(p->plugin_data); }
+bool scActivate(const clap_plugin_t*, double, uint32_t, uint32_t) { return true; }
+void scDeactivate(const clap_plugin_t*) {}
+bool scStartProcessing(const clap_plugin_t*) { return true; }
+void scStopProcessing(const clap_plugin_t*) {}
+void scReset(const clap_plugin_t*) {}
+
+clap_process_status scProcess(const clap_plugin_t*, const clap_process_t* proc)
+{
+	if (proc->audio_inputs_count == 0 || proc->audio_outputs_count == 0)
+	{
+		return CLAP_PROCESS_CONTINUE;
+	}
+	const float* inL = proc->audio_inputs[0].data32[0];
+	const float* inR = proc->audio_inputs[0].data32[1];
+	float* outL = proc->audio_outputs[0].data32[0];
+	float* outR = proc->audio_outputs[0].data32[1];
+
+	const bool hasSc = proc->audio_inputs_count >= 2
+		&& proc->audio_inputs[1].data32 != nullptr
+		&& proc->audio_inputs[1].channel_count >= 2;
+	const float* scL = hasSc ? proc->audio_inputs[1].data32[0] : nullptr;
+	const float* scR = hasSc ? proc->audio_inputs[1].data32[1] : nullptr;
+
+	for (uint32_t i = 0; i < proc->frames_count; ++i)
+	{
+		const float scLevel = hasSc ? std::max(std::fabs(scL[i]), std::fabs(scR[i])) : 0.0f;
+		const float duckGain = std::clamp(1.0f - scLevel, 0.0f, 1.0f);
+		outL[i] = inL[i] * duckGain;
+		outR[i] = inR[i] * duckGain;
+	}
+	return CLAP_PROCESS_CONTINUE;
+}
+
+const void* scGetExtension(const clap_plugin_t*, const char* id)
+{
+	if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) { return &kScAudioPorts; }
+	if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) { return &kScLatency; }
+	return nullptr;
+}
+void scOnMainThread(const clap_plugin_t*) {}
+
+// ============================================================================
 // CLAP Factory & Entry
 // ============================================================================
 
-uint32_t factoryGetPluginCount(const clap_plugin_factory_t*) { return 2; }
+uint32_t factoryGetPluginCount(const clap_plugin_factory_t*) { return 3; }
 const clap_plugin_descriptor_t* factoryGetDescriptor(const clap_plugin_factory_t*, uint32_t idx)
 {
 	if (idx == 0) { return &kSynthDescriptor; }
 	if (idx == 1) { return &kFxDescriptor; }
+	if (idx == 2) { return &kScDescriptor; }
 	return nullptr;
 }
 
@@ -469,6 +585,24 @@ const clap_plugin_t* factoryCreatePlugin(
 		fx->plugin.get_extension = &fxGetExtension;
 		fx->plugin.on_main_thread = &fxOnMainThread;
 		return &fx->plugin;
+	}
+	if (std::strcmp(pluginId, kScDescriptor.id) == 0)
+	{
+		auto* sc = new TestSidechainDucker();
+		sc->host = host;
+		sc->plugin.desc = &kScDescriptor;
+		sc->plugin.plugin_data = sc;
+		sc->plugin.init = &scInit;
+		sc->plugin.destroy = &scDestroy;
+		sc->plugin.activate = &scActivate;
+		sc->plugin.deactivate = &scDeactivate;
+		sc->plugin.start_processing = &scStartProcessing;
+		sc->plugin.stop_processing = &scStopProcessing;
+		sc->plugin.reset = &scReset;
+		sc->plugin.process = &scProcess;
+		sc->plugin.get_extension = &scGetExtension;
+		sc->plugin.on_main_thread = &scOnMainThread;
+		return &sc->plugin;
 	}
 	return nullptr;
 }

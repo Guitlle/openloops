@@ -170,6 +170,12 @@ protected:
 	virtual ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) = 0;
 
 	/**
+	 * Multi-channel / multi-bus hook for effects that read aux/sidechain groups
+	 * (e.g., group 1 channels 2-3). Defaults to invoking processImpl() on group 0.
+	 */
+	virtual ProcessStatus processAudioBufferImpl(AudioBuffer& inOut);
+
+	/**
 	 * Optional method that runs instead of `processImpl` when an effect
 	 * is awake but not running.
 	 */

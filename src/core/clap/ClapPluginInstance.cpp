@@ -30,6 +30,7 @@ namespace lmms
 
 ClapPluginInstance::InputEventList::InputEventList()
 {
+	m_events.reserve(kMaxEventsPerBlock);
 	m_vtable.ctx = this;
 	m_vtable.size = &InputEventList::sizeCb;
 	m_vtable.get = &InputEventList::getCb;
@@ -37,10 +38,18 @@ ClapPluginInstance::InputEventList::InputEventList()
 
 void ClapPluginInstance::InputEventList::sortByTime()
 {
-	std::stable_sort(m_events.begin(), m_events.end(),
-		[](const QueuedEvent& a, const QueuedEvent& b) {
-			return a.header.time < b.header.time;
-		});
+	// Stable in-place insertion sort: O(n) for nearly-sorted audio buffers, 0 heap allocations.
+	for (size_t i = 1; i < m_events.size(); ++i)
+	{
+		const QueuedEvent key = m_events[i];
+		size_t j = i;
+		while (j > 0 && m_events[j - 1].header.time > key.header.time)
+		{
+			m_events[j] = m_events[j - 1];
+			--j;
+		}
+		m_events[j] = key;
+	}
 }
 
 uint32_t ClapPluginInstance::InputEventList::sizeCb(const clap_input_events_t* list)
@@ -58,6 +67,7 @@ const clap_event_header_t* ClapPluginInstance::InputEventList::getCb(
 
 ClapPluginInstance::OutputEventList::OutputEventList()
 {
+	m_events.reserve(kMaxEventsPerBlock);
 	m_vtable.ctx = this;
 	m_vtable.try_push = &OutputEventList::tryPushCb;
 }
@@ -67,6 +77,7 @@ bool ClapPluginInstance::OutputEventList::tryPushCb(
 {
 	if (!event || event->size > sizeof(QueuedEvent)) { return false; }
 	auto* self = static_cast<OutputEventList*>(list->ctx);
+	if (self->m_events.size() >= self->m_events.capacity()) { return false; }
 	QueuedEvent q{};
 	std::memcpy(&q, event, event->size);
 	self->m_events.push_back(q);
@@ -189,6 +200,8 @@ bool ClapPluginInstance::activate(double sampleRate, uint32_t minFrames, uint32_
 	m_maxFrames = maxFrames;
 	m_inLeft.assign(maxFrames, 0.0f);
 	m_inRight.assign(maxFrames, 0.0f);
+	m_sidechainLeft.assign(maxFrames, 0.0f);
+	m_sidechainRight.assign(maxFrames, 0.0f);
 	m_outLeft.assign(maxFrames, 0.0f);
 	m_outRight.assign(maxFrames, 0.0f);
 
@@ -252,7 +265,8 @@ void ClapPluginInstance::process(
 	const SampleFrame* input,
 	SampleFrame* output,
 	uint32_t frames,
-	const ClapTransportInfo& transportInfo)
+	const ClapTransportInfo& transportInfo,
+	const SampleFrame* sidechainInput)
 {
 	if (!output || frames == 0) { return; }
 
@@ -280,7 +294,7 @@ void ClapPluginInstance::process(
 	const uint32_t n = std::min(frames, m_maxFrames);
 	m_audioThreadId.store(std::this_thread::get_id(), std::memory_order_relaxed);
 
-	// Deinterleave input into pre-allocated planar buffers
+	// Deinterleave main input into pre-allocated planar buffers
 	if (input)
 	{
 		for (uint32_t i = 0; i < n; ++i)
@@ -294,18 +308,44 @@ void ClapPluginInstance::process(
 		std::fill_n(m_inLeft.begin(), n, 0.0f);
 		std::fill_n(m_inRight.begin(), n, 0.0f);
 	}
+
+	// Deinterleave optional sidechain / aux input bus (bus 1)
+	if (m_audioInPorts >= 2)
+	{
+		if (sidechainInput)
+		{
+			for (uint32_t i = 0; i < n; ++i)
+			{
+				m_sidechainLeft[i] = sidechainInput[i][0];
+				m_sidechainRight[i] = sidechainInput[i][1];
+			}
+		}
+		else
+		{
+			std::fill_n(m_sidechainLeft.begin(), n, 0.0f);
+			std::fill_n(m_sidechainRight.begin(), n, 0.0f);
+		}
+	}
+
 	std::fill_n(m_outLeft.begin(), n, 0.0f);
 	std::fill_n(m_outRight.begin(), n, 0.0f);
 
 	float* inPtrs[2] = { m_inLeft.data(), m_inRight.data() };
+	float* scPtrs[2] = { m_sidechainLeft.data(), m_sidechainRight.data() };
 	float* outPtrs[2] = { m_outLeft.data(), m_outRight.data() };
 
-	clap_audio_buffer_t inBuf{};
-	inBuf.data32 = inPtrs;
-	inBuf.data64 = nullptr;
-	inBuf.channel_count = 2;
-	inBuf.latency = 0;
-	inBuf.constant_mask = 0;
+	clap_audio_buffer_t inBufs[2]{};
+	inBufs[0].data32 = inPtrs;
+	inBufs[0].data64 = nullptr;
+	inBufs[0].channel_count = 2;
+	inBufs[0].latency = 0;
+	inBufs[0].constant_mask = 0;
+
+	inBufs[1].data32 = scPtrs;
+	inBufs[1].data64 = nullptr;
+	inBufs[1].channel_count = 2;
+	inBufs[1].latency = 0;
+	inBufs[1].constant_mask = 0;
 
 	clap_audio_buffer_t outBuf{};
 	outBuf.data32 = outPtrs;
@@ -343,13 +383,15 @@ void ClapPluginInstance::process(
 	m_inEvents.sortByTime();
 	m_outEvents.clear();
 
+	const uint32_t activeInPorts = std::min<uint32_t>(m_audioInPorts, 2);
+
 	clap_process_t proc{};
 	proc.steady_time = m_steadyTime;
 	proc.frames_count = n;
 	proc.transport = &transport;
-	proc.audio_inputs = m_audioInPorts > 0 ? &inBuf : nullptr;
+	proc.audio_inputs = activeInPorts > 0 ? inBufs : nullptr;
 	proc.audio_outputs = m_audioOutPorts > 0 ? &outBuf : nullptr;
-	proc.audio_inputs_count = m_audioInPorts > 0 ? 1 : 0;
+	proc.audio_inputs_count = activeInPorts;
 	proc.audio_outputs_count = m_audioOutPorts > 0 ? 1 : 0;
 	proc.in_events = m_inEvents.clapList();
 	proc.out_events = m_outEvents.clapList();
@@ -357,7 +399,7 @@ void ClapPluginInstance::process(
 	m_plugin->process(m_plugin, &proc);
 	m_steadyTime += n;
 
-	dispatchOutputEvents(m_outEvents);
+	queueOutputParamEvents(m_outEvents);
 
 	// Interleave output back to SampleFrame
 	for (uint32_t i = 0; i < n; ++i)
@@ -374,32 +416,37 @@ void ClapPluginInstance::process(
 
 void ClapPluginInstance::drainPendingEventsInto(InputEventList& dst)
 {
-	std::lock_guard<std::mutex> lock(m_pendingMutex);
-	for (const auto& ev : m_pendingEvents)
+	QueuedEvent ev{};
+	while (m_pendingEvents.tryPop(ev))
 	{
 		dst.push(ev);
 	}
-	m_pendingEvents.clear();
 }
 
-void ClapPluginInstance::dispatchOutputEvents(const OutputEventList& out)
+void ClapPluginInstance::queueOutputParamEvents(const OutputEventList& out)
 {
-	if (out.events().empty()) { return; }
-
-	ParamChangedCallback cb;
-	{
-		std::lock_guard<std::mutex> lock(m_callbackMutex);
-		cb = m_paramChangedCb;
-	}
-	if (!cb) { return; }
-
 	for (const auto& ev : out.events())
 	{
 		if (ev.header.space_id == CLAP_CORE_EVENT_SPACE_ID
 			&& ev.header.type == CLAP_EVENT_PARAM_VALUE)
 		{
-			cb(ev.paramValue.param_id, ev.paramValue.value);
+			m_outParamEvents.tryPush(ParamChangeEvent{ ev.paramValue.param_id, ev.paramValue.value });
 		}
+	}
+}
+
+void ClapPluginInstance::drainOutputParamCallbacks()
+{
+	ParamChangedCallback cb;
+	{
+		std::lock_guard<std::mutex> lock(m_callbackMutex);
+		cb = m_paramChangedCb;
+	}
+
+	ParamChangeEvent ev{};
+	while (m_outParamEvents.tryPop(ev))
+	{
+		if (cb) { cb(ev.id, ev.value); }
 	}
 }
 
@@ -418,8 +465,7 @@ void ClapPluginInstance::pushNoteOn(
 	ev.note.key = key;
 	ev.note.velocity = std::clamp(velocity, 0.0, 1.0);
 
-	std::lock_guard<std::mutex> lock(m_pendingMutex);
-	m_pendingEvents.push_back(ev);
+	m_pendingEvents.tryPush(ev);
 }
 
 void ClapPluginInstance::pushNoteOff(
@@ -437,8 +483,7 @@ void ClapPluginInstance::pushNoteOff(
 	ev.note.key = key;
 	ev.note.velocity = std::clamp(velocity, 0.0, 1.0);
 
-	std::lock_guard<std::mutex> lock(m_pendingMutex);
-	m_pendingEvents.push_back(ev);
+	m_pendingEvents.tryPush(ev);
 }
 
 void ClapPluginInstance::pushNoteExpression(
@@ -457,8 +502,7 @@ void ClapPluginInstance::pushNoteExpression(
 	ev.expr.key = key;
 	ev.expr.value = value;
 
-	std::lock_guard<std::mutex> lock(m_pendingMutex);
-	m_pendingEvents.push_back(ev);
+	m_pendingEvents.tryPush(ev);
 }
 
 void ClapPluginInstance::pushMidi(uint8_t status, uint8_t data1, uint8_t data2, uint32_t sampleOffset)
@@ -474,8 +518,7 @@ void ClapPluginInstance::pushMidi(uint8_t status, uint8_t data1, uint8_t data2, 
 	ev.midi.data[1] = data1;
 	ev.midi.data[2] = data2;
 
-	std::lock_guard<std::mutex> lock(m_pendingMutex);
-	m_pendingEvents.push_back(ev);
+	m_pendingEvents.tryPush(ev);
 }
 
 // ============================================================================
@@ -533,10 +576,7 @@ void ClapPluginInstance::setParamValue(clap_id id, double value, uint32_t sample
 	ev.paramValue.key = -1;
 	ev.paramValue.value = value;
 
-	{
-		std::lock_guard<std::mutex> lock(m_pendingMutex);
-		m_pendingEvents.push_back(ev);
-	}
+	m_pendingEvents.tryPush(ev);
 
 	if (m_state.load(std::memory_order_acquire) != State::Processing)
 	{
@@ -554,7 +594,8 @@ void ClapPluginInstance::flushParams()
 	drainPendingEventsInto(in);
 	in.sortByTime();
 	m_extParams->flush(m_plugin, in.clapList(), out.clapList());
-	dispatchOutputEvents(out);
+	queueOutputParamEvents(out);
+	drainOutputParamCallbacks();
 }
 
 std::string ClapPluginInstance::paramValueToText(clap_id id, double value) const
@@ -728,6 +769,7 @@ void ClapPluginInstance::processMainThreadCallbacks()
 	{
 		flushParams();
 	}
+	drainOutputParamCallbacks();
 }
 
 // ============================================================================

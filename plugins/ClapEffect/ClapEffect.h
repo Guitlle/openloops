@@ -73,6 +73,7 @@ public:
 	ClapEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key);
 
 	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processAudioBufferImpl(AudioBuffer& inOut) override;
 	EffectControls* controls() override { return &m_controls; }
 	f_cnt_t latencySamples() const override
 	{
@@ -84,8 +85,11 @@ public:
 	const ClapFxControls* clapControls() const { return &m_controls; }
 
 private:
+	ProcessStatus processWithSidechain(SampleFrame* buf, const SampleFrame* sidechain, const f_cnt_t frames);
+
 	ClapFxControls m_controls;
 	std::vector<SampleFrame> m_tmpOutput;
+	std::vector<SampleFrame> m_sidechainInput;
 };
 
 } // namespace lmms

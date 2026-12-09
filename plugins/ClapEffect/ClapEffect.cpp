@@ -20,6 +20,7 @@
 #include <QScrollArea>
 #include <QVBoxLayout>
 
+#include "AudioBuffer.h"
 #include "AudioEngine.h"
 #include "ClapSubPluginFeatures.h"
 #include "Engine.h"
@@ -184,12 +185,48 @@ ClapEffect::ClapEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* 
 	: Effect(&clapeffect_plugin_descriptor, parent, key)
 	, m_controls(this, key ? key->attributes["id"] : QString())
 	, m_tmpOutput(Engine::audioEngine()->framesPerPeriod())
+	, m_sidechainInput(Engine::audioEngine()->framesPerPeriod())
 {
 	const auto* inst = m_controls.clapInstance();
 	setOkay(inst != nullptr && inst->isValid());
 }
 
+Effect::ProcessStatus ClapEffect::processAudioBufferImpl(AudioBuffer& inOut)
+{
+	const f_cnt_t frames = inOut.frames();
+	auto* mainBuf = inOut.interleavedBuffer().asSampleFrames().data();
+
+	const auto* inst = m_controls.clapInstance();
+	if (inst && inst->hasSidechainInput() && inOut.groupCount() > 1)
+	{
+		const auto scGroup = inOut.groupBuffers(1);
+		if (scGroup.channels() >= 2)
+		{
+			if (static_cast<size_t>(frames) > m_sidechainInput.size())
+			{
+				m_sidechainInput.resize(static_cast<size_t>(frames));
+			}
+			const float* scL = scGroup.buffer(0).data();
+			const float* scR = scGroup.buffer(1).data();
+			for (f_cnt_t f = 0; f < frames; ++f)
+			{
+				m_sidechainInput[f][0] = scL[f];
+				m_sidechainInput[f][1] = scR[f];
+			}
+			return processWithSidechain(mainBuf, m_sidechainInput.data(), frames);
+		}
+	}
+
+	return processWithSidechain(mainBuf, nullptr, frames);
+}
+
 Effect::ProcessStatus ClapEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+{
+	return processWithSidechain(buf, nullptr, frames);
+}
+
+Effect::ProcessStatus ClapEffect::processWithSidechain(
+	SampleFrame* buf, const SampleFrame* sidechain, const f_cnt_t frames)
 {
 	auto* inst = m_controls.clapInstance();
 	if (!inst || !inst->isValid()) { return ProcessStatus::ContinueIfNotQuiet; }
@@ -200,7 +237,8 @@ Effect::ProcessStatus ClapEffect::processImpl(SampleFrame* buf, const f_cnt_t fr
 	}
 
 	m_controls.syncModelsToClap();
-	inst->process(buf, m_tmpOutput.data(), static_cast<uint32_t>(frames), m_controls.currentTransport());
+	inst->process(buf, m_tmpOutput.data(), static_cast<uint32_t>(frames),
+		m_controls.currentTransport(), sidechain);
 
 	const bool corrupt = wetLevel() < 0;
 	const float d = corrupt ? 1.0f : dryLevel();

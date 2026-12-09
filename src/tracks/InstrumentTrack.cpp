@@ -202,6 +202,7 @@ InstrumentTrack::~InstrumentTrack()
 	silenceAllNotes( true );
 
 	// now we're save deleting the instrument
+	m_audioBusHandle.setInstrument(nullptr);
 	if( m_instrument ) delete m_instrument;
 }
 
@@ -940,10 +941,12 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 				}
 				else
 				{
+					m_audioBusHandle.setInstrument(nullptr);
 					delete m_instrument;
 					m_instrument = nullptr;
 					m_instrument = Instrument::instantiate(
 						node.toElement().attribute("name"), this, &key);
+					m_audioBusHandle.setInstrument(m_instrument);
 					m_instrument->restoreState(node.firstChildElement());
 					emit instrumentChanged();
 				}
@@ -962,10 +965,12 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 					ControllerConnection::classNodeName() != node.nodeName() &&
 					!node.toElement().hasAttribute( "id" ))
 			{
+				m_audioBusHandle.setInstrument(nullptr);
 				delete m_instrument;
 				m_instrument = nullptr;
 				m_instrument = Instrument::instantiate(
 					node.nodeName(), this, nullptr, true);
+				m_audioBusHandle.setInstrument(m_instrument);
 				if (m_instrument->nodeName() == node.nodeName())
 				{
 					m_instrument->restoreState(node.toElement());
@@ -1041,9 +1046,11 @@ Instrument * InstrumentTrack::loadInstrument(const QString & _plugin_name,
 	silenceAllNotes( true );
 
 	lock();
+	m_audioBusHandle.setInstrument(nullptr);
 	delete m_instrument;
 	m_instrument = Instrument::instantiate(_plugin_name, this,
 					key, keyFromDnd);
+	m_audioBusHandle.setInstrument(m_instrument);
 	unlock();
 	setName(m_instrument->displayName());
 

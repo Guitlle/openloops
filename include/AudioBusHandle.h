@@ -26,11 +26,13 @@
 #ifndef LMMS_AUDIO_BUS_HANDLE_H
 #define LMMS_AUDIO_BUS_HANDLE_H
 
+#include <atomic>
 #include <memory>
 #include <QString>
 #include <QMutex>
 
 #include "AudioBuffer.h"
+#include "DelayLine.h"
 #include "PlayHandle.h"
 
 namespace lmms
@@ -39,6 +41,7 @@ namespace lmms
 class EffectChain;
 class FloatModel;
 class BoolModel;
+class Instrument;
 
 /**
 	@brief Job between @ref PlayHandle and @ref MixerChannel
@@ -84,6 +87,25 @@ public:
 	//! @returns true if the processing outputted corrupted audio (infs/nans).
 	bool isCorrupted() const { return m_corrupted.load(std::memory_order_relaxed); }
 
+	//! Attach or clear the source Instrument so its algorithmic latency contributes to full-graph PDC.
+	void setInstrument(const Instrument* instrument)
+	{
+		m_instrument.store(instrument, std::memory_order_release);
+	}
+
+	//! Optional static source latency (for non-Instrument sources or tests).
+	void setStaticSourceLatency(f_cnt_t samples)
+	{
+		m_staticSourceLatency.store(std::max<f_cnt_t>(0, samples), std::memory_order_relaxed);
+	}
+
+	//! Total latency in samples introduced by this bus (instrument + track FX chain; 0 if muted).
+	f_cnt_t latencySamples() const;
+
+	//! PDC compensation delay applied to this bus output before mixing into nextMixerChannel().
+	void setPdcDelay(f_cnt_t samples) { m_pdcDelay.setDelay(samples); }
+	f_cnt_t pdcDelaySamples() const { return m_pdcDelay.delaySamples(); }
+
 private:
 	volatile bool m_bufferUsage;
 
@@ -102,7 +124,11 @@ private:
 	FloatModel* m_volumeModel;
 	FloatModel* m_panningModel;
 	BoolModel* m_mutedModel;
-	
+
+	std::atomic<const Instrument*> m_instrument{nullptr};
+	std::atomic<f_cnt_t> m_staticSourceLatency{0};
+	DelayLine m_pdcDelay;
+
 	std::atomic<bool> m_corrupted = false;
 
 	friend class AudioEngine;

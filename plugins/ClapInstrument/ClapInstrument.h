@@ -49,6 +49,12 @@ public:
 		f_cnt_t offset = 0) override;
 	void play(SampleFrame* buf) override;
 
+	f_cnt_t latencySamples() const override
+	{
+		const auto* inst = clapInstance();
+		return inst ? static_cast<f_cnt_t>(inst->latencySamples()) : 0;
+	}
+
 	gui::PluginView* instantiateView(QWidget* parent) override;
 
 private slots:

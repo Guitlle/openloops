@@ -109,13 +109,17 @@ private:
 	f_cnt_t m_inputArrivalLatency = 0;
 	f_cnt_t m_outputLatency = 0;
 	DelayLine m_directPdcDelay;
+	std::vector<SampleFrame> m_compensatedDirectBuf;
+	bool m_hasCompensatedDirect = false;
+
+	friend class Mixer;
 };
 
 class MixerRoute : public QObject
 {
 	Q_OBJECT
 public:
-	MixerRoute( MixerChannel * from, MixerChannel * to, float amount );
+	MixerRoute( MixerChannel * from, MixerChannel * to, float amount, bool isSidechain = false );
 	~MixerRoute() override = default;
 
 	mix_ch_t senderIndex() const
@@ -143,6 +147,9 @@ public:
 		return m_to;
 	}
 
+	bool isSidechain() const { return m_isSidechain; }
+	void setSidechain(bool sidechain) { m_isSidechain = sidechain; }
+
 	f_cnt_t pdcDelaySamples() const { return m_pdcDelay.delaySamples(); }
 	void setPdcDelay(f_cnt_t samples, f_cnt_t maxFrames)
 	{
@@ -161,6 +168,7 @@ public:
 		MixerChannel * m_from;
 		MixerChannel * m_to;
 		FloatModel m_amount;
+		bool m_isSidechain = false;
 		DelayLine m_pdcDelay;
 		std::vector<SampleFrame> m_pdcScratch;
 };
@@ -173,12 +181,12 @@ public:
 	Mixer();
 	~Mixer() override;
 
-	void mixToChannel(const AudioBuffer& buffer, mix_ch_t dest);
+	void mixToChannel(const AudioBuffer& buffer, mix_ch_t dest, bool alreadyCompensated = false);
 
 	void prepareMasterMix();
 	void masterMix( SampleFrame* _buf );
 
-	//! Compute DAG-wide automatic Plugin Delay Compensation across all channels and routes.
+	//! Compute full-graph automatic Plugin Delay Compensation across AudioBusHandles, channels, and routes.
 	void recalculateLatencyCompensation();
 
 	//! Total cumulative latency in samples at the Master output (channel 0).
@@ -200,8 +208,8 @@ public:
 	// make the output of channel fromChannel go to the input of channel toChannel
 	// it is safe to call even if the send already exists
 	MixerRoute * createChannelSend(mix_ch_t fromChannel, mix_ch_t toChannel,
-						   float amount = 1.0f);
-	MixerRoute * createRoute( MixerChannel * from, MixerChannel * to, float amount );
+						   float amount = 1.0f, bool isSidechain = false);
+	MixerRoute * createRoute( MixerChannel * from, MixerChannel * to, float amount, bool isSidechain = false );
 
 	// delete the connection made by createChannelSend
 	void deleteChannelSend(mix_ch_t fromChannel, mix_ch_t toChannel);
@@ -269,9 +277,10 @@ private:
 
 	int m_lastSoloed;
 
-	// Pre-reserved scratch buffers for RT-safe DAG topological sort in recalculateLatencyCompensation()
+	// Pre-reserved scratch buffers for RT-safe full-graph PDC in recalculateLatencyCompensation()
 	std::vector<size_t> m_pdcInDegree;
 	std::vector<size_t> m_pdcTopoOrder;
+	std::vector<f_cnt_t> m_pdcBusArrival;
 } ;
 
 

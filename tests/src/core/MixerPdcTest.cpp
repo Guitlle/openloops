@@ -14,24 +14,68 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
+#include <new>
 #include <vector>
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QDomDocument>
 #include <QtTest>
 
 #include "AudioBuffer.h"
 #include "AudioBusHandle.h"
 #include "AudioEngine.h"
 #include "ClapManager.h"
+#include "ClapPluginInstance.h"
 #include "DelayLine.h"
 #include "Effect.h"
 #include "EffectChain.h"
 #include "EffectControls.h"
 #include "Engine.h"
+#include "Instrument.h"
+#include "InstrumentTrack.h"
 #include "Mixer.h"
 #include "PlayHandle.h"
 #include "PluginFactory.h"
+#include "Song.h"
+
+namespace
+{
+thread_local bool g_trackRtAllocs = false;
+thread_local size_t g_rtAllocCount = 0;
+
+struct RtAllocGuard
+{
+	RtAllocGuard()
+	{
+		g_rtAllocCount = 0;
+		g_trackRtAllocs = true;
+	}
+	~RtAllocGuard()
+	{
+		g_trackRtAllocs = false;
+	}
+	size_t count() const { return g_rtAllocCount; }
+};
+} // namespace
+
+void* operator new(std::size_t size)
+{
+	if (g_trackRtAllocs) { ++g_rtAllocCount; }
+	if (void* p = std::malloc(size == 0 ? 1 : size)) { return p; }
+	throw std::bad_alloc();
+}
+
+void operator delete(void* ptr) noexcept
+{
+	std::free(ptr);
+}
+
+void operator delete(void* ptr, std::size_t) noexcept
+{
+	std::free(ptr);
+}
 
 using namespace lmms;
 
@@ -415,6 +459,248 @@ private slots:
 		// Calling reclaim again is a safe no-op
 		ae->reclaimRetiredPlayHandles();
 		QCOMPARE(destroyedCount.load(std::memory_order_acquire), 1);
+	}
+
+	void testFullGraphInstrumentAndTrackFxPdc()
+	{
+		Mixer* mixer = Engine::mixer();
+		AudioEngine* ae = Engine::audioEngine();
+		mixer->clear();
+
+		// 1. Real ClapInstrument (64-sample latency) + Track FX (32-sample latency) = 96 samples on track bus
+		auto* song = Engine::getSong();
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+
+		Plugin::Descriptor::SubPluginFeatures::Key synthKey(nullptr, QStringLiteral("OpenLoops Test Sine Synth"));
+		synthKey.attributes[QStringLiteral("id")] = QStringLiteral("org.openloops.test.sine_synth");
+		Instrument* inst = track->loadInstrument(QStringLiteral("clapinstrument"), &synthKey);
+		QVERIFY(inst != nullptr);
+		QCOMPARE(inst->latencySamples(), f_cnt_t{64});
+
+		track->audioBusHandle()->effects()->appendEffect(new LatencyTestEffect(track->audioBusHandle()->effects(), 32));
+		QCOMPARE(track->audioBusHandle()->latencySamples(), f_cnt_t{96});
+
+		// Parallel 0-latency AudioBusHandle also routing to Master (channel 0)
+		AudioBusHandle parallelBus(QStringLiteral("ParallelZeroLatBus"), false);
+		parallelBus.setNextMixerChannel(0);
+
+		mixer->recalculateLatencyCompensation();
+		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{96});
+		QCOMPARE(track->audioBusHandle()->pdcDelaySamples(), f_cnt_t{0});
+		QCOMPARE(parallelBus.pdcDelaySamples(), f_cnt_t{96});
+
+		// Clean up track before impulse alignment sub-test
+		delete track;
+		mixer->recalculateLatencyCompensation();
+		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{0});
+
+		// 2. End-to-end sample-exact impulse alignment across two AudioBusHandles via AudioEngine::renderNextPeriod()
+		class ImpulsePlayHandle : public PlayHandle
+		{
+		public:
+			explicit ImpulsePlayHandle(AudioBusHandle* bus)
+				: PlayHandle(PlayHandle::Type::SamplePlayHandle)
+			{
+				setAudioBusHandle(bus);
+				setUsesBuffer(true);
+			}
+			void play(SampleFrame* buf) override
+			{
+				const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+				for (f_cnt_t i = 0; i < fpp; ++i) { buf[i] = SampleFrame{0.0f, 0.0f}; }
+				if (!m_fired)
+				{
+					buf[0] = SampleFrame{1.0f, 1.0f};
+					m_fired = true;
+				}
+			}
+			bool isFinished() const override { return m_fired; }
+			bool isFromTrack(const Track*) const override { return false; }
+		private:
+			bool m_fired = false;
+		};
+
+		AudioBusHandle delayedBus(QStringLiteral("DelayedTrackBus"), true);
+		delayedBus.setNextMixerChannel(0);
+		delayedBus.effects()->appendEffect(new LatencyTestEffect(delayedBus.effects(), 48));
+
+		// Note: parallelBus is still alive and routed to channel 0 with 0 latency
+		mixer->recalculateLatencyCompensation();
+		QCOMPARE(delayedBus.latencySamples(), f_cnt_t{48});
+		QCOMPARE(delayedBus.pdcDelaySamples(), f_cnt_t{0});
+		QCOMPARE(parallelBus.pdcDelaySamples(), f_cnt_t{48});
+
+		QVERIFY(ae->addPlayHandle(new ImpulsePlayHandle(&delayedBus)));
+		QVERIFY(ae->addPlayHandle(new ImpulsePlayHandle(&parallelBus)));
+
+		// Hold change mutex so background AudioDummy thread doesn't consume periods concurrently.
+		// AudioEngine double-buffers output (renderNextPeriod returns previous period's buffer),
+		// so render 3 periods and collect periods 1 and 2 (corresponding to render cycles 0 and 1).
+		std::vector<SampleFrame> rendered;
+		{
+			auto lockGuard = ae->requestChangesGuard();
+			ae->renderNextPeriod(); // cycle 0 written to writeBuf; returns prior silent readBuf
+			for (int c = 0; c < 2; ++c)
+			{
+				auto span = ae->renderNextPeriod();
+				rendered.insert(rendered.end(), span.begin(), span.end());
+			}
+		}
+		ae->reclaimRetiredPlayHandles();
+
+		// Both AudioBusHandles must align at sample 48 and sum coherently to 2.0f
+		for (size_t i = 0; i < rendered.size(); ++i)
+		{
+			const float expected = (i == 48) ? 2.0f : 0.0f;
+			QVERIFY2(std::abs(rendered[i][0] - expected) < 1e-5f,
+				qPrintable(QString("Full-graph bus PDC mismatch at sample %1: got %2 expected %3")
+					.arg(i).arg(rendered[i][0]).arg(expected)));
+		}
+
+		mixer->clear();
+	}
+
+	void testSidechainRoutingAndPdcAlignment()
+	{
+		Mixer* mixer = Engine::mixer();
+		mixer->clear();
+
+		const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+		const int kickIdx = mixer->createChannel();
+		const int bassIdx = mixer->createChannel();
+		MixerChannel* kick = mixer->mixerChannel(kickIdx);
+		MixerChannel* bass = mixer->mixerChannel(bassIdx);
+
+		// Kick (40-sample latency) sends sidechain-only to Bass (no send to Master -> zero audio bleed)
+		mixer->deleteChannelSend(kickIdx, 0);
+		MixerRoute* scRoute = mixer->createChannelSend(kickIdx, bassIdx, 1.0f, /*isSidechain=*/true);
+		QVERIFY(scRoute != nullptr);
+		QVERIFY(scRoute->isSidechain());
+
+		kick->m_fxChain.appendEffect(new LatencyTestEffect(&kick->m_fxChain, 40));
+
+		// Bass runs real 2-input-bus CLAP Sidechain Ducker (org.openloops.test.sidechain_ducker)
+		EffectKey scKey(nullptr, QStringLiteral("OpenLoops Test Sidechain Ducker"));
+		scKey.attributes[QStringLiteral("id")] = QStringLiteral("org.openloops.test.sidechain_ducker");
+		Effect* ducker = Effect::instantiate(QStringLiteral("clapeffect"), &bass->m_fxChain, &scKey);
+		QVERIFY2(ducker != nullptr && ducker->isOkay(), "Failed to instantiate CLAP sidechain ducker");
+		bass->m_fxChain.appendEffect(ducker);
+
+		mixer->recalculateLatencyCompensation();
+		QCOMPARE(kick->outputLatencySamples(), f_cnt_t{40});
+		QCOMPARE(bass->inputArrivalLatencySamples(), f_cnt_t{40});
+		QCOMPARE(bass->directPdcDelaySamples(), f_cnt_t{40});
+		QCOMPARE(scRoute->pdcDelaySamples(), f_cnt_t{0});
+		QCOMPARE(mixer->totalLatencySamples(), f_cnt_t{40});
+
+		// Feed constant 1.0f into Bass and a single 1.0f Kick impulse at t = 0
+		AudioBuffer constOne(fpp);
+		constOne.allocateInterleavedBuffer();
+		std::fill(constOne.buffer(0).begin(), constOne.buffer(0).end(), 1.0f);
+		std::fill(constOne.buffer(1).begin(), constOne.buffer(1).end(), 1.0f);
+		toInterleaved(constOne.groupBuffers(0), constOne.interleavedBuffer());
+		constOne.updateAllSilenceFlags();
+
+		std::vector<SampleFrame> rendered;
+		{
+			auto lockGuard = Engine::audioEngine()->requestChangesGuard();
+			for (int period = 0; period < 2; ++period)
+			{
+				mixer->prepareMasterMix();
+				if (period == 0)
+				{
+					auto kickImpulse = makeImpulseBuffer(fpp, 0, 1.0f, 1.0f);
+					mixer->mixToChannel(kickImpulse, kickIdx);
+				}
+				mixer->mixToChannel(constOne, bassIdx);
+
+				std::vector<SampleFrame> out(static_cast<size_t>(fpp), SampleFrame{0.0f, 0.0f});
+				mixer->masterMix(out.data());
+				rendered.insert(rendered.end(), out.begin(), out.end());
+			}
+		}
+
+		// Samples 0..39: Bass delayed by 40 samples (PDC) -> 0.0f
+		// Sample 40: Kick's 40-sample-delayed impulse arrives via sidechain -> ducks Bass to 0.0f!
+		// Samples 41..: Unducked Bass -> 1.0f!
+		for (size_t i = 0; i < rendered.size(); ++i)
+		{
+			const float expected = (i <= 40) ? 0.0f : 1.0f;
+			QVERIFY2(std::abs(rendered[i][0] - expected) < 1e-5f,
+				qPrintable(QString("Sidechain PDC mismatch at sample %1: got %2 expected %3")
+					.arg(i).arg(rendered[i][0]).arg(expected)));
+		}
+
+		// Verify XML save/load round-trip preserves sidechain="1"
+		QDomDocument doc;
+		QDomElement root = doc.createElement("mixer");
+		doc.appendChild(root);
+		mixer->saveSettings(doc, root);
+
+		mixer->clear();
+		mixer->loadSettings(root);
+		QCOMPARE(mixer->numChannels(), mix_ch_t{3});
+		MixerRoute* reloadedSc = findRoute(mixer->mixerChannel(1), mixer->mixerChannel(2));
+		QVERIFY(reloadedSc != nullptr);
+		QVERIFY(reloadedSc->isSidechain());
+
+		mixer->clear();
+	}
+
+	void testZeroHeapAllocationsOnSteadyStateRtPath()
+	{
+		Mixer* mixer = Engine::mixer();
+		mixer->clear();
+
+		const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+		const int ch1Idx = mixer->createChannel();
+		const int ch2Idx = mixer->createChannel();
+		mixer->mixerChannel(ch1Idx)->m_fxChain.appendEffect(
+			new LatencyTestEffect(&mixer->mixerChannel(ch1Idx)->m_fxChain, 32));
+
+		// Also create and activate a real CLAP plugin instance
+		auto clapFx = Engine::getClapManager()->createInstance("org.openloops.test.gain_fx");
+		QVERIFY(clapFx != nullptr);
+		QVERIFY(clapFx->activate(48000.0, 1, static_cast<uint32_t>(fpp)));
+		QVERIFY(clapFx->startProcessing());
+		const auto params = clapFx->queryParams();
+		QCOMPARE(params.size(), size_t{1});
+
+		DelayLine dl;
+		dl.setDelay(64);
+		std::vector<SampleFrame> inBuf(static_cast<size_t>(fpp), SampleFrame{0.25f, -0.25f});
+		std::vector<SampleFrame> outBuf(static_cast<size_t>(fpp), SampleFrame{0.0f, 0.0f});
+
+		// Pause background AudioDummy and warm up steady-state buffers before measuring RT allocations
+		{
+			auto lockGuard = Engine::audioEngine()->requestChangesGuard();
+			mixer->prepareMasterMix();
+			mixer->masterMix(outBuf.data());
+			clapFx->process(inBuf.data(), outBuf.data(), static_cast<uint32_t>(fpp));
+			dl.process(inBuf.data(), outBuf.data(), fpp);
+
+			// Now assert ZERO heap allocations on steady-state RT hot paths
+			RtAllocGuard guard;
+			for (int iter = 0; iter < 4; ++iter)
+			{
+				// 1. Lock-free CLAP event push + sort + process
+				clapFx->setParamValue(params[0].id, 1.5, 4);
+				clapFx->setParamValue(params[0].id, 1.25, 0);
+				clapFx->pushNoteOn(0, 60, 0.8, -1, 2);
+				clapFx->process(inBuf.data(), outBuf.data(), static_cast<uint32_t>(fpp));
+
+				// 2. PDC DelayLine processing
+				dl.process(inBuf.data(), outBuf.data(), fpp);
+
+				// 3. Full-graph Mixer PDC recalculation + prepareMasterMix
+				mixer->prepareMasterMix();
+			}
+			QCOMPARE(guard.count(), size_t{0});
+		}
+
+		(void)ch2Idx;
+		mixer->clear();
 	}
 };
 
