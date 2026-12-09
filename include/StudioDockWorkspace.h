@@ -50,7 +50,7 @@ public:
 		Count
 	};
 
-	static constexpr int kStateVersion = 1;
+	static constexpr int kStateVersion = 2;
 
 	explicit StudioDockWorkspace(QWidget* parent = nullptr);
 	~StudioDockWorkspace() override = default;
@@ -75,6 +75,7 @@ public:
 	bool restoreDockState(const QByteArray& state);
 
 	int visibleDockCount() const;
+	int dockedVisibleCount() const;
 
 protected:
 	bool eventFilter(QObject* watched, QEvent* event) override;

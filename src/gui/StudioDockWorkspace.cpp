@@ -18,15 +18,18 @@
 
 #include "StudioDockWorkspace.h"
 
+#include <QApplication>
 #include <QDockWidget>
 #include <QEvent>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QTabBar>
 #include <QToolButton>
+#include <QWindow>
 #include <algorithm>
 
 namespace lmms::gui
@@ -34,6 +37,11 @@ namespace lmms::gui
 
 namespace
 {
+
+bool isWaylandSession()
+{
+	return QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
+}
 
 class DockTitleBar final : public QFrame
 {
@@ -98,10 +106,55 @@ public:
 	}
 
 protected:
+	void mousePressEvent(QMouseEvent* event) override
+	{
+		// On Wayland, client-side QDockWidget drag calls grabMouse() and QWidget::move(),
+		// which Wayland rejects for non-popup windows. Use native compositor startSystemMove()
+		// when dragging an already-floating panel, while preserving double-click to re-dock.
+		if (event->button() == Qt::LeftButton && m_dock && m_dock->isFloating() && isWaylandSession())
+		{
+			m_dragStartPos = event->pos();
+			m_waylandMovePending = true;
+			event->accept();
+			return;
+		}
+		QFrame::mousePressEvent(event);
+	}
+
+	void mouseMoveEvent(QMouseEvent* event) override
+	{
+		if (m_waylandMovePending && m_dock && m_dock->isFloating() && (event->buttons() & Qt::LeftButton))
+		{
+			if ((event->pos() - m_dragStartPos).manhattanLength() >= QApplication::startDragDistance())
+			{
+				m_waylandMovePending = false;
+				if (QWindow* wh = m_dock->windowHandle())
+				{
+					wh->startSystemMove();
+				}
+			}
+			event->accept();
+			return;
+		}
+		QFrame::mouseMoveEvent(event);
+	}
+
+	void mouseReleaseEvent(QMouseEvent* event) override
+	{
+		if (m_waylandMovePending)
+		{
+			m_waylandMovePending = false;
+			event->accept();
+			return;
+		}
+		QFrame::mouseReleaseEvent(event);
+	}
+
 	void mouseDoubleClickEvent(QMouseEvent* event) override
 	{
 		if (event->button() == Qt::LeftButton && m_dock)
 		{
+			m_waylandMovePending = false;
 			m_dock->setFloating(!m_dock->isFloating());
 			event->accept();
 			return;
@@ -114,6 +167,8 @@ private:
 	QLabel* m_titleLabel = nullptr;
 	QToolButton* m_floatBtn = nullptr;
 	QToolButton* m_closeBtn = nullptr;
+	QPoint m_dragStartPos;
+	bool m_waylandMovePending = false;
 };
 
 } // namespace
@@ -121,13 +176,21 @@ private:
 StudioDockWorkspace::StudioDockWorkspace(QWidget* parent)
 	: QMainWindow(parent, Qt::Widget)
 {
+	// QMainWindow's constructor unconditionally ORs Qt::Window into window flags.
+	// Reset to Qt::Widget when parented so this container stays embedded inside
+	// MainWindow's workspace stack instead of detaching as a separate top-level window.
+	if (parent)
+	{
+		setWindowFlags(Qt::Widget);
+	}
 	setObjectName(QStringLiteral("studioDockWorkspace"));
 	setCentralWidget(nullptr);
+	// Avoid QMainWindow::GroupedDragging: Qt 6's QDockWidgetGroupWindow triggers
+	// use-after-free crashes when tearing or re-docking tabs, especially under Wayland.
 	setDockOptions(
 		QMainWindow::AllowNestedDocks |
 		QMainWindow::AllowTabbedDocks |
-		QMainWindow::AnimatedDocks |
-		QMainWindow::GroupedDragging);
+		QMainWindow::AnimatedDocks);
 	setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
 	setAnimated(true);
 }
@@ -159,6 +222,10 @@ QDockWidget* StudioDockWorkspace::registerPanel(
 		QDockWidget::DockWidgetClosable);
 	dock->setTitleBarWidget(new DockTitleBar(dock, title, icon));
 	dock->setWidget(content);
+	if (content->isWindow())
+	{
+		content->setWindowFlags(Qt::Widget);
+	}
 	content->setVisible(true);
 
 	dock->installEventFilter(this);
@@ -574,6 +641,19 @@ int StudioDockWorkspace::visibleDockCount() const
 	return count;
 }
 
+int StudioDockWorkspace::dockedVisibleCount() const
+{
+	int count = 0;
+	for (QDockWidget* dock : m_docks)
+	{
+		if (dock && !dock->isHidden() && !dock->isFloating())
+		{
+			++count;
+		}
+	}
+	return count;
+}
+
 bool StudioDockWorkspace::eventFilter(QObject* watched, QEvent* event)
 {
 	if (event->type() == QEvent::Show)
@@ -582,7 +662,10 @@ bool StudioDockWorkspace::eventFilter(QObject* watched, QEvent* event)
 		{
 			if (auto* dock = qobject_cast<QDockWidget*>(watched))
 			{
-				dock->raise();
+				if (!dock->isFloating())
+				{
+					dock->raise();
+				}
 				if (dock->widget()) { dock->widget()->show(); }
 			}
 		}
@@ -593,7 +676,7 @@ bool StudioDockWorkspace::eventFilter(QObject* watched, QEvent* event)
 		{
 			if (auto* w = qobject_cast<QWidget*>(watched))
 			{
-				if (QDockWidget* dock = dockForWidget(w); dock && !dock->isHidden())
+				if (QDockWidget* dock = dockForWidget(w); dock && !dock->isHidden() && !dock->isFloating())
 				{
 					dock->raise();
 				}
@@ -607,7 +690,7 @@ void StudioDockWorkspace::paintEvent(QPaintEvent* event)
 {
 	QMainWindow::paintEvent(event);
 
-	if (visibleDockCount() == 0)
+	if (dockedVisibleCount() == 0)
 	{
 		QPainter p(this);
 		p.fillRect(rect(), QColor(18, 22, 30));

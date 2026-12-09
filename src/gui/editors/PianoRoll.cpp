@@ -5155,7 +5155,7 @@ void PianoRoll::updatePositionLinePos()
 
 void PianoRoll::updatePositionLineHeight()
 {
-	m_positionLine->setFixedHeight(keyAreaBottom() - keyAreaTop());
+	m_positionLine->setFixedHeight(std::max(0, keyAreaBottom() - keyAreaTop()));
 }
 
 

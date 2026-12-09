@@ -2185,7 +2185,7 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 		const QByteArray savedState = QByteArray::fromBase64(
 			ConfigManager::inst()->value("ui", "dockstate").toLatin1());
 		if (!savedState.isEmpty() && m_dockWorkspace->restoreDockState(savedState)
-			&& m_dockWorkspace->visibleDockCount() > 0)
+			&& m_dockWorkspace->dockedVisibleCount() > 0)
 		{
 			m_activeLayout = WorkspaceLayout::Free;
 			for (auto* btn : m_layoutButtons)

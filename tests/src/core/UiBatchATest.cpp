@@ -16,8 +16,10 @@
 #include <QDir>
 #include <QDockWidget>
 #include <QLabel>
+#include <QMainWindow>
 #include <QPixmap>
 #include <QRect>
+#include <QStackedWidget>
 #include <QTabBar>
 #include <QtTest>
 
@@ -301,6 +303,63 @@ private slots:
 		QCOMPARE(extracted, static_cast<QWidget*>(notesW));
 		QCOMPARE(ws.dockForWidget(notesW), nullptr);
 		delete extracted;
+	}
+
+	void testStudioDockWorkspaceEmbeddedWindowFlagsAndWaylandSafety()
+	{
+		QMainWindow host;
+		host.resize(1280, 720);
+		auto* stack = new QStackedWidget(&host);
+		host.setCentralWidget(stack);
+
+		// Mirror MainWindow: construct StudioDockWorkspace with QStackedWidget as parent
+		auto* ws = new StudioDockWorkspace(stack);
+		stack->addWidget(ws);
+		stack->setCurrentWidget(ws);
+
+		// Must stay embedded (not a separate top-level Qt::Window) and must NOT enable GroupedDragging
+		QVERIFY2(!ws->isWindow(), "Parented StudioDockWorkspace must not remain a top-level Qt::Window");
+		QVERIFY2(!(ws->dockOptions() & QMainWindow::GroupedDragging),
+			"GroupedDragging must be disabled to avoid Qt 6 QDockWidgetGroupWindow crashes");
+
+		// Mirror Editor (QMainWindow subclass) + standard QWidget panels
+		auto* fakeSongEditor = new QMainWindow();
+		fakeSongEditor->setMinimumSize(160, 100);
+		auto* fakeMixer = new QLabel(QStringLiteral("Mixer"));
+		fakeMixer->setMinimumSize(160, 100);
+
+		QDockWidget* songDock = ws->registerPanel(
+			StudioDockWorkspace::PanelId::SongEditor, fakeSongEditor,
+			QStringLiteral("Song Editor"), QStringLiteral("dock_song_editor"));
+		QDockWidget* mixerDock = ws->registerPanel(
+			StudioDockWorkspace::PanelId::Mixer, fakeMixer,
+			QStringLiteral("Mixer"), QStringLiteral("dock_mixer"));
+		QVERIFY(songDock && mixerDock);
+		QVERIFY(!fakeSongEditor->isWindow());
+
+		ws->applyPreset(MainWindow::WorkspaceLayout::Arrange);
+		host.show();
+		QCoreApplication::processEvents();
+
+		QVERIFY(!ws->isWindow());
+		QVERIFY(!songDock->isFloating() && !mixerDock->isFloating());
+		QCOMPARE(ws->visibleDockCount(), 2);
+		QCOMPARE(ws->dockedVisibleCount(), 2);
+		QVERIFY(ws->width() >= 1000 && ws->height() >= 600);
+
+		// Floating a dock reduces dockedVisibleCount while keeping visibleDockCount unchanged
+		mixerDock->setFloating(true);
+		QCoreApplication::processEvents();
+		QCOMPARE(ws->visibleDockCount(), 2);
+		QCOMPARE(ws->dockedVisibleCount(), 1);
+		mixerDock->setFloating(false);
+		QCoreApplication::processEvents();
+		QCOMPARE(ws->dockedVisibleCount(), 2);
+
+		// Legacy v1 state (from pre-fix broken layouts) must be rejected cleanly
+		const QByteArray legacyV1 = ws->saveState(1);
+		QVERIFY(!legacyV1.isEmpty());
+		QVERIFY(!ws->restoreDockState(legacyV1));
 	}
 };
 
