@@ -1,0 +1,368 @@
+/*
+ * PatternEditorTest.cpp - Unit tests for Pattern Editor overhaul:
+ *   polymeter, polyrhythm, global swing, Euclidean/fill/rotate/humanize,
+ *   ASCII step notation, micro-shift persistence, and pattern_steps RPC.
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include <QDomDocument>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QtTest>
+
+#include "AudioEngine.h"
+#include "Engine.h"
+#include "InstrumentTrack.h"
+#include "MidiClip.h"
+#include "Note.h"
+#include "OpenLoopsRpcServer.h"
+#include "PatternStore.h"
+#include "Song.h"
+#include "Track.h"
+
+using namespace lmms;
+
+class PatternEditorTest : public QObject
+{
+	Q_OBJECT
+
+private:
+	InstrumentTrack* addPatternTrack(const QString& name)
+	{
+		auto* ps = Engine::patternStore();
+		auto* track = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		track->loadInstrument(QStringLiteral("kicker"));
+		track->setName(name);
+		if (ps->numOfPatterns() == 0)
+		{
+			Engine::getSong()->addPatternTrack();
+		}
+		if (track->numOfClips() == 0)
+		{
+			track->createClipsForPattern(0);
+		}
+		return track;
+	}
+
+private slots:
+	void initTestCase()
+	{
+		qputenv("OPENLOOPS_DISABLE_RPC", "1");
+		Engine::init(true);
+		Engine::getSong()->createNewProject();
+		// Clear default tracks so each test controls PatternStore cleanly
+		Engine::patternStore()->clearAllTracks();
+		Engine::patternStore()->setSwingPercent(0.0f);
+		if (Engine::patternStore()->numOfPatterns() == 0)
+		{
+			Engine::getSong()->addPatternTrack();
+		}
+	}
+
+	void cleanup()
+	{
+		Engine::patternStore()->clearAllTracks();
+		Engine::patternStore()->setSwingPercent(0.0f);
+		if (Engine::audioEngine())
+		{
+			Engine::audioEngine()->clearNewPlayHandles();
+		}
+	}
+
+	void cleanupTestCase()
+	{
+		Engine::destroy();
+	}
+
+	void polyrhythmicDivisionsExactTicks()
+	{
+		auto* tr = addPatternTrack(QStringLiteral("PolyTrack"));
+		auto* clip = static_cast<MidiClip*>(tr->getClip(0));
+		QVERIFY(clip != nullptr);
+
+		struct DivCheck
+		{
+			MidiClip::StepDivision div;
+			const char* label;
+			int stepsPerBar;
+			int beatGroup;
+			int beat1Step; // step index landing on quarter-note beat 1 (tick 48)
+		};
+		const DivCheck checks[] = {
+			{MidiClip::StepDivision::Eighth,           "1/8",   8,  2, 2},
+			{MidiClip::StepDivision::EighthTriplet,    "1/8T",  12, 3, 3},
+			{MidiClip::StepDivision::Sixteenth,        "1/16",  16, 4, 4},
+			{MidiClip::StepDivision::SixteenthTriplet, "1/16T", 24, 6, 6},
+			{MidiClip::StepDivision::ThirtySecond,     "1/32",  32, 4, 8},
+			{MidiClip::StepDivision::Quintuplet,       "5:4",   20, 5, 5},
+			{MidiClip::StepDivision::Septuplet,        "7:4",   28, 7, 7},
+		};
+
+		for (const auto& c : checks)
+		{
+			bool ok = false;
+			QCOMPARE(MidiClip::stepDivisionLabel(c.div), QString::fromLatin1(c.label));
+			QCOMPARE(MidiClip::stepDivisionFromString(QString::fromLatin1(c.label), &ok), c.div);
+			QVERIFY(ok);
+
+			clip->setStepDivision(c.div, false);
+			clip->setStepCount(c.stepsPerBar);
+
+			QCOMPARE(clip->stepsPerBar(), c.stepsPerBar);
+			QCOMPARE(clip->beatGroupSize(), c.beatGroup);
+			QCOMPARE(clip->stepTickPosition(0), tick_t{0});
+			QCOMPARE(clip->stepTickPosition(c.beat1Step), tick_t{48});
+			QCOMPARE(clip->stepLoopTicks(), tick_t{192});
+		}
+
+		// Verify switching division repositions existing notes cleanly
+		clip->setStepDivision(MidiClip::StepDivision::Sixteenth, false);
+		clip->setStepCount(12);
+		clip->clearNotes();
+		clip->setStep(0, true);
+		clip->setStep(3, true);
+		QCOMPARE(clip->noteAtStep(3)->pos().getTicks(), tick_t{36});
+
+		clip->setStepDivision(MidiClip::StepDivision::EighthTriplet, false);
+		QVERIFY(clip->noteAtStep(0) != nullptr);
+		QVERIFY(clip->noteAtStep(3) != nullptr);
+		QCOMPARE(clip->noteAtStep(3)->pos().getTicks(), tick_t{48});
+	}
+
+	void polymetricPlaybackWrapsIndependently()
+	{
+		auto* ps = Engine::patternStore();
+		auto* kickTr = addPatternTrack(QStringLiteral("Kick16"));
+		auto* percTr = addPatternTrack(QStringLiteral("Perc5"));
+
+		auto* kickClip = static_cast<MidiClip*>(kickTr->getClip(0));
+		auto* percClip = static_cast<MidiClip*>(percTr->getClip(0));
+
+		// 16-step kick hits only on step 0 (tick 0)
+		kickClip->setStepCount(16);
+		kickClip->clearNotes();
+		kickClip->setStep(0, true);
+
+		// 5-step polymeter perc hits on step 0 -> should wrap every 60 ticks (0, 60, 120, 180)
+		percClip->setStepCount(5);
+		percClip->clearNotes();
+		percClip->setStep(0, true);
+		QCOMPARE(percClip->stepLoopTicks(), tick_t{60});
+
+		// Mute kick clip first to count exact perc triggers across 1 bar (192 ticks)
+		kickClip->toggleMute();
+		QVector<int> percTriggerTicks;
+		for (int t = 0; t < 192; ++t)
+		{
+			if (ps->play(TimePos(t), 64, 0, 0))
+			{
+				percTriggerTicks.push_back(t);
+			}
+		}
+		QCOMPARE(percTriggerTicks, (QVector<int>{0, 60, 120, 180}));
+
+		// Now unmute kick clip and mute perc clip — kick must trigger only on tick 0
+		kickClip->toggleMute();
+		percClip->toggleMute();
+		QVector<int> kickTriggerTicks;
+		for (int t = 0; t < 192; ++t)
+		{
+			if (ps->play(TimePos(t), 64, 0, 0))
+			{
+				kickTriggerTicks.push_back(t);
+			}
+		}
+		QCOMPARE(kickTriggerTicks, (QVector<int>{0}));
+	}
+
+	void globalSwingDelaysOddStepsOnlyAndPersistsXml()
+	{
+		auto* ps = Engine::patternStore();
+		auto* hatTr = addPatternTrack(QStringLiteral("SwungHat"));
+		auto* hatClip = static_cast<MidiClip*>(hatTr->getClip(0));
+
+		hatClip->setStepCount(16);
+		hatClip->setStepDivision(MidiClip::StepDivision::Sixteenth, false);
+		hatClip->clearNotes();
+		hatClip->setStep(0, true); // even step -> tick 0
+		hatClip->setStep(1, true); // odd step  -> tick 12 straight, tick 16 at 100% swing
+		hatClip->setStep(2, true); // even step -> tick 24
+
+		// Straight (0% swing)
+		ps->setSwingPercent(0.0f);
+		QVector<int> straightTicks;
+		for (int t = 0; t < 36; ++t)
+		{
+			if (ps->play(TimePos(t), 64, 0, 0))
+			{
+				straightTicks.push_back(t);
+			}
+		}
+		QCOMPARE(straightTicks, (QVector<int>{0, 12, 24}));
+
+		// Full triplet shuffle (100% swing -> +4 ticks on odd 1/16 steps)
+		ps->setSwingPercent(100.0f);
+		QVector<int> swungTicks;
+		for (int t = 0; t < 36; ++t)
+		{
+			if (ps->play(TimePos(t), 64, 0, 0))
+			{
+				swungTicks.push_back(t);
+			}
+		}
+		QCOMPARE(swungTicks, (QVector<int>{0, 16, 24}));
+
+		// XML persistence of PatternStore swing + MidiClip step_div
+		hatClip->setStepDivision(MidiClip::StepDivision::Quintuplet, false);
+		QDomDocument doc;
+		QDomElement root = doc.createElement(QStringLiteral("root"));
+		doc.appendChild(root);
+		QDomElement psEl = doc.createElement(QStringLiteral("trackcontainer"));
+		root.appendChild(psEl);
+		ps->saveSettings(doc, psEl);
+		QCOMPARE(psEl.attribute(QStringLiteral("swing")).toFloat(), 100.0f);
+
+		// Restore clip XML independently to confirm step_div round-trip
+		QDomElement clipEl = doc.createElement(QStringLiteral("midiclip"));
+		hatClip->saveSettings(doc, clipEl);
+		QCOMPARE(clipEl.attribute(QStringLiteral("step_div")).toInt(), static_cast<int>(MidiClip::StepDivision::Quintuplet));
+
+		auto* hatTr2 = addPatternTrack(QStringLiteral("RestoredHat"));
+		auto* hatClip2 = static_cast<MidiClip*>(hatTr2->getClip(0));
+		hatClip2->loadSettings(clipEl);
+		QCOMPARE(hatClip2->stepDivision(), MidiClip::StepDivision::Quintuplet);
+		QCOMPARE(hatClip2->stepCount(), 16);
+	}
+
+	void euclideanFillRotateAndHumanize()
+	{
+		auto* tr = addPatternTrack(QStringLiteral("EuclidTrack"));
+		auto* clip = static_cast<MidiClip*>(tr->getClip(0));
+
+		// Tresillo E(3, 8)
+		clip->applyEuclidean(3, 8, 0);
+		QCOMPARE(clip->stepCount(), 8);
+		QCOMPARE(clip->toAsciiPattern(false), QStringLiteral("x..x..x."));
+
+		// Rotation +1
+		clip->rotateSteps(1);
+		QCOMPARE(clip->toAsciiPattern(false), QStringLiteral(".x..x..x"));
+
+		// Bossa Nova E(5, 16)
+		clip->applyEuclidean(5, 16, 0);
+		QCOMPARE(clip->stepCount(), 16);
+		QCOMPARE(clip->toAsciiPattern(true), QStringLiteral("x... x..x ..x. .x.."));
+
+		// Fill every 4 steps
+		clip->fillEveryNSteps(4);
+		QCOMPARE(clip->toAsciiPattern(true), QStringLiteral("x... x... x... x..."));
+
+		// Deterministic humanize modifies velocities/timing within bounds
+		clip->humanizeSteps(20, 2, 1337);
+		bool anyVelChanged = false;
+		for (int s : {0, 4, 8, 12})
+		{
+			const Note* n = clip->noteAtStep(s);
+			QVERIFY(n != nullptr);
+			QVERIFY(n->getVolume() >= 25 && n->getVolume() <= MaxVolume);
+			if (n->getVolume() != DefaultVolume) { anyVelChanged = true; }
+			const int sh = clip->stepShiftTicks(s);
+			QVERIFY(sh >= -2 && sh <= 2);
+		}
+		QVERIFY(anyVelChanged);
+	}
+
+	void asciiPatternRoundTripAndMicroShift()
+	{
+		auto* tr = addPatternTrack(QStringLiteral("AsciiTrack"));
+		auto* clip = static_cast<MidiClip*>(tr->getClip(0));
+
+		QVERIFY(clip->applyAsciiPattern(QStringLiteral("X... | x... | o... | ....")));
+		QCOMPARE(clip->stepCount(), 16);
+		QCOMPARE(clip->toAsciiPattern(true), QStringLiteral("X... x... o... ...."));
+		QVERIFY(clip->noteAtStep(0)->getVolume() >= 120);
+		QCOMPARE(clip->noteAtStep(4)->getVolume(), DefaultVolume);
+		QVERIFY(clip->noteAtStep(8)->getVolume() <= 65);
+		QVERIFY(clip->noteAtStep(12) == nullptr);
+
+		// Micro-shift preserves noteAtStep & stepIndexForTick
+		clip->setStepShiftTicks(4, 3);
+		QCOMPARE(clip->stepShiftTicks(4), 3);
+		QVERIFY(clip->noteAtStep(4) != nullptr);
+		QCOMPARE(clip->noteAtStep(4)->pos().getTicks(), tick_t{48 + 3});
+		QCOMPARE(clip->stepIndexForTick(51), 4);
+
+		// Polymetric ASCII string automatically sets step count
+		QVERIFY(clip->applyAsciiPattern(QStringLiteral("X.x.o")));
+		QCOMPARE(clip->stepCount(), 5);
+		QCOMPARE(clip->stepLoopTicks(), tick_t{60});
+		QCOMPARE(clip->toAsciiPattern(false), QStringLiteral("X.x.o"));
+
+		// Empty / invalid ASCII input leaves clip untouched and returns false
+		QVERIFY(!clip->applyAsciiPattern(QStringLiteral("   |||  ")));
+		QCOMPARE(clip->stepCount(), 5);
+	}
+
+	void patternStepsRpcEndToEnd()
+	{
+		addPatternTrack(QStringLiteral("RpcKick"));
+		OpenLoopsRpcServer server;
+
+		// Set ASCII + polymeter + polyrhythm + swing in one RPC call
+		QJsonObject req;
+		req["jsonrpc"] = "2.0";
+		req["id"] = 1;
+		req["method"] = "pattern_steps";
+		req["params"] = QJsonObject{
+			{"track", "RpcKick"},
+			{"division", "1/8T"},
+			{"ascii", "X.. x.. o.. x.."},
+			{"swing", 35}
+		};
+
+		const QJsonObject resp = server.dispatchRequest(req);
+		QVERIFY(!resp.contains("error"));
+		const QJsonObject res = resp["result"].toObject();
+		QCOMPARE(res["track"].toString(), QStringLiteral("RpcKick"));
+		QCOMPARE(res["steps"].toInt(), 12);
+		QCOMPARE(res["division"].toString(), QStringLiteral("1/8T"));
+		QCOMPARE(res["loop_ticks"].toInt(), 192);
+		QCOMPARE(res["ascii"].toString(), QStringLiteral("X.. x.. o.. x.."));
+		QCOMPARE(res["swing"].toDouble(), 35.0);
+
+		// Euclidean + rotate via RPC
+		QJsonObject req2;
+		req2["jsonrpc"] = "2.0";
+		req2["id"] = 2;
+		req2["method"] = "pattern_steps";
+		req2["params"] = QJsonObject{
+			{"track", 0},
+			{"division", "1/16"},
+			{"euclidean", QJsonObject{{"hits", 3}, {"steps", 8}, {"rotation", 0}}}
+		};
+		const QJsonObject res2 = server.dispatchRequest(req2)["result"].toObject();
+		QCOMPARE(res2["steps"].toInt(), 8);
+		QCOMPARE(res2["ascii"].toString(), QStringLiteral("x..x ..x."));
+
+		// List all pattern tracks when track is omitted
+		QJsonObject req3;
+		req3["jsonrpc"] = "2.0";
+		req3["id"] = 3;
+		req3["method"] = "pattern_steps";
+		req3["params"] = QJsonObject{};
+		const QJsonObject res3 = server.dispatchRequest(req3)["result"].toObject();
+		QCOMPARE(res3["swing"].toDouble(), 35.0);
+		QCOMPARE(res3["tracks"].toArray().size(), 1);
+	}
+};
+
+QTEST_MAIN(PatternEditorTest)
+#include "PatternEditorTest.moc"

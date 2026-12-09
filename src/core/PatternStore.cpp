@@ -25,8 +25,12 @@
 
 #include "PatternStore.h"
 
+#include <algorithm>
+#include <QDomElement>
+
 #include "Clip.h"
 #include "Engine.h"
+#include "MidiClip.h"
 #include "PatternTrack.h"
 #include "Song.h"
 
@@ -36,9 +40,33 @@ namespace lmms
 
 PatternStore::PatternStore() :
 	TrackContainer(),
-	m_patternComboBoxModel(this)
+	m_patternComboBoxModel(this),
+	m_swingModel(0.0f, 0.0f, 100.0f, 1.0f, this, tr("Swing"))
 {
 	setType(Type::Pattern);
+}
+
+
+void PatternStore::saveSettings(QDomDocument& doc, QDomElement& parent)
+{
+	TrackContainer::saveSettings(doc, parent);
+	if (m_swingModel.value() > 0.0f)
+	{
+		parent.setAttribute("swing", m_swingModel.value());
+	}
+}
+
+
+void PatternStore::loadSettings(const QDomElement& el)
+{
+	m_swingModel.setValue(std::clamp(el.attribute("swing", "0").toFloat(), 0.0f, 100.0f));
+	TrackContainer::loadSettings(el);
+}
+
+
+void PatternStore::setSwingPercent(float percent)
+{
+	m_swingModel.setValue(std::clamp(percent, 0.0f, 100.0f));
 }
 
 
@@ -48,17 +76,35 @@ bool PatternStore::play(TimePos start, f_cnt_t frames, f_cnt_t offset, int clipN
 {
 	bool notePlayed = false;
 
-	if (lengthOfPattern(clipNum) <= 0)
+	const bar_t patBars = lengthOfPattern(clipNum);
+	if (patBars <= 0)
 	{
 		return false;
 	}
 
-	start = start % (lengthOfPattern(clipNum) * TimePos::ticksPerBar());
+	const tick_t patLenTicks = patBars * TimePos::ticksPerBar();
+	const tick_t rawTicks = start.getTicks();
+	const tick_t wrappedDefault = ((rawTicks % patLenTicks) + patLenTicks) % patLenTicks;
 
 	const TrackList& tl = tracks();
-	for (Track * t : tl)
+	for (Track* t : tl)
 	{
-		if (t->play(start, frames, offset, clipNum))
+		TimePos trackStart(wrappedDefault);
+		if (clipNum >= 0 && t->type() == Track::Type::Instrument && clipNum < t->numOfClips())
+		{
+			if (const auto* mc = dynamic_cast<MidiClip*>(t->getClip(clipNum));
+				mc && mc->type() == MidiClip::Type::BeatClip)
+			{
+				const tick_t loopTicks = mc->stepLoopTicks();
+				if (loopTicks > 0)
+				{
+					const tick_t wrapped = ((rawTicks % loopTicks) + loopTicks) % loopTicks;
+					trackStart = TimePos(wrapped);
+				}
+			}
+		}
+
+		if (t->play(trackStart, frames, offset, clipNum))
 		{
 			notePlayed = true;
 		}

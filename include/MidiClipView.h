@@ -63,10 +63,16 @@ public:
 	QColor const & getMutedNoteBorderColor() const { return m_mutedNoteBorderColor; }
 	void setMutedNoteBorderColor(QColor const & color) { m_mutedNoteBorderColor = color; }
 
+	static constexpr int StepPillWidth = 60;
+
 	// Returns true if selection can be merged and false if not
 	static bool canMergeSelection(QVector<ClipView*> clipvs);
 	static void mergeClips(QVector<ClipView*> clipvs);
 	static void bulkClearNotesOutOfBounds(QVector<ClipView*> clipvs);
+
+	int stepGridWidth() const;
+	QRect stepPillRect() const;
+	int stepAtX(int x) const;
 
 public slots:
 	lmms::MidiClip* getMidiClip();
@@ -82,17 +88,26 @@ protected slots:
 	void changeName();
 	void transposeSelection();
 	void clearNotesOutOfBounds();
+	void openEuclideanDialog();
+	void copyStepsAsAscii();
+	void openPasteAsciiDialog();
 
 
 protected:
 	void constructContextMenu( QMenu * ) override;
 	void mousePressEvent( QMouseEvent * _me ) override;
+	void mouseMoveEvent( QMouseEvent * _me ) override;
+	void mouseReleaseEvent( QMouseEvent * _me ) override;
+	void leaveEvent( QEvent * _le ) override;
 	void mouseDoubleClickEvent( QMouseEvent * _me ) override;
 	void paintEvent( QPaintEvent * pe ) override;
 	void wheelEvent( QWheelEvent * _we ) override;
 
 
 private:
+	void showStepConfigPopup(const QPoint& globalPos);
+	void notifyPatternEditorActiveClip();
+
 	QPixmap m_stepBtnOn0 = embed::getIconPixmap("step_btn_on_0");
 	QPixmap m_stepBtnOn200 = embed::getIconPixmap("step_btn_on_200");
 	QPixmap m_stepBtnOff = embed::getIconPixmap("step_btn_off");
@@ -110,6 +125,11 @@ private:
 	QStaticText m_staticTextName;
 
 	bool m_legacySEPattern;
+	bool m_stepDragging = false;
+	bool m_stepDragPaintState = true;
+	int m_lastPaintedStep = -1;
+	int m_hoverStep = -1;
+	bool m_hoverPill = false;
 
 	bool isResizableBeforeStart() override { return false; }
 	

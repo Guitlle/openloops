@@ -1110,6 +1110,7 @@ void Song::clearProject()
 	}
 	QCoreApplication::sendPostedEvents();
 	Engine::patternStore()->clearAllTracks();
+	Engine::patternStore()->setSwingPercent(0.0f);
 	clearAllTracks();
 
 	Engine::mixer()->clear();

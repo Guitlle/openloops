@@ -26,6 +26,7 @@
 #define LMMS_PATTERN_STORE_H
 
 #include "TrackContainer.h"
+#include "AutomatableModel.h"
 #include "ComboBoxModel.h"
 
 namespace lmms
@@ -73,6 +74,9 @@ public:
 
 	void updateAfterTrackAdd() override;
 
+	void saveSettings(QDomDocument& doc, QDomElement& parent) override;
+	void loadSettings(const QDomElement& el) override;
+
 	inline QString nodeName() const override
 	{
 		return "patternstore";
@@ -92,6 +96,11 @@ public:
 	void fixIncorrectPositions();
 	void createClipsForPattern(int pattern);
 
+	FloatModel* swingModel() { return &m_swingModel; }
+	const FloatModel* swingModel() const { return &m_swingModel; }
+	float swingPercent() const { return m_swingModel.value(); }
+	void setSwingPercent(float percent);
+
 	AutomatedValueMap automatedValuesAt(TimePos time, int clipNum) const override;
 
 public slots:
@@ -104,6 +113,7 @@ signals:
 
 private:
 	ComboBoxModel m_patternComboBoxModel;
+	FloatModel m_swingModel;
 
 
 	// Where the pattern selection combo box is

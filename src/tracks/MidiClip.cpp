@@ -26,6 +26,9 @@
 #include "MidiClip.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <random>
 #include <QDomElement>
 
 #include "GuiApplication.h"
@@ -43,7 +46,8 @@ MidiClip::MidiClip( InstrumentTrack * _instrument_track ) :
 	Clip( _instrument_track ),
 	m_instrumentTrack( _instrument_track ),
 	m_clipType( Type::BeatClip ),
-	m_steps( TimePos::stepsPerBar() )
+	m_steps( TimePos::stepsPerBar() ),
+	m_stepDivision( StepDivision::Sixteenth )
 {
 	if (_instrument_track->trackContainer()	== Engine::patternStore())
 	{
@@ -59,7 +63,8 @@ MidiClip::MidiClip( const MidiClip& other ) :
 	Clip(other),
 	m_instrumentTrack( other.m_instrumentTrack ),
 	m_clipType( other.m_clipType ),
-	m_steps( other.m_steps )
+	m_steps( other.m_steps ),
+	m_stepDivision( other.m_stepDivision )
 {
 	for (const auto& note : other.m_notes)
 	{
@@ -100,7 +105,17 @@ void MidiClip::resizeToFirstTrack()
 				const auto currentClipIt = std::ranges::find(instrumentTrackClips, this);
 				unsigned int currentClip = currentClipIt != instrumentTrackClips.end() ?
 					std::distance(instrumentTrackClips.begin(), currentClipIt) : -1;
-				m_steps = static_cast<MidiClip*>(track->getClip(currentClip))->m_steps;
+				if (currentClip < static_cast<unsigned int>(track->numOfClips()))
+				{
+					const auto* firstClip = static_cast<MidiClip*>(track->getClip(currentClip));
+					const int perBar = std::max(1, TimePos::stepsPerBar());
+					if (firstClip->m_stepDivision == StepDivision::Sixteenth
+						&& firstClip->m_steps >= perBar
+						&& (firstClip->m_steps % perBar) == 0)
+					{
+						m_steps = firstClip->m_steps;
+					}
+				}
 			}
 			break;
 		}
@@ -156,7 +171,7 @@ void MidiClip::updateLength()
 
 TimePos MidiClip::beatClipLength() const
 {
-	tick_t max_length = TimePos::ticksPerBar();
+	tick_t max_length = std::max<tick_t>(TimePos::ticksPerBar(), stepLoopTicks());
 
 	for (const auto& note : m_notes)
 	{
@@ -166,9 +181,9 @@ TimePos MidiClip::beatClipLength() const
 		}
 	}
 
-	if (m_steps != TimePos::stepsPerBar())
+	if (m_steps != stepsPerBar() || m_stepDivision != StepDivision::Sixteenth)
 	{
-		max_length = m_steps * TimePos::ticksPerBar() / TimePos::stepsPerBar();
+		max_length = std::max<tick_t>(TimePos::ticksPerBar(), stepLoopTicks());
 	}
 
 	return TimePos{max_length}.nextFullBar() * TimePos::ticksPerBar();
@@ -238,15 +253,40 @@ NoteVector::const_iterator MidiClip::removeNote(Note* note)
 // Returns a pointer to the note at specified step, or nullptr if note doesn't exist
 Note * MidiClip::noteAtStep(int step)
 {
+	return const_cast<Note*>(static_cast<const MidiClip*>(this)->noteAtStep(step));
+}
+
+const Note * MidiClip::noteAtStep(int step) const
+{
+	if (step < 0)
+	{
+		return nullptr;
+	}
+	const tick_t baseTick = stepTickPosition(step);
 	for (const auto& note : m_notes)
 	{
-		if (note->pos() == TimePos::stepPosition(step)
-			&& note->type() == Note::Type::Step)
+		if (note->pos() == baseTick && note->type() == Note::Type::Step)
 		{
 			return note;
 		}
 	}
-	return nullptr;
+	const int tol = maxStepShiftTicks();
+	const Note* best = nullptr;
+	tick_t bestDist = tol + 1;
+	for (const auto& note : m_notes)
+	{
+		if (note->type() != Note::Type::Step)
+		{
+			continue;
+		}
+		const tick_t dist = std::abs(note->pos().getTicks() - baseTick);
+		if (dist <= tol && dist < bestDist)
+		{
+			best = note;
+			bestDist = dist;
+		}
+	}
+	return best;
 }
 
 
@@ -279,7 +319,7 @@ void MidiClip::clearNotes()
 
 Note * MidiClip::addStepNote( int step )
 {
-	Note stepNote = Note(TimePos(DefaultTicksPerBar / 16), TimePos::stepPosition(step));
+	Note stepNote = Note(TimePos(stepSpanTicks()), TimePos(stepTickPosition(step)));
 	stepNote.setType(Note::Type::Step);
 
 	return addNote(stepNote, false);
@@ -499,6 +539,10 @@ void MidiClip::exportToXML(QDomDocument& doc, QDomElement& midiClipElement, bool
 	}
 	midiClipElement.setAttribute("muted", isMuted());
 	midiClipElement.setAttribute("steps", m_steps);
+	if (m_stepDivision != StepDivision::Sixteenth)
+	{
+		midiClipElement.setAttribute("step_div", static_cast<int>(m_stepDivision));
+	}
 	midiClipElement.setAttribute("len", length());
 
 	// now save settings of all notes
@@ -553,12 +597,17 @@ void MidiClip::loadSettings( const QDomElement & _this )
 			m_notes.push_back( n );
 		}
 		node = node.nextSibling();
-        }
+	}
+
+	const int divVal = std::clamp(_this.attribute("step_div", "0").toInt(),
+		static_cast<int>(StepDivision::Sixteenth),
+		static_cast<int>(StepDivision::Septuplet));
+	m_stepDivision = static_cast<StepDivision>(divVal);
 
 	m_steps = _this.attribute( "steps" ).toInt();
-	if( m_steps == 0 )
+	if( m_steps <= 0 )
 	{
-		m_steps = TimePos::stepsPerBar();
+		m_steps = stepsPerBar();
 	}
 
 	checkType();
@@ -619,10 +668,170 @@ void MidiClip::clear()
 
 
 
+int MidiClip::stepsPerBarForDivision(StepDivision division)
+{
+	const int base16 = std::max(1, TimePos::stepsPerBar());
+	switch (division)
+	{
+		case StepDivision::Eighth:           return std::max(1, base16 / 2);
+		case StepDivision::EighthTriplet:    return std::max(1, (base16 * 3) / 4);
+		case StepDivision::Sixteenth:        return base16;
+		case StepDivision::SixteenthTriplet: return std::max(1, (base16 * 3) / 2);
+		case StepDivision::ThirtySecond:     return std::max(1, base16 * 2);
+		case StepDivision::Quintuplet:       return std::max(1, (base16 * 5) / 4);
+		case StepDivision::Septuplet:        return std::max(1, (base16 * 7) / 4);
+	}
+	return base16;
+}
+
+
+int MidiClip::beatGroupSizeForDivision(StepDivision division)
+{
+	switch (division)
+	{
+		case StepDivision::Eighth:           return 2;
+		case StepDivision::EighthTriplet:    return 3;
+		case StepDivision::Sixteenth:        return 4;
+		case StepDivision::SixteenthTriplet: return 6;
+		case StepDivision::ThirtySecond:     return 4;
+		case StepDivision::Quintuplet:       return 5;
+		case StepDivision::Septuplet:        return 7;
+	}
+	return 4;
+}
+
+
+QString MidiClip::stepDivisionLabel(StepDivision division)
+{
+	switch (division)
+	{
+		case StepDivision::Eighth:           return QStringLiteral("1/8");
+		case StepDivision::EighthTriplet:    return QStringLiteral("1/8T");
+		case StepDivision::Sixteenth:        return QStringLiteral("1/16");
+		case StepDivision::SixteenthTriplet: return QStringLiteral("1/16T");
+		case StepDivision::ThirtySecond:     return QStringLiteral("1/32");
+		case StepDivision::Quintuplet:       return QStringLiteral("5:4");
+		case StepDivision::Septuplet:        return QStringLiteral("7:4");
+	}
+	return QStringLiteral("1/16");
+}
+
+
+MidiClip::StepDivision MidiClip::stepDivisionFromString(const QString& text, bool* ok)
+{
+	const QString norm = text.trimmed().toLower();
+	auto setOk = [ok](bool v) { if (ok) { *ok = v; } };
+	if (norm == "1/16" || norm == "16" || norm == "sixteenth") { setOk(true); return StepDivision::Sixteenth; }
+	if (norm == "1/8" || norm == "8" || norm == "eighth") { setOk(true); return StepDivision::Eighth; }
+	if (norm == "1/8t" || norm == "8t" || norm == "3:2" || norm == "triplet" || norm == "eighth_triplet") { setOk(true); return StepDivision::EighthTriplet; }
+	if (norm == "1/16t" || norm == "16t" || norm == "3:4" || norm == "sixteenth_triplet") { setOk(true); return StepDivision::SixteenthTriplet; }
+	if (norm == "1/32" || norm == "32" || norm == "thirtysecond") { setOk(true); return StepDivision::ThirtySecond; }
+	if (norm == "5:4" || norm == "5" || norm == "quintuplet") { setOk(true); return StepDivision::Quintuplet; }
+	if (norm == "7:4" || norm == "7" || norm == "septuplet") { setOk(true); return StepDivision::Septuplet; }
+	setOk(false);
+	return StepDivision::Sixteenth;
+}
+
+
+tick_t MidiClip::stepTickPosition(int step) const
+{
+	const int spb = stepsPerBarForDivision(m_stepDivision);
+	const tick_t tpb = std::max<tick_t>(1, TimePos::ticksPerBar());
+	if ((tpb % spb) == 0)
+	{
+		return static_cast<tick_t>(step) * (tpb / spb);
+	}
+	return static_cast<tick_t>(std::llround(static_cast<double>(step) * tpb / spb));
+}
+
+
+tick_t MidiClip::stepSpanTicks() const
+{
+	return std::max<tick_t>(1, stepTickPosition(1) - stepTickPosition(0));
+}
+
+
+tick_t MidiClip::stepLoopTicks() const
+{
+	return std::max<tick_t>(1, stepTickPosition(std::max(1, m_steps)));
+}
+
+
+int MidiClip::maxStepShiftTicks() const
+{
+	const int spb = stepsPerBarForDivision(m_stepDivision);
+	const tick_t tpb = std::max<tick_t>(1, TimePos::ticksPerBar());
+	// Minimum gap between any two consecutive steps for this division
+	const int minGap = static_cast<int>(tpb / spb);
+	return std::clamp((minGap - 1) / 2, 0, 5);
+}
+
+
+int MidiClip::stepIndexForTick(tick_t tick) const
+{
+	if (tick < 0 || m_steps <= 0)
+	{
+		return -1;
+	}
+	const int spb = stepsPerBarForDivision(m_stepDivision);
+	const tick_t tpb = std::max<tick_t>(1, TimePos::ticksPerBar());
+	const int approx = static_cast<int>(std::llround(static_cast<double>(tick) * spb / tpb));
+	const int lo = std::max(0, approx - 1);
+	const int hi = std::min(m_steps - 1, approx + 1);
+	const int tol = maxStepShiftTicks();
+	int bestStep = -1;
+	tick_t bestDist = tol + 1;
+	for (int s = lo; s <= hi; ++s)
+	{
+		const tick_t dist = std::abs(tick - stepTickPosition(s));
+		if (dist <= tol && dist < bestDist)
+		{
+			bestDist = dist;
+			bestStep = s;
+		}
+	}
+	return bestStep;
+}
+
+
+int MidiClip::stepShiftTicks(int step) const
+{
+	const Note* n = noteAtStep(step);
+	if (!n)
+	{
+		return 0;
+	}
+	return static_cast<int>(n->pos().getTicks() - stepTickPosition(step));
+}
+
+
+void MidiClip::setStepShiftTicks(int step, int deltaTicks)
+{
+	Note* n = noteAtStep(step);
+	if (!n)
+	{
+		return;
+	}
+	const int maxShift = maxStepShiftTicks();
+	const int clampedDelta = std::clamp(deltaTicks, -maxShift, maxShift);
+	const tick_t baseTick = stepTickPosition(step);
+	const tick_t loopEnd = std::max<tick_t>(1, stepLoopTicks());
+	const tick_t targetTick = std::clamp<tick_t>(baseTick + clampedDelta, 0, loopEnd - 1);
+	if (n->pos().getTicks() == targetTick)
+	{
+		return;
+	}
+	instrumentTrack()->lock();
+	n->setPos(TimePos(targetTick));
+	rearrangeAllNotes();
+	instrumentTrack()->unlock();
+	emit dataChanged();
+}
+
+
 void MidiClip::setStepCount(int steps)
 {
-	const int perBar = std::max(1, TimePos::stepsPerBar());
-	const int clampedSteps = std::max(perBar, ((steps + perBar - 1) / perBar) * perBar);
+	const int clampedSteps = std::clamp(steps, 1, MaxPatternSteps);
 	if (clampedSteps < m_steps)
 	{
 		for (int i = clampedSteps; i < m_steps; ++i)
@@ -636,32 +845,361 @@ void MidiClip::setStepCount(int steps)
 }
 
 
+void MidiClip::setStepDivision(StepDivision division, bool adaptStepsToBar)
+{
+	const int oldPerBar = stepsPerBarForDivision(m_stepDivision);
+	const int newPerBar = stepsPerBarForDivision(division);
+	if (division == m_stepDivision && !adaptStepsToBar)
+	{
+		return;
+	}
+
+	struct SavedStep
+	{
+		Note* note;
+		int stepIdx;
+		int shift;
+	};
+	std::vector<SavedStep> saved;
+	for (int s = 0; s < m_steps; ++s)
+	{
+		if (Note* n = noteAtStep(s))
+		{
+			saved.push_back({n, s, stepShiftTicks(s)});
+		}
+	}
+
+	addJournalCheckPoint();
+	m_stepDivision = division;
+	if (adaptStepsToBar && m_steps == oldPerBar && saved.empty())
+	{
+		m_steps = std::clamp(newPerBar, 1, MaxPatternSteps);
+	}
+
+	const int maxShift = maxStepShiftTicks();
+	const tick_t span = stepSpanTicks();
+	const tick_t loopEnd = std::max<tick_t>(1, stepLoopTicks());
+
+	instrumentTrack()->lock();
+	for (const auto& entry : saved)
+	{
+		if (entry.stepIdx >= m_steps) { continue; }
+		const tick_t baseTick = stepTickPosition(entry.stepIdx);
+		const int clampedShift = std::clamp(entry.shift, -maxShift, maxShift);
+		const tick_t targetTick = std::clamp<tick_t>(baseTick + clampedShift, 0, loopEnd - 1);
+		entry.note->setPos(TimePos(targetTick));
+		entry.note->setLength(TimePos(span));
+	}
+	rearrangeAllNotes();
+	instrumentTrack()->unlock();
+
+	updateLength();
+	emit dataChanged();
+}
+
+
+void MidiClip::fillEveryNSteps(int interval, int offset, volume_t velocity)
+{
+	const int stepInterval = std::max(1, interval);
+	const int startOffset = std::clamp(offset, 0, std::max(0, m_steps - 1));
+	const volume_t clampedVel = std::clamp(velocity, MinVolume, MaxVolume);
+
+	addJournalCheckPoint();
+	clearNotes();
+
+	for (int s = startOffset; s < m_steps; s += stepInterval)
+	{
+		if (Note* n = addStepNote(s))
+		{
+			n->setVolume(clampedVel);
+		}
+	}
+	updateLength();
+	emit dataChanged();
+}
+
+
+void MidiClip::applyEuclidean(int hits, int steps, int rotation, volume_t velocity)
+{
+	const int n = std::clamp(steps, 1, MaxPatternSteps);
+	const int k = std::clamp(hits, 0, n);
+	const volume_t clampedVel = std::clamp(velocity, MinVolume, MaxVolume);
+
+	addJournalCheckPoint();
+	clearNotes();
+	m_steps = n;
+
+	if (k > 0)
+	{
+		for (int i = 0; i < n; ++i)
+		{
+			if (((i * k) % n) < k)
+			{
+				const int dest = ((i + rotation) % n + n) % n;
+				if (Note* note = addStepNote(dest))
+				{
+					note->setVolume(clampedVel);
+				}
+			}
+		}
+	}
+
+	updateLength();
+	emit dataChanged();
+}
+
+
+void MidiClip::rotateSteps(int delta)
+{
+	if (m_steps <= 1)
+	{
+		return;
+	}
+	const int shift = ((delta % m_steps) + m_steps) % m_steps;
+	if (shift == 0)
+	{
+		return;
+	}
+
+	struct StepProps
+	{
+		int destStep;
+		int key;
+		TimePos length;
+		volume_t volume;
+		panning_t panning;
+		int microShift;
+	};
+	std::vector<StepProps> moved;
+	for (int s = 0; s < m_steps; ++s)
+	{
+		if (const Note* n = noteAtStep(s))
+		{
+			moved.push_back({
+				(s + shift) % m_steps,
+				n->key(),
+				n->length(),
+				n->getVolume(),
+				n->getPanning(),
+				stepShiftTicks(s)
+			});
+		}
+	}
+
+	addJournalCheckPoint();
+	clearNotes();
+
+	const int maxShift = maxStepShiftTicks();
+	const tick_t loopEnd = std::max<tick_t>(1, stepLoopTicks());
+
+	for (const auto& item : moved)
+	{
+		if (Note* n = addStepNote(item.destStep))
+		{
+			n->setKey(item.key);
+			n->setLength(item.length);
+			n->setVolume(item.volume);
+			n->setPanning(item.panning);
+			const int clampedShift = std::clamp(item.microShift, -maxShift, maxShift);
+			const tick_t targetTick = std::clamp<tick_t>(
+				stepTickPosition(item.destStep) + clampedShift, 0, loopEnd - 1);
+			n->setPos(TimePos(targetTick));
+		}
+	}
+
+	instrumentTrack()->lock();
+	rearrangeAllNotes();
+	instrumentTrack()->unlock();
+	emit dataChanged();
+}
+
+
+void MidiClip::humanizeSteps(int velocitySpread, int maxShiftTicks, uint32_t seed)
+{
+	const int spread = std::clamp(velocitySpread, 0, 80);
+	const int shiftLim = std::clamp(maxShiftTicks, 0, maxStepShiftTicks());
+	std::mt19937 rng(seed != 0 ? seed : std::random_device{}());
+	std::uniform_int_distribution<int> velDist(-spread, spread);
+	std::uniform_int_distribution<int> shiftDist(-shiftLim, shiftLim);
+
+	bool changed = false;
+	const tick_t loopEnd = std::max<tick_t>(1, stepLoopTicks());
+
+	addJournalCheckPoint();
+	instrumentTrack()->lock();
+	for (int s = 0; s < m_steps; ++s)
+	{
+		Note* n = noteAtStep(s);
+		if (!n) { continue; }
+		if (spread > 0)
+		{
+			const int nextVel = std::clamp(static_cast<int>(n->getVolume()) + velDist(rng), 25, static_cast<int>(MaxVolume));
+			n->setVolume(static_cast<volume_t>(nextVel));
+			changed = true;
+		}
+		if (shiftLim > 0)
+		{
+			const int rawShift = shiftDist(rng);
+			const tick_t baseTick = stepTickPosition(s);
+			const tick_t minTick = (s == 0) ? 0 : std::max<tick_t>(0, baseTick - shiftLim);
+			const tick_t targetTick = std::clamp<tick_t>(baseTick + rawShift, minTick, loopEnd - 1);
+			n->setPos(TimePos(targetTick));
+			changed = true;
+		}
+	}
+	if (changed)
+	{
+		rearrangeAllNotes();
+	}
+	instrumentTrack()->unlock();
+
+	if (changed)
+	{
+		emit dataChanged();
+	}
+}
+
+
+QString MidiClip::toAsciiPattern(bool grouped) const
+{
+	QString out;
+	const int groupSize = std::max(1, beatGroupSize());
+	out.reserve(m_steps + (grouped ? m_steps / groupSize : 0));
+	for (int s = 0; s < m_steps; ++s)
+	{
+		if (grouped && s > 0 && (s % groupSize) == 0)
+		{
+			out.append(QLatin1Char(' '));
+		}
+		const Note* n = noteAtStep(s);
+		if (!n)
+		{
+			out.append(QLatin1Char('.'));
+		}
+		else if (n->getVolume() >= 120)
+		{
+			out.append(QLatin1Char('X'));
+		}
+		else if (n->getVolume() <= 65)
+		{
+			out.append(QLatin1Char('o'));
+		}
+		else
+		{
+			out.append(QLatin1Char('x'));
+		}
+	}
+	return out;
+}
+
+
+bool MidiClip::applyAsciiPattern(const QString& text)
+{
+	struct Token
+	{
+		bool active;
+		volume_t velocity;
+	};
+	std::vector<Token> tokens;
+	tokens.reserve(static_cast<size_t>(text.size()));
+
+	for (const QChar ch : text)
+	{
+		if (ch.isSpace() || ch == QLatin1Char('|') || ch == QLatin1Char(',') || ch == QLatin1Char('/'))
+		{
+			continue;
+		}
+		if (ch == QLatin1Char('X'))
+		{
+			tokens.push_back({true, static_cast<volume_t>(135)});
+		}
+		else if (ch == QLatin1Char('x') || ch == QLatin1Char('1') || ch == QLatin1Char('*'))
+		{
+			tokens.push_back({true, DefaultVolume});
+		}
+		else if (ch == QLatin1Char('o') || ch == QLatin1Char('O'))
+		{
+			tokens.push_back({true, static_cast<volume_t>(55)});
+		}
+		else if (ch == QLatin1Char('.') || ch == QLatin1Char('-') || ch == QLatin1Char('_') || ch == QLatin1Char('0'))
+		{
+			tokens.push_back({false, DefaultVolume});
+		}
+		if (static_cast<int>(tokens.size()) >= MaxPatternSteps)
+		{
+			break;
+		}
+	}
+
+	if (tokens.empty())
+	{
+		return false;
+	}
+
+	addJournalCheckPoint();
+	clearNotes();
+	m_steps = static_cast<int>(tokens.size());
+
+	for (int s = 0; s < m_steps; ++s)
+	{
+		if (tokens[static_cast<size_t>(s)].active)
+		{
+			if (Note* n = addStepNote(s))
+			{
+				n->setVolume(tokens[static_cast<size_t>(s)].velocity);
+			}
+		}
+	}
+
+	updateLength();
+	emit dataChanged();
+	return true;
+}
+
+
 
 
 void MidiClip::addSteps()
 {
-	m_steps += TimePos::stepsPerBar();
+	m_steps = std::min(MaxPatternSteps, m_steps + stepsPerBar());
 	updateLength();
 	emit dataChanged();
 }
 
 void MidiClip::cloneSteps()
 {
-	int oldLength = m_steps;
-	m_steps *= 2; // cloning doubles the track
-	for(int i = 0; i < oldLength; ++i )
+	const int oldLength = m_steps;
+	const int newLength = std::min(MaxPatternSteps, m_steps * 2);
+	if (newLength == oldLength)
 	{
-		Note *toCopy = noteAtStep( i );
-		if( toCopy )
+		return;
+	}
+	m_steps = newLength;
+	const int maxShift = maxStepShiftTicks();
+	const tick_t loopEnd = std::max<tick_t>(1, stepLoopTicks());
+	for (int i = 0; i < oldLength && (oldLength + i) < m_steps; ++i)
+	{
+		Note* toCopy = noteAtStep(i);
+		if (toCopy)
 		{
-			setStep( oldLength + i, true );
-			Note *newNote = noteAtStep( oldLength + i );
-			newNote->setKey( toCopy->key() );
-			newNote->setLength( toCopy->length() );
-			newNote->setPanning( toCopy->getPanning() );
-			newNote->setVolume( toCopy->getVolume() );
+			const int shift = stepShiftTicks(i);
+			setStep(oldLength + i, true);
+			Note* newNote = noteAtStep(oldLength + i);
+			newNote->setKey(toCopy->key());
+			newNote->setLength(toCopy->length());
+			newNote->setPanning(toCopy->getPanning());
+			newNote->setVolume(toCopy->getVolume());
+			if (shift != 0)
+			{
+				const int clampedShift = std::clamp(shift, -maxShift, maxShift);
+				newNote->setPos(TimePos(std::clamp<tick_t>(
+					stepTickPosition(oldLength + i) + clampedShift, 0, loopEnd - 1)));
+			}
 		}
 	}
+	instrumentTrack()->lock();
+	rearrangeAllNotes();
+	instrumentTrack()->unlock();
 	updateLength();
 	emit dataChanged();
 }
@@ -671,14 +1209,15 @@ void MidiClip::cloneSteps()
 
 void MidiClip::removeSteps()
 {
-	int n = TimePos::stepsPerBar();
-	if( n < m_steps )
+	const int n = stepsPerBar();
+	if (n < m_steps)
 	{
-		for( int i = m_steps - n; i < m_steps; ++i )
+		const int newSteps = std::max(n, m_steps - n);
+		for (int i = newSteps; i < m_steps; ++i)
 		{
-			setStep( i, false );
+			setStep(i, false);
 		}
-		m_steps -= n;
+		m_steps = newSteps;
 		updateLength();
 		emit dataChanged();
 	}

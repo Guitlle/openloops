@@ -52,6 +52,19 @@ public:
 		MelodyClip
 	} ;
 
+	enum class StepDivision : int
+	{
+		Sixteenth = 0,        //!< 1/16  (16 steps / 4/4 bar)
+		Eighth = 1,           //!< 1/8   ( 8 steps / 4/4 bar)
+		EighthTriplet = 2,    //!< 1/8T  (12 steps / 4/4 bar — 3:2 polyrhythm)
+		SixteenthTriplet = 3, //!< 1/16T (24 steps / 4/4 bar — 3:4 rolls)
+		ThirtySecond = 4,     //!< 1/32  (32 steps / 4/4 bar)
+		Quintuplet = 5,       //!< 5:4   (20 steps / 4/4 bar — 5:4 polyrhythm)
+		Septuplet = 6         //!< 7:4   (28 steps / 4/4 bar — 7:4 polyrhythm)
+	};
+
+	static constexpr int MaxPatternSteps = 128;
+
 	MidiClip( InstrumentTrack* instrumentTrack );
 	~MidiClip() override;
 
@@ -66,6 +79,7 @@ public:
 	NoteVector::const_iterator removeNote(Note* note);
 
 	Note * noteAtStep( int _step );
+	const Note * noteAtStep( int _step ) const;
 
 	void rearrangeAllNotes();
 	void clearNotes();
@@ -131,6 +145,38 @@ public:
 	}
 	void setStepCount(int steps);
 
+	inline StepDivision stepDivision() const
+	{
+		return m_stepDivision;
+	}
+	void setStepDivision(StepDivision division, bool adaptStepsToBar = false);
+
+	static int stepsPerBarForDivision(StepDivision division);
+	static int beatGroupSizeForDivision(StepDivision division);
+	static QString stepDivisionLabel(StepDivision division);
+	static StepDivision stepDivisionFromString(const QString& text, bool* ok = nullptr);
+
+	int stepsPerBar() const { return stepsPerBarForDivision(m_stepDivision); }
+	int beatGroupSize() const { return beatGroupSizeForDivision(m_stepDivision); }
+	tick_t stepTickPosition(int step) const;
+	tick_t stepSpanTicks() const;
+	tick_t stepLoopTicks() const;
+	int maxStepShiftTicks() const;
+	int stepIndexForTick(tick_t tick) const;
+
+	int stepShiftTicks(int step) const;
+	void setStepShiftTicks(int step, int deltaTicks);
+
+	// Pattern step generators & transforms
+	void fillEveryNSteps(int interval, int offset = 0, volume_t velocity = DefaultVolume);
+	void applyEuclidean(int hits, int steps, int rotation = 0, volume_t velocity = DefaultVolume);
+	void rotateSteps(int delta);
+	void humanizeSteps(int velocitySpread = 16, int maxShiftTicks = 2, uint32_t seed = 0);
+
+	// ASCII step notation (X = accent, x = normal, o = ghost, . = rest)
+	QString toAsciiPattern(bool grouped = true) const;
+	bool applyAsciiPattern(const QString& text);
+
 public slots:
 	void addSteps();
 	void cloneSteps();
@@ -160,6 +206,7 @@ private:
 	// data-stuff
 	NoteVector m_notes;
 	int m_steps;
+	StepDivision m_stepDivision;
 
 	MidiClip * adjacentMidiClipByOffset(int offset) const;
 
