@@ -24,6 +24,7 @@ ENDIF()
 SET(LMMS_PLUGIN_LIST
 	${MINIMAL_LIST}
 	# Instruments
+	DrumRack
 	Lb302
 	Monstro
 	Sf2Player
