@@ -21,7 +21,10 @@
 #include <QJsonDocument>
 
 #include "AudioBusHandle.h"
+#include "AudioDevice.h"
 #include "AudioEngine.h"
+#include "AudioRecorder.h"
+#include "AudioTools.h"
 #include "AutomatableModel.h"
 #include "ClapManager.h"
 #include "Engine.h"
@@ -33,6 +36,8 @@
 #include "Note.h"
 #include "Plugin.h"
 #include "PluginFactory.h"
+#include "SampleClip.h"
+#include "SampleTrack.h"
 #include "Song.h"
 #include "Track.h"
 #include "TrackFreezer.h"
@@ -262,6 +267,31 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "unfreeze_track")
 	{
 		const QJsonObject res = handleUnfreezeTrack(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "record_status") { return makeResult(id, handleRecordStatus(params)); }
+	if (method == "record_start")
+	{
+		const QJsonObject res = handleRecordStart(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "record_stop")
+	{
+		const QJsonObject res = handleRecordStop(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "track_arm")
+	{
+		const QJsonObject res = handleTrackArm(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "clip_audio_tools")
+	{
+		const QJsonObject res = handleClipAudioTools(params);
 		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
 		return makeResult(id, res);
 	}
@@ -919,6 +949,242 @@ QJsonObject OpenLoopsRpcServer::handleUnfreezeTrack(const QJsonObject& params)
 	res["track"] = track->name();
 	res["frozen"] = false;
 	res["muted"] = track->isMuted();
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleRecordStatus(const QJsonObject&)
+{
+	QJsonObject res;
+	AudioEngine* ae = Engine::audioEngine();
+	AudioRecorder* rec = ae ? ae->audioRecorder() : nullptr;
+	res["supports_capture"] = ae && ae->audioDev() && ae->audioDev()->supportsCapture();
+	res["audio_device"] = ae ? ae->audioDevName() : QString{};
+	res["recording"] = rec && rec->isRecording();
+	res["frames_recorded"] = rec ? static_cast<int>(rec->framesRecorded()) : 0;
+	res["dropped_frames"] = rec ? static_cast<int>(rec->droppedFrames()) : 0;
+	res["seconds_recorded"] = rec ? rec->recordedSeconds() : 0.0;
+	res["input_gain_db"] = rec ? static_cast<double>(rec->inputGainDb()) : 0.0;
+	res["input_mode"] = rec ? static_cast<int>(rec->inputChannelMode()) : 0;
+	res["input_peak_left"] = rec ? static_cast<double>(rec->inputPeakLeft()) : 0.0;
+	res["input_peak_right"] = rec ? static_cast<double>(rec->inputPeakRight()) : 0.0;
+	res["wav_path"] = rec ? rec->currentWavPath() : QString{};
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleTrackArm(const QJsonObject& params)
+{
+	Song* song = Engine::getSong();
+	if (!song)
+	{
+		QJsonObject err;
+		err["_error"] = QStringLiteral("No active song");
+		return err;
+	}
+
+	const QString trackName = params.value("track").toString();
+	SampleTrack* target = nullptr;
+	for (Track* t : song->tracks())
+	{
+		if (auto* st = dynamic_cast<SampleTrack*>(t))
+		{
+			if (trackName.isEmpty() || st->name().compare(trackName, Qt::CaseInsensitive) == 0)
+			{
+				target = st;
+				break;
+			}
+		}
+	}
+
+	if (!target)
+	{
+		target = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		if (!target)
+		{
+			QJsonObject err;
+			err["_error"] = QStringLiteral("Failed to create audio track");
+			return err;
+		}
+		target->setName(trackName.isEmpty() ? QStringLiteral("Audio Rec 1") : trackName);
+	}
+
+	if (params.contains("armed")) { target->setRecordArmed(params.value("armed").toBool(true)); }
+	else { target->setRecordArmed(true); }
+
+	if (params.contains("monitor")) { target->setMonitorInput(params.value("monitor").toBool(false)); }
+
+	QJsonObject res;
+	res["track"] = target->name();
+	res["armed"] = target->isRecordArmed();
+	res["monitor"] = target->isMonitorInput();
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleRecordStart(const QJsonObject& params)
+{
+	AudioEngine* ae = Engine::audioEngine();
+	AudioRecorder* rec = ae ? ae->audioRecorder() : nullptr;
+	Song* song = Engine::getSong();
+	if (!rec || !song)
+	{
+		QJsonObject err;
+		err["_error"] = QStringLiteral("Audio recorder not initialized");
+		return err;
+	}
+
+	if (params.contains("input_gain_db")) { rec->setInputGainDb(static_cast<float>(params.value("input_gain_db").toDouble(0.0))); }
+	if (params.contains("input_mode")) { rec->setInputChannelMode(static_cast<InputChannelMode>(params.value("input_mode").toInt(0))); }
+
+	SampleTrack* target = nullptr;
+	const QString trackName = params.value("track").toString();
+	for (Track* t : song->tracks())
+	{
+		if (auto* st = dynamic_cast<SampleTrack*>(t))
+		{
+			if (!trackName.isEmpty() && st->name().compare(trackName, Qt::CaseInsensitive) == 0)
+			{
+				target = st;
+				break;
+			}
+			if (trackName.isEmpty() && st->isRecordArmed())
+			{
+				target = st;
+				break;
+			}
+		}
+	}
+
+	if (!target)
+	{
+		target = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		if (target)
+		{
+			target->setName(trackName.isEmpty() ? QStringLiteral("Audio Rec 1") : trackName);
+			target->setRecordArmed(true);
+		}
+	}
+
+	const QString outputDir = params.value("output_dir").toString();
+	const TimePos startPos(params.value("start_tick").toInt(song->getPlayPos(Song::PlayMode::Song).getTicks()));
+	if (!rec->startRecording(target, startPos, ae->inputSampleRate(), outputDir))
+	{
+		QJsonObject err;
+		err["_error"] = QStringLiteral("Failed to start audio recording");
+		return err;
+	}
+
+	QJsonObject res;
+	res["recording"] = true;
+	res["track"] = target ? target->name() : QString{};
+	res["wav_path"] = rec->currentWavPath();
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleRecordStop(const QJsonObject& params)
+{
+	AudioEngine* ae = Engine::audioEngine();
+	AudioRecorder* rec = ae ? ae->audioRecorder() : nullptr;
+	if (!rec)
+	{
+		QJsonObject err;
+		err["_error"] = QStringLiteral("Audio recorder not initialized");
+		return err;
+	}
+
+	const bool createClip = params.value("create_clip").toBool(true);
+	const RecordingResult rr = rec->stopRecording(createClip);
+
+	QJsonObject res;
+	res["ok"] = rr.ok;
+	res["wav_path"] = rr.wavPath;
+	res["frames_recorded"] = static_cast<int>(rr.framesRecorded);
+	res["dropped_frames"] = static_cast<int>(rr.droppedFrames);
+	res["sample_rate"] = static_cast<int>(rr.sampleRate);
+	res["created_clip"] = rr.createdClip != nullptr;
+	if (!rr.error.isEmpty()) { res["error"] = rr.error; }
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleClipAudioTools(const QJsonObject& params)
+{
+	Song* song = Engine::getSong();
+	if (!song)
+	{
+		QJsonObject err;
+		err["_error"] = QStringLiteral("No active song");
+		return err;
+	}
+
+	const QString trackName = params.value("track").toString();
+	const int clipIndex = params.value("clip_index").toInt(0);
+	SampleTrack* track = nullptr;
+	for (Track* t : song->tracks())
+	{
+		if (auto* st = dynamic_cast<SampleTrack*>(t))
+		{
+			if (trackName.isEmpty() || st->name().compare(trackName, Qt::CaseInsensitive) == 0)
+			{
+				track = st;
+				break;
+			}
+		}
+	}
+	if (!track || clipIndex < 0 || clipIndex >= static_cast<int>(track->getClips().size()))
+	{
+		QJsonObject err;
+		err["_error"] = QStringLiteral("Sample track or clip not found");
+		return err;
+	}
+
+	auto* clip = dynamic_cast<SampleClip*>(track->getClip(clipIndex));
+	if (!clip)
+	{
+		QJsonObject err;
+		err["_error"] = QStringLiteral("Target clip is not a SampleClip");
+		return err;
+	}
+
+	const QString op = params.value("op").toString(QStringLiteral("analyze")).toLower();
+	if (op == "normalize")
+	{
+		const float targetDb = static_cast<float>(params.value("target_db").toDouble(-0.1));
+		clip->normalizeGain(targetDb);
+	}
+	else if (op == "trim_silence")
+	{
+		const float threshDb = static_cast<float>(params.value("threshold_db").toDouble(-60.0));
+		clip->setSampleBuffer(AudioTools::trimSilence(clip->sample().buffer(), threshDb, 64));
+	}
+	else if (op == "remove_dc")
+	{
+		clip->setSampleBuffer(AudioTools::removeDcOffset(clip->sample().buffer()));
+	}
+	else if (op == "set_props")
+	{
+		if (params.contains("gain_db")) { clip->setGainDb(static_cast<float>(params.value("gain_db").toDouble())); }
+		if (params.contains("pitch_semitones")) { clip->setPitchSemitones(static_cast<float>(params.value("pitch_semitones").toDouble())); }
+		if (params.contains("fade_in_ms")) { clip->setFadeInMs(static_cast<float>(params.value("fade_in_ms").toDouble())); }
+		if (params.contains("fade_out_ms")) { clip->setFadeOutMs(static_cast<float>(params.value("fade_out_ms").toDouble())); }
+		if (params.contains("declick_mode")) { clip->setDeclickMode(static_cast<DeclickMode>(params.value("declick_mode").toInt())); }
+		if (params.contains("invert_phase")) { clip->setInvertPhase(params.value("invert_phase").toBool()); }
+		if (params.contains("swap_stereo")) { clip->setSwapStereo(params.value("swap_stereo").toBool()); }
+		if (params.contains("mono_sum")) { clip->setMonoSum(params.value("mono_sum").toBool()); }
+	}
+
+	const AudioStats stats = AudioTools::analyze(clip->sample().buffer());
+	const PitchEstimate pitch = AudioTools::estimatePitch(clip->sample().buffer());
+	QJsonObject res;
+	res["track"] = track->name();
+	res["clip_index"] = clipIndex;
+	res["gain_db"] = static_cast<double>(clip->gainDb());
+	res["pitch_semitones"] = static_cast<double>(clip->pitchSemitones());
+	res["fade_in_ms"] = static_cast<double>(clip->fadeInMs());
+	res["fade_out_ms"] = static_cast<double>(clip->fadeOutMs());
+	res["declick_mode"] = static_cast<int>(clip->declickMode());
+	res["peak_db"] = static_cast<double>(stats.peakDb);
+	res["rms_db"] = static_cast<double>(stats.rmsDb);
+	res["frames"] = static_cast<int>(stats.numFrames);
+	res["detected_pitch_hz"] = pitch.valid ? static_cast<double>(pitch.frequencyHz) : 0.0;
+	res["detected_note"] = pitch.valid ? pitch.noteName : QStringLiteral("--");
 	return res;
 }
 

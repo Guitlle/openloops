@@ -392,3 +392,40 @@ class Studio:
     def plugins(self) -> dict:
         """List built-in instruments and discovered CLAP instruments & effects."""
         return self.call("list_plugins")
+
+    def record_status(self) -> dict:
+        """Return live audio capture status, input peaks, and active recording stats."""
+        return self.call("record_status")
+
+    def arm_track(self, track: str, *, armed: bool = True, monitor: bool = False) -> dict:
+        """Arm or disarm a SampleTrack (creating it if needed) and configure live input monitoring."""
+        return self.call("track_arm", {"track": track, "armed": bool(armed), "monitor": bool(monitor)})
+
+    def record_start(
+        self,
+        *,
+        track: str | None = None,
+        input_gain_db: float | None = None,
+        input_mode: int | None = None,
+        output_dir: str | None = None,
+    ) -> dict:
+        """Start lock-free WAV recording onto an armed SampleTrack."""
+        payload: dict = {}
+        if track is not None:
+            payload["track"] = track
+        if input_gain_db is not None:
+            payload["input_gain_db"] = float(input_gain_db)
+        if input_mode is not None:
+            payload["input_mode"] = int(input_mode)
+        if output_dir is not None:
+            payload["output_dir"] = output_dir
+        return self.call("record_start", payload)
+
+    def record_stop(self, *, create_clip: bool = True) -> dict:
+        """Stop active WAV recording and optionally insert a SampleClip on the armed track."""
+        return self.call("record_stop", {"create_clip": bool(create_clip)})
+
+    def clip_audio_tools(self, track: str, op: str = "analyze", *, clip_index: int = 0, **kwargs) -> dict:
+        """Run audio clip analysis or non-destructive/offline tools (analyze, normalize, trim_silence, remove_dc, set_props)."""
+        payload = {"track": track, "clip_index": int(clip_index), "op": op, **kwargs}
+        return self.call("clip_audio_tools", payload)

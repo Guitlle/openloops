@@ -48,6 +48,8 @@ SampleTrack::SampleTrack(TrackContainer* tc) :
 	Track(Track::Type::Sample, tc),
 	m_volumeModel(DefaultVolume, MinVolume, MaxVolume, 0.1f, this, tr("Volume")),
 	m_panningModel(DefaultPanning, PanningLeft, PanningRight, 0.1f, this, tr("Panning")),
+	m_recordArmedModel(false, this, tr("Record armed")),
+	m_monitorInputModel(false, this, tr("Monitor input")),
 	m_mixerChannelModel(this),
 	m_audioBusHandle(tr("Sample track"), true, &m_volumeModel, &m_panningModel, &m_mutedModel),
 	m_isPlaying(false)
@@ -56,6 +58,8 @@ SampleTrack::SampleTrack(TrackContainer* tc) :
 	m_panningModel.setCenterValue(DefaultPanning);
 
 	connect(&m_mixerChannelModel, SIGNAL(dataChanged()), this, SLOT(updateMixerChannel()));
+	connect(&m_recordArmedModel, &BoolModel::dataChanged, this, &SampleTrack::updateLiveInputMonitoring);
+	connect(&m_monitorInputModel, &BoolModel::dataChanged, this, &SampleTrack::updateLiveInputMonitoring);
 }
 
 
@@ -197,6 +201,8 @@ void SampleTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& this
 	m_volumeModel.saveSettings(doc, thisElem, "vol");
 	m_panningModel.saveSettings(doc, thisElem, "pan");
 	m_mixerChannelModel.saveSettings(doc, thisElem, "mixch");
+	m_recordArmedModel.saveSettings(doc, thisElem, "rec_armed");
+	m_monitorInputModel.saveSettings(doc, thisElem, "rec_monitor");
 }
 
 
@@ -221,6 +227,9 @@ void SampleTrack::loadTrackSpecificSettings(const QDomElement & thisElem)
 	m_panningModel.loadSettings(thisElem, "pan");
 	m_mixerChannelModel.setRange(0, Engine::mixer()->numChannels() - 1);
 	m_mixerChannelModel.loadSettings(thisElem, "mixch");
+	if (thisElem.hasAttribute("rec_armed")) { m_recordArmedModel.loadSettings(thisElem, "rec_armed"); }
+	if (thisElem.hasAttribute("rec_monitor")) { m_monitorInputModel.loadSettings(thisElem, "rec_monitor"); }
+	updateLiveInputMonitoring();
 }
 
 
@@ -251,6 +260,15 @@ void SampleTrack::setPlayingClips( bool isPlaying )
 void SampleTrack::updateMixerChannel()
 {
 	m_audioBusHandle.setNextMixerChannel(m_mixerChannelModel.value());
+}
+
+void SampleTrack::updateLiveInputMonitoring()
+{
+	const bool armed = m_recordArmedModel.value();
+	const bool monitor = m_monitorInputModel.value();
+	m_audioBusHandle.setLiveInputMonitor(armed && monitor);
+	emit recordArmedChanged(armed);
+	emit monitorInputChanged(monitor);
 }
 
 } // namespace lmms

@@ -29,6 +29,7 @@
 
 #ifdef LMMS_HAVE_PORTAUDIO
 
+#include <vector>
 #include <QComboBox>
 #include <QFormLayout>
 #include <QString>
@@ -37,6 +38,7 @@
 
 #include "AudioDevice.h"
 #include "AudioDeviceSetupWidget.h"
+#include "SampleFrame.h"
 
 namespace lmms {
 
@@ -87,6 +89,8 @@ private:
 
 	detail::PortAudioInitializationGuard m_initGuard;
 	PaStream* m_paStream = nullptr;
+	int m_inputChannels = 0;
+	std::vector<SampleFrame> m_inputScratch;
 };
 } // namespace lmms
 

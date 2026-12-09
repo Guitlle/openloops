@@ -106,6 +106,10 @@ public:
 	void setPdcDelay(f_cnt_t samples) { m_pdcDelay.setDelay(samples); }
 	f_cnt_t pdcDelaySamples() const { return m_pdcDelay.delaySamples(); }
 
+	//! Route live audio input from AudioRecorder directly into this bus (for armed track monitoring).
+	void setLiveInputMonitor(bool enabled) noexcept { m_liveInputMonitor.store(enabled, std::memory_order_relaxed); }
+	bool liveInputMonitor() const noexcept { return m_liveInputMonitor.load(std::memory_order_relaxed); }
+
 private:
 	volatile bool m_bufferUsage;
 
@@ -128,6 +132,7 @@ private:
 	std::atomic<const Instrument*> m_instrument{nullptr};
 	std::atomic<f_cnt_t> m_staticSourceLatency{0};
 	DelayLine m_pdcDelay;
+	std::atomic<bool> m_liveInputMonitor{false};
 
 	std::atomic<bool> m_corrupted = false;
 

@@ -84,17 +84,30 @@ public:
 		m_isPlaying = playing;
 	}
 
+	bool isRecordArmed() const { return m_recordArmedModel.value(); }
+	void setRecordArmed(bool armed) { m_recordArmedModel.setValue(armed); }
+	BoolModel* recordArmedModel() { return &m_recordArmedModel; }
+
+	bool isMonitorInput() const { return m_monitorInputModel.value(); }
+	void setMonitorInput(bool monitor) { m_monitorInputModel.setValue(monitor); }
+	BoolModel* monitorInputModel() { return &m_monitorInputModel; }
+
 signals:
 	void playingChanged();
+	void recordArmedChanged(bool armed);
+	void monitorInputChanged(bool monitor);
 
 public slots:
 	void updateClips();
 	void setPlayingClips( bool isPlaying );
 	void updateMixerChannel();
+	void updateLiveInputMonitoring();
 
 private:
 	FloatModel m_volumeModel;
 	FloatModel m_panningModel;
+	BoolModel m_recordArmedModel;
+	BoolModel m_monitorInputModel;
 	MixerChannelLcdModel m_mixerChannelModel;
 	AudioBusHandle m_audioBusHandle;
 	bool m_isPlaying;

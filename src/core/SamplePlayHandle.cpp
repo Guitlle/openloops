@@ -136,8 +136,10 @@ bool SamplePlayHandle::isFromTrack( const Track * _track ) const
 
 f_cnt_t SamplePlayHandle::totalFrames() const
 {
-	return (m_sample->endFrame() - m_sample->startFrame()) *
-			(static_cast<float>(Engine::audioEngine()->outputSampleRate()) / m_sample->sampleRate());
+	const double freqRatio = static_cast<double>(m_sample->frequency()) / static_cast<double>(DefaultBaseFreq);
+	return static_cast<f_cnt_t>((m_sample->endFrame() - m_sample->startFrame())
+		* (static_cast<double>(Engine::audioEngine()->outputSampleRate()) / m_sample->sampleRate())
+		* freqRatio);
 }
 
 

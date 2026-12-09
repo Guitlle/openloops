@@ -25,24 +25,34 @@
 #include "SampleClipView.h"
 
 #include <QApplication>
-#include <QMenu>
-#include <QPainter>
 #include <QGraphicsView>
 #include <QLineEdit>
+#include <QMenu>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QToolTip>
 #include <QVBoxLayout>
 
-#include "FileDialog.h"
-#include "GuiApplication.h"
+#include <algorithm>
+#include <cmath>
+
+#include "AudioTools.h"
 #include "AutomationEditor.h"
-#include "embed.h"
+#include "Engine.h"
+#include "FileDialog.h"
 #include "FontHelper.h"
+#include "GuiApplication.h"
+#include "MainWindow.h"
 #include "PathUtil.h"
 #include "SampleClip.h"
 #include "SampleThumbnailRenderer.h"
 #include "Song.h"
 #include "StringPairDrag.h"
+#include "Track.h"
 #include "TrackContainerView.h"
 #include "TrackView.h"
+#include "embed.h"
 
 namespace lmms::gui
 {
@@ -139,9 +149,20 @@ void SampleClipView::constructContextMenu(QMenu* cm)
 {
 	cm->addSeparator();
 
-	/*contextMenu.addAction( embed::getIconPixmap( "record" ),
-				tr( "Set/clear record" ),
-						m_clip, SLOT(toggleRecord()));*/
+	const bool hasSample = m_clip->sample().sampleSize() > 0;
+
+	auto* editAct = cm->addAction(tr("Open Audio Clip Editor..."), this, &SampleClipView::openAudioClipEditor);
+	editAct->setEnabled(hasSample);
+
+	cm->addAction(tr("Replace audio file..."), this, &SampleClipView::replaceAudioFile);
+
+	cm->addSeparator();
+
+	auto* normAct = cm->addAction(tr("Normalize (-0.1 dB)"), this, &SampleClipView::normalizeClip);
+	normAct->setEnabled(hasSample);
+
+	auto* trimAct = cm->addAction(tr("Trim leading/trailing silence"), this, &SampleClipView::trimClipSilence);
+	trimAct->setEnabled(hasSample);
 
 	cm->addAction(
 		embed::getIconPixmap("flip_x"),
@@ -149,6 +170,52 @@ void SampleClipView::constructContextMenu(QMenu* cm)
 		this,
 		SLOT(reverseSample())
 	);
+
+	auto* declickMenu = cm->addMenu(tr("Declicking mode"));
+	auto addDeclickOpt = [&](const QString& label, DeclickMode mode) {
+		auto* a = declickMenu->addAction(label, this, [this, mode]() {
+			m_clip->setDeclickMode(mode);
+			update();
+		});
+		a->setCheckable(true);
+		a->setChecked(m_clip->declickMode() == mode);
+	};
+	addDeclickOpt(tr("None"), DeclickMode::None);
+	addDeclickOpt(tr("Transient (2 ms)"), DeclickMode::Transient);
+	addDeclickOpt(tr("Generic (5 ms)"), DeclickMode::Generic);
+	addDeclickOpt(tr("Smooth (15 ms)"), DeclickMode::Smooth);
+
+	auto* phaseAct = cm->addAction(tr("Invert polarity (Ø)"), this, [this](bool checked) {
+		m_clip->setInvertPhase(checked);
+		update();
+	});
+	phaseAct->setCheckable(true);
+	phaseAct->setChecked(m_clip->invertPhase());
+
+	auto* swapAct = cm->addAction(tr("Swap stereo (L↔R)"), this, [this](bool checked) {
+		m_clip->setSwapStereo(checked);
+		update();
+	});
+	swapAct->setCheckable(true);
+	swapAct->setChecked(m_clip->swapStereo());
+
+	auto* monoAct = cm->addAction(tr("Mono sum"), this, [this](bool checked) {
+		m_clip->setMonoSum(checked);
+		update();
+	});
+	monoAct->setCheckable(true);
+	monoAct->setChecked(m_clip->monoSum());
+
+	auto* uniqueAct = cm->addAction(tr("Make unique copy"), this, &SampleClipView::makeClipUnique);
+	uniqueAct->setEnabled(hasSample);
+
+	auto* resetAudioAct = cm->addAction(tr("Reset clip audio properties"), this, [this]() {
+		m_clip->resetAudioProperties();
+		update();
+	});
+	resetAudioAct->setEnabled(hasSample);
+
+	cm->addSeparator();
 
 	cm->addAction(
 		embed::getIconPixmap("automation_ghost_note"),
@@ -172,6 +239,37 @@ void SampleClipView::constructContextMenu(QMenu* cm)
 			this,
 			SLOT(renameClip()));
 	renameAction->setEnabled(m_clip->sampleLength() != 0);
+}
+
+double SampleClipView::clipDurationMs() const
+{
+	const double ticks = static_cast<double>(std::max<tick_t>(1, m_clip->length().getTicks()));
+	const double sr = m_clip->sample().sampleRate() > 0 ? static_cast<double>(m_clip->sample().sampleRate()) : 44100.0;
+	const double frames = ticks * static_cast<double>(Engine::framesPerTick(static_cast<sample_rate_t>(sr)));
+	return (frames / sr) * 1000.0;
+}
+
+QRect SampleClipView::fadeInHandleRect() const
+{
+	const double durMs = clipDurationMs();
+	const int fx = durMs > 0.0
+		? std::clamp(static_cast<int>(std::lround((m_clip->fadeInMs() / durMs) * width())), 0, std::max(0, width() - 10))
+		: 0;
+	return QRect(fx + 2, 2, 9, 9);
+}
+
+QRect SampleClipView::fadeOutHandleRect() const
+{
+	const double durMs = clipDurationMs();
+	const int fw = durMs > 0.0
+		? std::clamp(static_cast<int>(std::lround((m_clip->fadeOutMs() / durMs) * width())), 0, std::max(0, width() - 10))
+		: 0;
+	return QRect(std::max(0, width() - fw - 11), 2, 9, 9);
+}
+
+QRect SampleClipView::gainHandleRect() const
+{
+	return QRect(std::max(0, width() / 2 - 5), 2, 10, 8);
 }
 
 
@@ -221,19 +319,116 @@ void SampleClipView::mousePressEvent( QMouseEvent * _me )
 		_me->modifiers() & Qt::ShiftModifier )
 	{
 		m_clip->toggleRecord();
+		return;
 	}
-	else
+
+	if (_me->button() == Qt::LeftButton
+		&& !m_trackView->trackContainerView()->knifeMode()
+		&& m_clip->sample().sampleSize() > 0)
 	{
-		if( _me->button() == Qt::MiddleButton && _me->modifiers() == Qt::ControlModifier )
+		const QPoint pos = _me->position().toPoint();
+		if (width() >= 40 && fadeInHandleRect().adjusted(-2, -2, 2, 2).contains(pos))
 		{
-			auto sClip = dynamic_cast<SampleClip*>(getClip());
-			if( sClip )
-			{
-				sClip->updateTrackClips();
-			}
+			m_audioDragMode = AudioDragMode::FadeIn;
+			m_audioDragStartPos = pos;
+			m_audioDragInitialValue = m_clip->fadeInMs();
+			_me->accept();
+			return;
 		}
-		ClipView::mousePressEvent( _me );
+		if (width() >= 40 && fadeOutHandleRect().adjusted(-2, -2, 2, 2).contains(pos))
+		{
+			m_audioDragMode = AudioDragMode::FadeOut;
+			m_audioDragStartPos = pos;
+			m_audioDragInitialValue = m_clip->fadeOutMs();
+			_me->accept();
+			return;
+		}
+		if (width() >= 64 && gainHandleRect().adjusted(-2, -2, 2, 2).contains(pos))
+		{
+			m_audioDragMode = AudioDragMode::Gain;
+			m_audioDragStartPos = pos;
+			m_audioDragInitialValue = m_clip->gainDb();
+			_me->accept();
+			return;
+		}
+		// Alt + Drag slips audio content inside clip boundaries (FL Slip tool)
+		if (_me->modifiers() & Qt::AltModifier)
+		{
+			m_audioDragMode = AudioDragMode::Slip;
+			m_audioDragStartPos = pos;
+			m_audioDragInitialOffset = m_clip->startTimeOffset();
+			setCursor(Qt::SizeHorCursor);
+			_me->accept();
+			return;
+		}
 	}
+
+	if( _me->button() == Qt::MiddleButton && _me->modifiers() == Qt::ControlModifier )
+	{
+		auto sClip = dynamic_cast<SampleClip*>(getClip());
+		if( sClip )
+		{
+			sClip->updateTrackClips();
+		}
+	}
+	ClipView::mousePressEvent( _me );
+}
+
+void SampleClipView::mouseMoveEvent(QMouseEvent* _me)
+{
+	if (m_audioDragMode != AudioDragMode::None)
+	{
+		const QPoint pos = _me->position().toPoint();
+		const double durMs = clipDurationMs();
+		if (m_audioDragMode == AudioDragMode::FadeIn && width() > 1)
+		{
+			const double frac = std::clamp(static_cast<double>(pos.x()) / static_cast<double>(width()), 0.0, 0.95);
+			const float ms = static_cast<float>(frac * durMs);
+			m_clip->setFadeInMs(ms);
+			QToolTip::showText(_me->globalPosition().toPoint(), tr("Fade In: %1 ms").arg(ms, 0, 'f', 0), this);
+			update();
+			_me->accept();
+			return;
+		}
+		if (m_audioDragMode == AudioDragMode::FadeOut && width() > 1)
+		{
+			const double frac = std::clamp(static_cast<double>(width() - pos.x()) / static_cast<double>(width()), 0.0, 0.95);
+			const float ms = static_cast<float>(frac * durMs);
+			m_clip->setFadeOutMs(ms);
+			QToolTip::showText(_me->globalPosition().toPoint(), tr("Fade Out: %1 ms").arg(ms, 0, 'f', 0), this);
+			update();
+			_me->accept();
+			return;
+		}
+		if (m_audioDragMode == AudioDragMode::Gain)
+		{
+			const int dy = m_audioDragStartPos.y() - pos.y();
+			const float newDb = std::clamp(m_audioDragInitialValue + static_cast<float>(dy) * 0.25f, -36.0f, 24.0f);
+			m_clip->setGainDb(newDb);
+			QToolTip::showText(_me->globalPosition().toPoint(),
+				tr("Clip Gain: %1%2 dB").arg(newDb >= 0.0f ? QStringLiteral("+") : QStringLiteral("")).arg(newDb, 0, 'f', 1),
+				this);
+			update();
+			_me->accept();
+			return;
+		}
+		if (m_audioDragMode == AudioDragMode::Slip && pixelsPerBar() > 0.0f)
+		{
+			const int dx = pos.x() - m_audioDragStartPos.x();
+			const double deltaTicks = (static_cast<double>(dx) / static_cast<double>(pixelsPerBar())) * TimePos::ticksPerBar();
+			const tick_t newOff = static_cast<tick_t>(std::llround(m_audioDragInitialOffset.getTicks() + deltaTicks));
+			const tick_t minOff = -std::max<tick_t>(0, m_clip->sampleLength().getTicks());
+			m_clip->setAutoResize(false);
+			m_clip->setStartTimeOffset(TimePos(std::clamp<tick_t>(newOff, minOff, 0)));
+			QToolTip::showText(_me->globalPosition().toPoint(),
+				tr("Slip Offset: %1 ticks").arg(m_clip->startTimeOffset().getTicks()), this);
+			update();
+			_me->accept();
+			return;
+		}
+	}
+
+	ClipView::mouseMoveEvent(_me);
 }
 
 
@@ -241,6 +436,13 @@ void SampleClipView::mousePressEvent( QMouseEvent * _me )
 
 void SampleClipView::mouseReleaseEvent(QMouseEvent *_me)
 {
+	if (m_audioDragMode != AudioDragMode::None)
+	{
+		m_audioDragMode = AudioDragMode::None;
+		setCursor(Qt::PointingHandCursor);
+		_me->accept();
+		return;
+	}
 	if( _me->button() == Qt::MiddleButton && !_me->modifiers() )
 	{
 		auto sClip = dynamic_cast<SampleClip*>(getClip());
@@ -259,20 +461,15 @@ void SampleClipView::mouseDoubleClickEvent( QMouseEvent * )
 {
 	if (m_trackView->trackContainerView()->knifeMode()) { return; }
 
-	const QString selectedAudioFile = FileDialog::openAudioFile();
-
-	if (selectedAudioFile.isEmpty()) { return; }
-	
-	if (!m_clip->hasSampleFileLoaded(selectedAudioFile))
+	// If a sample is already loaded, double-clicking opens the Audio Clip Editor (FL-style);
+	// if empty, open the audio file picker.
+	if (m_clip->sample().sampleSize() > 0)
 	{
-		auto sampleBuffer = SampleBuffer::fromFile(selectedAudioFile);
-		if (sampleBuffer != SampleBuffer::emptyBuffer())
-		{
-			m_clip->setSampleBuffer(sampleBuffer);
-			m_clip->fileChanged(selectedAudioFile);
-		}
+		openAudioClipEditor();
+		return;
 	}
-	m_clip->updateLength();
+
+	replaceAudioFile();
 }
 
 
@@ -420,11 +617,153 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 	p.end();
 
 	painter.drawPixmap(m_paintPixmapXPosition, 0, m_paintPixmap);
+
+	// Draw non-destructive fade-in / fade-out shaded envelopes & interactive handles directly on the clip
+	if (m_clip->sample().sampleSize() > 0 && width() > 8)
+	{
+		const double durMs = clipDurationMs();
+		const int w = width();
+		const int h = height();
+		const FadeCurve curve = m_clip->fadeCurve();
+
+		painter.save();
+		painter.setRenderHint(QPainter::Antialiasing, true);
+
+		if (durMs > 0.0 && m_clip->fadeInMs() > 0.0f)
+		{
+			const int fw = std::clamp(static_cast<int>(std::lround((m_clip->fadeInMs() / durMs) * w)), 0, w);
+			if (fw > 1)
+			{
+				QPainterPath shade;
+				shade.moveTo(0, 0);
+				for (int x = 0; x <= fw; ++x)
+				{
+					const float t = static_cast<float>(x) / static_cast<float>(fw);
+					shade.lineTo(x, static_cast<double>(h) * (1.0 - evaluateFadeCurve(t, curve)));
+				}
+				shade.lineTo(0, h);
+				shade.closeSubpath();
+				painter.fillPath(shade, QColor(0, 0, 0, 105));
+				painter.setPen(QPen(QColor(255, 210, 90, 210), 1.2));
+				for (int x = 1; x <= fw; ++x)
+				{
+					const float t0 = static_cast<float>(x - 1) / static_cast<float>(fw);
+					const float t1 = static_cast<float>(x) / static_cast<float>(fw);
+					painter.drawLine(
+						QPointF(x - 1, h * (1.0 - evaluateFadeCurve(t0, curve))),
+						QPointF(x, h * (1.0 - evaluateFadeCurve(t1, curve))));
+				}
+			}
+		}
+
+		if (durMs > 0.0 && m_clip->fadeOutMs() > 0.0f)
+		{
+			const int fw = std::clamp(static_cast<int>(std::lround((m_clip->fadeOutMs() / durMs) * w)), 0, w);
+			if (fw > 1)
+			{
+				const int startX = w - fw;
+				QPainterPath shade;
+				shade.moveTo(w, 0);
+				for (int i = 0; i <= fw; ++i)
+				{
+					const float t = 1.0f - (static_cast<float>(i) / static_cast<float>(fw));
+					shade.lineTo(startX + i, static_cast<double>(h) * (1.0 - evaluateFadeCurve(t, curve)));
+				}
+				shade.lineTo(w, h);
+				shade.closeSubpath();
+				painter.fillPath(shade, QColor(0, 0, 0, 105));
+				painter.setPen(QPen(QColor(255, 210, 90, 210), 1.2));
+				for (int i = 1; i <= fw; ++i)
+				{
+					const float t0 = 1.0f - (static_cast<float>(i - 1) / static_cast<float>(fw));
+					const float t1 = 1.0f - (static_cast<float>(i) / static_cast<float>(fw));
+					painter.drawLine(
+						QPointF(startX + i - 1, h * (1.0 - evaluateFadeCurve(t0, curve))),
+						QPointF(startX + i, h * (1.0 - evaluateFadeCurve(t1, curve))));
+				}
+			}
+		}
+
+		if (underMouse() || m_audioDragMode != AudioDragMode::None)
+		{
+			if (w >= 40)
+			{
+				painter.setPen(QColor(20, 24, 30, 220));
+				painter.setBrush(QColor(255, 210, 90, 230));
+				painter.drawEllipse(fadeInHandleRect());
+				painter.drawEllipse(fadeOutHandleRect());
+			}
+			if (w >= 64)
+			{
+				painter.setPen(QColor(20, 24, 30, 220));
+				painter.setBrush(std::abs(m_clip->gainDb()) > 0.05f
+					? QColor(56, 189, 248, 240)
+					: QColor(203, 213, 225, 210));
+				painter.drawRoundedRect(gainHandleRect(), 3, 3);
+			}
+		}
+		painter.restore();
+	}
+
 	paintHoverHandles(painter);
 }
 
 
 
+
+void SampleClipView::openAudioClipEditor()
+{
+	if (auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr)
+	{
+		mw->showAudioTools(m_clip);
+	}
+}
+
+void SampleClipView::replaceAudioFile()
+{
+	const QString selectedAudioFile = FileDialog::openAudioFile();
+	if (selectedAudioFile.isEmpty()) { return; }
+
+	if (!m_clip->hasSampleFileLoaded(selectedAudioFile))
+	{
+		auto sampleBuffer = SampleBuffer::fromFile(selectedAudioFile);
+		if (sampleBuffer != SampleBuffer::emptyBuffer())
+		{
+			m_clip->setSampleBuffer(sampleBuffer);
+			m_clip->fileChanged(selectedAudioFile);
+		}
+	}
+	m_clip->updateLength();
+}
+
+void SampleClipView::normalizeClip()
+{
+	m_clip->normalizeGain(-0.1f);
+	update();
+}
+
+void SampleClipView::trimClipSilence()
+{
+	if (m_clip->sample().sampleSize() == 0) { return; }
+	auto trimmed = AudioTools::trimSilence(m_clip->sample().buffer(), -60.0f, 64);
+	m_clip->setSampleBuffer(trimmed);
+	m_clip->setAutoResize(true);
+	m_clip->updateLength();
+	update();
+}
+
+void SampleClipView::makeClipUnique()
+{
+	if (!m_clip || !m_clip->getTrack()) { return; }
+	auto* copy = m_clip->clone();
+	if (!copy) { return; }
+	copy->movePosition(m_clip->endPosition());
+	// Give the clone its own independent buffer copy so destructive edits never affect the original
+	auto ownedBuf = std::make_shared<const SampleBuffer>(
+		m_clip->sample().data(), m_clip->sample().sampleSize(), m_clip->sample().sampleRate());
+	copy->setSampleBuffer(ownedBuf);
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
 
 void SampleClipView::reverseSample()
 {

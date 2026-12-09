@@ -48,6 +48,7 @@ namespace lmms
 class MidiClient;
 class AudioBusHandle;  // IWYU pragma: keep
 class AudioEngineWorkerThread;
+class AudioRecorder;
 
 constexpr f_cnt_t MINIMUM_BUFFER_SIZE = 32;
 constexpr f_cnt_t DEFAULT_BUFFER_SIZE = 256;
@@ -224,16 +225,21 @@ public:
 
 	bool criticalXRuns() const;
 
-	void pushInputFrames( SampleFrame* _ab, const f_cnt_t _frames );
+	void pushInputFrames( const SampleFrame* _ab, const f_cnt_t _frames );
 
-	inline const SampleFrame* inputBuffer()
+	inline const SampleFrame* inputBuffer() const
 	{
-		return m_inputBuffer[ m_inputBufferRead ];
+		return m_currentInputPeriod.data();
 	}
 
 	inline f_cnt_t inputBufferFrames() const
 	{
-		return m_inputBufferFrames[ m_inputBufferRead ];
+		return m_currentInputPeriodFrames;
+	}
+
+	AudioRecorder* audioRecorder() const
+	{
+		return m_audioRecorder.get();
 	}
 
 	/**
@@ -370,11 +376,14 @@ private:
 	f_cnt_t m_framesPerPeriod;
 	sample_rate_t m_baseSampleRate;
 
-	SampleFrame* m_inputBuffer[2];
-	f_cnt_t m_inputBufferFrames[2];
-	f_cnt_t m_inputBufferSize[2];
-	int m_inputBufferRead;
-	int m_inputBufferWrite;
+	static constexpr size_t kInputRingCapacity = 65536; // 2^16 frames (~1.36s @ 48 kHz)
+	static constexpr size_t kInputRingMask = kInputRingCapacity - 1;
+	std::vector<SampleFrame> m_inputRing;
+	alignas(64) std::atomic<size_t> m_inputRingWrite{0};
+	alignas(64) std::atomic<size_t> m_inputRingRead{0};
+	std::vector<SampleFrame> m_currentInputPeriod;
+	f_cnt_t m_currentInputPeriodFrames{0};
+	std::unique_ptr<AudioRecorder> m_audioRecorder;
 
 	std::unique_ptr<SampleFrame[]> m_outputBufferRead;
 	std::unique_ptr<SampleFrame[]> m_outputBufferWrite;

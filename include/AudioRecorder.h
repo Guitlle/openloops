@@ -1,0 +1,165 @@
+/*
+ * AudioRecorder.h - Lock-free RT-safe live audio recorder and input monitor
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#ifndef OPENLOOPS_AUDIO_RECORDER_H
+#define OPENLOOPS_AUDIO_RECORDER_H
+
+#include <QObject>
+#include <QPointer>
+#include <QString>
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <thread>
+#include <vector>
+
+#include <sndfile.h>
+
+#include "LmmsTypes.h"
+#include "SampleFrame.h"
+#include "TimePos.h"
+#include "lmms_export.h"
+
+namespace lmms
+{
+
+class SampleClip;
+class SampleTrack;
+
+enum class InputChannelMode : int
+{
+	Stereo = 0,     // L -> L, R -> R
+	MonoLeft = 1,   // L -> L & R
+	MonoRight = 2,  // R -> L & R
+	MonoSum = 3     // 0.5*(L+R) -> L & R
+};
+
+struct RecordingResult
+{
+	bool ok = false;
+	QString wavPath;
+	f_cnt_t framesRecorded = 0;
+	f_cnt_t droppedFrames = 0;
+	sample_rate_t sampleRate = 44100;
+	TimePos startPos{0};
+	SampleTrack* track = nullptr;
+	SampleClip* createdClip = nullptr;
+	QString error;
+};
+
+class LMMS_EXPORT AudioRecorder : public QObject
+{
+	Q_OBJECT
+public:
+	static constexpr size_t kDiskRingCapacity = 262144; // 2^18 frames (~5.46s @ 48 kHz)
+	static constexpr size_t kDiskRingMask = kDiskRingCapacity - 1;
+	static constexpr size_t kLiveOverviewBuckets = 256;
+
+	explicit AudioRecorder(QObject* parent = nullptr);
+	~AudioRecorder() override;
+
+	AudioRecorder(const AudioRecorder&) = delete;
+	AudioRecorder& operator=(const AudioRecorder&) = delete;
+
+	// ---- Configuration (safe from GUI/RPC threads) ----
+	void setInputChannelMode(InputChannelMode mode) noexcept;
+	InputChannelMode inputChannelMode() const noexcept;
+
+	void setInputGainDb(float db) noexcept;
+	float inputGainDb() const noexcept;
+
+	void setCountInBars(int bars) noexcept;
+	int countInBars() const noexcept;
+
+	// ---- Recording lifecycle (call from main/control thread) ----
+	bool startRecording(
+		SampleTrack* targetTrack,
+		const TimePos& startPos,
+		sample_rate_t sampleRate,
+		const QString& outputDir = {});
+
+	RecordingResult stopRecording(bool createClipOnTrack = true);
+
+	bool isRecording() const noexcept { return m_recording.load(std::memory_order_acquire); }
+	f_cnt_t framesRecorded() const noexcept { return static_cast<f_cnt_t>(m_framesRecorded.load(std::memory_order_relaxed)); }
+	f_cnt_t droppedFrames() const noexcept { return static_cast<f_cnt_t>(m_droppedFrames.load(std::memory_order_relaxed)); }
+	double recordedSeconds() const noexcept;
+	QString currentWavPath() const { return m_wavPath; }
+	SampleTrack* targetTrack() const;
+
+	// ---- Real-time audio thread entry point (wait-free, zero allocations) ----
+	void captureBlock(const SampleFrame* src, f_cnt_t frames) noexcept;
+
+	// ---- Live input monitor buffer (populated during renderStageNoteSetup before renderStageEffects) ----
+	const SampleFrame* monitorBuffer() const noexcept { return m_monitorBuffer.data(); }
+	f_cnt_t monitorFrames() const noexcept { return m_monitorFrames.load(std::memory_order_relaxed); }
+
+	// ---- UI Metering (lock-free atomic read/reset) ----
+	float inputPeakLeft() const noexcept { return m_inputPeakL.load(std::memory_order_relaxed); }
+	float inputPeakRight() const noexcept { return m_inputPeakR.load(std::memory_order_relaxed); }
+	void consumeInputPeaks(float& outLeft, float& outRight) noexcept;
+
+	//! Snapshot of recent live recording peak levels for waveform drawing while recording.
+	std::vector<float> liveOverviewSnapshot() const;
+
+signals:
+	void recordingStarted(const QString& wavPath);
+	void recordingStopped(const QString& wavPath, int framesRecorded);
+
+private:
+	void writerThreadLoop();
+	void drainRingToDisk(SNDFILE* sf, std::vector<SampleFrame>& chunkBuf);
+	static void atomicMaxFloat(std::atomic<float>& target, float value) noexcept;
+
+	// Pre-allocated lock-free SPSC disk streaming ringbuffer
+	std::vector<SampleFrame> m_diskRing;
+	alignas(64) std::atomic<size_t> m_ringWrite{0};
+	alignas(64) std::atomic<size_t> m_ringRead{0};
+
+	// Pre-allocated live monitoring scratch buffer (for AudioEngine period)
+	std::vector<SampleFrame> m_monitorBuffer;
+	std::atomic<f_cnt_t> m_monitorFrames{0};
+
+	// Atomic RT parameters
+	std::atomic<int> m_inputMode{static_cast<int>(InputChannelMode::Stereo)};
+	std::atomic<float> m_inputGainDb{0.0f};
+	std::atomic<float> m_inputGainLinear{1.0f};
+	std::atomic<int> m_countInBars{0};
+
+	// Atomic metering & counters
+	std::atomic<float> m_inputPeakL{0.0f};
+	std::atomic<float> m_inputPeakR{0.0f};
+	std::atomic<bool> m_recording{false};
+	std::atomic<bool> m_writerStopRequested{false};
+	std::atomic<uint64_t> m_framesRecorded{0};
+	std::atomic<uint64_t> m_droppedFrames{0};
+
+	// Live waveform overview buckets while recording
+	std::array<std::atomic<float>, kLiveOverviewBuckets> m_liveBuckets{};
+	std::atomic<size_t> m_liveBucketPos{0};
+	float m_currentBucketPeak{0.0f};
+	uint32_t m_currentBucketFrames{0};
+
+	// Session state (main thread + background writer)
+	SNDFILE* m_sndFile = nullptr;
+	std::thread m_writerThread;
+	QString m_wavPath;
+	sample_rate_t m_sampleRate = 44100;
+	TimePos m_startPos{0};
+	QPointer<SampleTrack> m_targetTrack;
+};
+
+} // namespace lmms
+
+#endif // OPENLOOPS_AUDIO_RECORDER_H

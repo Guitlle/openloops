@@ -408,6 +408,18 @@ int AudioJack::processCallback(jack_nframes_t nframes)
 	}
 #endif
 
+	// Capture JACK input ports before rendering so live monitoring & recording have zero extra buffer latency
+	for (int c = 0; c < channels(); ++c)
+	{
+		jack_default_audio_sample_t* jack_input_buffer = (jack_default_audio_sample_t*) jack_port_get_buffer(m_inputPorts[c], nframes);
+
+		for (jack_nframes_t frame = 0; frame < nframes; frame++)
+		{
+			m_inputFrameBuffer[frame][c] = static_cast<sample_t>(jack_input_buffer[frame]);
+		}
+	}
+	audioEngine()->pushInputFrames(m_inputFrameBuffer.data(), nframes);
+
 	if (!isRunning())
 	{
 		for (int c = 0; c < channels(); ++c)
@@ -420,16 +432,6 @@ int AudioJack::processCallback(jack_nframes_t nframes)
 		audioEngine()->renderNextBuffer({m_tempOutBufs, channels(), nframes});
 	}
 
-	for (int c = 0; c < channels(); ++c)
-	{
-		jack_default_audio_sample_t* jack_input_buffer = (jack_default_audio_sample_t*) jack_port_get_buffer(m_inputPorts[c], nframes);
-
-		for (jack_nframes_t frame = 0; frame < nframes; frame++)
-		{
-			m_inputFrameBuffer[frame][c] = static_cast<sample_t>(jack_input_buffer[frame]);
-		}
-	}
-	audioEngine()->pushInputFrames (m_inputFrameBuffer.data(), nframes);
 	return 0;
 }
 

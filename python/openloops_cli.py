@@ -230,6 +230,47 @@ def build_parser() -> argparse.ArgumentParser:
     # pdc
     sub.add_parser("pdc", help="Show full-graph Plugin Delay Compensation latencies")
 
+    # record
+    p_rec = sub.add_parser("record", help="Live audio recording and track arming controls")
+    rec_sub = p_rec.add_subparsers(dest="rec_cmd", required=True)
+    rec_sub.add_parser("status", help="Show live audio input & recording status")
+    p_rarm = rec_sub.add_parser("arm", help="Arm or disarm a SampleTrack for audio recording")
+    p_rarm.add_argument("track", help="SampleTrack name (created if missing)")
+    p_rarm.add_argument("--disarm", action="store_true", help="Disarm instead of arming")
+    p_rarm.add_argument("--monitor", action="store_true", help="Enable live input monitoring")
+    p_rstart = rec_sub.add_parser("start", help="Start live WAV recording onto armed SampleTrack")
+    p_rstart.add_argument("--track", default="", help="Optional SampleTrack name")
+    p_rstart.add_argument("--gain", type=float, default=None, help="Input gain in dB (-24..+24)")
+    p_rstart.add_argument("--mode", type=int, default=None, help="Input mode: 0=Stereo, 1=MonoL, 2=MonoR, 3=MonoSum")
+    p_rstart.add_argument("--output-dir", default="", help="Optional WAV directory")
+    p_rstop = rec_sub.add_parser("stop", help="Stop recording and insert WAV clip on track")
+    p_rstop.add_argument("--no-clip", action="store_true", help="Do not create a SampleClip on the track")
+
+    # clip (audio clip tools)
+    p_clip = sub.add_parser("clip", help="Audio clip analysis and non-destructive/offline audio tools")
+    clip_sub = p_clip.add_subparsers(dest="clip_cmd", required=True)
+    for cname, chelp in [
+        ("analyze", "Analyze peak, RMS, and detected pitch of a SampleClip"),
+        ("normalize", "Normalize clip gain to target dBFS (default -0.1)"),
+        ("trim", "Trim leading/trailing silence from a SampleClip"),
+        ("remove-dc", "Remove DC offset from a SampleClip"),
+    ]:
+        pc = clip_sub.add_parser(cname, help=chelp)
+        pc.add_argument("track", help="SampleTrack name")
+        pc.add_argument("--clip", type=int, default=0, help="Clip index (default 0)")
+        if cname == "normalize":
+            pc.add_argument("--target-db", type=float, default=-0.1, help="Target peak in dBFS")
+        if cname == "trim":
+            pc.add_argument("--threshold-db", type=float, default=-60.0, help="Silence threshold in dBFS")
+    p_cprops = clip_sub.add_parser("props", help="Set non-destructive gain, pitch, fades, or declick mode on a SampleClip")
+    p_cprops.add_argument("track", help="SampleTrack name")
+    p_cprops.add_argument("--clip", type=int, default=0, help="Clip index (default 0)")
+    p_cprops.add_argument("--gain-db", type=float, default=None)
+    p_cprops.add_argument("--pitch", type=float, default=None, help="Pitch shift in semitones (-24..+24)")
+    p_cprops.add_argument("--fade-in", type=float, default=None, help="Fade-in duration in ms")
+    p_cprops.add_argument("--fade-out", type=float, default=None, help="Fade-out duration in ms")
+    p_cprops.add_argument("--declick", type=int, default=None, help="0=None, 1=Transient, 2=Generic, 3=Smooth")
+
     # rpc (raw escape hatch)
     p_rpc = sub.add_parser("rpc", help="Send a raw JSON-RPC method call")
     p_rpc.add_argument("method", help="JSON-RPC method name")
@@ -457,6 +498,68 @@ def main(argv: list[str] | None = None) -> int:
                             print(f"  bus {b['name']:16s} -> ch {b['mixer_channel']} "
                                   f"lat={b['latency_samples']:4d} comp_delay={b['pdc_delay_samples']:4d}")
                 _emit(res, as_json=as_json, human_fn=_show_pdc)
+
+            elif args.cmd == "record":
+                if args.rec_cmd == "status":
+                    res = studio.call("record_status")
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Recording: {'ACTIVE' if d['recording'] else 'IDLE'} | "
+                        f"Device: {d['audio_device']} (capture={'yes' if d['supports_capture'] else 'no'}) | "
+                        f"{d['seconds_recorded']:.2f}s ({d['frames_recorded']} frames)"
+                    ))
+                elif args.rec_cmd == "arm":
+                    res = studio.call("track_arm", {
+                        "track": args.track,
+                        "armed": not args.disarm,
+                        "monitor": args.monitor,
+                    })
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Track '{d['track']}': armed={d['armed']} monitor={d['monitor']}"
+                    ))
+                elif args.rec_cmd == "start":
+                    payload: dict[str, Any] = {}
+                    if args.track:
+                        payload["track"] = args.track
+                    if args.gain is not None:
+                        payload["input_gain_db"] = args.gain
+                    if args.mode is not None:
+                        payload["input_mode"] = args.mode
+                    if args.output_dir:
+                        payload["output_dir"] = args.output_dir
+                    res = studio.call("record_start", payload)
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Recording started on '{d['track']}' -> {d['wav_path']}"
+                    ))
+                elif args.rec_cmd == "stop":
+                    res = studio.call("record_stop", {"create_clip": not args.no_clip})
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Recording stopped: ok={d['ok']} frames={d['frames_recorded']} wav={d['wav_path']}"
+                    ))
+
+            elif args.cmd == "clip":
+                op_map = {"analyze": "analyze", "normalize": "normalize", "trim": "trim_silence", "remove-dc": "remove_dc", "props": "set_props"}
+                payload = {"track": args.track, "clip_index": args.clip, "op": op_map[args.clip_cmd]}
+                if args.clip_cmd == "normalize":
+                    payload["target_db"] = args.target_db
+                elif args.clip_cmd == "trim":
+                    payload["threshold_db"] = args.threshold_db
+                elif args.clip_cmd == "props":
+                    if args.gain_db is not None:
+                        payload["gain_db"] = args.gain_db
+                    if args.pitch is not None:
+                        payload["pitch_semitones"] = args.pitch
+                    if args.fade_in is not None:
+                        payload["fade_in_ms"] = args.fade_in
+                    if args.fade_out is not None:
+                        payload["fade_out_ms"] = args.fade_out
+                    if args.declick is not None:
+                        payload["declick_mode"] = args.declick
+                res = studio.call("clip_audio_tools", payload)
+                _emit(res, as_json=as_json, human_fn=lambda d: print(
+                    f"Clip '{d['track']}'[{d['clip_index']}]: peak={d['peak_db']:.1f}dB rms={d['rms_db']:.1f}dB "
+                    f"gain={d['gain_db']:+.1f}dB pitch={d['pitch_semitones']:+.1f}st "
+                    f"note={d['detected_note']} ({d['detected_pitch_hz']:.1f} Hz)"
+                ))
 
             elif args.cmd == "rpc":
                 payload = json.loads(args.params_json)
