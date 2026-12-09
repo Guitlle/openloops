@@ -82,9 +82,19 @@ public:
 	QString installedPath(const QString& id) const;
 	QHash<QString, InstalledContentRecord> installedRecords() const { return m_installed; }
 
-	// Install / Uninstall
+	struct ImportResult
+	{
+		bool ok = false;
+		QString error;
+		QStringList installedClapFiles;
+		QStringList installedSoundfonts;
+		QStringList installedDataDirs;
+	};
+
+	// Install / Uninstall / Local package import (.deb, .zip, .tar.*, .clap, .sf2, .sf3)
 	bool installItem(const QString& id);
 	bool uninstallItem(const QString& id);
+	ImportResult importLocalPackage(const QString& filePath);
 
 signals:
 	void catalogLoaded(int itemCount);

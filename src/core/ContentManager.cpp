@@ -16,6 +16,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -23,6 +24,10 @@
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QProcess>
+#include <QSet>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 
 #include "ClapManager.h"
 #include "ConfigManager.h"
@@ -298,6 +303,249 @@ bool ContentManager::uninstallItem(const QString& id)
 	saveInstalledRegistry();
 	emit itemUninstalled(id);
 	return true;
+}
+
+namespace
+{
+
+bool copyDirectoryRecursive(const QString& srcDirPath, const QString& dstDirPath)
+{
+	QDir srcDir(srcDirPath);
+	if (!srcDir.exists()) { return false; }
+	if (!QDir().mkpath(dstDirPath)) { return false; }
+
+	const auto entries = srcDir.entryInfoList(
+		QDir::NoDotAndDotDot | QDir::AllEntries | QDir::Hidden);
+	for (const QFileInfo& info : entries)
+	{
+		const QString dstPath = dstDirPath + "/" + info.fileName();
+		if (info.isDir() && !info.isSymLink())
+		{
+			if (!copyDirectoryRecursive(info.absoluteFilePath(), dstPath))
+			{
+				return false;
+			}
+		}
+		else
+		{
+			QFile::remove(dstPath);
+			if (!QFile::copy(info.absoluteFilePath(), dstPath))
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+bool runCommand(const QString& program, const QStringList& args, const QString& workDir = QString())
+{
+	if (QStandardPaths::findExecutable(program).isEmpty()) { return false; }
+	QProcess proc;
+	if (!workDir.isEmpty()) { proc.setWorkingDirectory(workDir); }
+	proc.start(program, args);
+	if (!proc.waitForFinished(120000))
+	{
+		proc.kill();
+		return false;
+	}
+	return proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
+}
+
+bool extractDebTo(const QString& debPath, const QString& stagingDir)
+{
+	// 1. Native dpkg-deb on Debian/Ubuntu/Mint/Pop/KDE Neon
+	if (runCommand(QStringLiteral("dpkg-deb"), {QStringLiteral("-x"), debPath, stagingDir}))
+	{
+		return true;
+	}
+
+	// 2. Portable fallback for Arch/Fedora/openSUSE using `ar` (or `bsdtar`) + `tar`
+	QTemporaryDir arDir;
+	if (!arDir.isValid()) { return false; }
+
+	bool unpackedAr = runCommand(QStringLiteral("ar"), {QStringLiteral("x"), debPath}, arDir.path());
+	if (!unpackedAr)
+	{
+		unpackedAr = runCommand(QStringLiteral("bsdtar"), {QStringLiteral("-xf"), debPath, QStringLiteral("-C"), arDir.path()});
+	}
+	if (!unpackedAr) { return false; }
+
+	QDir d(arDir.path());
+	const QStringList dataArchives = d.entryList({QStringLiteral("data.tar*")}, QDir::Files);
+	if (dataArchives.isEmpty()) { return false; }
+
+	const QString dataArchive = d.absoluteFilePath(dataArchives.first());
+	if (runCommand(QStringLiteral("tar"), {QStringLiteral("-xf"), dataArchive, QStringLiteral("-C"), stagingDir}))
+	{
+		return true;
+	}
+	return runCommand(QStringLiteral("bsdtar"), {QStringLiteral("-xf"), dataArchive, QStringLiteral("-C"), stagingDir});
+}
+
+} // namespace
+
+ContentManager::ImportResult ContentManager::importLocalPackage(const QString& filePath)
+{
+	ImportResult res;
+	const QFileInfo fi(filePath);
+	if (!fi.exists())
+	{
+		res.error = QStringLiteral("File not found: %1").arg(filePath);
+		return res;
+	}
+
+	const QString lower = fi.fileName().toLower();
+	QDir().mkpath(clapDir());
+	QDir().mkpath(soundfontDir());
+
+	auto installClapEntry = [&](const QFileInfo& entry) {
+		const QString dst = clapDir() + "/" + entry.fileName();
+		if (entry.isDir())
+		{
+			QDir(dst).removeRecursively();
+			if (copyDirectoryRecursive(entry.absoluteFilePath(), dst))
+			{
+				res.installedClapFiles.append(dst);
+			}
+		}
+		else
+		{
+			QFile::remove(dst);
+			if (QFile::copy(entry.absoluteFilePath(), dst))
+			{
+				QFile::setPermissions(dst, QFile::permissions(entry.absoluteFilePath())
+					| QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+				res.installedClapFiles.append(dst);
+			}
+		}
+	};
+
+	auto installSoundfontEntry = [&](const QFileInfo& entry) {
+		const QString dst = soundfontDir() + "/" + entry.fileName();
+		QFile::remove(dst);
+		if (QFile::copy(entry.absoluteFilePath(), dst))
+		{
+			res.installedSoundfonts.append(dst);
+			if (auto* cfg = ConfigManager::inst(); cfg && cfg->sf2File().isEmpty())
+			{
+				cfg->setSF2File(dst);
+			}
+		}
+	};
+
+	// Direct single-file imports (.clap, .sf2, .sf3)
+	if (lower.endsWith(QStringLiteral(".clap")))
+	{
+		installClapEntry(fi);
+	}
+	else if (lower.endsWith(QStringLiteral(".sf2")) || lower.endsWith(QStringLiteral(".sf3")))
+	{
+		installSoundfontEntry(fi);
+	}
+	else
+	{
+		// Archive / package extraction (.deb, .zip, .tar.*)
+		QTemporaryDir staging;
+		if (!staging.isValid())
+		{
+			res.error = QStringLiteral("Could not create temporary extraction directory");
+			return res;
+		}
+
+		bool extracted = false;
+		if (lower.endsWith(QStringLiteral(".deb")))
+		{
+			extracted = extractDebTo(fi.absoluteFilePath(), staging.path());
+		}
+		else if (lower.endsWith(QStringLiteral(".zip")))
+		{
+			extracted = runCommand(QStringLiteral("unzip"), {QStringLiteral("-o"), QStringLiteral("-q"), fi.absoluteFilePath(), QStringLiteral("-d"), staging.path()})
+				|| runCommand(QStringLiteral("bsdtar"), {QStringLiteral("-xf"), fi.absoluteFilePath(), QStringLiteral("-C"), staging.path()});
+		}
+		else if (lower.endsWith(QStringLiteral(".tar.gz")) || lower.endsWith(QStringLiteral(".tgz"))
+			|| lower.endsWith(QStringLiteral(".tar.xz")) || lower.endsWith(QStringLiteral(".tar.zst"))
+			|| lower.endsWith(QStringLiteral(".tar.bz2")) || lower.endsWith(QStringLiteral(".tar")))
+		{
+			extracted = runCommand(QStringLiteral("tar"), {QStringLiteral("-xf"), fi.absoluteFilePath(), QStringLiteral("-C"), staging.path()})
+				|| runCommand(QStringLiteral("bsdtar"), {QStringLiteral("-xf"), fi.absoluteFilePath(), QStringLiteral("-C"), staging.path()});
+		}
+		else
+		{
+			res.error = QStringLiteral("Unsupported package format: %1 (expected .deb, .zip, .tar.*, .clap, .sf2, or .sf3)").arg(fi.fileName());
+			return res;
+		}
+
+		if (!extracted)
+		{
+			res.error = QStringLiteral("Failed to extract package: %1 (ensure dpkg-deb/ar/tar/unzip is installed)").arg(fi.fileName());
+			return res;
+		}
+
+		// Recursively collect any *.clap, *.sf2, *.sf3 inside the extracted tree
+		QDirIterator it(staging.path(), QDir::AllEntries | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+		while (it.hasNext())
+		{
+			it.next();
+			const QFileInfo entry = it.fileInfo();
+			const QString nameLower = entry.fileName().toLower();
+			if (nameLower.endsWith(QStringLiteral(".clap")))
+			{
+				installClapEntry(entry);
+			}
+			else if (entry.isFile() && (nameLower.endsWith(QStringLiteral(".sf2")) || nameLower.endsWith(QStringLiteral(".sf3"))))
+			{
+				installSoundfontEntry(entry);
+			}
+		}
+
+		// Copy companion plugin factory data (e.g. usr/share/surge-xt, usr/share/odin2) into ~/.local/share/
+		const QDir usrShare(staging.path() + QStringLiteral("/usr/share"));
+		if (usrShare.exists())
+		{
+			const QString localShareRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+			static const QSet<QString> skipDirs = {
+				QStringLiteral("doc"), QStringLiteral("man"), QStringLiteral("applications"),
+				QStringLiteral("icons"), QStringLiteral("pixmaps"), QStringLiteral("metainfo"),
+				QStringLiteral("lintian"), QStringLiteral("mime")
+			};
+			const auto subDirs = usrShare.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+			for (const QFileInfo& sub : subDirs)
+			{
+				if (skipDirs.contains(sub.fileName().toLower())) { continue; }
+				if (!localShareRoot.isEmpty())
+				{
+					const QString dstData = localShareRoot + "/" + sub.fileName();
+					if (copyDirectoryRecursive(sub.absoluteFilePath(), dstData))
+					{
+						res.installedDataDirs.append(dstData);
+					}
+				}
+			}
+		}
+	}
+
+	if (res.installedClapFiles.isEmpty() && res.installedSoundfonts.isEmpty())
+	{
+		res.error = QStringLiteral("No .clap plugins or .sf2/.sf3 SoundFonts were found inside %1").arg(fi.fileName());
+		return res;
+	}
+
+	// Rescan CLAP manager immediately so newly imported plugins appear right away
+	if (!res.installedClapFiles.isEmpty())
+	{
+		if (auto* clapMgr = Engine::getClapManager())
+		{
+			clapMgr->addSearchPath(clapDir());
+			for (const QString& clapFile : res.installedClapFiles)
+			{
+				clapMgr->scanPluginFile(clapFile);
+			}
+		}
+	}
+
+	res.ok = true;
+	return res;
 }
 
 void ContentManager::applyPostInstallHooks(const ContentItem& item, const QString& destPath)

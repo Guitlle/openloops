@@ -18,6 +18,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -192,6 +193,41 @@ private slots:
 			QVERIFY(!mgrReloaded.isInstalled("test.sf3"));
 			QVERIFY(!QFileInfo::exists(sfInstalled));
 		}
+	}
+
+	void importLocalDebPackage()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		// Build a minimal spec-valid .deb archive (ar: debian-binary + control.tar.gz + data.tar.gz)
+		// containing our real test CLAP plugin under usr/lib/clap/
+		const QString srcClap = QCoreApplication::applicationDirPath() + "/clap_test_plugins/openloops_test_clap.clap";
+		QVERIFY(QFileInfo::exists(srcClap));
+
+		const QString pkgRoot = tmp.path() + "/pkgroot";
+		QVERIFY(QDir().mkpath(pkgRoot + "/usr/lib/clap"));
+		QVERIFY(QFile::copy(srcClap, pkgRoot + "/usr/lib/clap/deb_imported.clap"));
+
+		const QString debWork = tmp.path() + "/debwork";
+		QVERIFY(QDir().mkpath(debWork));
+		{
+			QFile f(debWork + "/debian-binary");
+			QVERIFY(f.open(QIODevice::WriteOnly));
+			f.write("2.0\n");
+		}
+		QCOMPARE(QProcess::execute("tar", {"-czf", debWork + "/data.tar.gz", "-C", pkgRoot, "."}), 0);
+		const QString debPath = tmp.path() + "/sample-synth.deb";
+		QCOMPARE(QProcess::execute("ar", {"rcs", debPath, debWork + "/debian-binary", debWork + "/data.tar.gz"}), 0);
+		QVERIFY(QFileInfo::exists(debPath));
+
+		Engine::getClapManager()->clear();
+		ContentManager mgr(tmp.path() + "/openloops_import");
+		const auto res = mgr.importLocalPackage(debPath);
+		QVERIFY2(res.ok, qPrintable(res.error));
+		QCOMPARE(res.installedClapFiles.size(), 1);
+		QVERIFY(QFileInfo::exists(res.installedClapFiles.first()));
+		QVERIFY(Engine::getClapManager()->getPluginInfo("org.openloops.test.sine_synth") != nullptr);
 	}
 };
 

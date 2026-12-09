@@ -15,12 +15,17 @@
 
 #include <QCoreApplication>
 #include <QDesktopServices>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QUrl>
 #include <QVBoxLayout>
+
+#include "ClapManager.h"
+#include "Engine.h"
 
 namespace lmms::gui
 {
@@ -29,7 +34,7 @@ ContentManagerDialog::ContentManagerDialog(QWidget* parent)
 	: QDialog(parent)
 {
 	setWindowTitle(tr("OpenLoops Content & Plugin Manager"));
-	resize(780, 480);
+	resize(840, 500);
 
 	auto* root = new QVBoxLayout(this);
 
@@ -44,6 +49,73 @@ ContentManagerDialog::ContentManagerDialog(QWidget* parent)
 	m_searchBox = new QLineEdit(this);
 	m_searchBox->setPlaceholderText(tr("Filter SoundFonts, CLAP synths, effects..."));
 	topBar->addWidget(m_searchBox, 1);
+
+	auto* importBtn = new QPushButton(tr("Import .deb / .zip / .clap / .sf2..."), this);
+	importBtn->setToolTip(tr("Extract and install CLAP plugins (plus factory data) or SoundFonts from a local .deb, .zip, .tar.*, .clap, .sf2, or .sf3 file"));
+	connect(importBtn, &QPushButton::clicked, this, [this]() {
+		const QStringList files = QFileDialog::getOpenFileNames(
+			this,
+			tr("Import Plugin Package or SoundFont"),
+			QDir::homePath() + QStringLiteral("/Downloads"),
+			tr("Plugin Packages & SoundFonts (*.deb *.zip *.tar.gz *.tgz *.tar.xz *.tar.zst *.clap *.sf2 *.sf3);;All Files (*)"));
+		if (files.isEmpty()) { return; }
+
+		QStringList summary;
+		QStringList errors;
+		for (const QString& f : files)
+		{
+			m_statusLabel->setText(tr("Importing %1...").arg(QFileInfo(f).fileName()));
+			QCoreApplication::processEvents();
+			const auto res = m_manager.importLocalPackage(f);
+			if (res.ok)
+			{
+				for (const QString& c : res.installedClapFiles)
+				{
+					summary.append(tr("CLAP: %1").arg(QFileInfo(c).fileName()));
+				}
+				for (const QString& sf : res.installedSoundfonts)
+				{
+					summary.append(tr("SoundFont: %1").arg(QFileInfo(sf).fileName()));
+				}
+				for (const QString& d : res.installedDataDirs)
+				{
+					summary.append(tr("Data: %1").arg(d));
+				}
+			}
+			else
+			{
+				errors.append(res.error);
+			}
+		}
+
+		if (!summary.isEmpty())
+		{
+			m_statusLabel->setText(tr("Imported %1 item(s).").arg(summary.size()));
+			QMessageBox::information(this, tr("Import Complete"),
+				tr("Imported into OpenLoops Studio:\n\n• %1\n\nCLAP effects are ready immediately under Mixer → Add Effect → CLAP.\nRestart OpenLoops Studio to refresh newly added synths in the Instrument Plugins sidebar.")
+					.arg(summary.join(QStringLiteral("\n• "))));
+		}
+		if (!errors.isEmpty())
+		{
+			m_statusLabel->setText(errors.first());
+			QMessageBox::warning(this, tr("Import Warning"), errors.join(QStringLiteral("\n")));
+		}
+		populateTable();
+	});
+	topBar->addWidget(importBtn);
+
+	auto* rescanBtn = new QPushButton(tr("Rescan CLAP"), this);
+	rescanBtn->setToolTip(tr("Rescan ~/.clap, /usr/lib/clap, and OpenLoops plugin folders"));
+	connect(rescanBtn, &QPushButton::clicked, this, [this]() {
+		if (auto* clapMgr = Engine::getClapManager())
+		{
+			clapMgr->addSearchPath(m_manager.clapDir());
+			clapMgr->scanPlugins();
+			m_statusLabel->setText(tr("CLAP scan complete: %1 plugin(s) discovered.")
+				.arg(clapMgr->plugins().size()));
+		}
+	});
+	topBar->addWidget(rescanBtn);
 	root->addLayout(topBar);
 
 	m_table = new QTableWidget(this);
