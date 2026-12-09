@@ -49,6 +49,7 @@ SET(LMMS_PLUGIN_LIST
 	SpectrumAnalyzer
 	StereoUtility
 	TransientShaper
+	Tuner
 	# I/O & Open Plugin Formats
 	ClapEffect
 	ClapInstrument

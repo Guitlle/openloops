@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(tuner
+	TunerDsp.h
+	TunerControls.cpp
+	TunerEffect.cpp
+	TunerView.cpp
+	MOCFILES
+	TunerControls.h
+	TunerView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

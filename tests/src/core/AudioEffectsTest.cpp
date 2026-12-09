@@ -34,6 +34,7 @@
 #include "../../../plugins/NoiseGate/NoiseGateDsp.h"
 #include "../../../plugins/StereoUtility/StereoUtilityDsp.h"
 #include "../../../plugins/TransientShaper/TransientShaperDsp.h"
+#include "../../../plugins/Tuner/TunerDsp.h"
 
 using namespace lmms;
 
@@ -199,6 +200,11 @@ private slots:
 		std::unique_ptr<Effect> ts(Effect::instantiate("transientshaper", nullptr, nullptr));
 		QVERIFY(ts != nullptr);
 		QVERIFY(ts->isOkay());
+
+		std::unique_ptr<Effect> tuner(Effect::instantiate("tuner", nullptr, nullptr));
+		QVERIFY(tuner != nullptr);
+		QVERIFY(tuner->isOkay());
+		QCOMPARE(tuner->latencySamples(), f_cnt_t{0});
 	}
 
 	void autoFilterSvfStopbandAndModulation()
@@ -446,6 +452,57 @@ private slots:
 		}
 		QVERIFY2(maxMonoErr < 1e-4, qPrintable(QStringLiteral("Widener altered mono sum by %1").arg(maxMonoErr)));
 		QVERIFY2(maxSide > 0.1, qPrintable(QStringLiteral("Widener produced insufficient side (%1)").arg(maxSide)));
+	}
+
+	void tunerPitchDetectionReferenceAndMute()
+	{
+		constexpr double sr = 48000.0;
+		constexpr int frames = 4096;
+
+		auto makeTone = [&](float hz, float amp = 0.5f) {
+			std::vector<SampleFrame> b(frames);
+			for (int i = 0; i < frames; ++i)
+			{
+				const float s = amp * std::sin(2.0f * std::numbers::pi_v<float> * hz * i / static_cast<float>(sr));
+				b[static_cast<size_t>(i)] = SampleFrame{s, s};
+			}
+			return b;
+		};
+
+		StereoTunerDsp tuner;
+		StereoTunerDsp::Params p;
+		p.referenceA4Hz = 440.0f;
+		p.gateDb = -45.0f;
+		p.muteOutput = false;
+
+		// 1. A4 = 440 Hz -> MIDI 69, within +-2 cents, pass-through audio untouched
+		auto a4 = makeTone(440.0f);
+		const float origSample = a4[100][0];
+		tuner.processBlock(a4.data(), frames, sr, p);
+		QVERIFY(tuner.hasValidPitch());
+		QCOMPARE(tuner.detectedMidiNote(), 69);
+		QVERIFY2(std::abs(tuner.centsOffset()) < 2.0f, qPrintable(QStringLiteral("A4 cents=%1").arg(tuner.centsOffset())));
+		QVERIFY(std::abs(a4[100][0] - origSample) < 1e-6f);
+
+		// 2. Low Guitar E2 = 82.407 Hz -> MIDI 40, within +-3 cents
+		tuner.reset();
+		auto e2 = makeTone(82.407f);
+		tuner.processBlock(e2.data(), frames, sr, p);
+		QVERIFY(tuner.hasValidPitch());
+		QCOMPARE(tuner.detectedMidiNote(), 40);
+		QVERIFY2(std::abs(tuner.centsOffset()) < 3.0f, qPrintable(QStringLiteral("E2 cents=%1").arg(tuner.centsOffset())));
+
+		// 3. A4 = 432 Hz reference calibration + silent mute mode
+		tuner.reset();
+		p.referenceA4Hz = 432.0f;
+		p.muteOutput = true;
+		auto a432 = makeTone(432.0f);
+		tuner.processBlock(a432.data(), frames, sr, p);
+		QVERIFY(tuner.hasValidPitch());
+		QCOMPARE(tuner.detectedMidiNote(), 69);
+		QVERIFY2(std::abs(tuner.centsOffset()) < 2.0f, qPrintable(QStringLiteral("A432 cents=%1").arg(tuner.centsOffset())));
+		QCOMPARE(a432[500][0], 0.0f);
+		QCOMPARE(a432[500][1], 0.0f);
 	}
 };
 

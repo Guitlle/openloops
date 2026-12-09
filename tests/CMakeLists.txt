@@ -64,7 +64,7 @@ foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)
 	)
 endforeach()
 
-add_dependencies(AudioEffectsTest limiter stereoutility autofilter chorusflanger noisegate transientshaper)
+add_dependencies(AudioEffectsTest limiter stereoutility autofilter chorusflanger noisegate transientshaper tuner)
 target_link_libraries(AudioEffectsTest PRIVATE hiir)
 set_target_properties(AudioEffectsTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(AutomationOpsTest openloops_test_clap)
