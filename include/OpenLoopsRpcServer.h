@@ -91,6 +91,7 @@ private:
 	QJsonObject handleTrackCompTake(const QJsonObject& params);
 	QJsonObject handleClipAudioTools(const QJsonObject& params);
 	QJsonObject handleConsolidate(const QJsonObject& params);
+	QJsonObject handlePatternSteps(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef) const;
 	QList<AutomatableModel*> collectTrackParams(InstrumentTrack* track) const;

@@ -173,6 +173,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_pat.add_argument("--gate", type=float, default=0.85, help="Note gate ratio (0.1..1.0)")
     p_pat.add_argument("--volume", type=int, default=100, help="Base note velocity (0..200)")
 
+    # steps (Pattern Editor polymeter / polyrhythm / ASCII / Euclidean / Swing)
+    p_steps = sub.add_parser("steps", help="Configure Pattern Editor step tracks (ASCII, polymeter, polyrhythm, Euclidean, swing)")
+    p_steps.add_argument("track", nargs="?", default=None, help="Pattern track name or index (omit to list tracks or set global swing)")
+    p_steps.add_argument("--pattern", type=int, default=None, help="Pattern index (default: current pattern)")
+    p_steps.add_argument("--ascii", default=None, help="ASCII pattern (X=accent, x=hit, o=ghost, .=rest; e.g. 'X... x... o... x...')")
+    p_steps.add_argument("--count", type=int, default=None, help="Polymetric step count (1..128)")
+    p_steps.add_argument("--div", default=None, help="Polyrhythmic step division: 1/8, 1/8T, 1/16, 1/16T, 1/32, 5:4, 7:4")
+    p_steps.add_argument("--euclid", default=None, help="Euclidean rhythm hits,steps[,rot] (e.g. '5,16' or '3,8,1')")
+    p_steps.add_argument("--fill-every", type=int, default=None, help="Fill every N steps")
+    p_steps.add_argument("--rotate", type=int, default=None, help="Rotate steps left (<0) or right (>0)")
+    p_steps.add_argument("--humanize", action="store_true", help="Humanize velocity and micro-timing")
+    p_steps.add_argument("--swing", type=float, default=None, help="Global Pattern Editor swing (0..100%%)")
+    p_steps.add_argument("--clear", action="store_true", help="Clear all steps on the track")
+
     # groove
     p_grv = sub.add_parser("groove", help="GarageBand-style rhythm & groove generator")
     grv_sub = p_grv.add_subparsers(dest="groove_cmd", required=True)
@@ -767,6 +781,39 @@ def main(argv: list[str] | None = None) -> int:
                     f"Consolidated -> '{d['track']}' ({d['rendered_frames']} frames @ {d['sample_rate']} Hz, "
                     f"peak={d['peak_amplitude']:.3f}) [{d['wav_path']}]"
                 ))
+
+            elif args.cmd == "steps":
+                eu = None
+                if args.euclid:
+                    parts = [int(p.strip()) for p in args.euclid.split(",")]
+                    if len(parts) < 2:
+                        raise ValueError("--euclid expects hits,steps[,rotation]")
+                    eu = tuple(parts[:3])
+                track_ref = int(args.track) if (args.track is not None and args.track.isdigit()) else args.track
+                res = studio.set_steps(
+                    track_ref,
+                    pattern=args.pattern,
+                    ascii=args.ascii,
+                    steps=args.count,
+                    division=args.div,
+                    euclidean=eu,
+                    fill_every=args.fill_every,
+                    rotate=args.rotate,
+                    humanize=True if args.humanize else None,
+                    swing=args.swing,
+                    clear=args.clear,
+                )
+                def _show_steps(d: dict) -> None:
+                    if "tracks" in d:
+                        print(f"Pattern {d['pattern']} (Swing {d['swing']:.0f}%):")
+                        for t in d["tracks"]:
+                            print(f"  [{t['index']}] {t['name']:<16} {t.get('steps', 0):>2}·{t.get('division', '1/16'):<5}  {t.get('ascii', '')}")
+                    else:
+                        print(
+                            f"Pattern {d['pattern']} · '{d['track']}' ({d['steps']} steps · {d['division']} · "
+                            f"loop={d['loop_ticks']}t · swing={d['swing']:.0f}%): {d['ascii']}"
+                        )
+                _emit(res, as_json=as_json, human_fn=_show_steps)
 
             elif args.cmd == "rpc":
                 payload = json.loads(args.params_json)

@@ -566,3 +566,57 @@ class Studio:
         if output_dir:
             payload["output_dir"] = output_dir
         return self.call("consolidate", payload)
+
+    def set_steps(
+        self,
+        track: str | int | None = None,
+        *,
+        pattern: int | None = None,
+        ascii: str | None = None,
+        steps: int | None = None,
+        division: str | None = None,
+        euclidean: tuple[int, int] | tuple[int, int, int] | dict | None = None,
+        fill_every: int | None = None,
+        offset: int = 0,
+        rotate: int | None = None,
+        humanize: bool | dict | None = None,
+        swing: float | None = None,
+        clear: bool = False,
+    ) -> dict:
+        """Configure a Pattern Editor step track (ASCII notation, polymeter steps, polyrhythm division, Euclidean, rotate, humanize, swing)."""
+        payload: dict = {}
+        if track is not None:
+            payload["track"] = track
+        if pattern is not None:
+            payload["pattern"] = int(pattern)
+        if ascii is not None:
+            payload["ascii"] = str(ascii)
+        if steps is not None:
+            payload["steps"] = int(steps)
+        if division is not None:
+            payload["division"] = str(division)
+        if euclidean is not None:
+            if isinstance(euclidean, dict):
+                payload["euclidean"] = euclidean
+            else:
+                hits = int(euclidean[0])
+                n_steps = int(euclidean[1])
+                rot = int(euclidean[2]) if len(euclidean) > 2 else 0
+                payload["euclidean"] = {"hits": hits, "steps": n_steps, "rotation": rot}
+        if fill_every is not None:
+            payload["fill_every"] = int(fill_every)
+            payload["offset"] = int(offset)
+        if rotate is not None:
+            payload["rotate"] = int(rotate)
+        if humanize is not None:
+            payload["humanize"] = humanize
+        if swing is not None:
+            payload["swing"] = float(swing)
+        if clear:
+            payload["clear"] = True
+        return self.call("pattern_steps", payload)
+
+    def set_pattern_swing(self, percent: float) -> dict:
+        """Set global Pattern Editor swing percentage (0..100%)."""
+        return self.call("pattern_steps", {"swing": float(percent)})
+

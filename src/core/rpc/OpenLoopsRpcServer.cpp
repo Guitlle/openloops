@@ -34,6 +34,7 @@
 #include "MidiClip.h"
 #include "Mixer.h"
 #include "Note.h"
+#include "PatternStore.h"
 #include "Plugin.h"
 #include "PluginFactory.h"
 #include "SampleClip.h"
@@ -328,6 +329,12 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "consolidate")
 	{
 		const QJsonObject res = handleConsolidate(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "pattern_steps")
+	{
+		const QJsonObject res = handlePatternSteps(params);
 		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
 		return makeResult(id, res);
 	}
@@ -1530,6 +1537,179 @@ QJsonObject OpenLoopsRpcServer::handleConsolidate(const QJsonObject& params)
 	res["rendered_frames"] = fr.renderedFrames;
 	res["sample_rate"] = static_cast<int>(fr.sampleRate);
 	res["peak_amplitude"] = static_cast<double>(fr.peakAmplitude);
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handlePatternSteps(const QJsonObject& params)
+{
+	PatternStore* ps = Engine::patternStore();
+	if (!ps)
+	{
+		return QJsonObject{ {"_error", "PatternStore unavailable"} };
+	}
+
+	if (params.contains("swing"))
+	{
+		ps->setSwingPercent(static_cast<float>(params.value("swing").toDouble(0.0)));
+	}
+
+	const int patternIdx = std::max(0, params.value("pattern").toInt(ps->currentPattern()));
+
+	QList<InstrumentTrack*> patTracks;
+	for (Track* t : ps->tracks())
+	{
+		if (t->type() == Track::Type::Instrument)
+		{
+			patTracks.append(static_cast<InstrumentTrack*>(t));
+		}
+	}
+
+	// If no track is specified, return swing + summary of all pattern tracks
+	if (!params.contains("track") || params.value("track").isNull())
+	{
+		QJsonArray tracksArr;
+		for (int i = 0; i < patTracks.size(); ++i)
+		{
+			InstrumentTrack* it = patTracks[i];
+			QJsonObject obj;
+			obj["index"] = i;
+			obj["name"] = it->name();
+			if (patternIdx < it->numOfClips())
+			{
+				if (const auto* mc = dynamic_cast<MidiClip*>(it->getClip(patternIdx)))
+				{
+					obj["steps"] = mc->stepCount();
+					obj["division"] = MidiClip::stepDivisionLabel(mc->stepDivision());
+					obj["loop_ticks"] = static_cast<int>(mc->stepLoopTicks());
+					obj["ascii"] = mc->toAsciiPattern(true);
+				}
+			}
+			tracksArr.append(obj);
+		}
+		QJsonObject res;
+		res["pattern"] = patternIdx;
+		res["swing"] = static_cast<double>(ps->swingPercent());
+		res["tracks"] = tracksArr;
+		return res;
+	}
+
+	// Resolve target track inside PatternStore
+	InstrumentTrack* target = nullptr;
+	const QJsonValue trackRef = params.value("track");
+	if (trackRef.isDouble())
+	{
+		const int idx = trackRef.toInt(-1);
+		if (idx >= 0 && idx < patTracks.size()) { target = patTracks[idx]; }
+	}
+	else if (trackRef.isString())
+	{
+		const QString needle = trackRef.toString().trimmed();
+		for (InstrumentTrack* it : patTracks)
+		{
+			if (it->name().compare(needle, Qt::CaseInsensitive) == 0)
+			{
+				target = it;
+				break;
+			}
+		}
+	}
+	if (!target)
+	{
+		return QJsonObject{ {"_error", "Pattern track not found"} };
+	}
+
+	if (patternIdx >= target->numOfClips())
+	{
+		target->createClipsForPattern(patternIdx);
+	}
+	auto* clip = dynamic_cast<MidiClip*>(target->getClip(patternIdx));
+	if (!clip)
+	{
+		return QJsonObject{ {"_error", "Failed to access pattern MidiClip"} };
+	}
+
+	if (params.contains("division"))
+	{
+		bool ok = false;
+		const auto div = MidiClip::stepDivisionFromString(params.value("division").toString(), &ok);
+		if (!ok)
+		{
+			return QJsonObject{ {"_error", QStringLiteral("Invalid step division: %1").arg(params.value("division").toString())} };
+		}
+		clip->setStepDivision(div, false);
+	}
+
+	if (params.contains("steps"))
+	{
+		clip->setStepCount(params.value("steps").toInt(clip->stepCount()));
+	}
+
+	if (params.value("clear").toBool(false))
+	{
+		clip->clear();
+	}
+
+	if (params.contains("fill_every"))
+	{
+		const int interval = std::max(1, params.value("fill_every").toInt(4));
+		const int offset = std::max(0, params.value("offset").toInt(0));
+		clip->fillEveryNSteps(interval, offset);
+	}
+
+	if (params.contains("euclidean") && params.value("euclidean").isObject())
+	{
+		const QJsonObject eu = params.value("euclidean").toObject();
+		const int steps = eu.value("steps").toInt(clip->stepCount());
+		const int hits = eu.value("hits").toInt(4);
+		const int rotation = eu.value("rotation").toInt(0);
+		const volume_t vel = static_cast<volume_t>(std::clamp(eu.value("velocity").toInt(static_cast<int>(DefaultVolume)),
+			static_cast<int>(MinVolume), static_cast<int>(MaxVolume)));
+		clip->applyEuclidean(hits, steps, rotation, vel);
+	}
+
+	if (params.contains("ascii"))
+	{
+		const QString asciiStr = params.value("ascii").toString();
+		if (!clip->applyAsciiPattern(asciiStr))
+		{
+			return QJsonObject{ {"_error", "Invalid or empty ASCII step pattern"} };
+		}
+	}
+
+	if (params.contains("rotate"))
+	{
+		clip->rotateSteps(params.value("rotate").toInt(0));
+	}
+
+	if (params.contains("humanize"))
+	{
+		if (params.value("humanize").isBool() && params.value("humanize").toBool())
+		{
+			clip->humanizeSteps(16, 2, 0);
+		}
+		else if (params.value("humanize").isObject())
+		{
+			const QJsonObject hu = params.value("humanize").toObject();
+			const int spread = hu.value("velocity").toInt(16);
+			const int maxShift = hu.value("shift").toInt(2);
+			const uint32_t seed = static_cast<uint32_t>(std::max(0, hu.value("seed").toInt(0)));
+			clip->humanizeSteps(spread, maxShift, seed);
+		}
+	}
+
+	if (auto* song = Engine::getSong())
+	{
+		song->setModified();
+	}
+
+	QJsonObject res;
+	res["track"] = target->name();
+	res["pattern"] = patternIdx;
+	res["steps"] = clip->stepCount();
+	res["division"] = MidiClip::stepDivisionLabel(clip->stepDivision());
+	res["loop_ticks"] = static_cast<int>(clip->stepLoopTicks());
+	res["ascii"] = clip->toAsciiPattern(true);
+	res["swing"] = static_cast<double>(ps->swingPercent());
 	return res;
 }
 
