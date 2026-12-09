@@ -10,6 +10,7 @@ set(LMMS_TESTS
 	src/core/AutomatableModelTest.cpp
 	src/core/ClapHostTest.cpp
 	src/core/ContentManagerTest.cpp
+	src/core/GrooveGeneratorTest.cpp
 	src/core/MathTest.cpp
 	src/core/MixerPdcTest.cpp
 	src/core/ProjectVersionTest.cpp

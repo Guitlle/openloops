@@ -37,6 +37,7 @@
 
 #include "AboutDialog.h"
 #include "ContentManagerDialog.h"
+#include "GrooveDesignerDialog.h"
 #include "AutomationEditor.h"
 #include "ControllerRackView.h"
 #include "DeprecationHelper.h"
@@ -364,6 +365,12 @@ void MainWindow::finalize()
 	{
 		m_toolsMenu->addSeparator();
 	}
+	m_toolsMenu->addAction(
+		tr("Rhythm & Groove Designer..."),
+		this, [this]() {
+			GrooveDesignerDialog dlg(this);
+			dlg.exec();
+		});
 	m_toolsMenu->addAction(
 		tr("Content & Plugin Manager..."),
 		this, [this]() {

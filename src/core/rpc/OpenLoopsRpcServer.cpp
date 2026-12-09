@@ -25,6 +25,7 @@
 #include "AutomatableModel.h"
 #include "ClapManager.h"
 #include "Engine.h"
+#include "GrooveGenerator.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
@@ -243,6 +244,13 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 		return makeResult(id, res);
 	}
 	if (method == "get_pdc") { return makeResult(id, handleGetPdc(params)); }
+	if (method == "list_groove_styles") { return makeResult(id, handleListGrooveStyles(params)); }
+	if (method == "generate_groove")
+	{
+		const QJsonObject res = handleGenerateGroove(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }
@@ -748,6 +756,58 @@ QJsonObject OpenLoopsRpcServer::handleGetPdc(const QJsonObject&)
 		res["buses"] = busArr;
 	}
 
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleListGrooveStyles(const QJsonObject&)
+{
+	QJsonArray arr;
+	for (const auto& info : GrooveGenerator::styles())
+	{
+		QJsonObject o;
+		o["id"] = info.id;
+		o["name"] = info.displayName;
+		o["description"] = info.description;
+		o["suggested_bpm"] = info.suggestedBpm;
+		o["default_swing"] = static_cast<double>(info.defaultSwing);
+		arr.append(o);
+	}
+	return QJsonObject{ {"styles", arr} };
+}
+
+QJsonObject OpenLoopsRpcServer::handleGenerateGroove(const QJsonObject& params)
+{
+	InstrumentTrack* track = findInstrumentTrack(params.value("track"));
+	if (!track) { return QJsonObject{ {"_error", "Track not found"} }; }
+
+	GrooveParams gp;
+	const QString styleId = params.value("style").toString(QStringLiteral("house"));
+	bool styleFound = false;
+	gp.style = GrooveGenerator::styleFromId(styleId, &styleFound);
+	const auto info = GrooveGenerator::styleInfo(gp.style);
+
+	gp.complexity = static_cast<float>(params.value("complexity").toDouble(0.5));
+	gp.intensity = static_cast<float>(params.value("intensity").toDouble(0.7));
+	gp.swing = static_cast<float>(params.value("swing").toDouble(static_cast<double>(info.defaultSwing)));
+	gp.humanize = static_cast<float>(params.value("humanize").toDouble(0.1));
+	gp.fillAmount = static_cast<float>(params.value("fill").toDouble(0.5));
+	gp.bars = params.value("bars").toInt(2);
+	gp.seed = static_cast<uint32_t>(std::max(1, params.value("seed").toInt(1)));
+	gp.enableKick = params.value("kick").toBool(true);
+	gp.enableSnare = params.value("snare").toBool(true);
+	gp.enableHats = params.value("hats").toBool(true);
+	gp.enablePerc = params.value("perc").toBool(true);
+
+	const int startBar = std::max(0, params.value("bar").toInt(0));
+	const int noteCount = GrooveGenerator::applyToTrack(track, gp, startBar);
+
+	QJsonObject res;
+	res["track"] = track->name();
+	res["style"] = info.id;
+	res["style_name"] = info.displayName;
+	res["suggested_bpm"] = info.suggestedBpm;
+	res["bars"] = std::clamp(gp.bars, 1, 8);
+	res["note_count"] = noteCount;
 	return res;
 }
 

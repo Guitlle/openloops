@@ -75,6 +75,8 @@ private:
 	QJsonObject handleAddSend(const QJsonObject& params);
 	QJsonObject handleRemoveSend(const QJsonObject& params);
 	QJsonObject handleGetPdc(const QJsonObject& params);
+	QJsonObject handleListGrooveStyles(const QJsonObject& params);
+	QJsonObject handleGenerateGroove(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef) const;
 	QList<AutomatableModel*> collectTrackParams(InstrumentTrack* track) const;

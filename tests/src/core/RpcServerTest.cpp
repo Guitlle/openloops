@@ -99,6 +99,13 @@ with Studio(socket_name=sys.argv[2]) as s:
     assert pdc["total_latency_samples"] == 64, pdc
     rm = s.remove_send(kick_ch["index"], bass_ch["index"])
     assert rm["removed"] is True
+
+    # Test GarageBand-style Rhythm & Groove Generator over RPC
+    styles = s.groove_styles()
+    assert len(styles) == 5, styles
+    drums = s.track("Drums", "tripleoscillator")
+    g = drums.groove("hiphop", complexity=0.65, intensity=0.8, swing=0.25, bars=2)
+    assert g["style"] == "hiphop" and g["note_count"] > 16, g
 print("PYTHON_LIVE_CODING_OK")
 )PY";
 

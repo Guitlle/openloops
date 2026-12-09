@@ -217,6 +217,49 @@ class TrackProxy:
             payload["mixer_channel"] = mixer_channel
         return self._studio.call("set_track_mix", payload)
 
+    def groove(
+        self,
+        style: str = "house",
+        *,
+        complexity: float = 0.5,
+        intensity: float = 0.7,
+        swing: float | None = None,
+        humanize: float = 0.1,
+        fill: float = 0.5,
+        bars: int = 2,
+        bar: int = 0,
+        seed: int = 1,
+        kick: bool = True,
+        snare: bool = True,
+        hats: bool = True,
+        perc: bool = True,
+    ) -> dict:
+        """
+        Generate a GarageBand-style drum groove directly into this track's MidiClip.
+
+        Styles: "house", "hiphop", "trap", "rock", "breakbeat"
+        Example:
+            drums.groove("hiphop", complexity=0.65, intensity=0.8, swing=0.25, bars=4)
+        """
+        payload: dict = {
+            "track": self.name,
+            "style": style,
+            "complexity": float(complexity),
+            "intensity": float(intensity),
+            "humanize": float(humanize),
+            "fill": float(fill),
+            "bars": int(bars),
+            "bar": int(bar),
+            "seed": int(seed),
+            "kick": bool(kick),
+            "snare": bool(snare),
+            "hats": bool(hats),
+            "perc": bool(perc),
+        }
+        if swing is not None:
+            payload["swing"] = float(swing)
+        return self._studio.call("generate_groove", payload)
+
 
 class Studio:
     """Connection to a running OpenLoops Studio instance via local JSON-RPC."""
@@ -315,3 +358,7 @@ class Studio:
     def pdc(self) -> dict:
         """Return full-graph Plugin Delay Compensation metrics (master total, channels, and buses)."""
         return self.call("get_pdc")
+
+    def groove_styles(self) -> list[dict]:
+        """List available GarageBand-style rhythm presets (id, name, suggested_bpm, default_swing)."""
+        return self.call("list_groove_styles")["styles"]
