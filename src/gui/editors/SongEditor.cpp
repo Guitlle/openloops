@@ -41,6 +41,7 @@
 #include "ActionGroup.h"
 #include "AudioDevice.h"
 #include "AudioEngine.h"
+#include "AudioRecorder.h"
 #include "AutomatableSlider.h"
 #include "AutomationClip.h"
 #include "ClipView.h"
@@ -1122,7 +1123,7 @@ ComboBoxModel *SongEditor::snappingModel() const
 
 
 SongEditorWindow::SongEditorWindow(Song* song) :
-	Editor(true, false),
+	Editor(true, false, false),
 	m_editor(new SongEditor(song)),
 	m_crtlAction( nullptr ),
 	m_snapSizeLabel( new QLabel( m_toolBar ) )
@@ -1138,9 +1139,24 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 
 	// Set up buttons
 	m_playAction->setToolTip(tr("Play song (Space)"));
-	m_recordAction->setToolTip(tr("Record samples from Audio-device"));
-	m_recordAccompanyAction->setToolTip(tr("Record samples from Audio-device while playing song or pattern track"));
-	m_stopAction->setToolTip(tr( "Stop song (Space)" ));
+	m_recordAction->setCheckable(true);
+	m_recordAction->setText(tr("Record Audio (Ctrl+R)"));
+	m_recordAction->setToolTip(tr("Record Audio (Ctrl+R) — start or stop live audio recording in the Song Editor"));
+	m_recordAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
+	m_recordAction->setShortcutContext(Qt::WindowShortcut);
+	m_stopAction->setToolTip(tr("Stop song (Space)"));
+
+	auto syncRecordingUi = [this]() {
+		const bool recActive = m_editor->m_song->isRecording()
+			|| (Engine::audioEngine() && Engine::audioEngine()->audioRecorder()
+				&& Engine::audioEngine()->audioRecorder()->isRecording());
+		QSignalBlocker b(m_recordAction);
+		m_recordAction->setChecked(recActive);
+		m_editor->m_timeLine->setRecording(recActive);
+		m_editor->m_positionLine->setRecording(recActive);
+	};
+	connect(song, &Song::playbackStateChanged, this, syncRecordingUi);
+	connect(song, &Song::stopped, this, syncRecordingUi);
 
 
 	// Track actions
@@ -1322,9 +1338,19 @@ void SongEditorWindow::play()
 
 void SongEditorWindow::record()
 {
-	m_editor->m_song->record();
+	const bool alreadyRecording = m_editor->m_song->isRecording()
+		|| (Engine::audioEngine() && Engine::audioEngine()->audioRecorder()
+			&& Engine::audioEngine()->audioRecorder()->isRecording());
+	if (alreadyRecording)
+	{
+		stop();
+		return;
+	}
+	m_editor->m_song->playAndRecord();
 	m_editor->m_timeLine->setRecording(true);
 	m_editor->m_positionLine->setRecording(true);
+	QSignalBlocker b(m_recordAction);
+	m_recordAction->setChecked(true);
 }
 
 
@@ -1332,9 +1358,7 @@ void SongEditorWindow::record()
 
 void SongEditorWindow::recordAccompany()
 {
-	m_editor->m_song->playAndRecord();
-	m_editor->m_timeLine->setRecording(true);
-	m_editor->m_positionLine->setRecording(true);
+	record();
 }
 
 
@@ -1346,6 +1370,8 @@ void SongEditorWindow::stop()
 	getGUI()->pianoRoll()->stopRecording();
 	m_editor->m_timeLine->setRecording(false);
 	m_editor->m_positionLine->setRecording(false);
+	QSignalBlocker b(m_recordAction);
+	m_recordAction->setChecked(false);
 }
 
 

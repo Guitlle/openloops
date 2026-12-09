@@ -393,12 +393,13 @@ private slots:
 		QCOMPARE(stopped1.startPos.getTicks(), 2 * DefaultTicksPerBar);
 		song->stop();
 
-		//    - Starting at bar 0 with 1-bar count-in places clip at bar 1 (matching bars played after count-in)
+		//    - Starting at bar 0 (Bar 1) with 1-bar count-in holds playhead parked during count-in and lands clip right on Bar 1 (tick 0)
 		song->setPlayPos(0, Song::PlayMode::Song);
 		song->playAndRecord();
 		QVERIFY(rec->isRecording());
+		QCOMPARE(song->getPlayPos(Song::PlayMode::Song).getTicks(), tick_t{0});
 		RecordingResult stopped2 = rec->stopRecording(false);
-		QCOMPARE(stopped2.startPos.getTicks(), DefaultTicksPerBar);
+		QCOMPARE(stopped2.startPos.getTicks(), tick_t{0});
 		song->stop();
 		rec->setCountInBars(0);
 		rec->setLatencyCompEnabled(true);
@@ -526,6 +527,93 @@ private slots:
 		QString err;
 		QVERIFY(!dev->setCaptureDevice(QStringLiteral("Nonexistent Mic"), &err));
 		QVERIFY(!err.isEmpty());
+	}
+
+	void bar1CountInMetronomeAndClipAlignment()
+	{
+		AudioEngine* ae = Engine::audioEngine();
+		AudioRecorder* rec = ae ? ae->audioRecorder() : nullptr;
+		Song* song = Engine::getSong();
+		QVERIFY(ae && rec && song);
+
+		// Ensure global Metronome is OFF — count-in must still fire audible clicks!
+		song->metronome().setActive(false);
+		QVERIFY(!song->metronome().active());
+
+		for (Track* t : song->tracks())
+		{
+			if (auto* st = dynamic_cast<SampleTrack*>(t)) { st->setRecordArmed(false); }
+		}
+		auto* bar1Track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(bar1Track != nullptr);
+		bar1Track->setName(QStringLiteral("Bar1 CountIn Track"));
+		bar1Track->setRecordArmed(true);
+
+		song->getTimeline(Song::PlayMode::Song).setLoopEnabled(false);
+		rec->setPunchInOutEnabled(false);
+		rec->setAutoThresholdEnabled(false);
+		rec->setLatencyCompEnabled(false);
+		rec->setCountInBars(1);
+
+		song->setPlayPos(0, Song::PlayMode::Song);
+		song->playAndRecord();
+
+		QVERIFY(rec->isRecording());
+		QVERIFY(rec->isInCountIn());
+		QCOMPARE(song->getPlayPos(Song::PlayMode::Song).getTicks(), tick_t{0});
+
+		// Step half a bar of output buffers: playhead must stay parked at Bar 1 (tick 0)
+		// and forced count-in metronome clicks must be enqueued into AudioEngine.
+		const int fpp = std::max(1, static_cast<int>(ae->framesPerPeriod()));
+		const int framesPerBar = static_cast<int>(std::llround(Engine::framesPerTick() * DefaultTicksPerBar));
+		const int halfBarPeriods = std::max(2, (framesPerBar / 2) / fpp);
+
+		ae->clear();
+		std::vector<float> renderBuf(static_cast<size_t>(fpp) * 2, 0.0f);
+		InterleavedBufferView<float> renderView(renderBuf.data(), 2, static_cast<f_cnt_t>(fpp));
+		bool sawMetronomeClick = false;
+		for (int i = 0; i < halfBarPeriods; ++i)
+		{
+			ae->renderNextBuffer(renderView);
+			for (const PlayHandle* ph : ae->playHandles())
+			{
+				if (ph && ph->type() == PlayHandle::Type::SamplePlayHandle)
+				{
+					sawMetronomeClick = true;
+				}
+			}
+		}
+		QVERIFY2(sawMetronomeClick, "Expected forced audible metronome click during Bar 1 count-in with global Metronome OFF");
+		QCOMPARE(song->getPlayPos(Song::PlayMode::Song).getTicks(), tick_t{0});
+
+		// Finish remaining count-in plus a quarter bar of real playback
+		const int restPeriods = (framesPerBar / fpp) + 4;
+		for (int i = 0; i < restPeriods; ++i)
+		{
+			ae->renderNextBuffer(renderView);
+		}
+		QVERIFY2(song->getPlayPos(Song::PlayMode::Song).getTicks() > 0,
+			"Expected Song playhead to advance past Bar 1 once count-in finishes");
+
+		// Count-in is now complete (renderNextBuffer already drove AudioRecorder through the 1-bar pre-roll).
+		// Capture a 512-frame audio block, stop recording, and confirm the clip lands right on Bar 1 (tick 0).
+		QVERIFY(!rec->isInCountIn());
+		std::vector<SampleFrame> signal(512, SampleFrame{0.4f, 0.4f});
+		rec->captureBlock(signal.data(), 512);
+
+		song->stop();
+
+		// Recorded clip must land right on Bar 1 (tick 0)!
+		QCOMPARE(bar1Track->numOfClips(), 1);
+		auto* clip = dynamic_cast<SampleClip*>(bar1Track->getClip(0));
+		QVERIFY(clip != nullptr);
+		QCOMPARE(clip->startPosition().getTicks(), tick_t{0});
+		QVERIFY(clip->sample().sampleSize() >= f_cnt_t{512});
+		const f_cnt_t n = clip->sample().sampleSize();
+		QVERIFY(std::abs(clip->sample().buffer().data()[n - 1][0] - 0.4f) < 1e-4f);
+
+		rec->setCountInBars(0);
+		rec->setLatencyCompEnabled(true);
 	}
 };
 

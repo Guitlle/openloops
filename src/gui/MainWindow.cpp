@@ -1061,12 +1061,16 @@ void MainWindow::showGrooveDesigner()
 	m_grooveDesignerDialog->activateWindow();
 }
 
-void MainWindow::showAudioTools(SampleClip* clip)
+void MainWindow::showAudioTools(SampleClip* clip, SampleTrack* track)
 {
 	if (!m_audioToolsDialog)
 	{
 		m_audioToolsDialog = new AudioToolsDialog(this);
 		m_audioToolsDialog->setAttribute(Qt::WA_DeleteOnClose, false);
+	}
+	if (track)
+	{
+		m_audioToolsDialog->selectAudioTrack(track);
 	}
 	if (clip)
 	{

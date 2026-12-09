@@ -81,10 +81,12 @@ signals:
 
 protected:
 	//! @param record If set true, the editor's toolbar will contain
-	//! record buttons in addition to the play and stop buttons.
+	//! record button(s) in addition to the play and stop buttons.
 	//! @param stepRecord If set true, the editor's toolbar will also
 	//! contain a step record button.
-	Editor(bool record = false, bool stepRecord = false);
+	//! @param recordAccompany If set true (default), also add the secondary
+	//! "Record while playing" button (used by Piano Roll).
+	Editor(bool record = false, bool stepRecord = false, bool recordAccompany = true);
 	~Editor() override = default;
 
 

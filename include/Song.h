@@ -464,6 +464,12 @@ private:
 
 	Metronome m_metronome;
 
+	// Parked pre-roll count-in state (used when recording from near Bar 1 with Count-In enabled)
+	tick_t m_countInPreRollTicks = 0;
+	tick_t m_countInPreRollElapsedTicks = 0;
+	float m_countInPreRollFrameOffset = 0.0f;
+	tick_t m_countInEndTick = -1;
+
 	friend class Engine;
 	friend class gui::SongEditor;
 	friend class gui::ControllerRackView;

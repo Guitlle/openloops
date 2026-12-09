@@ -88,7 +88,7 @@ void Editor::toggleMaximize()
 	isMaximized() ? showNormal() : showMaximized();
 }
 
-Editor::Editor(bool record, bool stepRecord) :
+Editor::Editor(bool record, bool stepRecord, bool recordAccompany) :
 	QMainWindow(),
 	m_toolBar(nullptr),
 	m_playAction(nullptr),
@@ -125,7 +125,10 @@ Editor::Editor(bool record, bool stepRecord) :
 	if (record)
 	{
 		addButton(m_recordAction, "recordButton");
-		addButton(m_recordAccompanyAction, "recordAccompanyButton");
+		if (recordAccompany)
+		{
+			addButton(m_recordAccompanyAction, "recordAccompanyButton");
+		}
 	}
 	if(stepRecord)
 	{

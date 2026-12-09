@@ -139,7 +139,7 @@ void SampleClipView::updateSample()
 	setToolTip(
 		!m_clip->m_sample.sampleFile().isEmpty()
 			? PathUtil::toAbsolute(m_clip->m_sample.sampleFile())
-			: tr("Double-click to open sample")
+			: tr("Double-click to open Audio Recorder & Clip Editor")
 	);
 }
 
@@ -152,8 +152,7 @@ void SampleClipView::constructContextMenu(QMenu* cm)
 
 	const bool hasSample = m_clip->sample().sampleSize() > 0;
 
-	auto* editAct = cm->addAction(tr("Open Audio Clip Editor..."), this, &SampleClipView::openAudioClipEditor);
-	editAct->setEnabled(hasSample);
+	cm->addAction(tr("Open Audio Recorder && Clip Editor..."), this, &SampleClipView::openAudioClipEditor);
 
 	cm->addAction(tr("Replace audio file..."), this, &SampleClipView::replaceAudioFile);
 
@@ -464,7 +463,7 @@ void SampleClipView::mousePressEvent( QMouseEvent * _me )
 			_me->accept();
 			return;
 		}
-		// Alt + Drag slips audio content inside clip boundaries (FL Slip tool)
+		// Alt + Drag slips audio content inside clip boundaries (Slip tool)
 		if (_me->modifiers() & Qt::AltModifier)
 		{
 			m_audioDragMode = AudioDragMode::Slip;
@@ -601,15 +600,7 @@ void SampleClipView::mouseDoubleClickEvent( QMouseEvent * )
 {
 	if (m_trackView->trackContainerView()->knifeMode()) { return; }
 
-	// If a sample is already loaded, double-clicking opens the Audio Clip Editor (FL-style);
-	// if empty, open the audio file picker.
-	if (m_clip->sample().sampleSize() > 0)
-	{
-		openAudioClipEditor();
-		return;
-	}
-
-	replaceAudioFile();
+	openAudioClipEditor();
 }
 
 
@@ -891,7 +882,8 @@ void SampleClipView::openAudioClipEditor()
 {
 	if (auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr)
 	{
-		mw->showAudioTools(m_clip);
+		auto* parentTrack = dynamic_cast<SampleTrack*>(m_clip->getTrack());
+		mw->showAudioTools(m_clip, parentTrack);
 	}
 }
 

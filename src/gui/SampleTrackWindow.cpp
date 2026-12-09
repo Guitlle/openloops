@@ -26,9 +26,11 @@
 
 #include <QCloseEvent>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPushButton>
 #include <QVBoxLayout>
 
 #include "AutomatableButton.h"
@@ -146,6 +148,59 @@ SampleTrackWindow::SampleTrackWindow(SampleTrackView* stv)
 
 	generalSettingsLayout->addLayout(basicControlsLayout);
 
+	// Compact recording control strip above the FX rack
+	auto* recStripLayout = new QHBoxLayout();
+	recStripLayout->setContentsMargins(0, 4, 0, 0);
+	recStripLayout->setSpacing(4);
+
+	m_recordArmBtn = new QPushButton(tr("[R] Arm"), generalSettingsWidget);
+	m_recordArmBtn->setCheckable(true);
+	m_recordArmBtn->setFixedHeight(22);
+	m_recordArmBtn->setToolTip(tr("Arm this audio track for live recording"));
+	m_recordArmBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #262b34; color: #cbd5e1; border: 1px solid #3b4252; border-radius: 3px; padding: 1px 6px; font-size: 11px; font-weight: 600; }"
+		"QPushButton:hover { background: #323946; }"
+		"QPushButton:checked { background: #c0392b; color: #ffffff; border-color: #ef4444; }"));
+	connect(m_recordArmBtn, &QPushButton::toggled, this, [this](bool armed) {
+		if (m_track && m_track->isRecordArmed() != armed)
+		{
+			m_track->setRecordArmed(armed);
+		}
+	});
+	recStripLayout->addWidget(m_recordArmBtn);
+
+	m_monitorBtn = new QPushButton(tr("[M] Mon"), generalSettingsWidget);
+	m_monitorBtn->setCheckable(true);
+	m_monitorBtn->setFixedHeight(22);
+	m_monitorBtn->setToolTip(tr("Monitor live audio input through this track and its FX rack"));
+	m_monitorBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #262b34; color: #cbd5e1; border: 1px solid #3b4252; border-radius: 3px; padding: 1px 6px; font-size: 11px; font-weight: 600; }"
+		"QPushButton:hover { background: #323946; }"
+		"QPushButton:checked { background: #0284c7; color: #f8fafc; border-color: #38bdf8; }"));
+	connect(m_monitorBtn, &QPushButton::toggled, this, [this](bool mon) {
+		if (m_track && m_track->isMonitorInput() != mon)
+		{
+			m_track->setMonitorInput(mon);
+		}
+	});
+	recStripLayout->addWidget(m_monitorBtn);
+
+	m_openRecorderBtn = new QPushButton(tr("● Recorder..."), generalSettingsWidget);
+	m_openRecorderBtn->setFixedHeight(22);
+	m_openRecorderBtn->setToolTip(tr("Open the Audio Recorder & Clip Editor pre-selected to this track"));
+	m_openRecorderBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #1e293b; color: #e2e8f0; border: 1px solid #475569; border-radius: 3px; padding: 1px 8px; font-size: 11px; font-weight: 600; }"
+		"QPushButton:hover { background: #334155; border-color: #38bdf8; }"));
+	connect(m_openRecorderBtn, &QPushButton::clicked, this, [this]() {
+		if (auto* mw = getGUI() ? getGUI()->mainWindow() : nullptr)
+		{
+			mw->showAudioTools(nullptr, m_track);
+		}
+	});
+	recStripLayout->addWidget(m_openRecorderBtn, 1);
+
+	generalSettingsLayout->addLayout(recStripLayout);
+
 	m_effectRack = new EffectRackView(stv->model()->audioBusHandle()->effects());
 	m_effectRack->setFixedSize(EffectRackView::DEFAULT_WIDTH, 242);
 
@@ -183,6 +238,12 @@ void SampleTrackWindow::setSampleTrackView(SampleTrackView* tv)
 
 void SampleTrackWindow::modelChanged()
 {
+	if (m_track)
+	{
+		disconnect(m_track, &SampleTrack::recordArmedChanged, this, nullptr);
+		disconnect(m_track, &SampleTrack::monitorInputChanged, this, nullptr);
+	}
+
 	m_track = castModel<SampleTrack>();
 
 	m_nameLineEdit->setText(m_track->name());
@@ -191,12 +252,31 @@ void SampleTrackWindow::modelChanged()
 
 	connect(m_track, SIGNAL(nameChanged()),
 			this, SLOT(updateName()));
+	connect(m_track, &SampleTrack::recordArmedChanged, this, [this](bool) { syncRecordingControls(); });
+	connect(m_track, &SampleTrack::monitorInputChanged, this, [this](bool) { syncRecordingControls(); });
 
 	m_volumeKnob->setModel(&m_track->m_volumeModel);
 	m_panningKnob->setModel(&m_track->m_panningModel);
 	m_mixerChannelNumber->setModel(&m_track->m_mixerChannelModel);
 
+	syncRecordingControls();
 	updateName();
+}
+
+
+void SampleTrackWindow::syncRecordingControls()
+{
+	if (!m_track) { return; }
+	if (m_recordArmBtn)
+	{
+		QSignalBlocker b(m_recordArmBtn);
+		m_recordArmBtn->setChecked(m_track->isRecordArmed());
+	}
+	if (m_monitorBtn)
+	{
+		QSignalBlocker b(m_monitorBtn);
+		m_monitorBtn->setChecked(m_track->isMonitorInput());
+	}
 }
 
 

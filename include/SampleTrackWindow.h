@@ -32,6 +32,7 @@
 #include "SerializingObject.h"
 
 class QLineEdit;
+class QPushButton;
 
 namespace lmms::gui
 {
@@ -83,6 +84,7 @@ protected:
 
 private:
 	void modelChanged() override;
+	void syncRecordingControls();
 
 	SampleTrack * m_track;
 	SampleTrackView * m_stv;
@@ -94,6 +96,9 @@ private:
 	AutomatableButton* m_muteBtn;
 	AutomatableButton* m_soloBtn;
 	MixerChannelLcdSpinBox * m_mixerChannelNumber;
+	QPushButton* m_recordArmBtn = nullptr;
+	QPushButton* m_monitorBtn = nullptr;
+	QPushButton* m_openRecorderBtn = nullptr;
 
 	EffectRackView * m_effectRack;
 } ;

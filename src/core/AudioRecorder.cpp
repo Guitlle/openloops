@@ -894,7 +894,7 @@ void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcep
 		m_latencySkipRemainingFrames.store(0, std::memory_order_relaxed);
 	}
 
-	// 2. Edison-style "On Input" threshold trigger
+	// 3. Auto-start "On Input" threshold trigger
 	if (!m_triggered.load(std::memory_order_relaxed))
 	{
 		const float thresh = m_autoThresholdLinear.load(std::memory_order_relaxed);

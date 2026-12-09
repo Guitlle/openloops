@@ -1,5 +1,5 @@
 /*
- * AudioToolsDialog.cpp - Live Audio Recorder & Mini-Edison Waveform Clip Editor
+ * AudioToolsDialog.cpp - Live Audio Recorder & Waveform Clip Editor
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -20,14 +20,18 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QShortcut>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "AudioDevice.h"
@@ -135,6 +139,8 @@ public:
 	{
 		m_buffer = std::move(buf);
 		m_transientMarkers.clear();
+		m_playheadActive = false;
+		m_playheadFrame = 0;
 		clearSelection();
 		update();
 	}
@@ -159,6 +165,17 @@ public:
 	{
 		m_livePeaks = std::move(peaks);
 		m_liveRecording = active;
+		update();
+	}
+
+	void setPlayheadFrame(f_cnt_t frame, bool active)
+	{
+		if (m_playheadActive == active && (!active || m_playheadFrame == frame))
+		{
+			return;
+		}
+		m_playheadFrame = frame;
+		m_playheadActive = active;
 		update();
 	}
 
@@ -275,7 +292,7 @@ protected:
 		{
 			p.setPen(QColor(125, 136, 154));
 			p.drawText(rect(), Qt::AlignCenter,
-				QObject::tr("No audio loaded — press Record above, Load WAV, or double-click any Sample Clip"));
+				QObject::tr("No audio loaded — press Record above, Load Audio, or double-click any Sample Clip"));
 			return;
 		}
 
@@ -377,7 +394,7 @@ protected:
 			}
 		}
 
-		// Draw detected transient markers (Edison-style orange slice lines)
+		// Draw detected transient markers (orange slice lines)
 		if (!m_transientMarkers.empty() && total > 0)
 		{
 			p.setPen(QPen(QColor(251, 146, 60, 210), 1.0, Qt::DashLine));
@@ -399,6 +416,36 @@ protected:
 			p.drawLine(sx, 0, sx, h);
 			p.drawLine(ex, 0, ex, h);
 		}
+
+		// Draw animated emerald audition playhead with glowing trail & top cap
+		if (m_playheadActive && total > 0)
+		{
+			const double frac = std::clamp(static_cast<double>(m_playheadFrame) / static_cast<double>(total), 0.0, 1.0);
+			const double px = frac * static_cast<double>(w);
+			const int trailW = 16;
+			const int trailLeft = std::max(0, static_cast<int>(std::floor(px)) - trailW);
+			const int trailRight = std::min(w, static_cast<int>(std::ceil(px)));
+			if (trailRight > trailLeft)
+			{
+				QLinearGradient trailGrad(trailLeft, 0, trailRight, 0);
+				trailGrad.setColorAt(0.0, QColor(16, 185, 129, 0));
+				trailGrad.setColorAt(1.0, QColor(16, 185, 129, 85));
+				p.fillRect(QRect(trailLeft, 0, trailRight - trailLeft, h), trailGrad);
+			}
+
+			// Crisp emerald vertical line + luminous core
+			p.setPen(QPen(QColor(16, 185, 129, 235), 2.0));
+			p.drawLine(QPointF(px, 0.0), QPointF(px, static_cast<double>(h)));
+			p.setPen(QPen(QColor(110, 231, 183, 210), 1.0));
+			p.drawLine(QPointF(px, 0.0), QPointF(px, static_cast<double>(h)));
+
+			// Top triangular playhead cap
+			QPolygonF cap;
+			cap << QPointF(px - 5.5, 0.0) << QPointF(px + 5.5, 0.0) << QPointF(px, 8.0);
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(52, 211, 153));
+			p.drawPolygon(cap);
+		}
 	}
 
 private:
@@ -406,6 +453,8 @@ private:
 	std::vector<f_cnt_t> m_transientMarkers;
 	std::vector<float> m_livePeaks;
 	bool m_liveRecording = false;
+	bool m_playheadActive = false;
+	f_cnt_t m_playheadFrame = 0;
 	float m_gainLinear = 1.0f;
 	float m_fadeInMs = 0.0f;
 	float m_fadeOutMs = 0.0f;
@@ -427,21 +476,37 @@ AudioToolsDialog::AudioToolsDialog(QWidget* parent)
 	: QDialog(parent)
 {
 	setWindowTitle(tr("Audio Recorder & Clip Editor — OpenLoops Studio"));
-	resize(880, 620);
+	resize(900, 635);
 	setStyleSheet(QStringLiteral(
 		"QDialog { background: #191c22; color: #e2e8f0; }"
 		"QGroupBox { border: 1px solid #2e3440; border-radius: 6px; margin-top: 10px; padding: 10px 8px 8px 8px; font-weight: bold; color: #a0aec0; }"
 		"QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }"
-		"QPushButton { background: #262b34; color: #e2e8f0; border: 1px solid #3b4252; border-radius: 4px; padding: 5px 10px; }"
-		"QPushButton:hover { background: #323946; border-color: #4c566a; }"
-		"QPushButton:pressed { background: #1f242d; }"
+		"QPushButton, QToolButton { background: #262b34; color: #e2e8f0; border: 1px solid #3b4252; border-radius: 4px; padding: 5px 10px; }"
+		"QToolButton { padding: 4px 8px; }"
+		"QToolButton::menu-button { border-left: 1px solid #3b4252; width: 14px; }"
+		"QPushButton:hover, QToolButton:hover { background: #323946; border-color: #4c566a; }"
+		"QPushButton:pressed, QToolButton:pressed { background: #1f242d; }"
+		"QPushButton:disabled, QToolButton:disabled { color: #64748b; background: #1d2129; border-color: #2a303c; }"
 		"QComboBox, QDoubleSpinBox { background: #232730; color: #e2e8f0; border: 1px solid #3b4252; border-radius: 4px; padding: 3px 6px; }"
 		"QCheckBox { color: #cbd5e1; spacing: 6px; }"
 		"QLabel { color: #cbd5e1; }"));
 
 	buildUi();
 
-	m_meterTimer.setInterval(33); // ~30 fps metering & live recording overview
+	// Scoped keyboard shortcuts for 100-step waveform Undo / Redo
+	auto* undoSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Z), this);
+	undoSc->setContext(Qt::WidgetWithChildrenShortcut);
+	connect(undoSc, &QShortcut::activated, this, &AudioToolsDialog::onUndoClicked);
+
+	auto* redoSc1 = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z), this);
+	redoSc1->setContext(Qt::WidgetWithChildrenShortcut);
+	connect(redoSc1, &QShortcut::activated, this, &AudioToolsDialog::onRedoClicked);
+
+	auto* redoSc2 = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Y), this);
+	redoSc2->setContext(Qt::WidgetWithChildrenShortcut);
+	connect(redoSc2, &QShortcut::activated, this, &AudioToolsDialog::onRedoClicked);
+
+	m_meterTimer.setInterval(33); // ~30 fps metering, live recording overview & audition playhead
 	connect(&m_meterTimer, &QTimer::timeout, this, &AudioToolsDialog::onMeterTimer);
 
 	if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
@@ -466,6 +531,7 @@ AudioToolsDialog::AudioToolsDialog(QWidget* parent)
 						}
 					}
 					m_standaloneBuffer = SampleBuffer::fromFile(wavPath);
+					resetHistoryWithBuffer(m_standaloneBuffer, tr("Recorded Audio"));
 					m_waveformWidget->setBuffer(m_standaloneBuffer);
 					updateAnalysisLabel();
 				}
@@ -495,9 +561,11 @@ void AudioToolsDialog::buildUi()
 	recTopRow->addWidget(new QLabel(tr("Target Track:"), recGroup));
 	m_trackCombo = new QComboBox(recGroup);
 	m_trackCombo->setMinimumWidth(160);
+	m_trackCombo->setToolTip(tr("Audio track in the Song Editor where new recordings, retrospective dumps, and inserted clips are placed"));
 	recTopRow->addWidget(m_trackCombo);
 
 	m_newTrackBtn = new QPushButton(tr("+ New Audio Track"), recGroup);
+	m_newTrackBtn->setToolTip(tr("Create a new armed Sample Track in the Song Editor and select it for recording"));
 	recTopRow->addWidget(m_newTrackBtn);
 
 	recTopRow->addSpacing(8);
@@ -507,6 +575,7 @@ void AudioToolsDialog::buildUi()
 	m_inputModeCombo->addItem(tr("Mono Left"), static_cast<int>(InputChannelMode::MonoLeft));
 	m_inputModeCombo->addItem(tr("Mono Right"), static_cast<int>(InputChannelMode::MonoRight));
 	m_inputModeCombo->addItem(tr("Mono Sum"), static_cast<int>(InputChannelMode::MonoSum));
+	m_inputModeCombo->setToolTip(tr("Choose which hardware input channels to capture (use Mono Left/Right for single-mic or guitar interfaces)"));
 	recTopRow->addWidget(m_inputModeCombo);
 
 	recTopRow->addWidget(new QLabel(tr("In Gain:"), recGroup));
@@ -514,9 +583,11 @@ void AudioToolsDialog::buildUi()
 	m_inputGainSpin->setRange(-24.0, 24.0);
 	m_inputGainSpin->setSingleStep(0.5);
 	m_inputGainSpin->setSuffix(QStringLiteral(" dB"));
+	m_inputGainSpin->setToolTip(tr("Digital pre-recording input trim (-24 dB to +24 dB) applied before writing to disk"));
 	recTopRow->addWidget(m_inputGainSpin);
 
 	m_monitorCheck = new QCheckBox(tr("Monitor"), recGroup);
+	m_monitorCheck->setToolTip(tr("Live Input Monitoring: hear your live microphone/instrument through the target track and its mixer FX chain"));
 	recTopRow->addWidget(m_monitorCheck);
 	recTopRow->addStretch(1);
 	recVBox->addLayout(recTopRow);
@@ -540,6 +611,7 @@ void AudioToolsDialog::buildUi()
 	m_countInCombo->addItem(tr("Off"), 0);
 	m_countInCombo->addItem(tr("1 Bar"), 1);
 	m_countInCombo->addItem(tr("2 Bars"), 2);
+	m_countInCombo->setToolTip(tr("Audible metronome count-in bars before recording starts (works cleanly even at Bar 1)"));
 	connect(m_countInCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
 		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
 		{
@@ -550,7 +622,7 @@ void AudioToolsDialog::buildUi()
 
 	recOptsRow->addSpacing(8);
 	m_autoThreshCheck = new QCheckBox(tr("On Input"), recGroup);
-	m_autoThreshCheck->setToolTip(tr("Edison-style auto-start: wait until input exceeds threshold before recording"));
+	m_autoThreshCheck->setToolTip(tr("Threshold auto-start: stay armed and begin capturing the instant input level crosses the dB threshold"));
 	recOptsRow->addWidget(m_autoThreshCheck);
 
 	m_autoThreshSpin = new QDoubleSpinBox(recGroup);
@@ -559,6 +631,7 @@ void AudioToolsDialog::buildUi()
 	m_autoThreshSpin->setValue(-36.0);
 	m_autoThreshSpin->setSuffix(QStringLiteral(" dB"));
 	m_autoThreshSpin->setEnabled(false);
+	m_autoThreshSpin->setToolTip(tr("Input level threshold (dBFS) that triggers automatic recording when On Input is enabled"));
 	recOptsRow->addWidget(m_autoThreshSpin);
 
 	connect(m_autoThreshCheck, &QCheckBox::toggled, this, [this](bool en) {
@@ -617,7 +690,7 @@ void AudioToolsDialog::buildUi()
 
 	m_punchInOutCheck = new QCheckBox(tr("Auto Punch"), recGroup);
 	m_punchInOutCheck->setChecked(false);
-	m_punchInOutCheck->setToolTip(tr("Auto Punch-In / Punch-Out between Song Loop markers with pre-roll & post-roll"));
+	m_punchInOutCheck->setToolTip(tr("Auto Punch-In / Punch-Out between Song Loop markers with audible pre-roll clicks and clean post-roll"));
 	connect(m_punchInOutCheck, &QCheckBox::toggled, this, [](bool en) {
 		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
 		{
@@ -652,6 +725,7 @@ void AudioToolsDialog::buildUi()
 	auto* recBotRow = new QHBoxLayout();
 	m_recordBtn = new QPushButton(tr("● Record"), recGroup);
 	m_recordBtn->setMinimumWidth(115);
+	m_recordBtn->setToolTip(tr("Start or stop live audio recording onto the selected Target Track (Ctrl+R in Song Editor)"));
 	m_recordBtn->setStyleSheet(QStringLiteral(
 		"QPushButton { background: #c0392b; color: #ffffff; border: 1px solid #e74c3c; font-weight: bold; padding: 6px 14px; }"
 		"QPushButton:hover { background: #e74c3c; }"));
@@ -676,10 +750,12 @@ void AudioToolsDialog::buildUi()
 
 	m_recordTimeLabel = new QLabel(QStringLiteral("00:00.0"), recGroup);
 	m_recordTimeLabel->setMinimumWidth(88);
+	m_recordTimeLabel->setToolTip(tr("Elapsed recording time or live Count-In / Punch-In status"));
 	m_recordTimeLabel->setStyleSheet(QStringLiteral("font-family: monospace; font-size: 13px; font-weight: bold; color: #f8fafc;"));
 	recBotRow->addWidget(m_recordTimeLabel);
 
 	m_inputMeter = new StereoInputMeterWidget(recGroup);
+	m_inputMeter->setToolTip(tr("Real-time stereo input peak meter (dBFS) with red clip-hold indicator"));
 	recBotRow->addWidget(m_inputMeter, 1);
 
 	m_captureStatusLabel = new QLabel(recGroup);
@@ -690,19 +766,47 @@ void AudioToolsDialog::buildUi()
 	root->addWidget(recGroup);
 
 	// ------------------------------------------------------------------
-	// 2. Waveform Editor (Mini-Edison)
+	// 2. Waveform & Audio Clip Editor
 	// ------------------------------------------------------------------
 	auto* waveGroup = new QGroupBox(tr("Waveform && Audio Clip Editor"), this);
 	auto* waveVBox = new QVBoxLayout(waveGroup);
 	waveVBox->setSpacing(6);
 
 	auto* waveBar = new QHBoxLayout();
-	auto* auditionBtn = new QPushButton(tr("▶ Audition"), waveGroup);
-	auto* stopAudBtn = new QPushButton(tr("■ Stop"), waveGroup);
-	auto* loadBtn = new QPushButton(tr("Load WAV..."), waveGroup);
+	m_auditionBtn = new QPushButton(tr("▶ Audition"), waveGroup);
+	m_auditionBtn->setToolTip(tr("Preview the selected waveform region (or entire clip) with real-time clip properties applied"));
+
+	m_stopAudBtn = new QPushButton(tr("■ Stop"), waveGroup);
+	m_stopAudBtn->setEnabled(false);
+	m_stopAudBtn->setToolTip(tr("Stop clip audition playback"));
+
+	m_undoBtn = new QToolButton(waveGroup);
+	m_undoBtn->setText(tr("↩"));
+	m_undoBtn->setPopupMode(QToolButton::MenuButtonPopup);
+	m_undoBtn->setEnabled(false);
+	m_undoBtn->setToolTip(tr("Undo last waveform edit (Ctrl+Z) — click arrow to jump back multiple steps"));
+	m_undoMenu = new QMenu(m_undoBtn);
+	m_undoBtn->setMenu(m_undoMenu);
+
+	m_redoBtn = new QToolButton(waveGroup);
+	m_redoBtn->setText(tr("↪"));
+	m_redoBtn->setPopupMode(QToolButton::MenuButtonPopup);
+	m_redoBtn->setEnabled(false);
+	m_redoBtn->setToolTip(tr("Redo waveform edit (Ctrl+Shift+Z / Ctrl+Y) — click arrow to jump forward multiple steps"));
+	m_redoMenu = new QMenu(m_redoBtn);
+	m_redoBtn->setMenu(m_redoMenu);
+
+	auto* loadBtn = new QPushButton(tr("Load Audio..."), waveGroup);
+	loadBtn->setToolTip(tr("Load an audio file (WAV, FLAC, OGG, Opus, MP3, AIFF, AU, CAF, VOX, DS) into the clip editor"));
+
 	auto* saveBtn = new QPushButton(tr("Save WAV As..."), waveGroup);
+	saveBtn->setToolTip(tr("Export the current edited waveform buffer to a new 32-bit float WAV file"));
+
 	auto* insertBtn = new QPushButton(tr("Insert to Song"), waveGroup);
+	insertBtn->setToolTip(tr("Place the current waveform buffer as a new Sample Clip at the Song Editor playhead on Target Track"));
+
 	auto* detectTransBtn = new QPushButton(tr("Detect Transients"), waveGroup);
+	detectTransBtn->setToolTip(tr("Analyze the waveform and mark percussive hit / onset positions as orange vertical slice guides"));
 	connect(detectTransBtn, &QPushButton::clicked, this, [this]() {
 		auto buf = activeBuffer();
 		if (!buf || buf->empty()) { return; }
@@ -711,11 +815,15 @@ void AudioToolsDialog::buildUi()
 		m_waveformWidget->setTransientMarkers(std::move(markers));
 		m_analysisLabel->setText(tr("Detected %1 transient%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s")));
 	});
+
 	m_zeroCrossCheck = new QCheckBox(tr("Snap Zero-Crossing"), waveGroup);
 	m_zeroCrossCheck->setChecked(true);
+	m_zeroCrossCheck->setToolTip(tr("Snap waveform selection edges to the nearest zero-crossing to avoid clicks when cropping or silencing"));
 
-	waveBar->addWidget(auditionBtn);
-	waveBar->addWidget(stopAudBtn);
+	waveBar->addWidget(m_auditionBtn);
+	waveBar->addWidget(m_stopAudBtn);
+	waveBar->addWidget(m_undoBtn);
+	waveBar->addWidget(m_redoBtn);
 	waveBar->addWidget(loadBtn);
 	waveBar->addWidget(saveBtn);
 	waveBar->addWidget(insertBtn);
@@ -738,17 +846,34 @@ void AudioToolsDialog::buildUi()
 	infoRow->addWidget(m_analysisLabel);
 	waveVBox->addLayout(infoRow);
 
-	// Destructive Mini-Edison Tools row
+	// Destructive Waveform Tools row
 	auto* toolsRow1 = new QHBoxLayout();
 	auto* normBtn = new QPushButton(tr("Normalize"), waveGroup);
+	normBtn->setToolTip(tr("Scale the selected region (or entire clip) so its loudest peak reaches -0.1 dBFS"));
+
 	auto* dcBtn = new QPushButton(tr("Remove DC"), waveGroup);
+	dcBtn->setToolTip(tr("Remove constant DC offset so the waveform is centered cleanly around zero"));
+
 	auto* cropBtn = new QPushButton(tr("Crop Sel"), waveGroup);
+	cropBtn->setToolTip(tr("Discard audio outside the dragged selection, keeping only the highlighted region"));
+
 	auto* trimSilBtn = new QPushButton(tr("Trim Silence"), waveGroup);
+	trimSilBtn->setToolTip(tr("Automatically trim leading and trailing silence below -60 dBFS"));
+
 	auto* silenceBtn = new QPushButton(tr("Silence Sel"), waveGroup);
+	silenceBtn->setToolTip(tr("Zero out (mute) the highlighted selection without changing clip length"));
+
 	auto* fadeInBtn = new QPushButton(tr("Fade In Sel"), waveGroup);
+	fadeInBtn->setToolTip(tr("Permanently bake a fade-in ramp across the selected region using the chosen Fade Curve"));
+
 	auto* fadeOutBtn = new QPushButton(tr("Fade Out Sel"), waveGroup);
+	fadeOutBtn->setToolTip(tr("Permanently bake a fade-out ramp across the selected region using the chosen Fade Curve"));
+
 	auto* revSelBtn = new QPushButton(tr("Reverse Sel"), waveGroup);
+	revSelBtn->setToolTip(tr("Permanently reverse audio playback within the selected region (or entire clip)"));
+
 	auto* analyzeBtn = new QPushButton(tr("Detect Pitch && BPM"), waveGroup);
+	analyzeBtn->setToolTip(tr("Measure Peak/RMS level, estimate fundamental musical pitch (note + cents), and detect loop tempo (BPM)"));
 	analyzeBtn->setStyleSheet(QStringLiteral("QPushButton { background: #1e3a5f; border-color: #38bdf8; color: #e0f2fe; }"));
 
 	toolsRow1->addWidget(normBtn);
@@ -773,7 +898,10 @@ void AudioToolsDialog::buildUi()
 	fitBarsCombo->addItem(tr("4 Bars"), 4.0);
 	fitBarsCombo->addItem(tr("8 Bars"), 8.0);
 	fitBarsCombo->setCurrentIndex(1);
+	fitBarsCombo->setToolTip(tr("Target musical length in bars for WSOLA time-stretching"));
+
 	auto* fitBarsBtn = new QPushButton(tr("Fit to Bars"), waveGroup);
+	fitBarsBtn->setToolTip(tr("Time-stretch the clip to exactly match the chosen bar length at the current project tempo without changing pitch"));
 	connect(fitBarsBtn, &QPushButton::clicked, this, [this, fitBarsCombo]() {
 		auto buf = activeBuffer();
 		if (!buf || buf->empty()) { return; }
@@ -782,10 +910,12 @@ void AudioToolsDialog::buildUi()
 		const int num = song ? song->getTimeSigModel().getNumerator() : 4;
 		const int den = song ? song->getTimeSigModel().getDenominator() : 4;
 		const double bars = fitBarsCombo->currentData().toDouble();
-		applyBufferEdit(AudioTools::fitToBars(*buf, bars, bpm, num, den));
+		applyBufferEdit(AudioTools::fitToBars(*buf, bars, bpm, num, den),
+			tr("Fit to %1").arg(fitBarsCombo->currentText()));
 	});
 
 	auto* matchBpmBtn = new QPushButton(tr("Match Project BPM"), waveGroup);
+	matchBpmBtn->setToolTip(tr("Auto-detect the clip's original BPM and time-stretch it to lock onto the project tempo without changing pitch"));
 	connect(matchBpmBtn, &QPushButton::clicked, this, [this]() {
 		auto buf = activeBuffer();
 		if (!buf || buf->empty()) { return; }
@@ -793,7 +923,8 @@ void AudioToolsDialog::buildUi()
 		if (detected > 20.0f)
 		{
 			const double targetBpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
-			applyBufferEdit(AudioTools::fitToTempo(*buf, detected, targetBpm));
+			applyBufferEdit(AudioTools::fitToTempo(*buf, detected, targetBpm),
+				tr("Match BPM (%1 → %2)").arg(detected, 0, 'f', 1).arg(targetBpm, 0, 'f', 1));
 		}
 	});
 
@@ -802,11 +933,15 @@ void AudioToolsDialog::buildUi()
 	stretchSpin->setSingleStep(0.05);
 	stretchSpin->setValue(1.0);
 	stretchSpin->setSuffix(QStringLiteral("x"));
+	stretchSpin->setToolTip(tr("WSOLA time-stretch factor: <1.0x makes audio faster/shorter, >1.0x makes audio slower/longer while keeping pitch"));
+
 	auto* stretchBtn = new QPushButton(tr("Stretch"), waveGroup);
+	stretchBtn->setToolTip(tr("Apply WSOLA time-stretching by the chosen speed factor while preserving musical pitch"));
 	connect(stretchBtn, &QPushButton::clicked, this, [this, stretchSpin]() {
 		auto buf = activeBuffer();
 		if (!buf || buf->empty()) { return; }
-		applyBufferEdit(AudioTools::timeStretch(*buf, stretchSpin->value()));
+		applyBufferEdit(AudioTools::timeStretch(*buf, stretchSpin->value()),
+			tr("Time Stretch (%1x)").arg(stretchSpin->value(), 0, 'f', 2));
 	});
 
 	auto* shiftPitchSpin = new QDoubleSpinBox(waveGroup);
@@ -814,11 +949,16 @@ void AudioToolsDialog::buildUi()
 	shiftPitchSpin->setSingleStep(1.0);
 	shiftPitchSpin->setValue(0.0);
 	shiftPitchSpin->setSuffix(QStringLiteral(" st"));
+	shiftPitchSpin->setToolTip(tr("Semitone pitch shift (-24 to +24 st) applied while keeping the clip's exact duration"));
+
 	auto* shiftPitchBtn = new QPushButton(tr("Pitch Shift (Keep Len)"), waveGroup);
+	shiftPitchBtn->setToolTip(tr("Shift clip pitch by the chosen semitones using WSOLA while preserving its original length"));
 	connect(shiftPitchBtn, &QPushButton::clicked, this, [this, shiftPitchSpin]() {
 		auto buf = activeBuffer();
 		if (!buf || buf->empty()) { return; }
-		applyBufferEdit(AudioTools::pitchShiftPreserveDuration(*buf, static_cast<float>(shiftPitchSpin->value())));
+		const double st = shiftPitchSpin->value();
+		applyBufferEdit(AudioTools::pitchShiftPreserveDuration(*buf, static_cast<float>(st)),
+			tr("Pitch Shift (%1%2 st)").arg(st >= 0.0 ? QStringLiteral("+") : QString()).arg(st, 0, 'f', 1));
 	});
 
 	toolsRow2->addWidget(fitBarsCombo);
@@ -836,7 +976,7 @@ void AudioToolsDialog::buildUi()
 	root->addWidget(waveGroup, 1);
 
 	// ------------------------------------------------------------------
-	// 3. Non-Destructive Audio Clip Properties (FL Audio Clip Channel)
+	// 3. Non-Destructive Audio Clip Properties (Real-Time)
 	// ------------------------------------------------------------------
 	auto* propsGroup = new QGroupBox(tr("Non-Destructive Clip Properties (Real-Time)"), this);
 	auto* propsVBox = new QVBoxLayout(propsGroup);
@@ -848,6 +988,7 @@ void AudioToolsDialog::buildUi()
 	m_clipGainSpin->setRange(-36.0, 24.0);
 	m_clipGainSpin->setSingleStep(0.5);
 	m_clipGainSpin->setSuffix(QStringLiteral(" dB"));
+	m_clipGainSpin->setToolTip(tr("Real-time clip volume trim (-36 dB to +24 dB) — adjusts playback without modifying the source audio"));
 	pRow1->addWidget(m_clipGainSpin);
 
 	pRow1->addWidget(new QLabel(tr("Pitch:"), propsGroup));
@@ -855,6 +996,7 @@ void AudioToolsDialog::buildUi()
 	m_clipPitchSpin->setRange(-24.0, 24.0);
 	m_clipPitchSpin->setSingleStep(1.0);
 	m_clipPitchSpin->setSuffix(QStringLiteral(" st"));
+	m_clipPitchSpin->setToolTip(tr("Real-time resample pitch shift in semitones (-24 to +24 st; also scales playback speed like tape/varispeed)"));
 	pRow1->addWidget(m_clipPitchSpin);
 
 	pRow1->addWidget(new QLabel(tr("Fade In:"), propsGroup));
@@ -862,6 +1004,7 @@ void AudioToolsDialog::buildUi()
 	m_fadeInSpin->setRange(0.0, 10000.0);
 	m_fadeInSpin->setSingleStep(10.0);
 	m_fadeInSpin->setSuffix(QStringLiteral(" ms"));
+	m_fadeInSpin->setToolTip(tr("Non-destructive fade-in duration (ms) applied smoothly at the start of the clip during playback"));
 	pRow1->addWidget(m_fadeInSpin);
 
 	pRow1->addWidget(new QLabel(tr("Fade Out:"), propsGroup));
@@ -869,6 +1012,7 @@ void AudioToolsDialog::buildUi()
 	m_fadeOutSpin->setRange(0.0, 10000.0);
 	m_fadeOutSpin->setSingleStep(10.0);
 	m_fadeOutSpin->setSuffix(QStringLiteral(" ms"));
+	m_fadeOutSpin->setToolTip(tr("Non-destructive fade-out duration (ms) applied smoothly at the end of the clip during playback"));
 	pRow1->addWidget(m_fadeOutSpin);
 
 	pRow1->addWidget(new QLabel(tr("Curve:"), propsGroup));
@@ -877,6 +1021,7 @@ void AudioToolsDialog::buildUi()
 	m_fadeCurveCombo->addItem(tr("Smooth"), static_cast<int>(FadeCurve::Smooth));
 	m_fadeCurveCombo->addItem(tr("Exponential"), static_cast<int>(FadeCurve::Exponential));
 	m_fadeCurveCombo->setCurrentIndex(1);
+	m_fadeCurveCombo->setToolTip(tr("Fade curve shape (Linear, S-curve Smooth, or Exponential) for clip fades and fade tools"));
 	pRow1->addWidget(m_fadeCurveCombo);
 
 	pRow1->addWidget(new QLabel(tr("Declick:"), propsGroup));
@@ -885,15 +1030,25 @@ void AudioToolsDialog::buildUi()
 	m_declickCombo->addItem(tr("Transient (2 ms)"), static_cast<int>(DeclickMode::Transient));
 	m_declickCombo->addItem(tr("Generic (5 ms)"), static_cast<int>(DeclickMode::Generic));
 	m_declickCombo->addItem(tr("Smooth (15 ms)"), static_cast<int>(DeclickMode::Smooth));
+	m_declickCombo->setToolTip(tr("Automatic micro-fade ramp at clip start/end to eliminate pops and clicks at slice or splice edges"));
 	pRow1->addWidget(m_declickCombo);
 	propsVBox->addLayout(pRow1);
 
 	auto* pRow2 = new QHBoxLayout();
 	m_reverseCheck = new QCheckBox(tr("Reverse"), propsGroup);
+	m_reverseCheck->setToolTip(tr("Play the clip backwards in real time without altering the original audio buffer"));
+
 	m_phaseCheck = new QCheckBox(tr("Invert Polarity (Ø)"), propsGroup);
+	m_phaseCheck->setToolTip(tr("Flip audio waveform polarity (180° phase invert) to fix phase cancellation with layered microphones or drums"));
+
 	m_swapCheck = new QCheckBox(tr("Swap L↔R"), propsGroup);
+	m_swapCheck->setToolTip(tr("Swap Left and Right stereo channels during playback"));
+
 	m_monoCheck = new QCheckBox(tr("Mono Sum"), propsGroup);
+	m_monoCheck->setToolTip(tr("Sum Left and Right channels to centered mono ((L+R)/2) during playback"));
+
 	auto* resetBtn = new QPushButton(tr("Reset Clip Props"), propsGroup);
+	resetBtn->setToolTip(tr("Reset all non-destructive clip properties (Gain, Pitch, Fades, Declick, Reverse, Polarity, Swap, Mono) back to defaults"));
 
 	pRow2->addWidget(m_reverseCheck);
 	pRow2->addWidget(m_phaseCheck);
@@ -917,8 +1072,10 @@ void AudioToolsDialog::buildUi()
 	connect(m_monitorCheck, &QCheckBox::toggled, this, &AudioToolsDialog::onMonitorToggled);
 	connect(m_recordBtn, &QPushButton::clicked, this, &AudioToolsDialog::onRecordToggleClicked);
 
-	connect(auditionBtn, &QPushButton::clicked, this, &AudioToolsDialog::onAuditionClicked);
-	connect(stopAudBtn, &QPushButton::clicked, this, &AudioToolsDialog::onStopAuditionClicked);
+	connect(m_auditionBtn, &QPushButton::clicked, this, &AudioToolsDialog::onAuditionClicked);
+	connect(m_stopAudBtn, &QPushButton::clicked, this, &AudioToolsDialog::onStopAuditionClicked);
+	connect(m_undoBtn, &QToolButton::clicked, this, &AudioToolsDialog::onUndoClicked);
+	connect(m_redoBtn, &QToolButton::clicked, this, &AudioToolsDialog::onRedoClicked);
 	connect(loadBtn, &QPushButton::clicked, this, &AudioToolsDialog::onLoadFileClicked);
 	connect(saveBtn, &QPushButton::clicked, this, &AudioToolsDialog::onSaveWavClicked);
 	connect(insertBtn, &QPushButton::clicked, this, &AudioToolsDialog::onInsertToSongClicked);
@@ -951,11 +1108,38 @@ void AudioToolsDialog::buildUi()
 
 void AudioToolsDialog::setTargetClip(SampleClip* clip)
 {
+	const bool clipChanged = (m_targetClip != clip);
+	onStopAuditionClicked();
+
+	if (m_targetClip && clipChanged)
+	{
+		disconnect(m_targetClip, &SampleClip::sampleChanged, this, &AudioToolsDialog::onExternalClipSampleChanged);
+	}
+
 	m_targetClip = clip;
 	if (clip)
 	{
+		if (auto* parentTrack = dynamic_cast<SampleTrack*>(clip->getTrack()))
+		{
+			m_preferredTrack = parentTrack;
+		}
+		if (clipChanged)
+		{
+			connect(clip, &SampleClip::sampleChanged, this, &AudioToolsDialog::onExternalClipSampleChanged);
+		}
 		m_standaloneBuffer = clip->sample().shareBuffer();
+		if (clipChanged || m_history.empty())
+		{
+			const QString baseLabel = !clip->getName().isEmpty() ? clip->getName() : tr("Original Clip");
+			resetHistoryWithBuffer(m_standaloneBuffer, baseLabel);
+		}
 	}
+	else if (clipChanged)
+	{
+		resetHistoryWithBuffer(m_standaloneBuffer, tr("Initial Audio"));
+	}
+
+	refreshTrackList();
 	syncControlsFromClip();
 	updateAnalysisLabel();
 }
@@ -965,12 +1149,19 @@ SampleClip* AudioToolsDialog::targetClip() const
 	return m_targetClip.data();
 }
 
+void AudioToolsDialog::selectAudioTrack(SampleTrack* track)
+{
+	m_preferredTrack = track;
+	refreshTrackList();
+}
+
 void AudioToolsDialog::refreshState()
 {
 	refreshTrackList();
 	refreshInputDevices();
 	syncControlsFromClip();
 	updateAnalysisLabel();
+	updateUndoRedoUi();
 
 	if (AudioEngine* ae = Engine::audioEngine())
 	{
@@ -983,6 +1174,8 @@ void AudioToolsDialog::refreshState()
 			QSignalBlocker b5(m_autoThreshSpin);
 			QSignalBlocker b6(m_latencyCompCheck);
 			QSignalBlocker b7(m_latencyOffsetSpin);
+			QSignalBlocker b8(m_loopAutoTakesCheck);
+			QSignalBlocker b9(m_punchInOutCheck);
 			m_inputModeCombo->setCurrentIndex(static_cast<int>(rec->inputChannelMode()));
 			m_inputGainSpin->setValue(rec->inputGainDb());
 			const int ciIdx = m_countInCombo->findData(rec->countInBars());
@@ -993,6 +1186,8 @@ void AudioToolsDialog::refreshState()
 			m_latencyCompCheck->setChecked(rec->isLatencyCompEnabled());
 			m_latencyOffsetSpin->setEnabled(rec->isLatencyCompEnabled());
 			m_latencyOffsetSpin->setValue(rec->latencyOffsetMs());
+			m_loopAutoTakesCheck->setChecked(rec->isLoopAutoTakeLanes());
+			m_punchInOutCheck->setChecked(rec->isPunchInOutEnabled());
 		}
 	}
 }
@@ -1014,7 +1209,7 @@ void AudioToolsDialog::hideEvent(QHideEvent* event)
 void AudioToolsDialog::refreshTrackList()
 {
 	QSignalBlocker blocker(m_trackCombo);
-	SampleTrack* prev = selectedAudioTrack();
+	SampleTrack* prev = m_preferredTrack ? m_preferredTrack.data() : selectedAudioTrack();
 	m_trackCombo->clear();
 
 	Song* song = Engine::getSong();
@@ -1176,15 +1371,230 @@ std::pair<f_cnt_t, f_cnt_t> AudioToolsDialog::effectiveSelectionFrames() const
 	return {0, static_cast<f_cnt_t>(buf->size())};
 }
 
-void AudioToolsDialog::applyBufferEdit(std::shared_ptr<const SampleBuffer> newBuf)
+size_t AudioToolsDialog::totalHistoryBytes() const
+{
+	size_t sum = 0;
+	for (const auto& snap : m_history)
+	{
+		sum += snap.approxBytes;
+	}
+	return sum;
+}
+
+void AudioToolsDialog::resetHistoryWithBuffer(std::shared_ptr<const SampleBuffer> buf, const QString& label)
+{
+	m_history.clear();
+	m_historyIndex = -1;
+	if (buf && !buf->empty())
+	{
+		const size_t bytes = buf->size() * sizeof(SampleFrame);
+		m_history.push_back(UndoSnapshot{std::move(buf), label.isEmpty() ? tr("Original") : label, bytes});
+		m_historyIndex = 0;
+	}
+	updateUndoRedoUi();
+}
+
+void AudioToolsDialog::pushHistorySnapshot(std::shared_ptr<const SampleBuffer> buf, const QString& label)
+{
+	if (!buf || buf->empty()) { return; }
+
+	// Discard any redo tail beyond the current index
+	if (m_historyIndex + 1 < static_cast<int>(m_history.size()))
+	{
+		m_history.erase(m_history.begin() + (m_historyIndex + 1), m_history.end());
+	}
+
+	// Ensure there is a baseline snapshot before the first edit if audio was already loaded
+	if (m_history.empty())
+	{
+		if (auto prev = activeBuffer(); prev && !prev->empty() && prev != buf)
+		{
+			m_history.push_back(UndoSnapshot{prev, tr("Original"), prev->size() * sizeof(SampleFrame)});
+			m_historyIndex = 0;
+		}
+	}
+
+	const size_t bytes = buf->size() * sizeof(SampleFrame);
+	m_history.push_back(UndoSnapshot{std::move(buf), label.isEmpty() ? tr("Edit") : label, bytes});
+	m_historyIndex = static_cast<int>(m_history.size()) - 1;
+
+	// Enforce 100-step max and 512 MB RAM cap while always retaining at least the last 5 undo steps
+	while (static_cast<int>(m_history.size()) > kMaxUndoSteps + 1)
+	{
+		m_history.erase(m_history.begin());
+		--m_historyIndex;
+	}
+	while (totalHistoryBytes() > kMaxUndoBytes && static_cast<int>(m_history.size()) > kMinUndoSteps + 1)
+	{
+		m_history.erase(m_history.begin());
+		--m_historyIndex;
+	}
+
+	updateUndoRedoUi();
+}
+
+void AudioToolsDialog::jumpToHistoryIndex(int targetIndex)
+{
+	if (targetIndex < 0 || targetIndex >= static_cast<int>(m_history.size()) || targetIndex == m_historyIndex)
+	{
+		return;
+	}
+
+	onStopAuditionClicked();
+	m_historyIndex = targetIndex;
+	auto buf = m_history[static_cast<size_t>(m_historyIndex)].buffer;
+
+	m_applyingInternalEdit = true;
+	m_standaloneBuffer = buf;
+	if (m_targetClip && buf)
+	{
+		m_targetClip->setSampleBuffer(buf);
+	}
+	m_waveformWidget->setBuffer(buf);
+	m_applyingInternalEdit = false;
+
+	updateAnalysisLabel();
+	updateUndoRedoUi();
+}
+
+void AudioToolsDialog::updateUndoRedoUi()
+{
+	const bool undoAvail = canUndo();
+	const bool redoAvail = canRedo();
+
+	if (m_undoBtn)
+	{
+		m_undoBtn->setEnabled(undoAvail);
+		if (undoAvail)
+		{
+			const QString curLabel = m_history[static_cast<size_t>(m_historyIndex)].label;
+			m_undoBtn->setToolTip(tr("Undo \"%1\" (Ctrl+Z) — %2 step(s) available; click arrow for history")
+				.arg(curLabel).arg(undoStepCount()));
+		}
+		else
+		{
+			m_undoBtn->setToolTip(tr("Undo last waveform edit (Ctrl+Z)"));
+		}
+	}
+
+	if (m_redoBtn)
+	{
+		m_redoBtn->setEnabled(redoAvail);
+		if (redoAvail)
+		{
+			const QString nextLabel = m_history[static_cast<size_t>(m_historyIndex + 1)].label;
+			m_redoBtn->setToolTip(tr("Redo \"%1\" (Ctrl+Shift+Z / Ctrl+Y) — %2 step(s) available; click arrow for history")
+				.arg(nextLabel).arg(redoStepCount()));
+		}
+		else
+		{
+			m_redoBtn->setToolTip(tr("Redo waveform edit (Ctrl+Shift+Z / Ctrl+Y)"));
+		}
+	}
+
+	if (m_undoMenu)
+	{
+		m_undoMenu->clear();
+		for (int i = m_historyIndex - 1; i >= 0; --i)
+		{
+			const int stepsBack = m_historyIndex - i;
+			const QString stepLabel = m_history[static_cast<size_t>(i)].label;
+			const QString undoneLabel = m_history[static_cast<size_t>(i + 1)].label;
+			m_undoMenu->addAction(
+				tr("-%1: Back to %2 (undo %3)").arg(stepsBack).arg(stepLabel, undoneLabel),
+				this, [this, i]() { jumpToHistoryIndex(i); });
+		}
+	}
+
+	if (m_redoMenu)
+	{
+		m_redoMenu->clear();
+		for (int i = m_historyIndex + 1; i < static_cast<int>(m_history.size()); ++i)
+		{
+			const int stepsFwd = i - m_historyIndex;
+			const QString stepLabel = m_history[static_cast<size_t>(i)].label;
+			m_redoMenu->addAction(
+				tr("+%1: %2").arg(stepsFwd).arg(stepLabel),
+				this, [this, i]() { jumpToHistoryIndex(i); });
+		}
+	}
+}
+
+bool AudioToolsDialog::canUndo() const
+{
+	return m_historyIndex > 0 && m_historyIndex < static_cast<int>(m_history.size());
+}
+
+bool AudioToolsDialog::canRedo() const
+{
+	return m_historyIndex >= 0 && (m_historyIndex + 1) < static_cast<int>(m_history.size());
+}
+
+int AudioToolsDialog::undoStepCount() const
+{
+	return canUndo() ? m_historyIndex : 0;
+}
+
+int AudioToolsDialog::redoStepCount() const
+{
+	return canRedo() ? (static_cast<int>(m_history.size()) - 1 - m_historyIndex) : 0;
+}
+
+void AudioToolsDialog::undoEdit()
+{
+	if (canUndo()) { jumpToHistoryIndex(m_historyIndex - 1); }
+}
+
+void AudioToolsDialog::redoEdit()
+{
+	if (canRedo()) { jumpToHistoryIndex(m_historyIndex + 1); }
+}
+
+void AudioToolsDialog::onUndoClicked()
+{
+	undoEdit();
+}
+
+void AudioToolsDialog::onRedoClicked()
+{
+	redoEdit();
+}
+
+void AudioToolsDialog::onExternalClipSampleChanged()
+{
+	if (m_applyingInternalEdit || !m_targetClip)
+	{
+		return;
+	}
+	onStopAuditionClicked();
+	auto extBuf = m_targetClip->sample().shareBuffer();
+	if (extBuf != m_standaloneBuffer)
+	{
+		m_standaloneBuffer = extBuf;
+		if (extBuf && !extBuf->empty())
+		{
+			pushHistorySnapshot(extBuf, tr("External Clip Update"));
+		}
+		syncControlsFromClip();
+		updateAnalysisLabel();
+	}
+}
+
+void AudioToolsDialog::applyBufferEdit(std::shared_ptr<const SampleBuffer> newBuf, const QString& actionLabel)
 {
 	if (!newBuf) { return; }
+	onStopAuditionClicked();
+	pushHistorySnapshot(newBuf, actionLabel.isEmpty() ? tr("Waveform Edit") : actionLabel);
+
+	m_applyingInternalEdit = true;
 	m_standaloneBuffer = newBuf;
 	if (m_targetClip)
 	{
 		m_targetClip->setSampleBuffer(newBuf);
 	}
 	m_waveformWidget->setBuffer(newBuf);
+	m_applyingInternalEdit = false;
+
 	updateAnalysisLabel();
 }
 
@@ -1221,8 +1631,53 @@ void AudioToolsDialog::updateAnalysisLabel()
 		.arg(std::max(std::abs(stats.dcOffsetLeft), std::abs(stats.dcOffsetRight)), 0, 'f', 4));
 }
 
+void AudioToolsDialog::resetAuditionUi()
+{
+	m_auditionActive = false;
+	if (m_waveformWidget)
+	{
+		m_waveformWidget->setPlayheadFrame(0, false);
+	}
+	if (m_auditionBtn)
+	{
+		m_auditionBtn->setText(tr("▶ Audition"));
+		m_auditionBtn->setStyleSheet(QString());
+	}
+	if (m_stopAudBtn)
+	{
+		m_stopAudBtn->setEnabled(false);
+	}
+}
+
 void AudioToolsDialog::onMeterTimer()
 {
+	// 1. Update animated emerald audition playhead (~30 FPS)
+	if (m_auditionActive)
+	{
+		const bool handleAlive = m_previewAlive && m_previewAlive->load(std::memory_order_acquire);
+		if (!handleAlive)
+		{
+			m_previewHandle = nullptr;
+			m_previewAlive.reset();
+			resetAuditionUi();
+		}
+		else
+		{
+			const double elapsedSec = static_cast<double>(m_auditionClock.elapsed()) / 1000.0;
+			const double advancedFrames = elapsedSec * m_auditionSampleRate * m_auditionSpeedRatio;
+			const f_cnt_t curFrame = m_auditionStartFrame + static_cast<f_cnt_t>(std::llround(advancedFrames));
+			if (curFrame >= m_auditionEndFrame)
+			{
+				resetAuditionUi();
+			}
+			else
+			{
+				m_waveformWidget->setPlayheadFrame(curFrame, true);
+			}
+		}
+	}
+
+	// 2. Live input metering & recording status
 	AudioEngine* ae = Engine::audioEngine();
 	AudioRecorder* rec = ae ? ae->audioRecorder() : nullptr;
 	if (!rec) { return; }
@@ -1289,21 +1744,15 @@ void AudioToolsDialog::onNewAudioTrackClicked()
 	if (!st) { return; }
 	st->setName(tr("Audio Rec %1").arg(count + 1));
 	st->setRecordArmed(true);
+	m_preferredTrack = st;
 	refreshTrackList();
-	for (int i = 0; i < m_trackCombo->count(); ++i)
-	{
-		if (m_trackCombo->itemData(i).value<quintptr>() == reinterpret_cast<quintptr>(st))
-		{
-			m_trackCombo->setCurrentIndex(i);
-			break;
-		}
-	}
 }
 
 void AudioToolsDialog::onTrackComboChanged(int)
 {
 	if (SampleTrack* st = selectedAudioTrack())
 	{
+		m_preferredTrack = st;
 		st->setRecordArmed(true);
 		QSignalBlocker b(m_monitorCheck);
 		m_monitorCheck->setChecked(st->isMonitorInput());
@@ -1401,6 +1850,19 @@ void AudioToolsDialog::onLoadFileClicked()
 	auto buf = SampleBuffer::fromFile(path);
 	if (!buf || buf->empty()) { return; }
 
+	onStopAuditionClicked();
+	const QString label = tr("Load %1").arg(QFileInfo(path).fileName());
+	if (m_history.empty())
+	{
+		resetHistoryWithBuffer(buf, label);
+	}
+	else
+	{
+		pushHistorySnapshot(buf, label);
+	}
+
+	m_applyingInternalEdit = true;
+	m_standaloneBuffer = buf;
 	if (m_targetClip)
 	{
 		m_targetClip->setSampleFile(path);
@@ -1408,9 +1870,9 @@ void AudioToolsDialog::onLoadFileClicked()
 	}
 	else
 	{
-		m_standaloneBuffer = buf;
 		m_waveformWidget->setBuffer(buf);
 	}
+	m_applyingInternalEdit = false;
 	updateAnalysisLabel();
 }
 
@@ -1437,11 +1899,15 @@ void AudioToolsDialog::onAuditionClicked()
 	if (!buf || buf->empty()) { return; }
 
 	const auto [s, e] = effectiveSelectionFrames();
+	if (e <= s) { return; }
+
 	auto* sample = new Sample(buf);
 	sample->setStartFrame(s);
 	sample->setEndFrame(e);
+	double pitchSemitones = 0.0;
 	if (m_targetClip)
 	{
+		pitchSemitones = static_cast<double>(m_targetClip->pitchSemitones());
 		sample->setAmplification(m_targetClip->sample().amplification());
 		sample->setFrequency(m_targetClip->sample().frequency());
 		sample->setReversed(m_targetClip->sample().reversed());
@@ -1460,6 +1926,30 @@ void AudioToolsDialog::onAuditionClicked()
 	m_previewHandle = handle;
 	m_previewAlive = std::move(alive);
 	Engine::audioEngine()->addPlayHandle(handle);
+
+	// Start animated emerald playhead & active button feedback
+	m_auditionStartFrame = s;
+	m_auditionEndFrame = e;
+	m_auditionSampleRate = buf->sampleRate() > 0 ? static_cast<double>(buf->sampleRate()) : 44100.0;
+	m_auditionSpeedRatio = std::pow(2.0, pitchSemitones / 12.0);
+	m_auditionClock.restart();
+	m_auditionActive = true;
+
+	if (m_waveformWidget)
+	{
+		m_waveformWidget->setPlayheadFrame(s, true);
+	}
+	if (m_auditionBtn)
+	{
+		m_auditionBtn->setText(tr("▶ Playing..."));
+		m_auditionBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: #047857; color: #ecfdf5; border: 1px solid #10b981; font-weight: bold; }"
+			"QPushButton:hover { background: #059669; }"));
+	}
+	if (m_stopAudBtn)
+	{
+		m_stopAudBtn->setEnabled(true);
+	}
 }
 
 void AudioToolsDialog::onStopAuditionClicked()
@@ -1470,6 +1960,7 @@ void AudioToolsDialog::onStopAuditionClicked()
 	}
 	m_previewHandle = nullptr;
 	m_previewAlive.reset();
+	resetAuditionUi();
 }
 
 void AudioToolsDialog::onInsertToSongClicked()
@@ -1530,7 +2021,7 @@ void AudioToolsDialog::onToolNormalize()
 	auto buf = activeBuffer();
 	if (!buf || buf->empty()) { return; }
 	const auto [s, e] = effectiveSelectionFrames();
-	applyBufferEdit(AudioTools::normalize(*buf, -0.1f, s, e));
+	applyBufferEdit(AudioTools::normalize(*buf, -0.1f, s, e), tr("Normalize (-0.1 dB)"));
 }
 
 void AudioToolsDialog::onToolRemoveDc()
@@ -1538,7 +2029,7 @@ void AudioToolsDialog::onToolRemoveDc()
 	auto buf = activeBuffer();
 	if (!buf || buf->empty()) { return; }
 	const auto [s, e] = effectiveSelectionFrames();
-	applyBufferEdit(AudioTools::removeDcOffset(*buf, s, e));
+	applyBufferEdit(AudioTools::removeDcOffset(*buf, s, e), tr("Remove DC Offset"));
 }
 
 void AudioToolsDialog::onToolCropSelection()
@@ -1546,14 +2037,14 @@ void AudioToolsDialog::onToolCropSelection()
 	auto buf = activeBuffer();
 	if (!buf || buf->empty() || !m_waveformWidget->hasSelection()) { return; }
 	const auto [s, e] = effectiveSelectionFrames();
-	applyBufferEdit(AudioTools::crop(*buf, s, e));
+	applyBufferEdit(AudioTools::crop(*buf, s, e), tr("Crop Selection"));
 }
 
 void AudioToolsDialog::onToolTrimSilence()
 {
 	auto buf = activeBuffer();
 	if (!buf || buf->empty()) { return; }
-	applyBufferEdit(AudioTools::trimSilence(*buf, -60.0f, 64));
+	applyBufferEdit(AudioTools::trimSilence(*buf, -60.0f, 64), tr("Trim Silence"));
 }
 
 void AudioToolsDialog::onToolSilenceSelection()
@@ -1561,7 +2052,7 @@ void AudioToolsDialog::onToolSilenceSelection()
 	auto buf = activeBuffer();
 	if (!buf || buf->empty()) { return; }
 	const auto [s, e] = effectiveSelectionFrames();
-	applyBufferEdit(AudioTools::silenceRegion(*buf, s, e));
+	applyBufferEdit(AudioTools::silenceRegion(*buf, s, e), tr("Silence Selection"));
 }
 
 void AudioToolsDialog::onToolFadeInSelection()
@@ -1570,7 +2061,7 @@ void AudioToolsDialog::onToolFadeInSelection()
 	if (!buf || buf->empty()) { return; }
 	const auto [s, e] = effectiveSelectionFrames();
 	const auto curve = static_cast<FadeCurve>(m_fadeCurveCombo->currentData().toInt());
-	applyBufferEdit(AudioTools::applyFade(*buf, s, e, false, curve));
+	applyBufferEdit(AudioTools::applyFade(*buf, s, e, false, curve), tr("Fade In Selection"));
 }
 
 void AudioToolsDialog::onToolFadeOutSelection()
@@ -1579,7 +2070,7 @@ void AudioToolsDialog::onToolFadeOutSelection()
 	if (!buf || buf->empty()) { return; }
 	const auto [s, e] = effectiveSelectionFrames();
 	const auto curve = static_cast<FadeCurve>(m_fadeCurveCombo->currentData().toInt());
-	applyBufferEdit(AudioTools::applyFade(*buf, s, e, true, curve));
+	applyBufferEdit(AudioTools::applyFade(*buf, s, e, true, curve), tr("Fade Out Selection"));
 }
 
 void AudioToolsDialog::onToolReverseSelection()
@@ -1587,7 +2078,7 @@ void AudioToolsDialog::onToolReverseSelection()
 	auto buf = activeBuffer();
 	if (!buf || buf->empty()) { return; }
 	const auto [s, e] = effectiveSelectionFrames();
-	applyBufferEdit(AudioTools::reverse(*buf, s, e));
+	applyBufferEdit(AudioTools::reverse(*buf, s, e), tr("Reverse Selection"));
 }
 
 void AudioToolsDialog::onToolInvertPhase()
@@ -1595,7 +2086,7 @@ void AudioToolsDialog::onToolInvertPhase()
 	auto buf = activeBuffer();
 	if (!buf || buf->empty()) { return; }
 	const auto [s, e] = effectiveSelectionFrames();
-	applyBufferEdit(AudioTools::invertPolarity(*buf, s, e));
+	applyBufferEdit(AudioTools::invertPolarity(*buf, s, e), tr("Invert Polarity"));
 }
 
 void AudioToolsDialog::onToolSwapStereo()
@@ -1603,7 +2094,7 @@ void AudioToolsDialog::onToolSwapStereo()
 	auto buf = activeBuffer();
 	if (!buf || buf->empty()) { return; }
 	const auto [s, e] = effectiveSelectionFrames();
-	applyBufferEdit(AudioTools::swapStereo(*buf, s, e));
+	applyBufferEdit(AudioTools::swapStereo(*buf, s, e), tr("Swap Stereo L↔R"));
 }
 
 void AudioToolsDialog::onToolMonoSum()
@@ -1611,7 +2102,7 @@ void AudioToolsDialog::onToolMonoSum()
 	auto buf = activeBuffer();
 	if (!buf || buf->empty()) { return; }
 	const auto [s, e] = effectiveSelectionFrames();
-	applyBufferEdit(AudioTools::monoSum(*buf, s, e));
+	applyBufferEdit(AudioTools::monoSum(*buf, s, e), tr("Mono Sum"));
 }
 
 void AudioToolsDialog::onToolAnalyze()

@@ -47,6 +47,7 @@ namespace lmms
 {
 
 class SampleClip;
+class SampleTrack;
 
 namespace gui
 {
@@ -192,7 +193,7 @@ public slots:
 	void saveProjectAsDefaultTemplate();
 	void showSettingsDialog();
 	void showGrooveDesigner();
-	void showAudioTools(lmms::SampleClip* clip = nullptr);
+	void showAudioTools(lmms::SampleClip* clip = nullptr, lmms::SampleTrack* track = nullptr);
 	void showContentManager();
 	void showCommandPalette();
 	void applyWorkspaceLayout(WorkspaceLayout layout);

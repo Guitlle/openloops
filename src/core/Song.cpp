@@ -262,15 +262,67 @@ void Song::processNextBuffer()
 		return false;
 	};
 
-	const auto loopEnabled = !m_exporting && timeline.loopEnabled();
-
-	// Ensure playback begins within the loop if it is enabled
-	if (loopEnabled) { enforceLoop(timeline.loopBegin(), timeline.loopEnd()); }
-
 	const auto framesPerTick = Engine::framesPerTick();
 	const auto framesPerPeriod = Engine::audioEngine()->framesPerPeriod();
 
 	f_cnt_t frameOffsetInPeriod = 0;
+
+	// Parked Bar 1 Count-In pre-roll: hold Song timeline at recStartPos while ticking
+	// audible metronome clicks, then start Song playback right on the downbeat.
+	if (m_playMode == PlayMode::Song && m_recording && m_countInPreRollTicks > 0 && !m_exporting)
+	{
+		AudioRecorder* rec = Engine::audioEngine()->audioRecorder();
+		if (!rec || !rec->isRecording())
+		{
+			m_countInPreRollTicks = 0;
+			m_countInPreRollElapsedTicks = 0;
+			m_countInPreRollFrameOffset = 0.0f;
+		}
+		else
+		{
+			while (frameOffsetInPeriod < framesPerPeriod && m_countInPreRollTicks > 0)
+			{
+				if (m_countInPreRollFrameOffset >= framesPerTick)
+				{
+					const auto elapsedTicks = static_cast<int>(m_countInPreRollFrameOffset / framesPerTick);
+					m_countInPreRollFrameOffset -= elapsedTicks * framesPerTick;
+					m_countInPreRollElapsedTicks += elapsedTicks;
+					if (m_countInPreRollElapsedTicks >= m_countInPreRollTicks)
+					{
+						m_countInPreRollTicks = 0;
+						m_countInPreRollElapsedTicks = 0;
+						m_countInPreRollFrameOffset = 0.0f;
+						timeline.setFrameOffset(0.0f);
+						break;
+					}
+				}
+
+				if (static_cast<f_cnt_t>(m_countInPreRollFrameOffset) == 0)
+				{
+					m_metronome.processTick(
+						m_countInPreRollElapsedTicks, ticksPerBar(),
+						m_timeSigModel.getNumerator(), frameOffsetInPeriod, true);
+				}
+
+				const f_cnt_t framesUntilNextPeriod = framesPerPeriod - frameOffsetInPeriod;
+				const auto framesUntilNextTick = static_cast<f_cnt_t>(std::ceil(framesPerTick - m_countInPreRollFrameOffset));
+				const auto framesToAdvance = std::min(framesUntilNextPeriod, std::max<f_cnt_t>(1, framesUntilNextTick));
+				m_countInPreRollFrameOffset += framesToAdvance;
+				frameOffsetInPeriod += framesToAdvance;
+			}
+
+			if (m_countInPreRollTicks > 0)
+			{
+				// Still inside parked count-in for the entire audio period; keep playhead parked
+				return;
+			}
+		}
+	}
+
+	const auto loopEnabled = !m_exporting && timeline.loopEnabled();
+
+	// Ensure playback begins within the loop if it is enabled
+	if (loopEnabled) { enforceLoop(timeline.loopBegin(), timeline.loopEnd()); }
 
 	while (frameOffsetInPeriod < framesPerPeriod)
 	{
@@ -471,8 +523,32 @@ void Song::processMetronome(size_t bufferOffset)
 		|| currentPlayMode == PlayMode::Song
 		|| currentPlayMode == PlayMode::Pattern;
 
-	if (!supported || m_exporting) { return; } 
-	m_metronome.processTick(currentTick(), ticksPerBar(), m_timeSigModel.getNumerator(), bufferOffset);
+	if (!supported || m_exporting) { return; }
+
+	bool forceCountInClick = false;
+	if (m_recording && currentPlayMode == PlayMode::Song)
+	{
+		if (m_countInEndTick >= 0)
+		{
+			if (currentTick() < m_countInEndTick)
+			{
+				forceCountInClick = true;
+			}
+			else
+			{
+				m_countInEndTick = -1;
+			}
+		}
+		if (!forceCountInClick)
+		{
+			if (AudioRecorder* rec = Engine::audioEngine()->audioRecorder())
+			{
+				forceCountInClick = rec->isWaitingForPunchIn();
+			}
+		}
+	}
+
+	m_metronome.processTick(currentTick(), ticksPerBar(), m_timeSigModel.getNumerator(), bufferOffset, forceCountInClick);
 }
 
 void Song::setModified(bool value)
@@ -522,6 +598,10 @@ int Song::getExportProgress() const
 void Song::playSong()
 {
 	m_recording = false;
+	m_countInPreRollTicks = 0;
+	m_countInPreRollElapsedTicks = 0;
+	m_countInPreRollFrameOffset = 0.0f;
+	m_countInEndTick = -1;
 
 	if( isStopped() == false )
 	{
@@ -552,7 +632,7 @@ void Song::record()
 
 void Song::playAndRecord()
 {
-	// Find an armed SampleTrack, or automatically create and arm one (FL-style playlist audio recording).
+	// Find an armed SampleTrack, or automatically create and arm one for seamless playlist audio recording.
 	SampleTrack* armedTrack = nullptr;
 	int sampleTrackCount = 0;
 	for (Track* t : tracks())
@@ -587,6 +667,8 @@ void Song::playAndRecord()
 	bool armPunch = false;
 	tick_t punchIn = 0;
 	tick_t punchOut = 0;
+	tick_t preRollHoldTicks = 0;
+	tick_t countInEndTick = -1;
 
 	if (rec && rec->isPunchInOutEnabled())
 	{
@@ -623,19 +705,26 @@ void Song::playAndRecord()
 		const tick_t ciTicks = static_cast<tick_t>(ciBars) * TimePos::ticksPerBar();
 		if (recStartPos.getTicks() >= ciTicks)
 		{
-			// True DAW pre-roll: roll playhead back by ciBars so recording punches in right at recStartPos
+			// True backing-track pre-roll: roll playhead back by ciBars so recording punches in right at recStartPos
 			setPlayPos(recStartPos.getTicks() - ciTicks, PlayMode::Song);
 			clipStartPos = recStartPos;
+			countInEndTick = recStartPos.getTicks();
 		}
 		else
 		{
-			// Near song start (cannot seek negative ticks): audio recorded after count-in lands at recStartPos + ciTicks
-			clipStartPos = TimePos(recStartPos.getTicks() + ciTicks);
+			// Near song start (e.g., Bar 1): hold playhead parked at recStartPos during audible count-in
+			// so playback and recording begin together and the recorded clip lands right on Bar 1.
+			clipStartPos = recStartPos;
+			preRollHoldTicks = ciTicks;
 		}
 	}
 
 	playSong();
 	m_recording = true;
+	m_countInPreRollTicks = preRollHoldTicks;
+	m_countInPreRollElapsedTicks = 0;
+	m_countInPreRollFrameOffset = 0.0f;
+	m_countInEndTick = countInEndTick;
 
 	if (rec && !rec->isRecording())
 	{
@@ -787,6 +876,10 @@ void Song::stop()
 	m_paused = false;
 	m_recording = false;
 	m_playing = false;
+	m_countInPreRollTicks = 0;
+	m_countInPreRollElapsedTicks = 0;
+	m_countInPreRollFrameOffset = 0.0f;
+	m_countInEndTick = -1;
 
 	switch (timeline.stopBehaviour())
 	{

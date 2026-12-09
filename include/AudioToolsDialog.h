@@ -1,5 +1,5 @@
 /*
- * AudioToolsDialog.h - Live Audio Recorder & Mini-Edison Waveform Clip Editor
+ * AudioToolsDialog.h - Live Audio Recorder & Waveform Clip Editor
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -15,10 +15,12 @@
 #define OPENLOOPS_AUDIO_TOOLS_DIALOG_H
 
 #include <QDialog>
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QTimer>
 
 #include <atomic>
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -29,8 +31,10 @@ class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
+class QMenu;
 class QPushButton;
 class QSlider;
+class QToolButton;
 
 namespace lmms
 {
@@ -50,6 +54,10 @@ class AudioToolsDialog : public QDialog
 {
 	Q_OBJECT
 public:
+	static constexpr int kMaxUndoSteps = 100;
+	static constexpr int kMinUndoSteps = 5;
+	static constexpr size_t kMaxUndoBytes = 512ULL * 1024ULL * 1024ULL;
+
 	explicit AudioToolsDialog(QWidget* parent = nullptr);
 	~AudioToolsDialog() override;
 
@@ -57,8 +65,18 @@ public:
 	void setTargetClip(SampleClip* clip);
 	SampleClip* targetClip() const;
 
+	//! Pre-select a specific SampleTrack in the Target Track dropdown.
+	void selectAudioTrack(SampleTrack* track);
+
 	//! Refresh armed track dropdown and current clip display.
 	void refreshState();
+
+	bool canUndo() const;
+	bool canRedo() const;
+	int undoStepCount() const;
+	int redoStepCount() const;
+	void undoEdit();
+	void redoEdit();
 
 protected:
 	void showEvent(QShowEvent* event) override;
@@ -79,11 +97,14 @@ private slots:
 	void onAuditionClicked();
 	void onStopAuditionClicked();
 	void onInsertToSongClicked();
+	void onUndoClicked();
+	void onRedoClicked();
+	void onExternalClipSampleChanged();
 
 	void onClipPropertyChanged();
 	void onResetPropertiesClicked();
 
-	// Destructive Mini-Edison tools
+	// Destructive waveform editing tools
 	void onToolNormalize();
 	void onToolRemoveDc();
 	void onToolCropSelection();
@@ -98,21 +119,48 @@ private slots:
 	void onToolAnalyze();
 
 private:
+	struct UndoSnapshot
+	{
+		std::shared_ptr<const SampleBuffer> buffer;
+		QString label;
+		size_t approxBytes = 0;
+	};
+
 	void buildUi();
 	void refreshTrackList();
 	void refreshInputDevices();
 	void syncControlsFromClip();
-	void applyBufferEdit(std::shared_ptr<const SampleBuffer> newBuf);
+	void applyBufferEdit(std::shared_ptr<const SampleBuffer> newBuf, const QString& actionLabel = {});
+	void resetHistoryWithBuffer(std::shared_ptr<const SampleBuffer> buf, const QString& label);
+	void pushHistorySnapshot(std::shared_ptr<const SampleBuffer> buf, const QString& label);
+	void jumpToHistoryIndex(int targetIndex);
+	void updateUndoRedoUi();
+	void resetAuditionUi();
+	size_t totalHistoryBytes() const;
 	std::shared_ptr<const SampleBuffer> activeBuffer() const;
 	std::pair<f_cnt_t, f_cnt_t> effectiveSelectionFrames() const;
 	void updateAnalysisLabel();
 	SampleTrack* selectedAudioTrack() const;
 
 	QPointer<SampleClip> m_targetClip;
+	QPointer<SampleTrack> m_preferredTrack;
 	std::shared_ptr<const SampleBuffer> m_standaloneBuffer;
 	SamplePlayHandle* m_previewHandle = nullptr;
 	std::shared_ptr<std::atomic<bool>> m_previewAlive;
 	bool m_updatingControls = false;
+	bool m_applyingInternalEdit = false;
+
+	// Audition playhead state
+	QElapsedTimer m_auditionClock;
+	bool m_auditionActive = false;
+	f_cnt_t m_auditionStartFrame = 0;
+	f_cnt_t m_auditionEndFrame = 0;
+	double m_auditionSampleRate = 44100.0;
+	double m_auditionSpeedRatio = 1.0;
+
+	// 100-step waveform Undo / Redo history
+	std::vector<UndoSnapshot> m_history;
+	int m_historyIndex = -1;
 
 	// Live Recorder section
 	QComboBox* m_trackCombo = nullptr;
@@ -137,6 +185,12 @@ private:
 	StereoInputMeterWidget* m_inputMeter = nullptr;
 
 	// Waveform Editor
+	QPushButton* m_auditionBtn = nullptr;
+	QPushButton* m_stopAudBtn = nullptr;
+	QToolButton* m_undoBtn = nullptr;
+	QToolButton* m_redoBtn = nullptr;
+	QMenu* m_undoMenu = nullptr;
+	QMenu* m_redoMenu = nullptr;
 	AudioWaveformEditorWidget* m_waveformWidget = nullptr;
 	QCheckBox* m_zeroCrossCheck = nullptr;
 	QLabel* m_selectionLabel = nullptr;
