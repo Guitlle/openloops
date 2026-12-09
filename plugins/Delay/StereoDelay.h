@@ -50,6 +50,13 @@ public:
 		m_feedback = feedback;
 	}
 
+	inline void setPingPong( bool enabled )
+	{
+		m_pingPong = enabled;
+	}
+
+	void setFilterFrequencies( float hpHz, float lpHz );
+
 	void tick( SampleFrame& frame );
 	void setSampleRate( int sampleRate );
 
@@ -60,6 +67,17 @@ private:
 	int m_writeIndex;
 	float m_feedback;
 	float m_maxTime;
+	float m_sampleRate;
+	bool m_pingPong;
+
+	// 1-pole feedback HP/LP damping filters (stereo)
+	float m_hpHz;
+	float m_lpHz;
+	float m_hpAlpha;
+	float m_lpAlpha;
+	float m_hpState[2];
+	float m_hpPrevIn[2];
+	float m_lpState[2];
 };
 
 

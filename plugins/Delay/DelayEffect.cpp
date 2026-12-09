@@ -110,6 +110,15 @@ Effect::ProcessStatus DelayEffect::processImpl(SampleFrame* buf, const f_cnt_t f
 		m_outGain = dbfsToAmp( m_delayControls.m_outGainModel.value() );
 	}
 
+	m_delay->setPingPong( m_delayControls.m_pingPongModel.value() );
+	m_delay->setFilterFrequencies(
+		m_delayControls.m_hpFreqModel.value(),
+		m_delayControls.m_lpFreqModel.value() );
+
+	const float duckAmount = std::clamp( m_delayControls.m_duckingModel.value(), 0.0f, 1.0f );
+	const float duckAttCoeff = std::exp( -1.0f / std::max( 1.0f, 0.005f * sr ) ); // 5 ms attack
+	const float duckRelCoeff = std::exp( -1.0f / std::max( 1.0f, 0.150f * sr ) ); // 150 ms release
+
 	for (f_cnt_t f = 0; f < frames; ++f)
 	{
 		auto& currentFrame = buf[f];
@@ -118,12 +127,26 @@ Effect::ProcessStatus DelayEffect::processImpl(SampleFrame* buf, const f_cnt_t f
 		// Prepare delay for current sample
 		m_delay->setFeedback( *feedbackPtr );
 		m_lfo->setFrequency( *lfoTimePtr );
-		m_currentLength = static_cast<int>(*lengthPtr * Engine::audioEngine()->outputSampleRate());
+		m_currentLength = *lengthPtr * sr;
 		m_delay->setLength( m_currentLength + ( *amplitudePtr * ( float )m_lfo->tick() ) );
 
 		// Process the wet signal
 		m_delay->tick( currentFrame );
 		currentFrame *= m_outGain;
+
+		// Input ducking: smoothly attenuate wet signal when dry input is active
+		if( duckAmount > 0.001f )
+		{
+			const float dryLevelAbs = std::max( std::abs( dryS[0] ), std::abs( dryS[1] ) );
+			const float coeff = ( dryLevelAbs > m_duckEnv ) ? duckAttCoeff : duckRelCoeff;
+			m_duckEnv = coeff * m_duckEnv + ( 1.0f - coeff ) * dryLevelAbs;
+			const float duckGain = 1.0f / ( 1.0f + m_duckEnv * duckAmount * 12.0f );
+			currentFrame *= duckGain;
+		}
+		else
+		{
+			m_duckEnv = 0.0f;
+		}
 
 		// Calculate peak of wet signal
 		peak = peak.absMax(currentFrame);

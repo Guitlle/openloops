@@ -51,7 +51,7 @@ public:
 
 	int controlCount() override
 	{
-		return 4;
+		return 8;
 	}
 
 	gui::EffectControlDialog* createView() override
@@ -70,6 +70,10 @@ private:
 	FloatModel m_sizeModel;
 	FloatModel m_colorModel;
 	FloatModel m_outputGainModel;
+	FloatModel m_preDelayModel;
+	FloatModel m_lowCutModel;
+	FloatModel m_widthModel;
+	FloatModel m_duckingModel;
 
 	friend class gui::ReverbSCControlDialog;
 	friend class ReverbSCEffect;

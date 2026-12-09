@@ -29,6 +29,9 @@
 #include "Effect.h"
 #include "ReverbSCControls.h"
 
+#include <array>
+#include <vector>
+
 extern "C" {
     #include "base.h"
     #include "revsc.h"
@@ -56,11 +59,29 @@ public:
 	void changeSampleRate();
 
 private:
+	void initAuxState( float sr );
+	void updateLowCutCoeffs( float freqHz, float sr );
+
 	ReverbSCControls m_reverbSCControls;
 	sp_data *sp;
 	sp_revsc *revsc;
 	sp_dcblock *dcblk[2];
 	QMutex mutex;
+
+	// Pre-delay stereo ring buffer (up to 150 ms)
+	std::vector<std::array<float, 2>> m_preDelayBuf;
+	size_t m_preDelayWrite = 0;
+
+	// 2nd-order Butterworth HPF on wet output
+	float m_lowCutHz = -1.0f;
+	float m_hpB0 = 1.0f, m_hpB1 = 0.0f, m_hpB2 = 0.0f;
+	float m_hpA1 = 0.0f, m_hpA2 = 0.0f;
+	float m_hpZ1[2] = { 0.0f, 0.0f };
+	float m_hpZ2[2] = { 0.0f, 0.0f };
+
+	// Input ducking envelope follower
+	float m_duckEnv = 0.0f;
+
 	friend class ReverbSCControls;
 } ;
 

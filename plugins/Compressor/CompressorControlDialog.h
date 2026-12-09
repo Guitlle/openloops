@@ -61,6 +61,7 @@ constexpr float COMP_GRID_MAX = 96.f;// Can't zoom out past 96 db
 
 class AutomatableButtonGroup;
 class Knob;
+class LedCheckBox;
 class PixmapButton;
 class EqFader;
 
@@ -216,6 +217,7 @@ private:
 	PixmapButton * auditionButton;
 	PixmapButton * feedbackButton;
 	PixmapButton * lookaheadButton;
+	LedCheckBox * m_extSidechainCheck;
 
 	bool m_guiVisibility = true;
 

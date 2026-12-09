@@ -48,7 +48,7 @@ public:
 		return "Delay";
 	}
 	int controlCount() override{
-		return 5;
+		return 9;
 	}
 	gui::EffectControlDialog* createView() override
 	{
@@ -69,6 +69,10 @@ private:
 	TempoSyncKnobModel m_lfoTimeModel;
 	TempoSyncKnobModel m_lfoAmountModel;
 	FloatModel m_outGainModel;
+	BoolModel m_pingPongModel;
+	FloatModel m_hpFreqModel;
+	FloatModel m_lpFreqModel;
+	FloatModel m_duckingModel;
 
 	friend class gui::DelayControlsDialog;
 	friend class DelayEffect;

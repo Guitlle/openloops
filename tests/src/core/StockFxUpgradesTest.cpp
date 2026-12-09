@@ -1,0 +1,374 @@
+/*
+ * StockFxUpgradesTest.cpp - Unit & headless GUI tests for Delay (Ping-Pong, HP/LP, Ducking),
+ *                           ReverbSC (Pre-Delay, Low-Cut, Width, Ducking), and Compressor (Aux 3/4 Sidechain)
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include <QApplication>
+#include <QDir>
+#include <QDomDocument>
+#include <QPixmap>
+#include <QtTest>
+
+#include <cmath>
+#include <memory>
+#include <numbers>
+#include <vector>
+
+#include "AudioBuffer.h"
+#include "AudioEngine.h"
+#include "ConfigManager.h"
+#include "Effect.h"
+#include "EffectControlDialog.h"
+#include "EffectControls.h"
+#include "Engine.h"
+#include "PluginFactory.h"
+#include "SampleFrame.h"
+
+using namespace lmms;
+
+namespace
+{
+
+void setControlAttrs(Effect* fx, const QMap<QString, QString>& attrs)
+{
+	QDomDocument doc;
+	QDomElement root = doc.createElement(QStringLiteral("root"));
+	QDomElement el = fx->controls()->saveState(doc, root);
+	for (auto it = attrs.cbegin(); it != attrs.cend(); ++it)
+	{
+		QDomElement child = el.firstChildElement(it.key());
+		if (!child.isNull())
+		{
+			child.setAttribute(QStringLiteral("value"), it.value());
+		}
+		else
+		{
+			el.setAttribute(it.key(), it.value());
+		}
+	}
+	fx->controls()->restoreState(el);
+}
+
+void processStereo(Effect* fx, std::vector<SampleFrame>& buf)
+{
+	const int blockSize = 256;
+	AudioBuffer audio(blockSize, 2);
+	audio.allocateInterleavedBuffer();
+
+	for (size_t offset = 0; offset < buf.size(); offset += blockSize)
+	{
+		const size_t n = std::min<size_t>(blockSize, buf.size() - offset);
+		auto frames = audio.interleavedBuffer().asSampleFrames();
+		for (size_t i = 0; i < blockSize; ++i)
+		{
+			frames[i] = (i < n) ? buf[offset + i] : SampleFrame{0.0f, 0.0f};
+		}
+		toPlanar(audio.interleavedBuffer(), audio.groupBuffers(0));
+		audio.updateAllSilenceFlags();
+		fx->processAudioBuffer(audio);
+		for (size_t i = 0; i < n; ++i)
+		{
+			buf[offset + i] = frames[i];
+		}
+	}
+}
+
+double rmsRange(const std::vector<SampleFrame>& buf, size_t start, size_t count, int channel)
+{
+	double sum = 0.0;
+	const size_t end = std::min(buf.size(), start + count);
+	for (size_t i = start; i < end; ++i)
+	{
+		const double v = buf[i][channel];
+		sum += v * v;
+	}
+	return std::sqrt(sum / std::max<size_t>(1, end - start));
+}
+
+} // namespace
+
+class StockFxUpgradesTest : public QObject
+{
+	Q_OBJECT
+
+private slots:
+	void initTestCase()
+	{
+		qputenv("OPENLOOPS_DISABLE_RPC", "1");
+		QDir::addSearchPath("plugins", QCoreApplication::applicationDirPath() + "/../plugins");
+		ConfigManager::inst()->setValue("app", "configured", "1");
+		ConfigManager::inst()->setValue("audioengine", "audiodev", "Dummy (no sound output)");
+		Engine::init(true);
+		getPluginFactory()->discoverPlugins();
+	}
+
+	void cleanupTestCase()
+	{
+		Engine::destroy();
+	}
+
+	void testDelayPingPongFilterDuckingAndGui()
+	{
+		const float sr = static_cast<float>(Engine::audioEngine()->outputSampleRate());
+		const size_t tapSamples = static_cast<size_t>(std::round(0.02f * sr)); // 20 ms
+
+		// 1. Ping-Pong bounce verification: Tap 1 -> L, Tap 2 -> R, Tap 3 -> L
+		std::unique_ptr<Effect> fx(Effect::instantiate(QStringLiteral("delay"), nullptr, nullptr));
+		QVERIFY2(fx != nullptr, "Failed to instantiate delay plugin");
+		setControlAttrs(fx.get(), {
+			{QStringLiteral("DelayTimeSamples"), QStringLiteral("0.02")},
+			{QStringLiteral("FeebackAmount"), QStringLiteral("0.7")},
+			{QStringLiteral("PingPong"), QStringLiteral("1")},
+			{QStringLiteral("HpFreq"), QStringLiteral("20")},
+			{QStringLiteral("LpFreq"), QStringLiteral("20000")},
+			{QStringLiteral("Ducking"), QStringLiteral("0")}
+		});
+
+		std::vector<SampleFrame> buf(tapSamples * 4 + 256, SampleFrame{0.0f, 0.0f});
+		buf[0] = SampleFrame{1.0f, 1.0f}; // mono impulse at t=0
+		processStereo(fx.get(), buf);
+
+		const float tap1L = std::abs(buf[tapSamples][0]);
+		const float tap1R = std::abs(buf[tapSamples][1]);
+		const float tap2L = std::abs(buf[tapSamples * 2][0]);
+		const float tap2R = std::abs(buf[tapSamples * 2][1]);
+		const float tap3L = std::abs(buf[tapSamples * 3][0]);
+		const float tap3R = std::abs(buf[tapSamples * 3][1]);
+
+		QVERIFY2(tap1L > 0.8f && tap1R < 0.01f, "Ping-Pong Tap 1 should appear on Left only");
+		QVERIFY2(tap2R > 0.5f && tap2L < 0.01f, "Ping-Pong Tap 2 should bounce to Right only");
+		QVERIFY2(tap3L > 0.35f && tap3R < 0.01f, "Ping-Pong Tap 3 should bounce back to Left only");
+
+		// 2. Feedback LP damping attenuates high-frequency repeats
+		auto runDelayLp = [&](const QString& lpHz) -> double {
+			std::unique_ptr<Effect> d(Effect::instantiate(QStringLiteral("delay"), nullptr, nullptr));
+			if (!d) { return -1.0; }
+			setControlAttrs(d.get(), {
+				{QStringLiteral("DelayTimeSamples"), QStringLiteral("0.02")},
+				{QStringLiteral("FeebackAmount"), QStringLiteral("0.8")},
+				{QStringLiteral("PingPong"), QStringLiteral("0")},
+				{QStringLiteral("LpFreq"), lpHz}
+			});
+			std::vector<SampleFrame> b(tapSamples * 5 + 256, SampleFrame{0.0f, 0.0f});
+			for (size_t i = 0; i < 128; ++i)
+			{
+				const float s = 0.7f * std::sin(2.0f * std::numbers::pi_v<float> * 6000.0f * static_cast<float>(i) / sr);
+				b[i] = SampleFrame{s, s};
+			}
+			processStereo(d.get(), b);
+			return rmsRange(b, tapSamples * 3, 128, 0);
+		};
+		const double brightRms = runDelayLp(QStringLiteral("20000"));
+		const double dampedRms = runDelayLp(QStringLiteral("800"));
+		QVERIFY2(dampedRms < brightRms * 0.4, "Feedback LP damping should attenuate 6 kHz delay repeats");
+
+		// 3. Input Ducking attenuates wet signal during active dry signal
+		auto runDelayDuck = [&](const QString& duckAmt) -> double {
+			std::unique_ptr<Effect> d(Effect::instantiate(QStringLiteral("delay"), nullptr, nullptr));
+			if (!d) { return -1.0; }
+			setControlAttrs(d.get(), {
+				{QStringLiteral("DelayTimeSamples"), QStringLiteral("0.02")},
+				{QStringLiteral("FeebackAmount"), QStringLiteral("0.5")},
+				{QStringLiteral("Ducking"), duckAmt}
+			});
+			std::vector<SampleFrame> b(tapSamples * 3 + 256, SampleFrame{0.8f, 0.8f});
+			processStereo(d.get(), b);
+			return rmsRange(b, tapSamples * 2, 256, 0);
+		};
+		const double unducked = runDelayDuck(QStringLiteral("0"));
+		const double ducked = runDelayDuck(QStringLiteral("1"));
+		QVERIFY2(ducked < unducked * 0.25, "Input ducking should strongly reduce wet delay while dry signal is loud");
+
+		// 4. Headless GUI smoke test
+		std::unique_ptr<gui::EffectControlDialog> view(fx->controls()->createView());
+		QVERIFY(view != nullptr);
+		const QPixmap shot = view->grab();
+		QVERIFY(!shot.isNull() && shot.width() == 300 && shot.height() >= 260);
+	}
+
+	void testReverbScPreDelayLowCutWidthDuckingAndGui()
+	{
+		const float sr = static_cast<float>(Engine::audioEngine()->outputSampleRate());
+
+		// 1. Pre-delay (80 ms): first 65 ms of wet output must stay silent, tail audible afterwards
+		std::unique_ptr<Effect> rev(Effect::instantiate(QStringLiteral("reverbsc"), nullptr, nullptr));
+		QVERIFY2(rev != nullptr, "Failed to instantiate reverbsc plugin");
+		setControlAttrs(rev.get(), {
+			{QStringLiteral("size"), QStringLiteral("0.85")},
+			{QStringLiteral("color"), QStringLiteral("10000")},
+			{QStringLiteral("pre_delay"), QStringLiteral("80")},
+			{QStringLiteral("low_cut"), QStringLiteral("20")},
+			{QStringLiteral("width"), QStringLiteral("100")},
+			{QStringLiteral("ducking"), QStringLiteral("0")}
+		});
+
+		const size_t total = static_cast<size_t>(std::round(0.25f * sr));
+		std::vector<SampleFrame> preBuf(total, SampleFrame{0.0f, 0.0f});
+		preBuf[0] = SampleFrame{1.0f, 1.0f};
+		processStereo(rev.get(), preBuf);
+
+		const size_t beforePre = static_cast<size_t>(std::round(0.065f * sr));
+		const size_t afterPre = static_cast<size_t>(std::round(0.095f * sr));
+		const double earlyRms = rmsRange(preBuf, 0, beforePre, 0);
+		const double tailRms = rmsRange(preBuf, afterPre, 2048, 0);
+		QVERIFY2(earlyRms < 1e-5, "ReverbSC wet output should stay silent during 80 ms pre-delay");
+		QVERIFY2(tailRms > 0.005, "ReverbSC wet tail should bloom after pre-delay");
+
+		// 2. Low-cut (600 Hz) attenuates 60 Hz sub-bass wet energy
+		auto runLowCut = [&](const QString& lowCutHz) -> double {
+			std::unique_ptr<Effect> r(Effect::instantiate(QStringLiteral("reverbsc"), nullptr, nullptr));
+			if (!r) { return -1.0; }
+			setControlAttrs(r.get(), {
+				{QStringLiteral("size"), QStringLiteral("0.85")},
+				{QStringLiteral("low_cut"), lowCutHz},
+				{QStringLiteral("pre_delay"), QStringLiteral("0")}
+			});
+			std::vector<SampleFrame> b(8192);
+			for (size_t i = 0; i < b.size(); ++i)
+			{
+				const float s = 0.6f * std::sin(2.0f * std::numbers::pi_v<float> * 60.0f * static_cast<float>(i) / sr);
+				b[i] = SampleFrame{s, s};
+			}
+			processStereo(r.get(), b);
+			return rmsRange(b, 4096, 4096, 0);
+		};
+		const double subFull = runLowCut(QStringLiteral("20"));
+		const double subCut = runLowCut(QStringLiteral("600"));
+		QVERIFY2(subCut < subFull * 0.25, "ReverbSC 600 Hz Low-Cut should strongly attenuate 60 Hz mud");
+
+		// 3. Width = 0% collapses wet reverb to pure mono (L == R)
+		std::unique_ptr<Effect> monoRev(Effect::instantiate(QStringLiteral("reverbsc"), nullptr, nullptr));
+		QVERIFY(monoRev != nullptr);
+		setControlAttrs(monoRev.get(), {
+			{QStringLiteral("size"), QStringLiteral("0.85")},
+			{QStringLiteral("width"), QStringLiteral("0")}
+		});
+		std::vector<SampleFrame> monoBuf(4096, SampleFrame{0.0f, 0.0f});
+		monoBuf[0] = SampleFrame{1.0f, 0.0f};
+		processStereo(monoRev.get(), monoBuf);
+		double maxDiff = 0.0;
+		for (const auto& f : monoBuf)
+		{
+			maxDiff = std::max(maxDiff, static_cast<double>(std::abs(f[0] - f[1])));
+		}
+		QVERIFY2(maxDiff < 1e-5, "ReverbSC width=0% should produce mono L==R wet output");
+
+		// 4. Input ducking attenuates wet reverb during loud dry input
+		auto runRevDuck = [&](const QString& duckAmt) -> double {
+			std::unique_ptr<Effect> r(Effect::instantiate(QStringLiteral("reverbsc"), nullptr, nullptr));
+			if (!r) { return -1.0; }
+			setControlAttrs(r.get(), {
+				{QStringLiteral("size"), QStringLiteral("0.85")},
+				{QStringLiteral("ducking"), duckAmt}
+			});
+			std::vector<SampleFrame> b(8192);
+			for (size_t i = 0; i < b.size(); ++i)
+			{
+				const float s = 0.8f * std::sin(2.0f * std::numbers::pi_v<float> * 440.0f * static_cast<float>(i) / sr);
+				b[i] = SampleFrame{s, s};
+			}
+			processStereo(r.get(), b);
+			return rmsRange(b, 4096, 4096, 0);
+		};
+		QVERIFY2(runRevDuck(QStringLiteral("1")) < runRevDuck(QStringLiteral("0")) * 0.25,
+			"ReverbSC ducking should attenuate wet reverb under loud dry input");
+
+		// 5. Headless GUI smoke test
+		std::unique_ptr<gui::EffectControlDialog> view(rev->controls()->createView());
+		QVERIFY(view != nullptr);
+		view->adjustSize();
+		const QPixmap shot = view->grab();
+		QVERIFY(!shot.isNull() && shot.width() >= 100 && shot.height() >= 80);
+	}
+
+	void testCompressorAux34ExternalSidechainAndGui()
+	{
+		const float sr = static_cast<float>(Engine::audioEngine()->outputSampleRate());
+		constexpr f_cnt_t blockSize = 256;
+
+		auto runComp = [&](bool extSc, float scLevel) -> double {
+			std::unique_ptr<Effect> comp(Effect::instantiate(QStringLiteral("compressor"), nullptr, nullptr));
+			if (!comp) { return -1.0; }
+			setControlAttrs(comp.get(), {
+				{QStringLiteral("threshold"), QStringLiteral("-24")},
+				{QStringLiteral("ratio"), QStringLiteral("10")},
+				{QStringLiteral("attack"), QStringLiteral("1")},
+				{QStringLiteral("release"), QStringLiteral("50")},
+				{QStringLiteral("knee"), QStringLiteral("0")},
+				{QStringLiteral("peakmode"), QStringLiteral("1")},
+				{QStringLiteral("extSidechain"), extSc ? QStringLiteral("1") : QStringLiteral("0")}
+			});
+
+			AudioBuffer audio(blockSize, 2);
+			audio.addGroup(2); // Group 1 = Aux 3/4 external sidechain
+			audio.allocateInterleavedBuffer();
+
+			double lastBlockRms = 0.0;
+			for (int blk = 0; blk < 16; ++blk)
+			{
+				auto mainFrames = audio.interleavedBuffer().asSampleFrames();
+				auto scGroup = audio.groupBuffers(1);
+				float* scL = scGroup.buffer(0).data();
+				float* scR = scGroup.buffer(1).data();
+
+				for (f_cnt_t i = 0; i < blockSize; ++i)
+				{
+					const float t = static_cast<float>(blk * blockSize + i) / sr;
+					// Quiet main pad signal (-30 dBFS = ~0.0316, safely below -24 dB threshold!)
+					const float mainVal = 0.03f * std::sin(2.0f * std::numbers::pi_v<float> * 220.0f * t);
+					mainFrames[i] = SampleFrame{mainVal, mainVal};
+
+					// External Aux 3/4 sidechain signal
+					const float scVal = scLevel * std::sin(2.0f * std::numbers::pi_v<float> * 100.0f * t);
+					scL[i] = scVal;
+					scR[i] = scVal;
+				}
+				toPlanar(audio.interleavedBuffer(), audio.groupBuffers(0));
+				audio.updateAllSilenceFlags();
+				comp->processAudioBuffer(audio);
+
+				if (blk == 15)
+				{
+					double sum = 0.0;
+					for (f_cnt_t i = 0; i < blockSize; ++i)
+					{
+						sum += static_cast<double>(mainFrames[i][0]) * mainFrames[i][0];
+					}
+					lastBlockRms = std::sqrt(sum / blockSize);
+				}
+			}
+			return lastBlockRms;
+		};
+
+		// Quiet main signal (-30 dB) with silent Aux 3/4 -> virtually uncompressed
+		const double rmsNoKey = runComp(true, 0.0f);
+		// Quiet main signal (-30 dB) with loud Aux 3/4 key (0 dBFS = 0.9) -> heavily compressed (>15 dB GR!)
+		const double rmsLoudKey = runComp(true, 0.9f);
+		// With extSidechain disabled (default), loud Aux 3/4 must NOT compress quiet main signal
+		const double rmsDisabledExt = runComp(false, 0.9f);
+
+		QVERIFY2(rmsNoKey > 0.018, "Quiet main signal with silent Aux 3/4 should pass uncompressed");
+		QVERIFY2(rmsLoudKey < rmsNoKey * 0.25, "Loud Aux 3/4 sidechain should strongly duck quiet main signal");
+		QVERIFY2(std::abs(rmsDisabledExt - rmsNoKey) < 0.002,
+			"Disabling extSidechain must ignore Aux 3/4 bus for 100% backward compatibility");
+
+		// Headless GUI smoke test
+		std::unique_ptr<Effect> comp(Effect::instantiate(QStringLiteral("compressor"), nullptr, nullptr));
+		std::unique_ptr<gui::EffectControlDialog> view(comp->controls()->createView());
+		QVERIFY(view != nullptr);
+		const QPixmap shot = view->grab();
+		QVERIFY(!shot.isNull() && shot.width() >= 800 && shot.height() >= 360);
+	}
+};
+
+QTEST_MAIN(StockFxUpgradesTest)
+#include "StockFxUpgradesTest.moc"

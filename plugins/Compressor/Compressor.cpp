@@ -27,6 +27,7 @@
 #include <cmath>
 #include <numbers>
 
+#include "AudioBuffer.h"
 #include "embed.h"
 #include "lmms_math.h"
 #include "plugin_export.h"
@@ -236,7 +237,30 @@ void CompressorEffect::calcMix()
 
 
 
+Effect::ProcessStatus CompressorEffect::processAudioBufferImpl(AudioBuffer& inOut)
+{
+	const f_cnt_t frames = inOut.frames();
+	SampleFrame* mainBuf = inOut.interleavedBuffer().asSampleFrames().data();
+
+	if (m_compressorControls.m_extSidechainModel.value() && inOut.groupCount() > 1)
+	{
+		const auto scGroup = inOut.groupBuffers(1);
+		if (scGroup.channels() >= 2)
+		{
+			return processBlock(mainBuf, frames, scGroup.buffer(0).data(), scGroup.buffer(1).data());
+		}
+	}
+
+	return processBlock(mainBuf, frames, nullptr, nullptr);
+}
+
 Effect::ProcessStatus CompressorEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
+{
+	return processBlock(buf, frames, nullptr, nullptr);
+}
+
+Effect::ProcessStatus CompressorEffect::processBlock(
+	SampleFrame* buf, const f_cnt_t frames, const float* scL, const float* scR)
 {
 	m_cleanedBuffers = false;
 
@@ -260,11 +284,14 @@ Effect::ProcessStatus CompressorEffect::processImpl(SampleFrame* buf, const f_cn
 	const bool audition = m_compressorControls.m_auditionModel.value();
 	const bool feedback = m_compressorControls.m_feedbackModel.value();
 	const bool lookahead = m_compressorControls.m_lookaheadModel.value();
+	const bool useExtSc = m_compressorControls.m_extSidechainModel.value() && (scL != nullptr) && (scR != nullptr);
 
 	for(f_cnt_t f = 0; f < frames; ++f)
 	{
 		auto drySignal = std::array{buf[f][0], buf[f][1]};
-		auto s = std::array{drySignal[0] * m_inGainVal, drySignal[1] * m_inGainVal};
+		auto s = useExtSc
+			? std::array{scL[f], scR[f]}
+			: std::array{drySignal[0] * m_inGainVal, drySignal[1] * m_inGainVal};
 
 		// Calculate tilt filters, to bias the sidechain to the low or high frequencies
 		if (m_tiltVal)
@@ -288,7 +315,7 @@ Effect::ProcessStatus CompressorEffect::processImpl(SampleFrame* buf, const f_cn
 
 		for (int i = 0; i < 2; i++)
 		{
-			float inputValue = (feedback && !lookahead) ? m_prevOut[i] : s[i];
+			float inputValue = (feedback && !lookahead && !useExtSc) ? m_prevOut[i] : s[i];
 
 			// Calculate the crest factor of the audio by diving the peak by the RMS
 			m_crestPeakVal[i] = qMax(qMax(COMP_NOISE_FLOOR, inputValue * inputValue), m_crestTimeConst * m_crestPeakVal[i] + (1 - m_crestTimeConst) * (inputValue * inputValue));

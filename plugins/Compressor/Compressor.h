@@ -44,6 +44,7 @@ public:
 	CompressorEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key);
 	~CompressorEffect() override = default;
 
+	ProcessStatus processAudioBufferImpl(AudioBuffer& inOut) override;
 	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
 	void processBypassedImpl() override;
 
@@ -73,6 +74,8 @@ private slots:
 	void redrawKnee();
 
 private:
+	ProcessStatus processBlock(SampleFrame* buf, const f_cnt_t frames, const float* scL, const float* scR);
+
 	CompressorControls m_compressorControls;
 
 	float msToCoeff(float ms);

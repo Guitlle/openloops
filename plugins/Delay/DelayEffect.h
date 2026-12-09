@@ -54,6 +54,7 @@ private:
 	Lfo* m_lfo;
 	float m_outGain;
 	float m_currentLength;
+	float m_duckEnv = 0.0f;
 };
 
 

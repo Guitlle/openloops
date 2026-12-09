@@ -27,8 +27,11 @@
 #include "DelayControls.h"
 #include "DeprecationHelper.h"
 #include "embed.h"
+#include "LedCheckBox.h"
 #include "TempoSyncKnob.h"
 #include "../Eq/EqFader.h"
+#include <QFrame>
+#include <QHBoxLayout>
 #include <QMouseEvent>
 #include <QPainter>
 
@@ -43,7 +46,7 @@ DelayControlsDialog::DelayControlsDialog( DelayControls *controls ) :
 	QPalette pal;
 	pal.setBrush( backgroundRole(), PLUGIN_NAME::getIconPixmap( "artwork" ) );
 	setPalette( pal );
-	setFixedSize( 300, 208 );
+	setFixedSize( 300, 268 );
 
 	auto sampleDelayKnob = new TempoSyncKnob(KnobType::Bright26, tr("DELAY"), this, Knob::LabelRendering::LegacyFixedFontSize);
 	sampleDelayKnob->move( 10,14 );
@@ -76,6 +79,37 @@ DelayControlsDialog::DelayControlsDialog( DelayControls *controls ) :
 	auto pad = new XyPad(this, &controls->m_feedbackModel, &controls->m_delayTimeModel);
 	pad->resize( 200, 200 );
 	pad->move( 50, 5 );
+
+	// Bottom strip for Ping-Pong, Feedback HP/LP damping, and Input Ducking
+	auto* extBar = new QFrame( this );
+	extBar->setGeometry( 0, 208, 300, 60 );
+	extBar->setStyleSheet( QStringLiteral( "QFrame { background-color: #1c2026; border-top: 1px solid #323946; }" ) );
+
+	auto* extLayout = new QHBoxLayout( extBar );
+	extLayout->setContentsMargins( 10, 4, 10, 4 );
+	extLayout->setSpacing( 10 );
+
+	auto* pingPongCheck = new LedCheckBox( tr( "PING-PONG" ), extBar );
+	pingPongCheck->setModel( &controls->m_pingPongModel );
+	pingPongCheck->setToolTip( tr( "Cross-feed stereo ping-pong delay bounce" ) );
+
+	auto* hpKnob = new Knob( KnobType::Bright26, tr( "HP" ), extBar, Knob::LabelRendering::LegacyFixedFontSize );
+	hpKnob->setModel( &controls->m_hpFreqModel );
+	hpKnob->setHintText( tr( "Feedback High-Pass:" ), " Hz" );
+
+	auto* lpKnob = new Knob( KnobType::Bright26, tr( "LP" ), extBar, Knob::LabelRendering::LegacyFixedFontSize );
+	lpKnob->setModel( &controls->m_lpFreqModel );
+	lpKnob->setHintText( tr( "Feedback Low-Pass:" ), " Hz" );
+
+	auto* duckKnob = new Knob( KnobType::Bright26, tr( "DUCK" ), extBar, Knob::LabelRendering::LegacyFixedFontSize );
+	duckKnob->setModel( &controls->m_duckingModel );
+	duckKnob->setHintText( tr( "Input Ducking:" ), "" );
+
+	extLayout->addWidget( pingPongCheck );
+	extLayout->addStretch();
+	extLayout->addWidget( hpKnob );
+	extLayout->addWidget( lpKnob );
+	extLayout->addWidget( duckKnob );
 }
 
 

@@ -61,7 +61,8 @@ CompressorControls::CompressorControls(CompressorEffect* effect) :
 	m_tiltModel(0.0f, -6.0f, 6.0f, 0.0001f, this, tr("Tilt")),
 	m_tiltFreqModel(150.0f, 20.0f, 20000.0f, 0.1f, this, tr("Tilt Frequency")),
 	m_stereoLinkModel(1.0f, 0.0f, 4.0f, this, tr("Stereo Link")),
-	m_mixModel(100.0f, 0.f, 100.0f, 0.01f, this, tr("Mix"))
+	m_mixModel(100.0f, 0.f, 100.0f, 0.01f, this, tr("Mix")),
+	m_extSidechainModel(false, this, tr("External Sidechain (Aux 3/4)"))
 {
 	m_ratioModel.setScaleLogarithmic(true);
 	m_holdModel.setScaleLogarithmic(true);
@@ -107,6 +108,7 @@ void CompressorControls::saveSettings(QDomDocument& doc, QDomElement& _this)
 	m_tiltFreqModel.saveSettings(doc, _this, "tiltFreq");
 	m_stereoLinkModel.saveSettings(doc, _this, "stereoLink");
 	m_mixModel.saveSettings(doc, _this, "mix");
+	m_extSidechainModel.saveSettings(doc, _this, "extSidechain");
 }
 
 
@@ -141,6 +143,7 @@ void CompressorControls::loadSettings(const QDomElement& _this)
 	m_tiltFreqModel.loadSettings(_this, "tiltFreq");
 	m_stereoLinkModel.loadSettings(_this, "stereoLink");
 	m_mixModel.loadSettings(_this, "mix");
+	m_extSidechainModel.loadSettings(_this, "extSidechain");
 }
 
 

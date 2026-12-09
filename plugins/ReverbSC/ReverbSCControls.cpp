@@ -38,8 +38,13 @@ ReverbSCControls::ReverbSCControls( ReverbSCEffect* effect ) :
 	m_inputGainModel( 0.0f, -60.0f, 15, 0.1f, this, tr( "Input gain" ) ),
 	m_sizeModel( 0.89f, 0.0f, 1.0f, 0.01f, this, tr( "Size" ) ),
 	m_colorModel( 10000.0f, 100.0f, 15000.0f, 0.1f, this, tr( "Color" ) ),
-	m_outputGainModel( 0.0f, -60.0f, 15, 0.1f, this, tr( "Output gain" ) )
+	m_outputGainModel( 0.0f, -60.0f, 15, 0.1f, this, tr( "Output gain" ) ),
+	m_preDelayModel( 0.0f, 0.0f, 150.0f, 0.5f, this, tr( "Pre-delay" ) ),
+	m_lowCutModel( 20.0f, 20.0f, 800.0f, 1.0f, this, tr( "Low cut" ) ),
+	m_widthModel( 100.0f, 0.0f, 200.0f, 1.0f, this, tr( "Stereo width" ) ),
+	m_duckingModel( 0.0f, 0.0f, 1.0f, 0.01f, this, tr( "Ducking" ) )
 {
+	m_lowCutModel.setScaleLogarithmic( true );
 	connect( Engine::audioEngine(), SIGNAL( sampleRateChanged() ), this, SLOT( changeSampleRate() ));
 }
 
@@ -53,6 +58,10 @@ void ReverbSCControls::loadSettings( const QDomElement& _this )
 	m_sizeModel.loadSettings( _this, "size" );
 	m_colorModel.loadSettings( _this, "color" );
 	m_outputGainModel.loadSettings( _this, "output_gain" );
+	m_preDelayModel.loadSettings( _this, "pre_delay" );
+	m_lowCutModel.loadSettings( _this, "low_cut" );
+	m_widthModel.loadSettings( _this, "width" );
+	m_duckingModel.loadSettings( _this, "ducking" );
 }
 
 void ReverbSCControls::saveSettings( QDomDocument& doc, QDomElement& _this )
@@ -61,6 +70,10 @@ void ReverbSCControls::saveSettings( QDomDocument& doc, QDomElement& _this )
 	m_sizeModel.saveSettings( doc, _this, "size" ); 
 	m_colorModel.saveSettings( doc, _this, "color" );
 	m_outputGainModel.saveSettings( doc, _this, "output_gain" ); 
+	m_preDelayModel.saveSettings( doc, _this, "pre_delay" );
+	m_lowCutModel.saveSettings( doc, _this, "low_cut" );
+	m_widthModel.saveSettings( doc, _this, "width" );
+	m_duckingModel.saveSettings( doc, _this, "ducking" );
 }
 
 void ReverbSCControls::changeSampleRate()

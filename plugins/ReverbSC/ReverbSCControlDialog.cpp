@@ -29,7 +29,7 @@
 #include "Knob.h"
 #include "ReverbSCControls.h"
 
-#include <QHBoxLayout>
+#include <QGridLayout>
 
 namespace lmms::gui
 {
@@ -43,8 +43,11 @@ ReverbSCControlDialog::ReverbSCControlDialog( ReverbSCControls* controls ) :
 	pal.setBrush( backgroundRole(), PLUGIN_NAME::getIconPixmap( "artwork" ) );
 	setPalette( pal );
 
-	auto knobLayout = new QHBoxLayout(this);
-	knobLayout->setSizeConstraint(QLayout::SetFixedSize);
+	auto knobLayout = new QGridLayout(this);
+	knobLayout->setContentsMargins(12, 10, 12, 10);
+	knobLayout->setHorizontalSpacing(14);
+	knobLayout->setVerticalSpacing(10);
+	setFixedSize(224, 126);
 
 	auto inputGainKnob = new Knob(KnobType::Bright26, tr("Input"), this);
 	inputGainKnob->setModel( &controls->m_inputGainModel );
@@ -62,10 +65,31 @@ ReverbSCControlDialog::ReverbSCControlDialog( ReverbSCControls* controls ) :
 	outputGainKnob->setModel( &controls->m_outputGainModel );
 	outputGainKnob->setHintText( tr( "Output gain:" ) , "dB" );
 
-	knobLayout->addWidget(inputGainKnob);
-	knobLayout->addWidget(sizeKnob);
-	knobLayout->addWidget(colorKnob);
-	knobLayout->addWidget(outputGainKnob);
+	auto preDelayKnob = new Knob(KnobType::Bright26, tr("Pre-Dly"), this);
+	preDelayKnob->setModel( &controls->m_preDelayModel );
+	preDelayKnob->setHintText( tr( "Pre-delay:" ) , " ms" );
+
+	auto lowCutKnob = new Knob(KnobType::Bright26, tr("LowCut"), this);
+	lowCutKnob->setModel( &controls->m_lowCutModel );
+	lowCutKnob->setHintText( tr( "Low cut:" ) , " Hz" );
+
+	auto widthKnob = new Knob(KnobType::Bright26, tr("Width"), this);
+	widthKnob->setModel( &controls->m_widthModel );
+	widthKnob->setHintText( tr( "Stereo width:" ) , "%" );
+
+	auto duckKnob = new Knob(KnobType::Bright26, tr("Duck"), this);
+	duckKnob->setModel( &controls->m_duckingModel );
+	duckKnob->setHintText( tr( "Input ducking:" ) , "" );
+
+	knobLayout->addWidget(inputGainKnob, 0, 0, Qt::AlignCenter);
+	knobLayout->addWidget(sizeKnob, 0, 1, Qt::AlignCenter);
+	knobLayout->addWidget(colorKnob, 0, 2, Qt::AlignCenter);
+	knobLayout->addWidget(outputGainKnob, 0, 3, Qt::AlignCenter);
+
+	knobLayout->addWidget(preDelayKnob, 1, 0, Qt::AlignCenter);
+	knobLayout->addWidget(lowCutKnob, 1, 1, Qt::AlignCenter);
+	knobLayout->addWidget(widthKnob, 1, 2, Qt::AlignCenter);
+	knobLayout->addWidget(duckKnob, 1, 3, Qt::AlignCenter);
 }
 
 

@@ -26,6 +26,9 @@
 #include "lmms_math.h"
 #include "plugin_export.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace lmms
 {
 
@@ -63,6 +66,8 @@ ReverbSCEffect::ReverbSCEffect( Model* parent, const Descriptor::SubPluginFeatur
 
 	sp_dcblock_init(sp, dcblk[0], 1);
 	sp_dcblock_init(sp, dcblk[1], 1);
+
+	initAuxState(static_cast<float>(sp->sr));
 }
 
 ReverbSCEffect::~ReverbSCEffect()
@@ -73,10 +78,51 @@ ReverbSCEffect::~ReverbSCEffect()
 	sp_destroy(&sp);
 }
 
+void ReverbSCEffect::initAuxState(float sr)
+{
+	const float safeSr = std::max(8000.0f, sr);
+	// Pre-allocate ring buffer for up to 150 ms pre-delay (+ safety margin)
+	const size_t bufLen = static_cast<size_t>(std::ceil(0.160f * safeSr)) + 8;
+	m_preDelayBuf.assign(bufLen, {0.0f, 0.0f});
+	m_preDelayWrite = 0;
+
+	m_hpZ1[0] = m_hpZ1[1] = 0.0f;
+	m_hpZ2[0] = m_hpZ2[1] = 0.0f;
+	m_duckEnv = 0.0f;
+	m_lowCutHz = -1.0f;
+	updateLowCutCoeffs(m_reverbSCControls.m_lowCutModel.value(), safeSr);
+}
+
+void ReverbSCEffect::updateLowCutCoeffs(float freqHz, float sr)
+{
+	const float clamped = std::clamp(freqHz, 20.0f, 800.0f);
+	if (std::abs(clamped - m_lowCutHz) < 0.1f) { return; }
+	m_lowCutHz = clamped;
+
+	if (m_lowCutHz <= 20.5f)
+	{
+		m_hpB0 = 1.0f; m_hpB1 = 0.0f; m_hpB2 = 0.0f;
+		m_hpA1 = 0.0f; m_hpA2 = 0.0f;
+		return;
+	}
+
+	const float w0 = 2.0f * 3.14159265358979323846f * m_lowCutHz / std::max(8000.0f, sr);
+	const float cosW0 = std::cos(w0);
+	const float sinW0 = std::sin(w0);
+	const float alpha = sinW0 / 1.4142135623730951f; // Q = 0.7071 Butterworth
+	const float a0 = 1.0f + alpha;
+	m_hpB0 = ((1.0f + cosW0) * 0.5f) / a0;
+	m_hpB1 = -(1.0f + cosW0) / a0;
+	m_hpB2 = m_hpB0;
+	m_hpA1 = (-2.0f * cosW0) / a0;
+	m_hpA2 = (1.0f - alpha) / a0;
+}
+
 Effect::ProcessStatus ReverbSCEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
 {
 	const float d = dryLevel();
 	const float w = wetLevel();
+	const float sr = std::max(8000.0f, static_cast<float>(sp->sr));
 
 	SPFLOAT tmpL, tmpR;
 	SPFLOAT dcblkL, dcblkR;
@@ -86,9 +132,24 @@ Effect::ProcessStatus ReverbSCEffect::processImpl(SampleFrame* buf, const f_cnt_
 	ValueBuffer * colorBuf = m_reverbSCControls.m_colorModel.valueBuffer();
 	ValueBuffer * outGainBuf = m_reverbSCControls.m_outputGainModel.valueBuffer();
 
+	const float preDelayMs = std::clamp(m_reverbSCControls.m_preDelayModel.value(), 0.0f, 150.0f);
+	const size_t preDelaySamples = static_cast<size_t>(std::round(preDelayMs * 0.001f * sr));
+	const size_t preBufLen = m_preDelayBuf.size();
+
+	const float lowCutHz = m_reverbSCControls.m_lowCutModel.value();
+	updateLowCutCoeffs(lowCutHz, sr);
+	const bool applyLowCut = (m_lowCutHz > 20.5f);
+
+	const float widthScale = std::clamp(m_reverbSCControls.m_widthModel.value() * 0.01f, 0.0f, 2.0f);
+	const float duckAmount = std::clamp(m_reverbSCControls.m_duckingModel.value(), 0.0f, 1.0f);
+	const float duckAttCoeff = std::exp(-1.0f / std::max(1.0f, 0.005f * sr));
+	const float duckRelCoeff = std::exp(-1.0f / std::max(1.0f, 0.180f * sr));
+
 	for( f_cnt_t f = 0; f < frames; ++f )
 	{
-		auto s = std::array{buf[f][0], buf[f][1]};
+		const float dryL = buf[f][0];
+		const float dryR = buf[f][1];
+		auto s = std::array{dryL, dryR};
 
 		const auto inGain = fastPow10f<SPFLOAT>(
 			(inGainBuf ? inGainBuf->values()[f] : m_reverbSCControls.m_inputGainModel.value()) / 20.f);
@@ -97,6 +158,22 @@ Effect::ProcessStatus ReverbSCEffect::processImpl(SampleFrame* buf, const f_cnt_
 
 		s[0] *= inGain;
 		s[1] *= inGain;
+
+		// Pre-delay stage (zero delay when preDelaySamples == 0)
+		if (preBufLen > 0)
+		{
+			m_preDelayBuf[m_preDelayWrite][0] = s[0];
+			m_preDelayBuf[m_preDelayWrite][1] = s[1];
+			if (preDelaySamples > 0)
+			{
+				const size_t clampedDelay = std::min(preDelaySamples, preBufLen - 1);
+				const size_t readIdx = (m_preDelayWrite + preBufLen - clampedDelay) % preBufLen;
+				s[0] = m_preDelayBuf[readIdx][0];
+				s[1] = m_preDelayBuf[readIdx][1];
+			}
+			m_preDelayWrite = (m_preDelayWrite + 1) % preBufLen;
+		}
+
 		revsc->feedback = (SPFLOAT)(sizeBuf ?
 			sizeBuf->values()[f]
 			: m_reverbSCControls.m_sizeModel.value());
@@ -109,8 +186,49 @@ Effect::ProcessStatus ReverbSCEffect::processImpl(SampleFrame* buf, const f_cnt_
 		sp_revsc_compute(sp, revsc, &s[0], &s[1], &tmpL, &tmpR);
 		sp_dcblock_compute(sp, dcblk[0], &tmpL, &dcblkL);
 		sp_dcblock_compute(sp, dcblk[1], &tmpR, &dcblkR);
-		buf[f][0] = d * buf[f][0] + w * dcblkL * outGain;
-		buf[f][1] = d * buf[f][1] + w * dcblkR * outGain;
+
+		float wetL = dcblkL;
+		float wetR = dcblkR;
+
+		// 12 dB/oct Butterworth Low-Cut HPF on wet signal
+		if (applyLowCut)
+		{
+			const float outL = m_hpB0 * wetL + m_hpZ1[0];
+			m_hpZ1[0] = m_hpB1 * wetL - m_hpA1 * outL + m_hpZ2[0];
+			m_hpZ2[0] = m_hpB2 * wetL - m_hpA2 * outL;
+			wetL = outL;
+
+			const float outR = m_hpB0 * wetR + m_hpZ1[1];
+			m_hpZ1[1] = m_hpB1 * wetR - m_hpA1 * outR + m_hpZ2[1];
+			m_hpZ2[1] = m_hpB2 * wetR - m_hpA2 * outR;
+			wetR = outR;
+		}
+
+		// M/S Stereo Width on wet signal (1.0 = original)
+		if (std::abs(widthScale - 1.0f) > 1e-4f)
+		{
+			const float mid = 0.5f * (wetL + wetR);
+			const float side = 0.5f * (wetL - wetR) * widthScale;
+			wetL = mid + side;
+			wetR = mid - side;
+		}
+
+		// Input Ducking on wet tail
+		float duckGain = 1.0f;
+		if (duckAmount > 0.001f)
+		{
+			const float dryAbs = std::max(std::abs(dryL), std::abs(dryR));
+			const float coeff = (dryAbs > m_duckEnv) ? duckAttCoeff : duckRelCoeff;
+			m_duckEnv = coeff * m_duckEnv + (1.0f - coeff) * dryAbs;
+			duckGain = 1.0f / (1.0f + m_duckEnv * duckAmount * 12.0f);
+		}
+		else
+		{
+			m_duckEnv = 0.0f;
+		}
+
+		buf[f][0] = d * dryL + w * wetL * outGain * duckGain;
+		buf[f][1] = d * dryR + w * wetR * outGain * duckGain;
 	}
 
 	return ProcessStatus::ContinueIfNotQuiet;
@@ -134,6 +252,8 @@ void ReverbSCEffect::changeSampleRate()
 
 	sp_dcblock_init(sp, dcblk[0], 1);
 	sp_dcblock_init(sp, dcblk[1], 1);
+
+	initAuxState(static_cast<float>(sp->sr));
 	mutex.unlock();
 }
 

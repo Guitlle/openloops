@@ -50,7 +50,7 @@ public:
 
 	int controlCount() override
 	{
-		return 28;
+		return 29;
 	}
 
 	gui::EffectControlDialog* createView() override
@@ -89,6 +89,7 @@ private:
 	FloatModel m_tiltFreqModel;
 	IntModel m_stereoLinkModel;
 	FloatModel m_mixModel;
+	BoolModel m_extSidechainModel;
 
 	float m_inPeakL;
 	float m_inPeakR;

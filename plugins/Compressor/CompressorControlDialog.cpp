@@ -36,6 +36,7 @@
 #include "../Eq/EqFader.h"
 #include "GuiApplication.h"
 #include "Knob.h"
+#include "LedCheckBox.h"
 #include "MainWindow.h"
 #include "PixmapButton.h"
 
@@ -291,7 +292,14 @@ CompressorControlDialog::CompressorControlDialog(CompressorControls* controls) :
 	lookaheadButton->setCheckable(true);
 	lookaheadButton->setModel(&controls->m_lookaheadModel);
 
-	connect(getGUI()->mainWindow(), SIGNAL(periodicUpdate()), this, SLOT(updateDisplay()));
+	m_extSidechainCheck = new LedCheckBox(tr("EXT SC 3/4"), this);
+	m_extSidechainCheck->setToolTip(tr("Detect gain reduction from Aux 3/4 external sidechain bus"));
+	m_extSidechainCheck->setModel(&controls->m_extSidechainModel);
+
+	if (getGUI() && getGUI()->mainWindow())
+	{
+		connect(getGUI()->mainWindow(), SIGNAL(periodicUpdate()), this, SLOT(updateDisplay()));
+	}
 
 	connect(&m_controls->m_peakmodeModel, SIGNAL(dataChanged()), this, SLOT(peakmodeChanged()));
 	connect(&m_controls->m_stereoLinkModel, SIGNAL(dataChanged()), this, SLOT(stereoLinkChanged()));
@@ -757,6 +765,7 @@ void CompressorControlDialog::setGuiVisibility(bool isVisible)
 	auditionButton->setVisible(isVisible);
 	feedbackButton->setVisible(isVisible);
 	lookaheadButton->setVisible(isVisible);
+	m_extSidechainCheck->setVisible(isVisible);
 	m_guiVisibility = isVisible;
 }
 
@@ -838,6 +847,7 @@ void CompressorControlDialog::resetCompressorView()
 	m_autoAttackKnob->move(m_controlsBoxX + 460, m_controlsBoxY + 38);
 	m_autoReleaseKnob->move(m_controlsBoxX + 590, m_controlsBoxY + 38);
 	lookaheadButton->move(m_controlsBoxX + 202, m_controlsBoxY + 171);
+	m_extSidechainCheck->move(m_controlsBoxX + 344, m_controlsBoxY + 178);
 }
 
 
