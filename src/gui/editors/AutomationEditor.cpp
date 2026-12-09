@@ -27,14 +27,21 @@
 
 #include "AutomationEditor.h"
 
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QInputDialog>
 #include <QLabel>
+#include <QMenu>
 #include <QPainter>
 #include <QPainterPath> // IWYU pragma: keep
 #include <QPushButton>
 #include <QScrollBar>
 #include <QStyleOption>
+#include <QToolButton>
 #include <QToolTip>
+#include <algorithm>
 #include <cmath>
 
 #include "ActionGroup.h"
@@ -176,6 +183,7 @@ void AutomationEditor::setCurrentClip(AutomationClip * new_clip )
 	}
 
 	m_clip = new_clip;
+	m_selectedNodes.clear();
 
 	if (m_clip != nullptr)
 	{
@@ -248,12 +256,274 @@ void AutomationEditor::update()
 }
 
 
+void AutomationEditor::applyShapePreset(AutomationClip::ShapeType shape, float cyclesPerBar)
+{
+	if (!validClip()) { return; }
+
+	m_clip->addJournalCheckPoint();
+
+	// If a multi-node selection spans > 0 ticks, fill that range; otherwise fill full clip
+	int startTick = 0;
+	int endTick = -1;
+	if (m_selectedNodes.size() >= 2)
+	{
+		startTick = *m_selectedNodes.begin();
+		endTick = *m_selectedNodes.rbegin();
+	}
+
+	m_clip->applyShape(shape, cyclesPerBar, 0.0f, 1.0f, startTick, endTick);
+	m_selectedNodes.clear();
+	Engine::getSong()->setModified();
+	update();
+}
+
+
+void AutomationEditor::simplifyCurrentClip()
+{
+	if (!validClip()) { return; }
+
+	m_clip->addJournalCheckPoint();
+	const int removed = m_clip->simplifyNodes(0.015f);
+	m_selectedNodes.clear();
+	if (removed > 0)
+	{
+		Engine::getSong()->setModified();
+		TextFloat::displayMessage(
+			tr("Automation Simplified"),
+			tr("Removed %1 redundant points").arg(removed),
+			embed::getIconPixmap("automation"), 2200);
+	}
+	else
+	{
+		TextFloat::displayMessage(
+			tr("Automation Simplified"),
+			tr("Curve is already minimal"),
+			embed::getIconPixmap("automation"), 1800);
+	}
+	update();
+}
+
+
+void AutomationEditor::openScaleRangeDialog()
+{
+	if (!validClip()) { return; }
+
+	QDialog dlg(this);
+	dlg.setWindowTitle(m_selectedNodes.empty()
+		? tr("Scale Automation Range (All Points)")
+		: tr("Scale Automation Range (%1 Selected)").arg(m_selectedNodes.size()));
+
+	auto* layout = new QFormLayout(&dlg);
+	auto* minSpin = new QDoubleSpinBox(&dlg);
+	minSpin->setRange(0.0, 100.0);
+	minSpin->setDecimals(1);
+	minSpin->setSuffix("%");
+	minSpin->setValue(0.0);
+
+	auto* maxSpin = new QDoubleSpinBox(&dlg);
+	maxSpin->setRange(0.0, 100.0);
+	maxSpin->setDecimals(1);
+	maxSpin->setSuffix("%");
+	maxSpin->setValue(100.0);
+
+	layout->addRow(tr("Minimum output:"), minSpin);
+	layout->addRow(tr("Maximum output:"), maxSpin);
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+	connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+	layout->addRow(buttons);
+
+	if (dlg.exec() == QDialog::Accepted)
+	{
+		m_clip->addJournalCheckPoint();
+		std::vector<int> sel(m_selectedNodes.begin(), m_selectedNodes.end());
+		m_clip->scaleRange(
+			static_cast<float>(minSpin->value() / 100.0),
+			static_cast<float>(maxSpin->value() / 100.0),
+			sel);
+		Engine::getSong()->setModified();
+		update();
+	}
+}
+
+
+void AutomationEditor::selectAllNodes()
+{
+	if (!validClip()) { return; }
+	m_selectedNodes.clear();
+	const auto& tm = m_clip->getTimeMap();
+	for (auto it = tm.begin(); it != tm.end(); ++it)
+	{
+		m_selectedNodes.insert(POS(it));
+	}
+	update();
+}
+
+
+void AutomationEditor::clearSelection()
+{
+	if (!m_selectedNodes.empty())
+	{
+		m_selectedNodes.clear();
+		update();
+	}
+}
+
+
+void AutomationEditor::deleteSelectedNodes()
+{
+	if (!validClip() || m_selectedNodes.empty()) { return; }
+	m_clip->addJournalCheckPoint();
+	std::vector<int> ticks(m_selectedNodes.begin(), m_selectedNodes.end());
+	m_clip->deleteNodes(ticks);
+	m_selectedNodes.clear();
+	Engine::getSong()->setModified();
+	update();
+}
+
+
+void AutomationEditor::copySelectedNodes()
+{
+	if (!validClip() || m_selectedNodes.empty()) { return; }
+
+	m_clipboardNodes.clear();
+	const auto& tm = m_clip->getTimeMap();
+	int firstTick = -1;
+	int lastTick = -1;
+
+	for (int tick : m_selectedNodes)
+	{
+		auto it = tm.find(tick);
+		if (it == tm.end()) { continue; }
+		if (firstTick < 0) { firstTick = tick; }
+		lastTick = tick;
+		m_clipboardNodes.push_back({
+			tick - firstTick,
+			INVAL(it),
+			OUTVAL(it),
+			it.value().getCurveBend()
+		});
+	}
+
+	m_clipboardSpan = (firstTick >= 0 && lastTick >= firstTick) ? (lastTick - firstTick) : 0;
+}
+
+
+void AutomationEditor::pasteClipboardNodes()
+{
+	if (!validClip() || m_clipboardNodes.empty()) { return; }
+
+	int targetTick = std::max(0, static_cast<int>(m_timeLine->timeline()->ticks()));
+	if (targetTick == 0 && !m_selectedNodes.empty())
+	{
+		const int step = (m_clipboardSpan > 0)
+			? m_clipboardSpan
+			: std::max(AutomationClip::quantization(), TimePos::ticksPerBar() / 4);
+		targetTick = *m_selectedNodes.begin() + step;
+	}
+
+	m_clip->addJournalCheckPoint();
+	m_selectedNodes.clear();
+
+	auto& tm = m_clip->getTimeMap();
+	for (const auto& c : m_clipboardNodes)
+	{
+		const int dstTick = std::max(0, targetTick + c.relTick);
+		AutomationNode node(m_clip, c.inVal, c.outVal, dstTick);
+		node.setCurveBend(c.bend);
+		tm[dstTick] = node;
+		m_selectedNodes.insert(dstTick);
+	}
+
+	m_clip->updateLength();
+	emit m_clip->dataChanged();
+	Engine::getSong()->setModified();
+	update();
+}
+
+
+void AutomationEditor::duplicateSelectedNodes()
+{
+	if (!validClip() || m_selectedNodes.empty()) { return; }
+	copySelectedNodes();
+	if (m_clipboardNodes.empty()) { return; }
+
+	const int step = (m_clipboardSpan > 0)
+		? m_clipboardSpan
+		: std::max(AutomationClip::quantization(), TimePos::ticksPerBar() / 4);
+	const int targetTick = *m_selectedNodes.begin() + step;
+
+	m_clip->addJournalCheckPoint();
+	m_selectedNodes.clear();
+
+	auto& tm = m_clip->getTimeMap();
+	for (const auto& c : m_clipboardNodes)
+	{
+		const int dstTick = std::max(0, targetTick + c.relTick);
+		AutomationNode node(m_clip, c.inVal, c.outVal, dstTick);
+		node.setCurveBend(c.bend);
+		tm[dstTick] = node;
+		m_selectedNodes.insert(dstTick);
+	}
+
+	m_clip->updateLength();
+	emit m_clip->dataChanged();
+	Engine::getSong()->setModified();
+	update();
+}
+
+
 
 
 void AutomationEditor::keyPressEvent(QKeyEvent * ke )
 {
+	if (ke->modifiers() & Qt::ControlModifier)
+	{
+		switch (ke->key())
+		{
+			case Qt::Key_A:
+				selectAllNodes();
+				ke->accept();
+				return;
+			case Qt::Key_C:
+				copySelectedNodes();
+				ke->accept();
+				return;
+			case Qt::Key_V:
+				pasteClipboardNodes();
+				ke->accept();
+				return;
+			case Qt::Key_D:
+				duplicateSelectedNodes();
+				ke->accept();
+				return;
+			default:
+				break;
+		}
+	}
+
 	switch( ke->key() )
 	{
+		case Qt::Key_Delete:
+		case Qt::Key_Backspace:
+			if (!m_selectedNodes.empty())
+			{
+				deleteSelectedNodes();
+				ke->accept();
+				return;
+			}
+			break;
+
+		case Qt::Key_Escape:
+			if (!m_selectedNodes.empty())
+			{
+				clearSelection();
+				ke->accept();
+				return;
+			}
+			break;
+
 		case Qt::Key_Up:
 			m_topBottomScroll->setValue(
 					m_topBottomScroll->value() - 1 );
@@ -670,6 +940,51 @@ void AutomationEditor::mousePressEvent( QMouseEvent* mouseEvent )
 				}
 			break;
 			}
+			case EditMode::Select:
+			{
+				if (m_mouseDownLeft)
+				{
+					const bool additive = (mouseEvent->modifiers() & Qt::ShiftModifier) != 0;
+					if (clickedNode != tm.end())
+					{
+						const int key = POS(clickedNode);
+						if (additive)
+						{
+							if (m_selectedNodes.count(key)) { m_selectedNodes.erase(key); }
+							else { m_selectedNodes.insert(key); }
+						}
+						else if (!m_selectedNodes.count(key))
+						{
+							m_selectedNodes.clear();
+							m_selectedNodes.insert(key);
+						}
+
+						if (!m_selectedNodes.empty())
+						{
+							m_clip->addJournalCheckPoint();
+							m_moveSelBaseTimeMap = tm;
+							m_moveSelOrigTicks.assign(m_selectedNodes.begin(), m_selectedNodes.end());
+							m_moveSelStartTick = posTicks;
+							m_moveSelStartLevel = level;
+							m_action = Action::MoveSelection;
+							QApplication::setOverrideCursor(QCursor(Qt::SizeAllCursor));
+						}
+					}
+					else
+					{
+						if (!additive) { m_selectedNodes.clear(); }
+						m_marqueeBaseSelection = m_selectedNodes;
+						m_marqueeOrigin = pos;
+						m_marqueeCurrent = pos;
+						m_action = Action::MarqueeSelect;
+					}
+				}
+				else if (m_mouseDownRight)
+				{
+					m_selectedNodes.clear();
+				}
+			break;
+			}
 		}
 
 		update();
@@ -743,6 +1058,15 @@ void AutomationEditor::mouseReleaseEvent(QMouseEvent * mouseEvent )
 		}
 
 		QApplication::restoreOverrideCursor();
+	}
+	else if (m_editMode == EditMode::Select)
+	{
+		if (m_action == Action::MoveSelection)
+		{
+			m_moveSelBaseTimeMap.clear();
+			m_moveSelOrigTicks.clear();
+			QApplication::restoreOverrideCursor();
+		}
 	}
 
 	m_bendNodePos = -1;
@@ -954,6 +1278,43 @@ void AutomationEditor::mouseMoveEvent(QMouseEvent * mouseEvent )
 				}
 			break;
 			}
+			case EditMode::Select:
+			{
+				if (m_mouseDownLeft && m_action == Action::MarqueeSelect)
+				{
+					m_marqueeCurrent = pos;
+					const QRect box = QRect(m_marqueeOrigin, m_marqueeCurrent).normalized();
+					m_selectedNodes = m_marqueeBaseSelection;
+
+					const auto& tm = m_clip->getTimeMap();
+					for (auto it = tm.begin(); it != tm.end(); ++it)
+					{
+						const int nx = xCoordOfTick(POS(it));
+						const int ny = static_cast<int>(yCoordOfLevel(INVAL(it)));
+						if (box.contains(nx, ny))
+						{
+							m_selectedNodes.insert(POS(it));
+						}
+					}
+				}
+				else if (m_mouseDownLeft && m_action == Action::MoveSelection && !m_moveSelOrigTicks.empty())
+				{
+					const int rawDeltaTicks = posTicks - m_moveSelStartTick;
+					const bool freeMove = (mouseEvent->modifiers() & Qt::ControlModifier) != 0;
+					const int q = std::max(1, AutomationClip::quantization());
+					const int deltaTicks = freeMove
+						? rawDeltaTicks
+						: static_cast<int>(std::lround(static_cast<double>(rawDeltaTicks) / q)) * q;
+					const float deltaLevel = level - m_moveSelStartLevel;
+
+					m_clip->getTimeMap() = m_moveSelBaseTimeMap;
+					const auto movedTicks = m_clip->moveNodes(m_moveSelOrigTicks, deltaTicks, deltaLevel);
+					m_selectedNodes.clear();
+					m_selectedNodes.insert(movedTicks.begin(), movedTicks.end());
+					Engine::getSong()->setModified();
+				}
+			break;
+			}
 		}
 	}
 	else // If the mouse Y position is above the AutomationEditor viewport
@@ -1023,6 +1384,7 @@ inline void AutomationEditor::drawAutomationPoint(QPainter & p, timeMap::iterato
 	// (m_ppb * quantization / 192). If we want 1/3 of the number of pixels per note we
 	// get (m_ppb * quantization() / 192*3) or (m_ppb * quantization() / 576)
 	const int outerRadius = qBound(3, (m_ppb * AutomationClip::quantization()) / 576, 5);
+	const bool isSelected = (m_selectedNodes.count(POS(it)) > 0);
 
 	// Draw a circle for the outValue
 	int y = yCoordOfLevel(OUTVAL(it));
@@ -1032,8 +1394,18 @@ inline void AutomationEditor::drawAutomationPoint(QPainter & p, timeMap::iterato
 
 	// Draw a circle for the inValue
 	y = yCoordOfLevel(INVAL(it));
-	p.setPen(QPen(m_nodeInValueColor.lighter(200)));
-	p.setBrush(QBrush(m_nodeInValueColor));
+	if (isSelected)
+	{
+		p.save();
+		p.setRenderHint(QPainter::Antialiasing, true);
+		const int haloR = outerRadius + 3;
+		p.setPen(QPen(QColor(255, 209, 102), 2.0));
+		p.setBrush(QColor(255, 209, 102, 55));
+		p.drawEllipse(x - haloR, y - haloR, haloR * 2, haloR * 2);
+		p.restore();
+	}
+	p.setPen(QPen(isSelected ? QColor(255, 240, 175) : m_nodeInValueColor.lighter(200)));
+	p.setBrush(QBrush(isSelected ? QColor(255, 209, 102) : m_nodeInValueColor));
 	p.drawEllipse(x - outerRadius, y - outerRadius, outerRadius * 2, outerRadius * 2);
 }
 
@@ -1516,6 +1888,16 @@ void AutomationEditor::paintEvent(QPaintEvent * pe )
 		m_outOfBoundsShade);
 	p.fillRect(0, TOP_MARGIN, xCoordOfTick(-m_clip->startTimeOffset()), grid_bottom, m_outOfBoundsShade);
 
+	if (m_action == Action::MarqueeSelect)
+	{
+		const QRect box = QRect(m_marqueeOrigin, m_marqueeCurrent).normalized();
+		p.save();
+		p.setPen(QPen(QColor(56, 217, 245, 220), 1.2, Qt::DashLine));
+		p.setBrush(QColor(56, 217, 245, 45));
+		p.drawRect(box);
+		p.restore();
+	}
+
 	// TODO: Get this out of paint event
 	int l = validClip() ? (int)m_clip->length() - m_clip->startTimeOffset() : 0;
 
@@ -1557,6 +1939,10 @@ void AutomationEditor::paintEvent(QPaintEvent * pe )
 	}
 	case EditMode::EditTangents: {
 		cursor = m_action == Action::MoveTangent ? &m_toolMove : &m_toolEditTangents;
+		break;
+	}
+	case EditMode::Select: {
+		cursor = (m_action == Action::MoveSelection) ? &m_toolMove : &m_toolSelect;
 		break;
 	}
 	}
@@ -2179,8 +2565,51 @@ AutomationEditorWindow::AutomationEditorWindow() :
 	m_editTanAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_T));
 	m_editTanAction->setEnabled(false);
 
+	m_selectAction = editModeGroup->addAction(embed::getIconPixmap("edit_select"), tr("Select mode (Shift+S) — drag marquee, Ctrl+C/V/D, Delete"));
+	m_selectAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_S));
+
 	m_flipYAction = new QAction(embed::getIconPixmap("flip_y"), tr("Flip vertically"), this);
 	m_flipXAction = new QAction(embed::getIconPixmap("flip_x"), tr("Flip horizontally"), this);
+
+	m_scaleRangeAction = new QAction(embed::getIconPixmap("scale"), tr("Scale automation output range..."), this);
+	connect(m_scaleRangeAction, &QAction::triggered, m_editor, &AutomationEditor::openScaleRangeDialog);
+
+	m_simplifyAction = new QAction(embed::getIconPixmap("edit_merge"), tr("Simplify / thin redundant points"), this);
+	connect(m_simplifyAction, &QAction::triggered, m_editor, &AutomationEditor::simplifyCurrentClip);
+
+	m_shapesButton = new QToolButton(editActionsToolBar);
+	m_shapesButton->setIcon(embed::getIconPixmap("sin_wave_active"));
+	m_shapesButton->setText(tr("Shapes"));
+	m_shapesButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+	m_shapesButton->setPopupMode(QToolButton::InstantPopup);
+	m_shapesButton->setToolTip(tr("Insert automation shape or LFO curve"));
+
+	auto* shapesMenu = new QMenu(m_shapesButton);
+	auto addShapeItem = [&](const QString& label, const char* icon, AutomationClip::ShapeType shape, float cycles)
+	{
+		QAction* act = shapesMenu->addAction(embed::getIconPixmap(icon), label);
+		connect(act, &QAction::triggered, m_editor, [this, shape, cycles]()
+		{
+			m_editor->applyShapePreset(shape, cycles);
+			m_linearAction->setChecked(true);
+			m_tensionKnob->setEnabled(false);
+			updateEditTanButton();
+		});
+	};
+	addShapeItem(tr("Riser / Fade In"), "exp_wave_active", AutomationClip::ShapeType::RampUp, 1.0f);
+	addShapeItem(tr("Drop / Fade Out"), "exp_wave_active", AutomationClip::ShapeType::RampDown, 1.0f);
+	shapesMenu->addSeparator();
+	addShapeItem(tr("Sidechain Pump (1/4 Beat)"), "exp_wave_active", AutomationClip::ShapeType::SidechainPump, 4.0f);
+	addShapeItem(tr("Sidechain Pump (1/2 Beat)"), "exp_wave_active", AutomationClip::ShapeType::SidechainPump, 2.0f);
+	shapesMenu->addSeparator();
+	addShapeItem(tr("Sine LFO (1 Bar)"), "sin_wave_active", AutomationClip::ShapeType::SineLfo, 1.0f);
+	addShapeItem(tr("Sine LFO (1/2 Bar)"), "sin_wave_active", AutomationClip::ShapeType::SineLfo, 2.0f);
+	addShapeItem(tr("Sine LFO (1/4 Bar)"), "sin_wave_active", AutomationClip::ShapeType::SineLfo, 4.0f);
+	addShapeItem(tr("Triangle LFO (1/2 Bar)"), "triangle_wave_active", AutomationClip::ShapeType::TriangleLfo, 2.0f);
+	addShapeItem(tr("Saw Up LFO (1/4 Bar)"), "saw_wave_active", AutomationClip::ShapeType::SawUpLfo, 4.0f);
+	addShapeItem(tr("Saw Down LFO (1/4 Bar)"), "saw_wave_active", AutomationClip::ShapeType::SawDownLfo, 4.0f);
+	addShapeItem(tr("Square Gate (1/8 Bar)"), "square_wave_active", AutomationClip::ShapeType::SquareLfo, 8.0f);
+	m_shapesButton->setMenu(shapesMenu);
 
 	connect(editModeGroup, SIGNAL(triggered(int)), m_editor, SLOT(setEditMode(int)));
 
@@ -2188,8 +2617,13 @@ AutomationEditorWindow::AutomationEditorWindow() :
 	editActionsToolBar->addAction(m_eraseAction);
 	editActionsToolBar->addAction(m_drawOutAction);
 	editActionsToolBar->addAction(m_editTanAction);
+	editActionsToolBar->addAction(m_selectAction);
+	editActionsToolBar->addSeparator();
 	editActionsToolBar->addAction(m_flipXAction);
 	editActionsToolBar->addAction(m_flipYAction);
+	editActionsToolBar->addAction(m_scaleRangeAction);
+	editActionsToolBar->addAction(m_simplifyAction);
+	editActionsToolBar->addWidget(m_shapesButton);
 
 	// Interpolation actions
 	DropToolBar *interpolationActionsToolBar = addDropToolBarToTop(tr("Interpolation controls"));

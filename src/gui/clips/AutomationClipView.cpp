@@ -28,6 +28,10 @@
 
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>  // IWYU pragma: keep
@@ -164,6 +168,67 @@ void AutomationClipView::flipX()
 }
 
 
+void AutomationClipView::simplifyPoints()
+{
+	m_clip->addJournalCheckPoint();
+	const int removed = m_clip->simplifyNodes(0.015f);
+	if (removed > 0)
+	{
+		Engine::getSong()->setModified();
+		TextFloat::displayMessage(
+			tr("Automation Simplified"),
+			tr("Removed %1 redundant points").arg(removed),
+			embed::getIconPixmap("automation"), 2200);
+	}
+	else
+	{
+		TextFloat::displayMessage(
+			tr("Automation Simplified"),
+			tr("Curve is already minimal"),
+			embed::getIconPixmap("automation"), 1800);
+	}
+	update();
+}
+
+
+void AutomationClipView::scaleRange()
+{
+	QDialog dlg(this);
+	dlg.setWindowTitle(tr("Scale Automation Range"));
+
+	auto* layout = new QFormLayout(&dlg);
+	auto* minSpin = new QDoubleSpinBox(&dlg);
+	minSpin->setRange(0.0, 100.0);
+	minSpin->setDecimals(1);
+	minSpin->setSuffix("%");
+	minSpin->setValue(0.0);
+
+	auto* maxSpin = new QDoubleSpinBox(&dlg);
+	maxSpin->setRange(0.0, 100.0);
+	maxSpin->setDecimals(1);
+	maxSpin->setSuffix("%");
+	maxSpin->setValue(100.0);
+
+	layout->addRow(tr("Minimum output:"), minSpin);
+	layout->addRow(tr("Maximum output:"), maxSpin);
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+	connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+	layout->addRow(buttons);
+
+	if (dlg.exec() == QDialog::Accepted)
+	{
+		m_clip->addJournalCheckPoint();
+		m_clip->scaleRange(
+			static_cast<float>(minSpin->value() / 100.0),
+			static_cast<float>(maxSpin->value() / 100.0));
+		Engine::getSong()->setModified();
+		update();
+	}
+}
+
+
 
 
 void AutomationClipView::constructContextMenu( QMenu * _cm )
@@ -173,6 +238,43 @@ void AutomationClipView::constructContextMenu( QMenu * _cm )
 	connect(a, SIGNAL(triggered()), this, SLOT(openInAutomationEditor()));
 	_cm->insertSeparator( _cm->actions()[1] );
 
+	_cm->addSeparator();
+
+	auto* shapesMenu = new QMenu(tr("Insert Shape"), _cm);
+	shapesMenu->setIcon(embed::getIconPixmap("sin_wave_active"));
+	auto addShape = [&](const QString& label, const char* icon, AutomationClip::ShapeType shape, float cycles)
+	{
+		QAction* act = shapesMenu->addAction(embed::getIconPixmap(icon), label);
+		connect(act, &QAction::triggered, this, [this, shape, cycles]()
+		{
+			m_clip->addJournalCheckPoint();
+			const int visStart = std::max(0, -static_cast<int>(m_clip->startTimeOffset()));
+			const int visEnd = std::max(visStart + TimePos::ticksPerBar(),
+				static_cast<int>(m_clip->length() - m_clip->startTimeOffset()));
+			m_clip->applyShape(shape, cycles, 0.0f, 1.0f, visStart, visEnd);
+			Engine::getSong()->setModified();
+			update();
+		});
+	};
+	addShape(tr("Riser / Fade In"), "exp_wave_active", AutomationClip::ShapeType::RampUp, 1.0f);
+	addShape(tr("Drop / Fade Out"), "exp_wave_active", AutomationClip::ShapeType::RampDown, 1.0f);
+	shapesMenu->addSeparator();
+	addShape(tr("Sidechain Pump (1/4 Beat)"), "exp_wave_active", AutomationClip::ShapeType::SidechainPump, 4.0f);
+	addShape(tr("Sidechain Pump (1/2 Beat)"), "exp_wave_active", AutomationClip::ShapeType::SidechainPump, 2.0f);
+	shapesMenu->addSeparator();
+	addShape(tr("Sine LFO (1 Bar)"), "sin_wave_active", AutomationClip::ShapeType::SineLfo, 1.0f);
+	addShape(tr("Sine LFO (1/2 Bar)"), "sin_wave_active", AutomationClip::ShapeType::SineLfo, 2.0f);
+	addShape(tr("Sine LFO (1/4 Bar)"), "sin_wave_active", AutomationClip::ShapeType::SineLfo, 4.0f);
+	addShape(tr("Triangle LFO (1/2 Bar)"), "triangle_wave_active", AutomationClip::ShapeType::TriangleLfo, 2.0f);
+	addShape(tr("Saw Up LFO (1/4 Bar)"), "saw_wave_active", AutomationClip::ShapeType::SawUpLfo, 4.0f);
+	addShape(tr("Saw Down LFO (1/4 Bar)"), "saw_wave_active", AutomationClip::ShapeType::SawDownLfo, 4.0f);
+	addShape(tr("Square Gate (1/8 Bar)"), "square_wave_active", AutomationClip::ShapeType::SquareLfo, 8.0f);
+	_cm->addMenu(shapesMenu);
+
+	_cm->addAction( embed::getIconPixmap( "scale" ),
+			tr( "Scale Range..." ), this, SLOT(scaleRange()));
+	_cm->addAction( embed::getIconPixmap( "edit_merge" ),
+			tr( "Simplify Points" ), this, SLOT(simplifyPoints()));
 	_cm->addSeparator();
 
 	_cm->addAction( embed::getIconPixmap( "edit_erase" ),
