@@ -25,14 +25,18 @@
 #include "PluginBrowser.h"
 
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPushButton>
 #include <QStyleOption>
 #include <QTreeWidget>
+#include <QVBoxLayout>
 
+#include "ClapManager.h"
 #include "embed.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
@@ -67,11 +71,28 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 								m_view );
 	hint->setWordWrap( true );
 
-	auto searchBar = new QLineEdit(m_view);
-	searchBar->setPlaceholderText(tr("Search"));
-	searchBar->setMaxLength(64);
-	searchBar->setClearButtonEnabled(true);
-	searchBar->addAction(embed::getIconPixmap("zoom"), QLineEdit::LeadingPosition);
+	auto searchRow = new QHBoxLayout();
+	searchRow->setContentsMargins(0, 0, 0, 0);
+	searchRow->setSpacing(4);
+
+	m_searchBar = new QLineEdit(m_view);
+	m_searchBar->setPlaceholderText(tr("Search"));
+	m_searchBar->setMaxLength(64);
+	m_searchBar->setClearButtonEnabled(true);
+	m_searchBar->addAction(embed::getIconPixmap("zoom"), QLineEdit::LeadingPosition);
+
+	auto rescanBtn = new QPushButton(tr("Rescan"), m_view);
+	rescanBtn->setToolTip(tr("Rescan CLAP plugin folders without restarting"));
+	rescanBtn->setFixedHeight(24);
+	connect(rescanBtn, &QPushButton::clicked, this, []() {
+		if (auto* clapMgr = Engine::getClapManager())
+		{
+			clapMgr->scanPlugins();
+		}
+	});
+
+	searchRow->addWidget(m_searchBar, 1);
+	searchRow->addWidget(rescanBtn);
 
 	m_descTree = new QTreeWidget( m_view );
 	m_descTree->setColumnCount( 1 );
@@ -79,21 +100,34 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 	m_descTree->setIndentation( 10 );
 	m_descTree->setSelectionMode( QAbstractItemView::NoSelection );
 
-	connect( searchBar, SIGNAL( textEdited( const QString& ) ),
+	connect( m_searchBar, SIGNAL( textEdited( const QString& ) ),
 			this, SLOT( onFilterChanged( const QString& ) ) );
 
+	if (auto* clapMgr = Engine::getClapManager())
+	{
+		connect(clapMgr, &ClapManager::pluginsChanged, this, &PluginBrowser::refreshPlugins);
+	}
+
 	view_layout->addWidget( hint );
-	view_layout->addWidget( searchBar );
+	view_layout->addLayout( searchRow );
 	view_layout->addWidget( m_descTree );
 
 	// Add plugins to the tree
-	addPlugins();
+	refreshPlugins();
 
 	// Resize
 	m_descTree->header()->setSectionResizeMode( QHeaderView::ResizeToContents );
+}
 
-	// Hide empty roots
+
+void PluginBrowser::refreshPlugins()
+{
+	addPlugins();
 	updateRootVisibilities();
+	if (m_searchBar && !m_searchBar->text().isEmpty())
+	{
+		onFilterChanged(m_searchBar->text());
+	}
 }
 
 
@@ -192,6 +226,10 @@ void PluginBrowser::addPlugins()
 			// Create a root node for this plugin and add the subplugins under it
 			const auto root = addRoot(desc->displayName);
 			for (const auto& key : subPluginKeys) { addPlugin(key, root); }
+			if (!subPluginKeys.isEmpty() && qstricmp(desc->displayName, "CLAP") == 0)
+			{
+				root->setExpanded(true);
+			}
 		}
 		else
 		{

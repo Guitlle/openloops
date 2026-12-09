@@ -30,6 +30,7 @@
 #include "SideBarWidget.h"
 #include "Plugin.h"
 
+class QLineEdit;
 class QTreeWidget;
 
 namespace lmms::gui
@@ -42,6 +43,9 @@ public:
 	PluginBrowser( QWidget * _parent );
 	~PluginBrowser() override = default;
 
+public slots:
+	void refreshPlugins();
+
 private slots:
 	void onFilterChanged( const QString & filter );
 
@@ -51,6 +55,7 @@ private:
 	void updateRootVisibilities();
 
 	QWidget * m_view;
+	QLineEdit * m_searchBar;
 	QTreeWidget * m_descTree;
 };
 
