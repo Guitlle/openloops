@@ -118,6 +118,9 @@ private:
 	QComboBox* m_countInCombo = nullptr;
 	QCheckBox* m_autoThreshCheck = nullptr;
 	QDoubleSpinBox* m_autoThreshSpin = nullptr;
+	QCheckBox* m_latencyCompCheck = nullptr;
+	QDoubleSpinBox* m_latencyOffsetSpin = nullptr;
+	QPushButton* m_dumpRetroBtn = nullptr;
 	QCheckBox* m_monitorCheck = nullptr;
 	QPushButton* m_recordBtn = nullptr;
 	QPushButton* m_splitTakeBtn = nullptr;

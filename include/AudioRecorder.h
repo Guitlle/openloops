@@ -64,6 +64,8 @@ class LMMS_EXPORT AudioRecorder : public QObject
 public:
 	static constexpr size_t kDiskRingCapacity = 262144; // 2^18 frames (~5.46s @ 48 kHz)
 	static constexpr size_t kDiskRingMask = kDiskRingCapacity - 1;
+	static constexpr size_t kRetroRingCapacity = 1048576; // 2^20 frames (~21.8s @ 48 kHz / 23.8s @ 44.1 kHz)
+	static constexpr size_t kRetroRingMask = kRetroRingCapacity - 1;
 	static constexpr size_t kLiveOverviewBuckets = 256;
 
 	explicit AudioRecorder(QObject* parent = nullptr);
@@ -88,6 +90,26 @@ public:
 	void setAutoThresholdDb(float db) noexcept;
 	float autoThresholdDb() const noexcept;
 
+	//! Recording round-trip latency compensation (auto-aligns recorded takes to the beat grid).
+	void setLatencyCompEnabled(bool enabled) noexcept;
+	bool isLatencyCompEnabled() const noexcept;
+	void setLatencyOffsetMs(float ms) noexcept;
+	float latencyOffsetMs() const noexcept;
+	f_cnt_t effectiveLatencyCompFrames(sample_rate_t sampleRate) const noexcept;
+
+	//! Retrospective Audio Capture ("Always-Listening" rolling buffer for rescuing unrecorded ideas).
+	void setRetroCaptureEnabled(bool enabled) noexcept;
+	bool isRetroCaptureEnabled() const noexcept;
+	double retroAvailableSeconds() const noexcept;
+	void clearRetroBuffer() noexcept;
+
+	//! Dump the last `maxSeconds` from the always-listening rolling input buffer to a WAV clip on targetTrack.
+	RecordingResult dumpRetrospectiveCapture(
+		SampleTrack* targetTrack,
+		double maxSeconds = 20.0,
+		const TimePos& startPos = TimePos(0),
+		const QString& outputDir = {});
+
 	// ---- Recording lifecycle (call from main/control thread) ----
 	bool startRecording(
 		SampleTrack* targetTrack,
@@ -97,8 +119,9 @@ public:
 
 	RecordingResult stopRecording(bool createClipOnTrack = true);
 
-	//! Finalize the current take into a WAV clip and immediately start a new take WAV (for loop/comping workflows).
-	RecordingResult splitTake(const TimePos& nextStartPos, bool mutePreviousClip = false);
+	//! Finalize the current take into a WAV clip and immediately start a new take WAV.
+	//! When useTakeLanes is true, places each finished take on sequential Take Lanes (1, 2, 3...) for swipe comping.
+	RecordingResult splitTake(const TimePos& nextStartPos, bool mutePreviousClip = false, bool useTakeLanes = false);
 
 	bool isRecording() const noexcept { return m_recording.load(std::memory_order_acquire); }
 	bool isInCountIn() const noexcept { return m_recording.load(std::memory_order_acquire) && m_countInRemainingFrames.load(std::memory_order_relaxed) > 0; }
@@ -140,6 +163,11 @@ private:
 	alignas(64) std::atomic<size_t> m_ringWrite{0};
 	alignas(64) std::atomic<size_t> m_ringRead{0};
 
+	// Pre-allocated lock-free rolling retrospective capture buffer
+	std::vector<SampleFrame> m_retroRing;
+	alignas(64) std::atomic<uint64_t> m_retroWritePos{0};
+	std::atomic<bool> m_retroEnabled{true};
+
 	// Pre-allocated live monitoring scratch buffer (for AudioEngine period)
 	std::vector<SampleFrame> m_monitorBuffer;
 	std::atomic<f_cnt_t> m_monitorFrames{0};
@@ -152,6 +180,8 @@ private:
 	std::atomic<bool> m_autoThresholdEnabled{false};
 	std::atomic<float> m_autoThresholdDb{-36.0f};
 	std::atomic<float> m_autoThresholdLinear{0.0158489f};
+	std::atomic<bool> m_latencyCompEnabled{true};
+	std::atomic<float> m_latencyOffsetMs{0.0f};
 
 	// Atomic metering & counters
 	std::atomic<float> m_inputPeakL{0.0f};
@@ -159,6 +189,7 @@ private:
 	std::atomic<bool> m_recording{false};
 	std::atomic<bool> m_triggered{true};
 	std::atomic<uint64_t> m_countInRemainingFrames{0};
+	std::atomic<uint64_t> m_latencySkipRemainingFrames{0};
 	std::atomic<uint64_t> m_framesPerBeat{22050};
 	std::atomic<bool> m_writerStopRequested{false};
 	std::atomic<uint64_t> m_framesRecorded{0};

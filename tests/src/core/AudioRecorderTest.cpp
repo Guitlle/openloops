@@ -273,6 +273,57 @@ private slots:
 		QCOMPARE(ciRes.framesRecorded, f_cnt_t{1000});
 		rec->setCountInBars(0);
 	}
+
+	void latencyCompensationAndRetrospectiveCapture()
+	{
+		QTemporaryDir tmpDir;
+		QVERIFY(tmpDir.isValid());
+
+		AudioEngine* ae = Engine::audioEngine();
+		AudioRecorder* rec = ae->audioRecorder();
+		Song* song = Engine::getSong();
+		auto* track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(track != nullptr);
+		track->setName("Retro & Latency Track");
+
+		// 1. Retrospective Audio Capture ("Always-Listening" while NOT recording!)
+		rec->clearRetroBuffer();
+		rec->setRetroCaptureEnabled(true);
+		QVERIFY(!rec->isRecording());
+
+		std::vector<SampleFrame> jamBlock(1024, SampleFrame{0.35f, -0.35f});
+		for (int i = 0; i < 4; ++i)
+		{
+			rec->captureBlock(jamBlock.data(), 1024);
+		}
+		QVERIFY(rec->retroAvailableSeconds() > 0.05);
+
+		RecordingResult retroRes = rec->dumpRetrospectiveCapture(track, 10.0, TimePos(0), tmpDir.path());
+		QVERIFY2(retroRes.ok, qPrintable(retroRes.error));
+		QCOMPARE(retroRes.framesRecorded, f_cnt_t{4096});
+		QVERIFY(QFileInfo::exists(retroRes.wavPath));
+		QVERIFY(retroRes.createdClip != nullptr);
+
+		// 2. Round-Trip Latency Compensation: 10 ms @ 48 kHz = 480 frames skipped cleanly before capturing
+		rec->setLatencyCompEnabled(true);
+		rec->setLatencyOffsetMs(10.0f);
+		QCOMPARE(rec->effectiveLatencyCompFrames(48000), f_cnt_t{480});
+
+		QVERIFY(rec->startRecording(track, TimePos(0), 48000, tmpDir.path()));
+		std::vector<SampleFrame> block(1000, SampleFrame{0.25f, 0.25f});
+		rec->captureBlock(block.data(), 1000);
+		QCOMPARE(rec->framesRecorded(), f_cnt_t{520}); // 1000 - 480 latency comp frames!
+
+		// 3. splitTake with useTakeLanes = true places takes into Take Lanes 1..N
+		RecordingResult splitRes = rec->splitTake(TimePos(0), false, true);
+		QVERIFY(splitRes.ok);
+		QVERIFY(splitRes.createdClip != nullptr);
+		QCOMPARE(splitRes.createdClip->takeLane(), 1);
+		QVERIFY(track->takeLanesExpanded());
+
+		rec->stopRecording(false);
+		rec->setLatencyOffsetMs(0.0f);
+	}
 };
 
 QTEST_GUILESS_MAIN(AudioRecorderTest)

@@ -256,11 +256,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_rstart.add_argument("--mode", type=int, default=None, help="Input mode: 0=Stereo, 1=MonoL, 2=MonoR, 3=MonoSum")
     p_rstart.add_argument("--count-in", type=int, default=None, help="Count-in pre-roll bars (0..4)")
     p_rstart.add_argument("--auto-thresh", type=float, default=None, help="Edison On-Input trigger threshold in dBFS (e.g. -36)")
+    p_rstart.add_argument("--latency-offset", type=float, default=None, help="Manual round-trip latency calibration offset (ms)")
+    p_rstart.add_argument("--no-latency-comp", action="store_true", help="Disable automatic round-trip latency compensation")
     p_rstart.add_argument("--output-dir", default="", help="Optional WAV directory")
     p_rstop = rec_sub.add_parser("stop", help="Stop recording and insert WAV clip on track")
     p_rstop.add_argument("--no-clip", action="store_true", help="Do not create a SampleClip on the track")
-    p_rsplit = rec_sub.add_parser("split-take", help="Finish current take WAV and immediately begin next take")
-    p_rsplit.add_argument("--mute-previous", action="store_true", help="Mute previous take clip for comping")
+    p_rsplit = rec_sub.add_parser("split-take", help="Finish current take WAV into a Take Lane and immediately begin next take")
+    p_rsplit.add_argument("--mute-previous", action="store_true", help="Mute previous take clip")
+    p_rsplit.add_argument("--no-take-lanes", action="store_true", help="Keep takes on Lane 0 instead of Take Lanes")
+    p_rdump = rec_sub.add_parser("dump-retro", help="Retrospective Capture: dump last N seconds of unrecorded audio input to a WAV clip")
+    p_rdump.add_argument("--track", default="", help="Target SampleTrack name")
+    p_rdump.add_argument("--seconds", type=float, default=20.0, help="Seconds of rolling input buffer to dump (default 20)")
+    p_rdump.add_argument("--output-dir", default="", help="Optional WAV directory")
+
+    # comp (Take Lanes & Swipe Comping)
+    p_comp = sub.add_parser("comp", help="Take Lanes, Swipe Comping, and Automatic Crossfades on SampleTracks")
+    comp_sub = p_comp.add_subparsers(dest="comp_cmd", required=True)
+    p_clanes = comp_sub.add_parser("lanes", help="Inspect or configure Take Lanes and Auto-Crossfade on a SampleTrack")
+    p_clanes.add_argument("track", help="SampleTrack name")
+    p_clanes.add_argument("--expand", action="store_true", default=None, help="Expand Take Lanes")
+    p_clanes.add_argument("--collapse", dest="expand", action="store_false", help="Collapse Take Lanes")
+    p_clanes.add_argument("--solo", type=int, default=None, help="Solo specific Take Lane (-1 to clear)")
+    p_clanes.add_argument("--auto-xf", action="store_true", default=None, help="Enable automatic crossfades")
+    p_clanes.add_argument("--no-auto-xf", dest="auto_xf", action="store_false", help="Disable automatic crossfades")
+    p_cswipe = comp_sub.add_parser("swipe", help="Swipe-comp a bar range from a Take Lane onto Lane 0 (with auto-crossfades)")
+    p_cswipe.add_argument("track", help="SampleTrack name")
+    p_cswipe.add_argument("take_lane", type=int, help="Source Take Lane index (1..N)")
+    p_cswipe.add_argument("start_bar", type=float, help="Start bar (0-indexed)")
+    p_cswipe.add_argument("end_bar", type=float, help="End bar")
 
     # clip (audio clip tools)
     p_clip = sub.add_parser("clip", help="Audio clip analysis and non-destructive/offline audio tools")
@@ -613,6 +636,10 @@ def main(argv: list[str] | None = None) -> int:
                     if args.auto_thresh is not None:
                         payload["auto_threshold_db"] = args.auto_thresh
                         payload["auto_threshold"] = True
+                    if args.no_latency_comp:
+                        payload["latency_comp"] = False
+                    if args.latency_offset is not None:
+                        payload["latency_offset_ms"] = args.latency_offset
                     if args.output_dir:
                         payload["output_dir"] = args.output_dir
                     res = studio.call("record_start", payload)
@@ -625,9 +652,46 @@ def main(argv: list[str] | None = None) -> int:
                         f"Recording stopped: ok={d['ok']} frames={d['frames_recorded']} wav={d['wav_path']}"
                     ))
                 elif args.rec_cmd == "split-take":
-                    res = studio.record_split_take(mute_previous=args.mute_previous)
+                    res = studio.record_split_take(
+                        mute_previous=args.mute_previous,
+                        use_take_lanes=not args.no_take_lanes,
+                    )
                     _emit(res, as_json=as_json, human_fn=lambda d: print(
                         f"Saved previous take ({d['previous_frames']} frames) -> started take #{d['take_number']} ({d['new_wav_path']})"
+                    ))
+                elif args.rec_cmd == "dump-retro":
+                    res = studio.dump_retro_capture(
+                        track=args.track,
+                        seconds=args.seconds,
+                        output_dir=args.output_dir,
+                    )
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Dumped {d['frames_recorded']} frames @ {d['sample_rate']} Hz to '{d['track']}' [{d['wav_path']}]"
+                    ))
+
+            elif args.cmd == "comp":
+                if args.comp_cmd == "lanes":
+                    res = studio.take_lanes(
+                        args.track,
+                        expanded=args.expand,
+                        solo_lane=args.solo,
+                        auto_crossfade=args.auto_xf,
+                    )
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Track '{d['track']}': {d['num_take_lanes']} take lane(s) | "
+                        f"expanded={d['expanded']} solo={d['solo_lane']} auto_xf={d['auto_crossfade']}"
+                    ))
+                elif args.comp_cmd == "swipe":
+                    res = studio.comp_take(
+                        args.track,
+                        args.take_lane,
+                        start_bar=args.start_bar,
+                        end_bar=args.end_bar,
+                    )
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Comped Take {d['take_lane']} -> '{d['track']}' Lane 0 "
+                        f"[{d['start_tick']}..{d['start_tick'] + d['length_ticks']}] "
+                        f"(autoXF in={d['auto_xf_in_ms']:.1f}ms out={d['auto_xf_out_ms']:.1f}ms)"
                     ))
 
             elif args.cmd == "clip":

@@ -24,6 +24,7 @@
 #include <QRegularExpression>
 #include <sndfile.h>
 
+#include "AudioDevice.h"
 #include "AudioEngine.h"
 #include "AudioTools.h"
 #include "ConfigManager.h"
@@ -56,6 +57,7 @@ constexpr uint32_t kFramesPerOverviewBucket = 2048;
 AudioRecorder::AudioRecorder(QObject* parent)
 	: QObject(parent)
 	, m_diskRing(kDiskRingCapacity, SampleFrame{0.0f, 0.0f})
+	, m_retroRing(kRetroRingCapacity, SampleFrame{0.0f, 0.0f})
 	, m_monitorBuffer(MAXIMUM_BUFFER_SIZE, SampleFrame{0.0f, 0.0f})
 {
 	for (auto& b : m_liveBuckets)
@@ -124,6 +126,163 @@ void AudioRecorder::setAutoThresholdDb(float db) noexcept
 float AudioRecorder::autoThresholdDb() const noexcept
 {
 	return m_autoThresholdDb.load(std::memory_order_relaxed);
+}
+
+void AudioRecorder::setLatencyCompEnabled(bool enabled) noexcept
+{
+	m_latencyCompEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool AudioRecorder::isLatencyCompEnabled() const noexcept
+{
+	return m_latencyCompEnabled.load(std::memory_order_relaxed);
+}
+
+void AudioRecorder::setLatencyOffsetMs(float ms) noexcept
+{
+	m_latencyOffsetMs.store(std::clamp(ms, -200.0f, 200.0f), std::memory_order_relaxed);
+}
+
+float AudioRecorder::latencyOffsetMs() const noexcept
+{
+	return m_latencyOffsetMs.load(std::memory_order_relaxed);
+}
+
+f_cnt_t AudioRecorder::effectiveLatencyCompFrames(sample_rate_t sampleRate) const noexcept
+{
+	if (!m_latencyCompEnabled.load(std::memory_order_relaxed)) { return 0; }
+	const sample_rate_t sr = sampleRate > 0 ? sampleRate : 44100;
+	long long hwFrames = 0;
+	if (AudioEngine* ae = Engine::audioEngine())
+	{
+		if (ae->audioDev() && ae->audioDev()->supportsCapture())
+		{
+			// Standard full-duplex double-buffered round-trip latency
+			hwFrames = static_cast<long long>(ae->framesPerPeriod()) * 2LL;
+		}
+	}
+	const long long userFrames = std::llround(
+		static_cast<double>(m_latencyOffsetMs.load(std::memory_order_relaxed)) * 0.001 * static_cast<double>(sr));
+	return static_cast<f_cnt_t>(std::max<long long>(0LL, hwFrames + userFrames));
+}
+
+void AudioRecorder::setRetroCaptureEnabled(bool enabled) noexcept
+{
+	m_retroEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool AudioRecorder::isRetroCaptureEnabled() const noexcept
+{
+	return m_retroEnabled.load(std::memory_order_relaxed);
+}
+
+double AudioRecorder::retroAvailableSeconds() const noexcept
+{
+	const uint64_t written = m_retroWritePos.load(std::memory_order_acquire);
+	const uint64_t avail = std::min<uint64_t>(written, static_cast<uint64_t>(kRetroRingCapacity - 4096));
+	sample_rate_t sr = m_sampleRate > 0 ? m_sampleRate : 44100;
+	if (AudioEngine* ae = Engine::audioEngine(); ae && ae->inputSampleRate() > 0)
+	{
+		sr = ae->inputSampleRate();
+	}
+	return static_cast<double>(avail) / static_cast<double>(sr);
+}
+
+void AudioRecorder::clearRetroBuffer() noexcept
+{
+	m_retroWritePos.store(0, std::memory_order_release);
+}
+
+RecordingResult AudioRecorder::dumpRetrospectiveCapture(
+	SampleTrack* targetTrack,
+	double maxSeconds,
+	const TimePos& startPos,
+	const QString& outputDir)
+{
+	RecordingResult res;
+	AudioEngine* ae = Engine::audioEngine();
+	const sample_rate_t sr = (ae && ae->inputSampleRate() > 0) ? ae->inputSampleRate() : (m_sampleRate > 0 ? m_sampleRate : 44100);
+	res.sampleRate = sr;
+	res.startPos = startPos;
+
+	const uint64_t w = m_retroWritePos.load(std::memory_order_acquire);
+	const uint64_t maxSafe = static_cast<uint64_t>(kRetroRingCapacity - 4096);
+	const uint64_t avail = std::min<uint64_t>(w, maxSafe);
+	const double clampedSec = std::clamp(maxSeconds, 0.05, 60.0);
+	const uint64_t want = std::min<uint64_t>(avail, static_cast<uint64_t>(std::llround(clampedSec * static_cast<double>(sr))));
+
+	if (want == 0)
+	{
+		res.ok = false;
+		res.error = QStringLiteral("Retrospective audio buffer is empty");
+		return res;
+	}
+
+	QString dir = outputDir;
+	if (dir.isEmpty())
+	{
+		dir = ConfigManager::inst()->workingDir() + QStringLiteral("/recordings");
+	}
+	if (!QDir().mkpath(dir))
+	{
+		res.ok = false;
+		res.error = QStringLiteral("Failed to create recordings directory");
+		return res;
+	}
+
+	SampleTrack* track = targetTrack;
+	if (!track)
+	{
+		if (Song* song = Engine::getSong())
+		{
+			track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+			if (track) { track->setName(QStringLiteral("Audio Capture")); }
+		}
+	}
+	res.track = track;
+
+	const QString stem = track ? sanitizeRecordingStem(track->name()) : QStringLiteral("retro_capture");
+	const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
+	const QString wavPath = QDir(dir).filePath(QStringLiteral("%1_retro_%2.wav").arg(stem).arg(stamp));
+
+	std::vector<SampleFrame> snapshot(static_cast<size_t>(want));
+	const uint64_t startIdx = w - want;
+	for (uint64_t i = 0; i < want; ++i)
+	{
+		snapshot[static_cast<size_t>(i)] = m_retroRing[static_cast<size_t>((startIdx + i) & kRetroRingMask)];
+	}
+
+	SF_INFO sfInfo{};
+	sfInfo.samplerate = sr;
+	sfInfo.channels = 2;
+	sfInfo.format = SF_FORMAT_WAV | SF_FORMAT_FLOAT;
+	const QByteArray encoded = QFile::encodeName(wavPath);
+	SNDFILE* sf = sf_open(encoded.constData(), SFM_WRITE, &sfInfo);
+	if (!sf)
+	{
+		res.ok = false;
+		res.error = QStringLiteral("Failed to open retrospective WAV for writing");
+		return res;
+	}
+	sf_writef_float(sf, reinterpret_cast<const float*>(snapshot.data()), static_cast<sf_count_t>(want));
+	sf_write_sync(sf);
+	sf_close(sf);
+
+	if (track)
+	{
+		if (auto* clip = dynamic_cast<SampleClip*>(track->createClip(startPos)))
+		{
+			clip->setSampleFile(wavPath);
+			clip->setDeclickMode(DeclickMode::Transient);
+			res.createdClip = clip;
+			if (Song* song = Engine::getSong()) { song->setModified(); }
+		}
+	}
+
+	res.ok = true;
+	res.wavPath = wavPath;
+	res.framesRecorded = static_cast<f_cnt_t>(want);
+	return res;
 }
 
 int AudioRecorder::countInBeatsRemaining() const noexcept
@@ -237,7 +396,11 @@ bool AudioRecorder::startRecording(
 		? static_cast<uint64_t>(std::llround(static_cast<double>(ciBars) * beatsPerBar * framesPerBeat))
 		: 0;
 	m_countInRemainingFrames.store(ciFrames, std::memory_order_relaxed);
-	m_triggered.store(!m_autoThresholdEnabled.load(std::memory_order_relaxed), std::memory_order_relaxed);
+
+	const bool autoThresh = m_autoThresholdEnabled.load(std::memory_order_relaxed);
+	m_triggered.store(!autoThresh, std::memory_order_relaxed);
+	const uint64_t latSkip = autoThresh ? 0ULL : static_cast<uint64_t>(effectiveLatencyCompFrames(sr));
+	m_latencySkipRemainingFrames.store(latSkip, std::memory_order_relaxed);
 
 	m_ringWrite.store(0, std::memory_order_relaxed);
 	m_ringRead.store(0, std::memory_order_relaxed);
@@ -259,7 +422,7 @@ bool AudioRecorder::startRecording(
 	return true;
 }
 
-RecordingResult AudioRecorder::splitTake(const TimePos& nextStartPos, bool mutePreviousClip)
+RecordingResult AudioRecorder::splitTake(const TimePos& nextStartPos, bool mutePreviousClip, bool useTakeLanes)
 {
 	if (!isRecording())
 	{
@@ -274,9 +437,18 @@ RecordingResult AudioRecorder::splitTake(const TimePos& nextStartPos, bool muteP
 	const QString dir = m_outputDir;
 
 	RecordingResult prev = stopRecording(true);
-	if (mutePreviousClip && prev.createdClip)
+	if (prev.createdClip)
 	{
-		prev.createdClip->setMuted(true);
+		if (useTakeLanes && track)
+		{
+			const int nextLane = track->numTakeLanes() + 1;
+			prev.createdClip->setTakeLane(nextLane);
+			track->setTakeLanesExpanded(true);
+		}
+		else if (mutePreviousClip)
+		{
+			prev.createdClip->setMuted(true);
+		}
 	}
 
 	++m_takeNumber;
@@ -405,6 +577,18 @@ void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcep
 	atomicMaxFloat(m_inputPeakL, blockPeakL);
 	atomicMaxFloat(m_inputPeakR, blockPeakR);
 
+	// Always-listening lock-free retrospective rolling capture buffer
+	if (m_retroEnabled.load(std::memory_order_relaxed))
+	{
+		const uint64_t rw = m_retroWritePos.load(std::memory_order_relaxed);
+		for (f_cnt_t i = 0; i < count; ++i)
+		{
+			m_retroRing[static_cast<size_t>((rw + static_cast<uint64_t>(i)) & kRetroRingMask)] =
+				m_monitorBuffer[static_cast<size_t>(i)];
+		}
+		m_retroWritePos.store(rw + static_cast<uint64_t>(count), std::memory_order_release);
+	}
+
 	if (!m_recording.load(std::memory_order_acquire))
 	{
 		return;
@@ -424,6 +608,20 @@ void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcep
 		}
 		startOffset = static_cast<size_t>(ciRem);
 		m_countInRemainingFrames.store(0, std::memory_order_relaxed);
+	}
+
+	// 2. Round-trip latency compensation skip (aligns recorded take sample 0 to the beat downbeat)
+	const uint64_t latRem = m_latencySkipRemainingFrames.load(std::memory_order_relaxed);
+	if (latRem > 0)
+	{
+		const size_t availAfterCi = totalCount - startOffset;
+		if (availAfterCi <= latRem)
+		{
+			m_latencySkipRemainingFrames.store(latRem - availAfterCi, std::memory_order_relaxed);
+			return;
+		}
+		startOffset += static_cast<size_t>(latRem);
+		m_latencySkipRemainingFrames.store(0, std::memory_order_relaxed);
 	}
 
 	// 2. Edison-style "On Input" threshold trigger

@@ -436,9 +436,11 @@ class Studio:
         input_mode: int | None = None,
         count_in_bars: int | None = None,
         auto_threshold_db: float | None = None,
+        latency_comp: bool | None = None,
+        latency_offset_ms: float | None = None,
         output_dir: str | None = None,
     ) -> dict:
-        """Start lock-free WAV recording onto an armed SampleTrack (optional count-in & Edison auto-threshold)."""
+        """Start lock-free WAV recording onto an armed SampleTrack (optional count-in, auto-threshold, & latency comp)."""
         payload: dict = {}
         if track is not None:
             payload["track"] = track
@@ -451,6 +453,10 @@ class Studio:
         if auto_threshold_db is not None:
             payload["auto_threshold_db"] = float(auto_threshold_db)
             payload["auto_threshold"] = True
+        if latency_comp is not None:
+            payload["latency_comp"] = bool(latency_comp)
+        if latency_offset_ms is not None:
+            payload["latency_offset_ms"] = float(latency_offset_ms)
         if output_dir is not None:
             payload["output_dir"] = output_dir
         return self.call("record_start", payload)
@@ -459,12 +465,68 @@ class Studio:
         """Stop active WAV recording and optionally insert a SampleClip on the armed track."""
         return self.call("record_stop", {"create_clip": bool(create_clip)})
 
-    def record_split_take(self, *, next_tick: int | None = None, mute_previous: bool = False) -> dict:
-        """Finalize current recording take into a clip and immediately begin the next take WAV."""
-        payload: dict = {"mute_previous": bool(mute_previous)}
+    def record_split_take(
+        self, *, next_tick: int | None = None, mute_previous: bool = False, use_take_lanes: bool = True
+    ) -> dict:
+        """Finalize current recording take into a Take Lane clip and immediately begin the next take WAV."""
+        payload: dict = {"mute_previous": bool(mute_previous), "use_take_lanes": bool(use_take_lanes)}
         if next_tick is not None:
             payload["next_tick"] = int(next_tick)
         return self.call("record_split_take", payload)
+
+    def dump_retro_capture(
+        self,
+        *,
+        track: str = "",
+        seconds: float = 20.0,
+        start_tick: int | None = None,
+        output_dir: str = "",
+    ) -> dict:
+        """Dump the last `seconds` from the always-listening retrospective input buffer to a WAV clip."""
+        payload: dict = {"seconds": float(seconds)}
+        if track:
+            payload["track"] = track
+        if start_tick is not None:
+            payload["start_tick"] = int(start_tick)
+        if output_dir:
+            payload["output_dir"] = output_dir
+        return self.call("record_dump_retro", payload)
+
+    def take_lanes(
+        self,
+        track: str,
+        *,
+        expanded: bool | None = None,
+        solo_lane: int | None = None,
+        auto_crossfade: bool | None = None,
+    ) -> dict:
+        """Inspect or configure Take Lanes and Automatic Crossfades on a SampleTrack."""
+        payload: dict = {"track": track}
+        if expanded is not None:
+            payload["expanded"] = bool(expanded)
+        if solo_lane is not None:
+            payload["solo_lane"] = int(solo_lane)
+        if auto_crossfade is not None:
+            payload["auto_crossfade"] = bool(auto_crossfade)
+        return self.call("track_take_lanes", payload)
+
+    def comp_take(
+        self,
+        track: str,
+        take_lane: int,
+        *,
+        start_bar: float = 0.0,
+        end_bar: float = 1.0,
+        crossfade_pad_ticks: int = 6,
+    ) -> dict:
+        """Swipe-comp [start_bar, end_bar) from take_lane onto Lane 0 (Main Comp Lane) with automatic crossfades."""
+        return self.call("track_comp_take", {
+            "track": track,
+            "take_lane": int(take_lane),
+            "start_bar": float(start_bar),
+            "end_bar": float(end_bar),
+            "crossfade_pad_ticks": int(crossfade_pad_ticks),
+        })
 
     def clip_audio_tools(self, track: str, op: str = "analyze", *, clip_index: int = 0, **kwargs) -> dict:
         """Run audio clip analysis or non-destructive/offline tools (analyze, normalize, trim_silence, remove_dc, fit_bars, time_stretch, fit_tempo, pitch_shift, detect_transients, slice_transients, set_props)."""

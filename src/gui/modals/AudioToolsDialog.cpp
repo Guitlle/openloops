@@ -533,7 +533,56 @@ void AudioToolsDialog::buildUi()
 			ae->audioRecorder()->setAutoThresholdDb(static_cast<float>(db));
 		}
 	});
+
+	recOptsRow->addSpacing(8);
+	m_latencyCompCheck = new QCheckBox(tr("Latency Comp"), recGroup);
+	m_latencyCompCheck->setChecked(true);
+	m_latencyCompCheck->setToolTip(tr("Automatically compensate round-trip audio buffer latency so recorded takes align to the grid"));
+	recOptsRow->addWidget(m_latencyCompCheck);
+
+	m_latencyOffsetSpin = new QDoubleSpinBox(recGroup);
+	m_latencyOffsetSpin->setRange(-200.0, 200.0);
+	m_latencyOffsetSpin->setSingleStep(1.0);
+	m_latencyOffsetSpin->setValue(0.0);
+	m_latencyOffsetSpin->setSuffix(QStringLiteral(" ms"));
+	m_latencyOffsetSpin->setToolTip(tr("Manual round-trip latency calibration fine-tune (ms)"));
+	recOptsRow->addWidget(m_latencyOffsetSpin);
+
+	connect(m_latencyCompCheck, &QCheckBox::toggled, this, [this](bool en) {
+		m_latencyOffsetSpin->setEnabled(en);
+		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
+		{
+			ae->audioRecorder()->setLatencyCompEnabled(en);
+		}
+	});
+	connect(m_latencyOffsetSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [](double ms) {
+		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
+		{
+			ae->audioRecorder()->setLatencyOffsetMs(static_cast<float>(ms));
+		}
+	});
+
 	recOptsRow->addStretch(1);
+
+	m_dumpRetroBtn = new QPushButton(tr("⏪ Dump Last 20s"), recGroup);
+	m_dumpRetroBtn->setToolTip(tr("Retrospective Capture: rescue the last 20 seconds of unrecorded audio input onto the selected track"));
+	m_dumpRetroBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #1e3a5f; color: #e0f2fe; border: 1px solid #38bdf8; }"
+		"QPushButton:hover { background: #264c7d; }"));
+	connect(m_dumpRetroBtn, &QPushButton::clicked, this, [this]() {
+		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
+		{
+			Song* song = Engine::getSong();
+			const TimePos pos = song ? song->getPlayPos(Song::PlayMode::Song) : TimePos(0);
+			RecordingResult rr = ae->audioRecorder()->dumpRetrospectiveCapture(selectedAudioTrack(), 20.0, pos);
+			if (rr.ok && rr.createdClip)
+			{
+				refreshTrackList();
+				setTargetClip(rr.createdClip);
+			}
+		}
+	});
+	recOptsRow->addWidget(m_dumpRetroBtn);
 	recVBox->addLayout(recOptsRow);
 
 	auto* recBotRow = new QHBoxLayout();
@@ -546,13 +595,13 @@ void AudioToolsDialog::buildUi()
 
 	m_splitTakeBtn = new QPushButton(tr("Split Take"), recGroup);
 	m_splitTakeBtn->setEnabled(false);
-	m_splitTakeBtn->setToolTip(tr("Finalize current take to a WAV clip and immediately start the next take"));
+	m_splitTakeBtn->setToolTip(tr("Finalize current take into a Take Lane for swipe comping and immediately start the next take"));
 	connect(m_splitTakeBtn, &QPushButton::clicked, this, [this]() {
 		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder() && ae->audioRecorder()->isRecording())
 		{
 			Song* song = Engine::getSong();
 			const TimePos nextPos = song ? song->getPlayPos(Song::PlayMode::Song) : TimePos(0);
-			RecordingResult prev = ae->audioRecorder()->splitTake(nextPos, false);
+			RecordingResult prev = ae->audioRecorder()->splitTake(nextPos, false, true);
 			if (prev.createdClip)
 			{
 				setTargetClip(prev.createdClip);
@@ -869,6 +918,8 @@ void AudioToolsDialog::refreshState()
 			QSignalBlocker b3(m_countInCombo);
 			QSignalBlocker b4(m_autoThreshCheck);
 			QSignalBlocker b5(m_autoThreshSpin);
+			QSignalBlocker b6(m_latencyCompCheck);
+			QSignalBlocker b7(m_latencyOffsetSpin);
 			m_inputModeCombo->setCurrentIndex(static_cast<int>(rec->inputChannelMode()));
 			m_inputGainSpin->setValue(rec->inputGainDb());
 			const int ciIdx = m_countInCombo->findData(rec->countInBars());
@@ -876,6 +927,9 @@ void AudioToolsDialog::refreshState()
 			m_autoThreshCheck->setChecked(rec->isAutoThresholdEnabled());
 			m_autoThreshSpin->setEnabled(rec->isAutoThresholdEnabled());
 			m_autoThreshSpin->setValue(rec->autoThresholdDb());
+			m_latencyCompCheck->setChecked(rec->isLatencyCompEnabled());
+			m_latencyOffsetSpin->setEnabled(rec->isLatencyCompEnabled());
+			m_latencyOffsetSpin->setValue(rec->latencyOffsetMs());
 		}
 	}
 }
@@ -1060,6 +1114,14 @@ void AudioToolsDialog::onMeterTimer()
 	const bool recording = rec->isRecording();
 	m_recordBtn->setText(recording ? tr("■ Stop Rec") : tr("● Record"));
 	if (m_splitTakeBtn) { m_splitTakeBtn->setEnabled(recording); }
+	if (m_dumpRetroBtn)
+	{
+		const double retroSec = rec->retroAvailableSeconds();
+		m_dumpRetroBtn->setEnabled(retroSec >= 0.1);
+		m_dumpRetroBtn->setText(retroSec >= 0.1
+			? tr("⏪ Dump %1s").arg(std::min(20.0, retroSec), 0, 'f', 1)
+			: tr("⏪ Dump Last 20s"));
+	}
 
 	if (recording)
 	{

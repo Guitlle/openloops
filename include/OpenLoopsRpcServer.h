@@ -85,7 +85,10 @@ private:
 	QJsonObject handleRecordStart(const QJsonObject& params);
 	QJsonObject handleRecordStop(const QJsonObject& params);
 	QJsonObject handleRecordSplitTake(const QJsonObject& params);
+	QJsonObject handleRecordDumpRetro(const QJsonObject& params);
 	QJsonObject handleTrackArm(const QJsonObject& params);
+	QJsonObject handleTrackTakeLanes(const QJsonObject& params);
+	QJsonObject handleTrackCompTake(const QJsonObject& params);
 	QJsonObject handleClipAudioTools(const QJsonObject& params);
 	QJsonObject handleConsolidate(const QJsonObject& params);
 
