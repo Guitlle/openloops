@@ -139,7 +139,7 @@ inline void loadTranslation( const QString & tname,
 
 void printVersion( char *executableName )
 {
-	printf("LMMS %s\n(%s %s, Qt %s, %s)\n\n"
+	printf("OpenLoops Studio %s (forked from LMMS)\n(%s %s, Qt %s, %s)\n\n"
 		"Build options:\n%s\n\n"
 		"Copyright (c) %s\n\n"
 		"This program is free software; you can redistribute it and/or\n"
@@ -156,11 +156,11 @@ void printVersion( char *executableName )
 
 void printHelp()
 {
-	printf( "LMMS %s\n"
+	printf( "OpenLoops Studio %s (forked from LMMS)\n"
 		"Copyright (c) %s\n\n"
-		"Usage: lmms [global options...] [<action> [action parameters...]]\n\n"
+		"Usage: openloops [global options...] [<action> [action parameters...]]\n\n"
 		"Actions:\n"
-		"  <no action> [options...] [<project>]  Start LMMS in normal GUI mode\n"
+		"  <no action> [options...] [<project>]  Start OpenLoops Studio in normal GUI mode\n"
 		"  dump <in>                             Dump XML of compressed file <in>\n"
 		"  compress <in>                         Compress file <in>\n"
 		"  render <project> [options...]         Render given project file\n"

@@ -21,6 +21,8 @@
 #include <QDebug>
 #include <QWidget>
 
+#include "lmmsversion.h"
+
 namespace lmms
 {
 
@@ -144,7 +146,7 @@ void ClapPluginInstance::initHostStruct()
 	m_host.name = "OpenLoops Studio";
 	m_host.vendor = "OpenLoops Studio Contributors";
 	m_host.url = "https://github.com/openloops-daw/openloops";
-	m_host.version = "0.1.0-alpha.0";
+	m_host.version = LMMS_VERSION;
 	m_host.get_extension = &ClapPluginInstance::hostGetExtension;
 	m_host.request_restart = &ClapPluginInstance::hostRequestRestart;
 	m_host.request_process = &ClapPluginInstance::hostRequestProcess;

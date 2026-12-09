@@ -8,7 +8,7 @@ OpenLoops aims to be a fast, modern, scriptable open-source successor to FL Stud
 
 1. **Lean Qt 6 / C++20 Core:** Strips ~70k+ LOC of legacy plugins, bundled LADSPA suites, Qt 5 compatibility, Wine/VST2 bridges, and redundant submodules from LMMS `master` so the core DAW stays fast to build and easy to refactor.
 2. **Native CLAP Hosting & Content Manager:** Built-in CLAP instrument & effect hosting (`ClapInstrument`, `ClapEffect`) with lock-free RT event queues, sample-accurate automation, polyphonic note expressions, multi-bus sidechaining, and a manifest-driven **Content & Plugin Manager** (`Tools → Content & Plugin Manager...`) for starter SoundFonts and open CLAP plugins.
-3. **Full-Graph DAG PDC, Sidechaining & RT Safety:** Automatic full-graph Plugin Delay Compensation across Instruments, Track FX, Mixer DAG, and Aux 3/4 sidechain sends, lock-free RT PlayHandle retirement, and `AsyncAudioJob` for non-blocking offline DSP / WAV bouncing.
+3. **Full-Graph DAG PDC, Sidechaining, Track Freeze & RT Safety:** Automatic full-graph Plugin Delay Compensation across Instruments, Track FX, Mixer DAG, and Aux 3/4 sidechain sends, lock-free RT PlayHandle retirement, `AsyncAudioJob` offline DSP bouncing, and non-destructive **Track Freeze / Bounce-in-Place** (`TrackFreezer`, track gear menu, RPC, and CLI).
 4. **Rhythm & Groove Designer:** GarageBand-style 2D X/Y Feel Pad (`Tools → Rhythm & Groove Designer...`) with 5 starter styles (`house`, `hiphop`, `trap`, `rock`, `breakbeat`), live preview, swing, humanization, and bar-end fills writing editable MIDI clips.
 5. **Scriptability & CLI (`openloops-rpc`, `openloops-cli`, Python SDK):** Local JSON-RPC 2.0 server, zero-dependency FoxDot-style Python live-coding SDK (`python/openloops.py`), and `openloops-cli` for direct terminal scripting and external AI/automation tooling — with zero AI or Python runtime bloat inside the C++ DAW binary.
 
@@ -41,14 +41,16 @@ With OpenLoops Studio running, control the session from any terminal or script (
 ./openloops-cli track add Bass sine_synth
 ./openloops-cli pattern Bass --notes F2,Ab2,Bb2,C3 --euclid 7,16
 ./openloops-cli set Bass gain=0.4
+./openloops-cli track freeze Bass
+./openloops-cli track unfreeze Bass
 ./openloops-cli mixer sidechain 1 2
 ./openloops-cli pdc --json
 ```
 
 ## Roadmap
 
-* **`v0.1.0-alpha.1` (Implemented on `main`):** Lean Qt 6 fork, native **CLAP** host (lock-free RT queues, sample-accurate automation, polyphonic note expressions, multi-bus sidechaining), **Content & Plugin Manager**, **Rhythm & Groove Designer**, **`openloops-rpc` + `openloops-cli` + Python SDK**, full-graph **DAG PDC**, RT-safe `PlayHandle` retirement, and **`AsyncAudioJob`** bounce seam (14/14 CTest suites green, 0 compiler warnings).
-* **`v0.1.0-alpha.2`:** Track freeze / bounce-in-place UI action, VST3 host adapter, and Clang `-DWANT_RTSAN=ON` CI pass.
+* **`v0.1.0-alpha.1` (Released on `main`):** Lean Qt 6 fork, native **CLAP** host (lock-free RT queues, sample-accurate automation, polyphonic note expressions, multi-bus sidechaining), **Content & Plugin Manager**, **Rhythm & Groove Designer**, non-destructive **Track Freeze / Bounce-in-Place**, **`openloops-rpc` + `openloops-cli` + Python SDK**, full-graph **DAG PDC**, RT-safe `PlayHandle` retirement, and **`AsyncAudioJob`** bounce seam (15/15 CTest suites green, 0 compiler warnings).
+* **`v0.1.0-alpha.2`:** VST3 host adapter, Clang `-DWANT_RTSAN=ON` CI verification, and GPU-accelerated Piano Roll / waveform polish.
 * **`v0.2.0-alpha.1`:** Self-contained `.olp` project bundles, lock-free Playlist audio recording, and FL-grade Piano Roll upgrades.
 
 ## License & Attribution

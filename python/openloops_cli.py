@@ -133,7 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("plugins", help="List built-in instruments and discovered CLAP plugins")
 
     # track
-    p_track = sub.add_parser("track", help="Create tracks or adjust track mix")
+    p_track = sub.add_parser("track", help="Create tracks, adjust mix, or freeze/unfreeze")
     track_sub = p_track.add_subparsers(dest="track_cmd", required=True)
 
     p_tadd = track_sub.add_parser("add", help="Add or reuse an instrument track (native or CLAP)")
