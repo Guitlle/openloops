@@ -75,6 +75,10 @@ public:
 		return QT_TRANSLATE_NOOP("AudioDeviceSetupWidget", "JACK (JACK Audio Connection Kit)");
 	}
 
+	QStringList availableCaptureDevices() const override;
+	QString currentCaptureDevice() const override;
+	bool setCaptureDevice(const QString& deviceName, QString* errorOut = nullptr) override;
+
 	class setupWidget : public gui::AudioDeviceSetupWidget
 	{
 	public:
@@ -128,6 +132,7 @@ private:
 	std::vector<jack_port_t*> m_inputPorts;
 	jack_default_audio_sample_t** m_tempOutBufs;
 	std::vector<SampleFrame> m_inputFrameBuffer;
+	QString m_currentInputSource;
 
 #ifdef AUDIO_BUS_HANDLE_SUPPORT
 	struct StereoPort

@@ -51,6 +51,10 @@ public:
 					"SDL (Simple DirectMedia Layer)" );
 	}
 
+	QStringList availableCaptureDevices() const override;
+	QString currentCaptureDevice() const override;
+	bool setCaptureDevice(const QString& deviceName, QString* errorOut = nullptr) override;
+
 
 	class setupWidget : public gui::AudioDeviceSetupWidget
 	{
@@ -87,6 +91,7 @@ private:
 
 	SDL_AudioSpec m_inputAudioHandle;
 	SDL_AudioDeviceID m_inputDevice;
+	QString m_currentInputDevice;
 } ;
 
 

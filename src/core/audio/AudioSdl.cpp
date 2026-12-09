@@ -92,7 +92,8 @@ AudioSdl::AudioSdl(bool& _success_ful, AudioEngine* _audioEngine)
 	m_inputAudioHandle = m_audioHandle;
 	m_inputAudioHandle.callback = sdlInputAudioCallback;
 
-	const auto inputDevice = ConfigManager::inst()->value(SectionSDL, InputDeviceSDL).toStdString();
+	const QString inputDeviceQStr = ConfigManager::inst()->value(SectionSDL, InputDeviceSDL);
+	const auto inputDevice = inputDeviceQStr.toStdString();
 	const bool isDefaultInput = inputDevice.empty();
 
 	// Try with the configured device
@@ -103,6 +104,14 @@ AudioSdl::AudioSdl(bool& _success_ful, AudioEngine* _audioEngine)
 	if (m_inputDevice == 0 && !isDefaultInput)
 	{
 		m_inputDevice = SDL_OpenAudioDevice(nullptr, 1, &m_inputAudioHandle, &actual, 0);
+		if (m_inputDevice != 0)
+		{
+			m_currentInputDevice.clear();
+		}
+	}
+	else if (m_inputDevice != 0)
+	{
+		m_currentInputDevice = inputDeviceQStr;
 	}
 
 	if (m_inputDevice != 0) {
@@ -126,13 +135,72 @@ AudioSdl::~AudioSdl()
 	SDL_Quit();
 }
 
+QStringList AudioSdl::availableCaptureDevices() const
+{
+	QStringList devices;
+	const int count = SDL_GetNumAudioDevices(1);
+	for (int i = 0; i < count; ++i)
+	{
+		if (const char* devName = SDL_GetAudioDeviceName(i, 1))
+		{
+			devices.append(QString::fromUtf8(devName));
+		}
+	}
+	devices.sort(Qt::CaseInsensitive);
+	return devices;
+}
+
+QString AudioSdl::currentCaptureDevice() const
+{
+	return m_currentInputDevice;
+}
+
+bool AudioSdl::setCaptureDevice(const QString& deviceName, QString* errorOut)
+{
+	ConfigManager::inst()->setValue(SectionSDL, InputDeviceSDL, deviceName);
+
+	if (m_inputDevice != 0)
+	{
+		SDL_PauseAudioDevice(m_inputDevice, 1);
+		SDL_CloseAudioDevice(m_inputDevice);
+		m_inputDevice = 0;
+	}
+
+	SDL_AudioSpec actual{};
+	const QByteArray encoded = deviceName.toUtf8();
+	const char* devCStr = deviceName.isEmpty() ? nullptr : encoded.constData();
+	SDL_AudioDeviceID newDev = SDL_OpenAudioDevice(devCStr, 1, &m_inputAudioHandle, &actual, 0);
+	if (newDev == 0)
+	{
+		m_supportsCapture = false;
+		if (errorOut)
+		{
+			*errorOut = QString::fromUtf8(SDL_GetError());
+		}
+		qWarning("Couldn't open SDL capture device '%s': %s\n", devCStr ? devCStr : "[System Default]", SDL_GetError());
+		return false;
+	}
+
+	m_inputDevice = newDev;
+	m_currentInputDevice = deviceName;
+	m_supportsCapture = true;
+	if (isRunning())
+	{
+		SDL_PauseAudioDevice(m_inputDevice, 0);
+	}
+	return true;
+}
+
 
 
 
 void AudioSdl::startProcessingImpl()
 {
 	SDL_PauseAudioDevice (m_outputDevice, 0);
-	SDL_PauseAudioDevice (m_inputDevice, 0);
+	if (m_inputDevice != 0)
+	{
+		SDL_PauseAudioDevice (m_inputDevice, 0);
+	}
 }
 
 
@@ -142,14 +210,14 @@ void AudioSdl::stopProcessingImpl()
 {
 	if( SDL_GetAudioDeviceStatus(m_outputDevice) == SDL_AUDIO_PLAYING )
 	{
-		SDL_LockAudioDevice (m_inputDevice);
+		if (m_inputDevice != 0) { SDL_LockAudioDevice (m_inputDevice); }
 		SDL_LockAudioDevice (m_outputDevice);
 
-		SDL_PauseAudioDevice (m_inputDevice,	1);
+		if (m_inputDevice != 0) { SDL_PauseAudioDevice (m_inputDevice,	1); }
 		SDL_PauseAudioDevice (m_outputDevice,	1);
 
-		SDL_UnlockAudioDevice (m_inputDevice);
 		SDL_UnlockAudioDevice (m_outputDevice);
+		if (m_inputDevice != 0) { SDL_UnlockAudioDevice (m_inputDevice); }
 	}
 }
 

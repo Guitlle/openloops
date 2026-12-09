@@ -68,6 +68,7 @@ private slots:
 	void onMeterTimer();
 	void onNewAudioTrackClicked();
 	void onTrackComboChanged(int index);
+	void onInputDeviceChanged(int index);
 	void onInputModeChanged(int index);
 	void onInputGainChanged(double db);
 	void onMonitorToggled(bool checked);
@@ -99,6 +100,7 @@ private slots:
 private:
 	void buildUi();
 	void refreshTrackList();
+	void refreshInputDevices();
 	void syncControlsFromClip();
 	void applyBufferEdit(std::shared_ptr<const SampleBuffer> newBuf);
 	std::shared_ptr<const SampleBuffer> activeBuffer() const;
@@ -115,6 +117,8 @@ private:
 	// Live Recorder section
 	QComboBox* m_trackCombo = nullptr;
 	QPushButton* m_newTrackBtn = nullptr;
+	QComboBox* m_inputDeviceCombo = nullptr;
+	QPushButton* m_refreshDevicesBtn = nullptr;
 	QComboBox* m_inputModeCombo = nullptr;
 	QDoubleSpinBox* m_inputGainSpin = nullptr;
 	QComboBox* m_countInCombo = nullptr;

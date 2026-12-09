@@ -197,6 +197,9 @@ AudioPortAudio::AudioPortAudio(bool& successful, AudioEngine* engine)
 
 	m_inputChannels = inputParametersPtr ? inputDeviceChannels : 0;
 	m_supportsCapture = (m_inputChannels > 0);
+	m_outputDeviceIndex = outputDeviceIndex;
+	m_outputChannels = outputDeviceChannels;
+	m_currentInputDevice = (inputParametersPtr && !inputDeviceName.isEmpty()) ? inputDeviceName : QString();
 	m_inputScratch.resize(std::max<size_t>(MAXIMUM_BUFFER_SIZE, framesPerBuffer * 4));
 
 	err = Pa_OpenStream(&m_paStream, inputParametersPtr, &outputParameters, sampleRate, framesPerBuffer, paNoFlag,
@@ -223,9 +226,141 @@ AudioPortAudio::~AudioPortAudio()
 	}
 }
 
+QStringList AudioPortAudio::availableCaptureDevices() const
+{
+	QStringList devices;
+	const int numDevices = Pa_GetDeviceCount();
+	if (numDevices <= 0) { return devices; }
+
+	const PaHostApiIndex activeHostApi = (m_outputDeviceIndex != paNoDevice && Pa_GetDeviceInfo(m_outputDeviceIndex))
+		? Pa_GetDeviceInfo(m_outputDeviceIndex)->hostApi
+		: -1;
+
+	for (int i = 0; i < numDevices; ++i)
+	{
+		const PaDeviceInfo* info = Pa_GetDeviceInfo(i);
+		if (!info || info->maxInputChannels <= 0) { continue; }
+		if (activeHostApi >= 0 && info->hostApi != activeHostApi) { continue; }
+		const QString devName = QString::fromUtf8(info->name);
+		if (!devices.contains(devName)) { devices.append(devName); }
+	}
+	return devices;
+}
+
+QString AudioPortAudio::currentCaptureDevice() const
+{
+	return m_currentInputDevice;
+}
+
+bool AudioPortAudio::setCaptureDevice(const QString& deviceName, QString* errorOut)
+{
+	if (m_outputDeviceIndex == paNoDevice || !Pa_GetDeviceInfo(m_outputDeviceIndex))
+	{
+		if (errorOut) { *errorOut = QStringLiteral("PortAudio output device is unavailable."); }
+		return false;
+	}
+
+	const PaHostApiIndex activeHostApi = Pa_GetDeviceInfo(m_outputDeviceIndex)->hostApi;
+	PaDeviceIndex newInputIdx = paNoDevice;
+	if (deviceName.isEmpty())
+	{
+		const PaHostApiInfo* hostInfo = Pa_GetHostApiInfo(activeHostApi);
+		newInputIdx = (hostInfo && hostInfo->defaultInputDevice != paNoDevice)
+			? hostInfo->defaultInputDevice
+			: Pa_GetDefaultInputDevice();
+	}
+	else
+	{
+		const int numDevices = Pa_GetDeviceCount();
+		for (int i = 0; i < numDevices; ++i)
+		{
+			const PaDeviceInfo* info = Pa_GetDeviceInfo(i);
+			if (info && info->maxInputChannels > 0 && info->hostApi == activeHostApi
+				&& QString::fromUtf8(info->name) == deviceName)
+			{
+				newInputIdx = i;
+				break;
+			}
+		}
+	}
+
+	if (newInputIdx == paNoDevice || !Pa_GetDeviceInfo(newInputIdx))
+	{
+		if (errorOut) { *errorOut = QStringLiteral("PortAudio input device '%1' not found.").arg(deviceName); }
+		return false;
+	}
+
+	const PaDeviceInfo* inInfo = Pa_GetDeviceInfo(newInputIdx);
+	const PaDeviceInfo* outInfo = Pa_GetDeviceInfo(m_outputDeviceIndex);
+	const int newInChannels = std::min<int>(DEFAULT_CHANNELS, inInfo->maxInputChannels);
+	const auto sr = sampleRate();
+	const auto fpb = audioEngine()->framesPerPeriod();
+
+	const PaStreamParameters inParams {
+		.device = newInputIdx,
+		.channelCount = newInChannels,
+		.sampleFormat = paFloat32,
+		.suggestedLatency = inInfo->defaultLowInputLatency,
+		.hostApiSpecificStreamInfo = nullptr
+	};
+	const PaStreamParameters outParams {
+		.device = m_outputDeviceIndex,
+		.channelCount = m_outputChannels,
+		.sampleFormat = paFloat32,
+		.suggestedLatency = outInfo->defaultLowOutputLatency,
+		.hostApiSpecificStreamInfo = nullptr
+	};
+
+	PaError err = Pa_IsFormatSupported(&inParams, &outParams, sr);
+	if (err != paFormatIsSupported)
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Format not supported for '%1': %2")
+				.arg(deviceName, QString::fromUtf8(Pa_GetErrorText(err)));
+		}
+		return false;
+	}
+
+	const bool wasRunning = isRunning();
+	if (m_paStream)
+	{
+		Pa_StopStream(m_paStream);
+		Pa_CloseStream(m_paStream);
+		m_paStream = nullptr;
+	}
+
+	m_inputChannels = newInChannels;
+	err = Pa_OpenStream(&m_paStream, &inParams, &outParams, sr, fpb, paNoFlag,
+		&AudioPortAudio::processCallback, this);
+	if (err != paNoError)
+	{
+		if (errorOut) { *errorOut = QString::fromUtf8(Pa_GetErrorText(err)); }
+		// Restore output-only stream so playback stays alive
+		m_inputChannels = 0;
+		m_supportsCapture = false;
+		if (Pa_OpenStream(&m_paStream, nullptr, &outParams, sr, fpb, paNoFlag,
+			&AudioPortAudio::processCallback, this) == paNoError && wasRunning)
+		{
+			Pa_StartStream(m_paStream);
+		}
+		return false;
+	}
+
+	m_supportsCapture = (m_inputChannels > 0);
+	m_currentInputDevice = deviceName;
+	ConfigManager::inst()->setValue(tag(), deviceNameAttribute(Direction::Input), deviceName);
+	ConfigManager::inst()->setValue(tag(), channelsAttribute(Direction::Input), QString::number(m_inputChannels));
+	if (wasRunning)
+	{
+		Pa_StartStream(m_paStream);
+	}
+	return true;
+}
+
 void AudioPortAudio::startProcessingImpl()
 {
-	Pa_StartStream(m_paStream);
+	if (m_paStream) { Pa_StartStream(m_paStream); }
 }
 
 void AudioPortAudio::stopProcessingImpl()

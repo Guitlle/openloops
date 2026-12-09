@@ -33,6 +33,7 @@
 #include <QMessageBox>
 #include <QStringList>
 #include <QToolButton>
+#include <cerrno>
 #include <cstdio>
 
 #include "AudioEngine.h"
@@ -315,6 +316,123 @@ void AudioJack::startProcessingImpl()
 
 void AudioJack::stopProcessingImpl()
 {
+}
+
+QStringList AudioJack::availableCaptureDevices() const
+{
+	QStringList physicalPorts;
+	QStringList otherPorts;
+	if (!m_client) { return physicalPorts; }
+
+	const QString ownPrefix = QString::fromUtf8(jack_get_client_name(m_client)) + QLatin1Char(':');
+	if (const char** ports = jack_get_ports(m_client, nullptr, JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput))
+	{
+		for (size_t i = 0; ports[i] != nullptr; ++i)
+		{
+			const QString name = QString::fromUtf8(ports[i]);
+			if (name.startsWith(ownPrefix)) { continue; }
+			jack_port_t* p = jack_port_by_name(m_client, ports[i]);
+			const bool isPhys = p && (jack_port_flags(p) & JackPortIsPhysical);
+			if (isPhys) { physicalPorts.append(name); }
+			else { otherPorts.append(name); }
+		}
+		jack_free(ports);
+	}
+	physicalPorts.append(otherPorts);
+	return physicalPorts;
+}
+
+QString AudioJack::currentCaptureDevice() const
+{
+	if (m_client && !m_inputPorts.empty() && m_inputPorts[0])
+	{
+		if (const char** conns = jack_port_get_all_connections(m_client, m_inputPorts[0]))
+		{
+			QString first;
+			if (conns[0]) { first = QString::fromUtf8(conns[0]); }
+			jack_free(conns);
+			if (!first.isEmpty()) { return first; }
+		}
+	}
+	return m_currentInputSource;
+}
+
+bool AudioJack::setCaptureDevice(const QString& deviceName, QString* errorOut)
+{
+	if (!m_client || m_inputPorts.empty())
+	{
+		if (errorOut) { *errorOut = QStringLiteral("JACK client is not active."); }
+		return false;
+	}
+
+	// Disconnect existing input routing cleanly before connecting the new source
+	for (jack_port_t* inPort : m_inputPorts)
+	{
+		if (inPort) { jack_port_disconnect(m_client, inPort); }
+	}
+
+	QString leftSource = deviceName;
+	QString rightSource;
+
+	const QStringList allSources = availableCaptureDevices();
+	if (leftSource.isEmpty())
+	{
+		if (allSources.isEmpty())
+		{
+			if (errorOut) { *errorOut = QStringLiteral("No JACK capture ports found."); }
+			return false;
+		}
+		leftSource = allSources[0];
+		if (allSources.size() > 1 && allSources[1].section(QLatin1Char(':'), 0, 0) == leftSource.section(QLatin1Char(':'), 0, 0))
+		{
+			rightSource = allSources[1];
+		}
+		else
+		{
+			rightSource = leftSource;
+		}
+	}
+	else
+	{
+		// Pair with the next channel from the same JACK client if available (e.g. capture_1 + capture_2),
+		// otherwise feed the mono source into both L & R input ports.
+		const int idx = allSources.indexOf(leftSource);
+		const QString clientPrefix = leftSource.section(QLatin1Char(':'), 0, 0);
+		if (idx >= 0 && idx + 1 < allSources.size()
+			&& allSources[idx + 1].section(QLatin1Char(':'), 0, 0) == clientPrefix)
+		{
+			rightSource = allSources[idx + 1];
+		}
+		else
+		{
+			rightSource = leftSource;
+		}
+	}
+
+	const QByteArray leftUtf8 = leftSource.toUtf8();
+	const QByteArray rightUtf8 = rightSource.toUtf8();
+	const int rcL = jack_connect(m_client, leftUtf8.constData(), jack_port_name(m_inputPorts[0]));
+	if (rcL != 0 && rcL != EEXIST)
+	{
+		if (errorOut)
+		{
+			*errorOut = QStringLiteral("Failed to connect JACK port '%1'.").arg(leftSource);
+		}
+		return false;
+	}
+	if (m_inputPorts.size() > 1 && m_inputPorts[1])
+	{
+		jack_connect(m_client, rightUtf8.constData(), jack_port_name(m_inputPorts[1]));
+	}
+
+	m_currentInputSource = deviceName.isEmpty() ? QString() : leftSource;
+	auto* cm = ConfigManager::inst();
+	cm->setValue(audioJackClass, getInputKeyByChannel(0), leftSource);
+	if (m_inputPorts.size() > 1)
+	{
+		cm->setValue(audioJackClass, getInputKeyByChannel(1), rightSource);
+	}
+	return true;
 }
 
 void AudioJack::registerPort(AudioBusHandle* port)

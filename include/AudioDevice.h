@@ -27,6 +27,8 @@
 
 #include <span>
 #include <QMutex>
+#include <QString>
+#include <QStringList>
 #include <samplerate.h>
 
 #include "LmmsTypes.h"
@@ -59,6 +61,15 @@ public:
 	{
 		return m_supportsCapture;
 	}
+
+	//! Enumerate live audio capture devices/sources exposed by this backend.
+	virtual QStringList availableCaptureDevices() const { return {}; }
+
+	//! Active capture device/source identifier (empty string = system default).
+	virtual QString currentCaptureDevice() const { return {}; }
+
+	//! Hot-switch the active capture device/source without restarting the app.
+	virtual bool setCaptureDevice(const QString& deviceName, QString* errorOut = nullptr);
 
 	inline sample_rate_t sampleRate() const
 	{

@@ -514,6 +514,19 @@ private slots:
 		rec->setPunchRange(TimePos(-1), TimePos(-1));
 		rec->setLatencyCompEnabled(true);
 	}
+
+	void captureDeviceInterfaceFallback()
+	{
+		AudioEngine* ae = Engine::audioEngine();
+		QVERIFY(ae && ae->audioDev());
+		AudioDevice* dev = ae->audioDev();
+		// Dummy backend exposes no capture devices and rejects hot-switching with a clear message
+		QVERIFY(dev->availableCaptureDevices().isEmpty());
+		QVERIFY(dev->currentCaptureDevice().isEmpty());
+		QString err;
+		QVERIFY(!dev->setCaptureDevice(QStringLiteral("Nonexistent Mic"), &err));
+		QVERIFY(!err.isEmpty());
+	}
 };
 
 QTEST_GUILESS_MAIN(AudioRecorderTest)

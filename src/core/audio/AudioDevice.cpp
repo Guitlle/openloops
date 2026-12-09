@@ -90,6 +90,15 @@ void AudioDevice::renamePort(AudioBusHandle*)
 {
 }
 
+bool AudioDevice::setCaptureDevice(const QString&, QString* errorOut)
+{
+	if (errorOut)
+	{
+		*errorOut = QStringLiteral("Current audio backend does not support live capture device switching.");
+	}
+	return false;
+}
+
 void AudioDevice::toInt16leInterleaved(std::span<const SampleFrame> src, std::span<int_sample_t> dst)
 {
 	// FIXME: SampleFrame is hardcoded stereo (DEFAULT_CHANNELS) so this function cannot fully respect

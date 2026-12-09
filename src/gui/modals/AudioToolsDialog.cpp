@@ -521,6 +521,19 @@ void AudioToolsDialog::buildUi()
 	recTopRow->addStretch(1);
 	recVBox->addLayout(recTopRow);
 
+	auto* recDevRow = new QHBoxLayout();
+	recDevRow->addWidget(new QLabel(tr("Input Device:"), recGroup));
+	m_inputDeviceCombo = new QComboBox(recGroup);
+	m_inputDeviceCombo->setMinimumWidth(260);
+	m_inputDeviceCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	m_inputDeviceCombo->setToolTip(tr("Select live audio input device/port (switches immediately without restarting)"));
+	recDevRow->addWidget(m_inputDeviceCombo, 1);
+
+	m_refreshDevicesBtn = new QPushButton(tr("↻ Rescan"), recGroup);
+	m_refreshDevicesBtn->setToolTip(tr("Rescan connected microphones and audio interfaces"));
+	recDevRow->addWidget(m_refreshDevicesBtn);
+	recVBox->addLayout(recDevRow);
+
 	auto* recOptsRow = new QHBoxLayout();
 	recOptsRow->addWidget(new QLabel(tr("Count-In:"), recGroup));
 	m_countInCombo = new QComboBox(recGroup);
@@ -897,6 +910,8 @@ void AudioToolsDialog::buildUi()
 	// ------------------------------------------------------------------
 	connect(m_newTrackBtn, &QPushButton::clicked, this, &AudioToolsDialog::onNewAudioTrackClicked);
 	connect(m_trackCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &AudioToolsDialog::onTrackComboChanged);
+	connect(m_inputDeviceCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &AudioToolsDialog::onInputDeviceChanged);
+	connect(m_refreshDevicesBtn, &QPushButton::clicked, this, &AudioToolsDialog::refreshInputDevices);
 	connect(m_inputModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &AudioToolsDialog::onInputModeChanged);
 	connect(m_inputGainSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &AudioToolsDialog::onInputGainChanged);
 	connect(m_monitorCheck, &QCheckBox::toggled, this, &AudioToolsDialog::onMonitorToggled);
@@ -953,15 +968,12 @@ SampleClip* AudioToolsDialog::targetClip() const
 void AudioToolsDialog::refreshState()
 {
 	refreshTrackList();
+	refreshInputDevices();
 	syncControlsFromClip();
 	updateAnalysisLabel();
 
 	if (AudioEngine* ae = Engine::audioEngine())
 	{
-		const bool cap = ae->audioDev() && ae->audioDev()->supportsCapture();
-		m_captureStatusLabel->setText(cap
-			? tr("Input Ready (%1)").arg(ae->audioDevName())
-			: tr("No Capture Backend (%1 — switch to PortAudio/JACK in Settings)").arg(ae->audioDevName()));
 		if (AudioRecorder* rec = ae->audioRecorder())
 		{
 			QSignalBlocker b1(m_inputModeCombo);
@@ -1028,6 +1040,64 @@ void AudioToolsDialog::refreshTrackList()
 	{
 		QSignalBlocker bm(m_monitorCheck);
 		m_monitorCheck->setChecked(cur->isMonitorInput());
+	}
+}
+
+void AudioToolsDialog::refreshInputDevices()
+{
+	if (!m_inputDeviceCombo) { return; }
+	QSignalBlocker b(m_inputDeviceCombo);
+	m_inputDeviceCombo->clear();
+
+	AudioEngine* ae = Engine::audioEngine();
+	AudioDevice* dev = ae ? ae->audioDev() : nullptr;
+	if (!ae || !dev)
+	{
+		m_inputDeviceCombo->addItem(tr("No audio backend active"));
+		m_inputDeviceCombo->setEnabled(false);
+		m_captureStatusLabel->setStyleSheet(QStringLiteral("color: #f87171; font-size: 11px;"));
+		m_captureStatusLabel->setText(tr("No Audio Backend"));
+		return;
+	}
+
+	const QStringList devices = dev->availableCaptureDevices();
+	const bool capReady = dev->supportsCapture();
+	const bool canSwitch = capReady || !devices.isEmpty();
+
+	if (!canSwitch)
+	{
+		m_inputDeviceCombo->addItem(tr("No capture on %1 — switch to SDL / JACK / PortAudio in Settings").arg(ae->audioDevName()));
+		m_inputDeviceCombo->setEnabled(false);
+		m_captureStatusLabel->setStyleSheet(QStringLiteral("color: #fbbf24; font-size: 11px;"));
+		m_captureStatusLabel->setText(tr("No Capture Backend (%1 — switch to SDL / JACK / PortAudio)").arg(ae->audioDevName()));
+		return;
+	}
+
+	m_inputDeviceCombo->setEnabled(true);
+	m_inputDeviceCombo->addItem(tr("[System Default]"), QString());
+	for (const QString& d : devices)
+	{
+		m_inputDeviceCombo->addItem(d, d);
+	}
+
+	const QString activeDev = dev->currentCaptureDevice();
+	int matchIdx = m_inputDeviceCombo->findData(activeDev);
+	if (matchIdx < 0 && !activeDev.isEmpty())
+	{
+		m_inputDeviceCombo->addItem(activeDev, activeDev);
+		matchIdx = m_inputDeviceCombo->count() - 1;
+	}
+	m_inputDeviceCombo->setCurrentIndex(matchIdx >= 0 ? matchIdx : 0);
+
+	if (capReady)
+	{
+		m_captureStatusLabel->setStyleSheet(QStringLiteral("color: #4ade80; font-size: 11px;"));
+		m_captureStatusLabel->setText(tr("Input Ready (%1)").arg(ae->audioDevName()));
+	}
+	else
+	{
+		m_captureStatusLabel->setStyleSheet(QStringLiteral("color: #fbbf24; font-size: 11px;"));
+		m_captureStatusLabel->setText(tr("Select an input device (%1)").arg(ae->audioDevName()));
 	}
 }
 
@@ -1237,6 +1307,29 @@ void AudioToolsDialog::onTrackComboChanged(int)
 		st->setRecordArmed(true);
 		QSignalBlocker b(m_monitorCheck);
 		m_monitorCheck->setChecked(st->isMonitorInput());
+	}
+}
+
+void AudioToolsDialog::onInputDeviceChanged(int index)
+{
+	if (!m_inputDeviceCombo || index < 0) { return; }
+	AudioEngine* ae = Engine::audioEngine();
+	AudioDevice* dev = ae ? ae->audioDev() : nullptr;
+	if (!ae || !dev) { return; }
+
+	const QString devName = m_inputDeviceCombo->itemData(index).toString();
+	QString err;
+	if (dev->setCaptureDevice(devName, &err))
+	{
+		m_captureStatusLabel->setStyleSheet(QStringLiteral("color: #4ade80; font-size: 11px;"));
+		m_captureStatusLabel->setText(tr("Input Ready (%1)").arg(ae->audioDevName()));
+	}
+	else
+	{
+		m_captureStatusLabel->setStyleSheet(QStringLiteral("color: #f87171; font-size: 11px;"));
+		m_captureStatusLabel->setText(err.isEmpty()
+			? tr("Failed to open input device (%1)").arg(ae->audioDevName())
+			: tr("Input Error: %1").arg(err));
 	}
 }
 

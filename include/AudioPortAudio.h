@@ -80,6 +80,10 @@ public:
 
 	static auto name() -> QString { return QT_TRANSLATE_NOOP("AudioDeviceSetupWidget", "PortAudio"); }
 
+	QStringList availableCaptureDevices() const override;
+	QString currentCaptureDevice() const override;
+	bool setCaptureDevice(const QString& deviceName, QString* errorOut = nullptr) override;
+
 private:
 	void startProcessingImpl() override;
 	void stopProcessingImpl() override;
@@ -90,6 +94,9 @@ private:
 	detail::PortAudioInitializationGuard m_initGuard;
 	PaStream* m_paStream = nullptr;
 	int m_inputChannels = 0;
+	PaDeviceIndex m_outputDeviceIndex = paNoDevice;
+	int m_outputChannels = 0;
+	QString m_currentInputDevice;
 	std::vector<SampleFrame> m_inputScratch;
 };
 } // namespace lmms
