@@ -17,14 +17,207 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 
+#include <QCoreApplication>
 #include <QDebug>
+#include <QGuiApplication>
+#include <QSocketNotifier>
+#include <QThread>
+#include <QTimer>
 #include <QWidget>
 
 #include "lmmsversion.h"
 
+#if !defined(_WIN32) && !defined(__APPLE__) && __has_include(<X11/Xlib.h>)
+#define OPENLOOPS_HAS_X11_HEADERS 1
+#include <dlfcn.h>
+#include <X11/Xlib.h>
+#undef None
+#undef Bool
+#undef Status
+#undef KeyPress
+#undef KeyRelease
+#undef FocusIn
+#undef FocusOut
+#undef FontChange
+#undef CursorShape
+#endif
+
 namespace lmms
 {
+
+namespace
+{
+
+// Marks whether the current thread is actively inside an audio-thread CLAP call.
+// Guarantees hostIsAudioThread() == true and hostIsMainThread() == false inside
+// start_processing(), process(), and stop_processing() — even in single-threaded
+// offline freeze/bounce or headless unit tests!
+thread_local bool t_inClapAudioCallback = false;
+
+struct AudioThreadScope
+{
+	bool prev = false;
+	AudioThreadScope() : prev(t_inClapAudioCallback) { t_inClapAudioCallback = true; }
+	~AudioThreadScope() { t_inClapAudioCallback = prev; }
+};
+
+bool isWaylandPlatform()
+{
+	return QGuiApplication::instance() != nullptr
+		&& QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
+}
+
+#ifdef OPENLOOPS_HAS_X11_HEADERS
+struct X11Api
+{
+	void* lib = nullptr;
+	Display* (*openDisplay)(const char*) = nullptr;
+	int (*closeDisplay)(Display*) = nullptr;
+	int (*defaultScreen)(Display*) = nullptr;
+	Window (*rootWindow)(Display*, int) = nullptr;
+	unsigned long (*blackPixel)(Display*, int) = nullptr;
+	Window (*createSimpleWindow)(Display*, Window, int, int, unsigned int, unsigned int, unsigned int, unsigned long, unsigned long) = nullptr;
+	int (*destroyWindow)(Display*, Window) = nullptr;
+	int (*mapWindow)(Display*, Window) = nullptr;
+	int (*unmapWindow)(Display*, Window) = nullptr;
+	int (*resizeWindow)(Display*, Window, unsigned int, unsigned int) = nullptr;
+	int (*storeName)(Display*, Window, const char*) = nullptr;
+	Atom (*internAtom)(Display*, const char*, int) = nullptr;
+	int (*setWMProtocols)(Display*, Window, Atom*, int) = nullptr;
+	int (*selectInput)(Display*, Window, long) = nullptr;
+	int (*flush)(Display*) = nullptr;
+	int (*pending)(Display*) = nullptr;
+	int (*nextEvent)(Display*, XEvent*) = nullptr;
+	int (*connectionNumber)(Display*) = nullptr;
+
+	bool loaded() const { return lib != nullptr && openDisplay != nullptr; }
+
+	static const X11Api& inst()
+	{
+		static X11Api api = []() {
+			X11Api a;
+			a.lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+			if (!a.lib) { a.lib = dlopen("libX11.so", RTLD_LAZY | RTLD_LOCAL); }
+			if (!a.lib) { return a; }
+			auto loadSym = [&](auto& fn, const char* name) {
+				fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(dlsym(a.lib, name));
+			};
+			loadSym(a.openDisplay, "XOpenDisplay");
+			loadSym(a.closeDisplay, "XCloseDisplay");
+			loadSym(a.defaultScreen, "XDefaultScreen");
+			loadSym(a.rootWindow, "XRootWindow");
+			loadSym(a.blackPixel, "XBlackPixel");
+			loadSym(a.createSimpleWindow, "XCreateSimpleWindow");
+			loadSym(a.destroyWindow, "XDestroyWindow");
+			loadSym(a.mapWindow, "XMapWindow");
+			loadSym(a.unmapWindow, "XUnmapWindow");
+			loadSym(a.resizeWindow, "XResizeWindow");
+			loadSym(a.storeName, "XStoreName");
+			loadSym(a.internAtom, "XInternAtom");
+			loadSym(a.setWMProtocols, "XSetWMProtocols");
+			loadSym(a.selectInput, "XSelectInput");
+			loadSym(a.flush, "XFlush");
+			loadSym(a.pending, "XPending");
+			loadSym(a.nextEvent, "XNextEvent");
+			loadSym(a.connectionNumber, "XConnectionNumber");
+			if (!a.openDisplay || !a.closeDisplay || !a.createSimpleWindow || !a.destroyWindow
+				|| !a.mapWindow || !a.resizeWindow || !a.flush || !a.pending || !a.nextEvent
+				|| !a.connectionNumber || !a.defaultScreen || !a.rootWindow || !a.blackPixel)
+			{
+				dlclose(a.lib);
+				a = X11Api{};
+			}
+			return a;
+		}();
+		return api;
+	}
+};
+#endif
+
+} // namespace
+
+struct ClapPluginInstance::HostEventSupport
+{
+	struct FdWatch
+	{
+		QSocketNotifier* read = nullptr;
+		QSocketNotifier* write = nullptr;
+		QSocketNotifier* error = nullptr;
+		clap_posix_fd_flags_t flags = 0;
+
+		void clear()
+		{
+			if (read) { read->setEnabled(false); delete read; read = nullptr; }
+			if (write) { write->setEnabled(false); delete write; write = nullptr; }
+			if (error) { error->setEnabled(false); delete error; error = nullptr; }
+			flags = 0;
+		}
+	};
+
+	QTimer* pumpTimer = nullptr;
+	std::unordered_map<clap_id, QTimer*> timers;
+	clap_id nextTimerId = 1;
+	std::unordered_map<int, FdWatch> fdWatches;
+
+#ifdef OPENLOOPS_HAS_X11_HEADERS
+	Display* x11Display = nullptr;
+	Window x11Window = 0;
+	Atom wmDeleteAtom = 0;
+	QSocketNotifier* x11Notifier = nullptr;
+	uint32_t x11Width = 0;
+	uint32_t x11Height = 0;
+
+	void destroyXWaylandWindow()
+	{
+		if (x11Notifier)
+		{
+			x11Notifier->setEnabled(false);
+			delete x11Notifier;
+			x11Notifier = nullptr;
+		}
+		const auto& x11 = X11Api::inst();
+		if (x11Display && x11.loaded())
+		{
+			if (x11Window != 0)
+			{
+				x11.destroyWindow(x11Display, x11Window);
+				x11Window = 0;
+			}
+			x11.flush(x11Display);
+			x11.closeDisplay(x11Display);
+			x11Display = nullptr;
+		}
+		wmDeleteAtom = 0;
+		x11Width = 0;
+		x11Height = 0;
+	}
+#endif
+
+	~HostEventSupport()
+	{
+		if (pumpTimer)
+		{
+			pumpTimer->stop();
+			delete pumpTimer;
+			pumpTimer = nullptr;
+		}
+		for (auto& [id, timer] : timers)
+		{
+			if (timer) { timer->stop(); delete timer; }
+		}
+		timers.clear();
+		for (auto& [fd, watch] : fdWatches)
+		{
+			watch.clear();
+		}
+		fdWatches.clear();
+#ifdef OPENLOOPS_HAS_X11_HEADERS
+		destroyXWaylandWindow();
+#endif
+	}
+};
 
 // ============================================================================
 // Event Lists
@@ -122,7 +315,7 @@ ClapPluginInstance::ClapPluginInstance(
 
 	m_state.store(State::Initialized, std::memory_order_release);
 	queryExtensions();
-	updateLatency();
+	ensureEventSupport();
 }
 
 ClapPluginInstance::~ClapPluginInstance()
@@ -130,6 +323,7 @@ ClapPluginInstance::~ClapPluginInstance()
 	closeGui();
 	stopProcessing();
 	deactivate();
+	cleanupEventSupport();
 
 	if (m_plugin && m_plugin->destroy)
 	{
@@ -137,6 +331,26 @@ ClapPluginInstance::~ClapPluginInstance()
 		m_plugin = nullptr;
 	}
 	m_state.store(State::Created, std::memory_order_release);
+}
+
+void ClapPluginInstance::ensureEventSupport()
+{
+	if (m_eventSupport) { return; }
+	QCoreApplication* app = QCoreApplication::instance();
+	if (!app || QThread::currentThread() != app->thread()) { return; }
+
+	m_eventSupport = std::make_unique<HostEventSupport>();
+	m_eventSupport->pumpTimer = new QTimer();
+	m_eventSupport->pumpTimer->setInterval(16);
+	QObject::connect(m_eventSupport->pumpTimer, &QTimer::timeout, m_eventSupport->pumpTimer, [this]() {
+		processMainThreadCallbacks();
+	});
+	m_eventSupport->pumpTimer->start();
+}
+
+void ClapPluginInstance::cleanupEventSupport()
+{
+	m_eventSupport.reset();
 }
 
 void ClapPluginInstance::initHostStruct()
@@ -169,6 +383,10 @@ void ClapPluginInstance::queryExtensions()
 		m_plugin->get_extension(m_plugin, CLAP_EXT_LATENCY));
 	m_extGui = static_cast<const clap_plugin_gui_t*>(
 		m_plugin->get_extension(m_plugin, CLAP_EXT_GUI));
+	m_extTimerSupport = static_cast<const clap_plugin_timer_support_t*>(
+		m_plugin->get_extension(m_plugin, CLAP_EXT_TIMER_SUPPORT));
+	m_extPosixFdSupport = static_cast<const clap_plugin_posix_fd_support_t*>(
+		m_plugin->get_extension(m_plugin, CLAP_EXT_POSIX_FD_SUPPORT));
 
 	if (m_extAudioPorts && m_extAudioPorts->count)
 	{
@@ -184,6 +402,10 @@ void ClapPluginInstance::queryExtensions()
 
 void ClapPluginInstance::updateLatency()
 {
+	// Per CLAP spec, clap_plugin_latency.get() must only be called when activated
+	const auto cur = m_state.load(std::memory_order_acquire);
+	if (cur != State::Activated && cur != State::Processing) { return; }
+
 	if (m_plugin && m_extLatency && m_extLatency->get)
 	{
 		m_latencySamples.store(m_extLatency->get(m_plugin), std::memory_order_relaxed);
@@ -239,6 +461,9 @@ bool ClapPluginInstance::startProcessing()
 	if (cur == State::Processing) { return true; }
 	if (cur != State::Activated) { return false; }
 
+	AudioThreadScope audioScope;
+	m_audioThreadId.store(std::this_thread::get_id(), std::memory_order_relaxed);
+
 	if (m_plugin->start_processing && !m_plugin->start_processing(m_plugin))
 	{
 		qWarning() << "CLAP: start_processing() failed for" << QString::fromStdString(m_pluginId);
@@ -254,6 +479,7 @@ void ClapPluginInstance::stopProcessing()
 	if (!m_plugin) { return; }
 	if (m_state.load(std::memory_order_acquire) == State::Processing)
 	{
+		AudioThreadScope audioScope;
 		if (m_plugin->stop_processing) { m_plugin->stop_processing(m_plugin); }
 		m_state.store(State::Activated, std::memory_order_release);
 	}
@@ -283,6 +509,9 @@ void ClapPluginInstance::process(
 		return;
 	}
 
+	AudioThreadScope audioScope;
+	m_audioThreadId.store(std::this_thread::get_id(), std::memory_order_relaxed);
+
 	if (cur == State::Activated && !startProcessing())
 	{
 		for (uint32_t i = 0; i < frames; ++i)
@@ -294,7 +523,6 @@ void ClapPluginInstance::process(
 	}
 
 	const uint32_t n = std::min(frames, m_maxFrames);
-	m_audioThreadId.store(std::this_thread::get_id(), std::memory_order_relaxed);
 
 	// Deinterleave main input into pre-allocated planar buffers
 	if (input)
@@ -716,14 +944,210 @@ bool ClapPluginInstance::hasGui() const
 		|| m_extGui->is_api_supported(m_plugin, api, true);
 }
 
+bool ClapPluginInstance::isEmbeddedGuiSupported() const
+{
+	if (!m_plugin || !m_extGui || !m_extGui->is_api_supported) { return false; }
+	if (isWaylandPlatform())
+	{
+		// Under Wayland, Qt widget winId() is a Wayland surface, not an X11 Window ID.
+		// X11 plugins (like Surge XT / JUCE CLAPs) are hosted in a real XWayland window instead.
+		return false;
+	}
+	return m_extGui->is_api_supported(m_plugin, nativeWindowApi(), false);
+}
+
 bool ClapPluginInstance::openGui(QWidget* parentContainer)
 {
 	if (!hasGui()) { return false; }
 	if (m_guiOpen) { return true; }
 
+	ensureEventSupport();
+
 	const char* api = nativeWindowApi();
-	const bool canEmbed = parentContainer != nullptr && m_extGui->is_api_supported(m_plugin, api, false);
+	const bool onWayland = isWaylandPlatform();
+	const bool supportsNonFloating = m_extGui->is_api_supported(m_plugin, api, false);
+	const bool supportsFloating = m_extGui->is_api_supported(m_plugin, api, true);
+
+	// 1. Wayland path: NEVER pass Qt's Wayland winId() to CLAP_WINDOW_API_X11.
+	if (onWayland)
+	{
+		if (supportsFloating)
+		{
+			if (!m_extGui->create || !m_extGui->create(m_plugin, api, true))
+			{
+				return false;
+			}
+			if (m_extGui->suggest_title && descriptor() && descriptor()->name)
+			{
+				m_extGui->suggest_title(m_plugin, descriptor()->name);
+			}
+			if (m_extGui->show && !m_extGui->show(m_plugin))
+			{
+				if (m_extGui->destroy) { m_extGui->destroy(m_plugin); }
+				return false;
+			}
+			m_guiParentContainer = nullptr;
+			m_guiOpen = true;
+			m_guiFloating = true;
+			return true;
+		}
+
+#ifdef OPENLOOPS_HAS_X11_HEADERS
+		if (supportsNonFloating && m_eventSupport)
+		{
+			const auto& x11 = X11Api::inst();
+			if (!x11.loaded())
+			{
+				qWarning() << "CLAP: libX11.so.6 not available for XWayland GUI hosting";
+				return false;
+			}
+
+			if (!m_extGui->create || !m_extGui->create(m_plugin, api, false))
+			{
+				return false;
+			}
+
+			uint32_t w = 900;
+			uint32_t h = 600;
+			if (m_extGui->get_size)
+			{
+				uint32_t pw = 0;
+				uint32_t ph = 0;
+				if (m_extGui->get_size(m_plugin, &pw, &ph) && pw > 0 && ph > 0)
+				{
+					w = pw;
+					h = ph;
+				}
+			}
+
+			Display* dpy = x11.openDisplay(nullptr);
+			if (!dpy)
+			{
+				qWarning() << "CLAP: XOpenDisplay(nullptr) failed — is XWayland running?";
+				if (m_extGui->destroy) { m_extGui->destroy(m_plugin); }
+				return false;
+			}
+
+			const int screen = x11.defaultScreen(dpy);
+			const Window root = x11.rootWindow(dpy, screen);
+			const unsigned long black = x11.blackPixel(dpy, screen);
+			const Window xwin = x11.createSimpleWindow(dpy, root, 0, 0, w, h, 0, black, black);
+			if (xwin == 0)
+			{
+				x11.closeDisplay(dpy);
+				if (m_extGui->destroy) { m_extGui->destroy(m_plugin); }
+				return false;
+			}
+
+			const char* title = (descriptor() && descriptor()->name && descriptor()->name[0] != '\0')
+				? descriptor()->name
+				: m_pluginId.c_str();
+			if (x11.storeName) { x11.storeName(dpy, xwin, title); }
+
+			Atom wmDelete = 0;
+			if (x11.internAtom && x11.setWMProtocols)
+			{
+				wmDelete = x11.internAtom(dpy, "WM_DELETE_WINDOW", 0);
+				if (wmDelete != 0)
+				{
+					x11.setWMProtocols(dpy, xwin, &wmDelete, 1);
+				}
+			}
+			if (x11.selectInput)
+			{
+				x11.selectInput(dpy, xwin, StructureNotifyMask);
+			}
+
+			x11.mapWindow(dpy, xwin);
+			x11.flush(dpy);
+
+			clap_window_t win{};
+			win.api = api;
+			win.x11 = static_cast<clap_xwnd>(xwin);
+			if (m_extGui->set_parent && !m_extGui->set_parent(m_plugin, &win))
+			{
+				x11.destroyWindow(dpy, xwin);
+				x11.flush(dpy);
+				x11.closeDisplay(dpy);
+				if (m_extGui->destroy) { m_extGui->destroy(m_plugin); }
+				return false;
+			}
+
+			if (m_extGui->show && !m_extGui->show(m_plugin))
+			{
+				if (m_extGui->destroy) { m_extGui->destroy(m_plugin); }
+				x11.destroyWindow(dpy, xwin);
+				x11.flush(dpy);
+				x11.closeDisplay(dpy);
+				return false;
+			}
+			x11.flush(dpy);
+
+			m_eventSupport->x11Display = dpy;
+			m_eventSupport->x11Window = xwin;
+			m_eventSupport->wmDeleteAtom = wmDelete;
+			m_eventSupport->x11Width = w;
+			m_eventSupport->x11Height = h;
+
+			const int xfd = x11.connectionNumber(dpy);
+			m_eventSupport->x11Notifier = new QSocketNotifier(xfd, QSocketNotifier::Read);
+			QObject::connect(m_eventSupport->x11Notifier, &QSocketNotifier::activated,
+				m_eventSupport->x11Notifier, [this]() {
+					if (!m_eventSupport || !m_eventSupport->x11Display) { return; }
+					const auto& x11Api = X11Api::inst();
+					Display* d = m_eventSupport->x11Display;
+					bool shouldClose = false;
+					while (d && x11Api.pending(d) > 0)
+					{
+						XEvent ev{};
+						x11Api.nextEvent(d, &ev);
+						if (ev.type == ClientMessage
+							&& m_eventSupport->wmDeleteAtom != 0
+							&& static_cast<Atom>(ev.xclient.data.l[0]) == m_eventSupport->wmDeleteAtom)
+						{
+							shouldClose = true;
+						}
+						else if (ev.type == ConfigureNotify
+							&& ev.xconfigure.window == m_eventSupport->x11Window)
+						{
+							const uint32_t nw = static_cast<uint32_t>(std::max(1, ev.xconfigure.width));
+							const uint32_t nh = static_cast<uint32_t>(std::max(1, ev.xconfigure.height));
+							if ((nw != m_eventSupport->x11Width || nh != m_eventSupport->x11Height)
+								&& m_plugin && m_extGui && m_extGui->can_resize && m_extGui->can_resize(m_plugin))
+							{
+								uint32_t adjW = nw;
+								uint32_t adjH = nh;
+								if (m_extGui->adjust_size) { m_extGui->adjust_size(m_plugin, &adjW, &adjH); }
+								if (m_extGui->set_size && m_extGui->set_size(m_plugin, adjW, adjH))
+								{
+									m_eventSupport->x11Width = adjW;
+									m_eventSupport->x11Height = adjH;
+								}
+							}
+						}
+					}
+					if (shouldClose)
+					{
+						QTimer::singleShot(0, m_eventSupport->pumpTimer, [this]() {
+							closeGui();
+							if (m_guiClosedCb) { m_guiClosedCb(); }
+						});
+					}
+				});
+
+			m_guiParentContainer = nullptr;
+			m_guiOpen = true;
+			m_guiFloating = true;
+			return true;
+		}
+#endif
+		return false;
+	}
+
+	// 2. Native X11 / Win32 / Cocoa path: embed directly inside parentContainer when supported
+	const bool canEmbed = parentContainer != nullptr && supportsNonFloating;
 	const bool floating = !canEmbed;
+	if (floating && !supportsFloating) { return false; }
 
 	if (!m_extGui->create || !m_extGui->create(m_plugin, api, floating))
 	{
@@ -734,12 +1158,12 @@ bool ClapPluginInstance::openGui(QWidget* parentContainer)
 	{
 		uint32_t w = 640;
 		uint32_t h = 400;
-		if (m_extGui->get_size && m_extGui->get_size(m_plugin, &w, &h))
+		if (m_extGui->get_size && m_extGui->get_size(m_plugin, &w, &h) && w > 0 && h > 0)
 		{
-			parentContainer->setMinimumSize(static_cast<int>(w), static_cast<int>(h));
-			parentContainer->resize(static_cast<int>(w), static_cast<int>(h));
+			parentContainer->setFixedSize(static_cast<int>(w), static_cast<int>(h));
 		}
 
+		parentContainer->setAttribute(Qt::WA_NativeWindow, true);
 		clap_window_t win{};
 		win.api = api;
 #if defined(_WIN32)
@@ -755,6 +1179,10 @@ bool ClapPluginInstance::openGui(QWidget* parentContainer)
 			return false;
 		}
 	}
+	else if (floating && m_extGui->suggest_title && descriptor() && descriptor()->name)
+	{
+		m_extGui->suggest_title(m_plugin, descriptor()->name);
+	}
 
 	if (m_extGui->show && !m_extGui->show(m_plugin))
 	{
@@ -762,6 +1190,7 @@ bool ClapPluginInstance::openGui(QWidget* parentContainer)
 		return false;
 	}
 
+	m_guiParentContainer = floating ? nullptr : parentContainer;
 	m_guiOpen = true;
 	m_guiFloating = floating;
 	return true;
@@ -772,6 +1201,13 @@ void ClapPluginInstance::closeGui()
 	if (!m_guiOpen || !m_plugin || !m_extGui) { return; }
 	if (m_extGui->hide) { m_extGui->hide(m_plugin); }
 	if (m_extGui->destroy) { m_extGui->destroy(m_plugin); }
+#ifdef OPENLOOPS_HAS_X11_HEADERS
+	if (m_eventSupport)
+	{
+		m_eventSupport->destroyXWaylandWindow();
+	}
+#endif
+	m_guiParentContainer = nullptr;
 	m_guiOpen = false;
 	m_guiFloating = false;
 }
@@ -827,6 +1263,17 @@ const void* ClapPluginInstance::hostGetExtension(const clap_host_t*, const char*
 		&ClapPluginInstance::hostGuiRequestHide,
 		&ClapPluginInstance::hostGuiClosed
 	};
+	static const clap_host_timer_support_t hostTimerExt = {
+		&ClapPluginInstance::hostTimerRegister,
+		&ClapPluginInstance::hostTimerUnregister
+	};
+#if !defined(_WIN32)
+	static const clap_host_posix_fd_support_t hostPosixFdExt = {
+		&ClapPluginInstance::hostPosixFdRegister,
+		&ClapPluginInstance::hostPosixFdModify,
+		&ClapPluginInstance::hostPosixFdUnregister
+	};
+#endif
 
 	if (std::strcmp(extensionId, CLAP_EXT_LOG) == 0) { return &hostLogExt; }
 	if (std::strcmp(extensionId, CLAP_EXT_THREAD_CHECK) == 0) { return &hostThreadCheckExt; }
@@ -834,6 +1281,10 @@ const void* ClapPluginInstance::hostGetExtension(const clap_host_t*, const char*
 	if (std::strcmp(extensionId, CLAP_EXT_LATENCY) == 0) { return &hostLatencyExt; }
 	if (std::strcmp(extensionId, CLAP_EXT_STATE) == 0) { return &hostStateExt; }
 	if (std::strcmp(extensionId, CLAP_EXT_GUI) == 0) { return &hostGuiExt; }
+	if (std::strcmp(extensionId, CLAP_EXT_TIMER_SUPPORT) == 0) { return &hostTimerExt; }
+#if !defined(_WIN32)
+	if (std::strcmp(extensionId, CLAP_EXT_POSIX_FD_SUPPORT) == 0) { return &hostPosixFdExt; }
+#endif
 	return nullptr;
 }
 
@@ -861,14 +1312,22 @@ void ClapPluginInstance::hostLog(const clap_host_t*, clap_log_severity severity,
 
 bool ClapPluginInstance::hostIsMainThread(const clap_host_t* host)
 {
+	if (t_inClapAudioCallback) { return false; }
+	if (QCoreApplication* app = QCoreApplication::instance())
+	{
+		return QThread::currentThread() == app->thread();
+	}
 	auto* self = static_cast<const ClapPluginInstance*>(host->host_data);
 	return self && std::this_thread::get_id() == self->m_mainThreadId;
 }
 
 bool ClapPluginInstance::hostIsAudioThread(const clap_host_t* host)
 {
+	if (t_inClapAudioCallback) { return true; }
 	auto* self = static_cast<const ClapPluginInstance*>(host->host_data);
-	return self && std::this_thread::get_id() == self->m_audioThreadId.load(std::memory_order_relaxed);
+	if (!self) { return false; }
+	const auto tid = self->m_audioThreadId.load(std::memory_order_relaxed);
+	return tid != std::thread::id{} && std::this_thread::get_id() == tid;
 }
 
 void ClapPluginInstance::hostParamsRescan(const clap_host_t* host, clap_param_rescan_flags)
@@ -897,7 +1356,31 @@ void ClapPluginInstance::hostGuiResizeHintsChanged(const clap_host_t*) {}
 bool ClapPluginInstance::hostGuiRequestResize(const clap_host_t* host, uint32_t width, uint32_t height)
 {
 	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
-	if (!self) { return false; }
+	if (!self || width == 0 || height == 0) { return false; }
+
+#ifdef OPENLOOPS_HAS_X11_HEADERS
+	if (self->m_eventSupport && self->m_eventSupport->x11Display && self->m_eventSupport->x11Window != 0)
+	{
+		const auto& x11 = X11Api::inst();
+		if (x11.loaded())
+		{
+			x11.resizeWindow(self->m_eventSupport->x11Display, self->m_eventSupport->x11Window, width, height);
+			x11.flush(self->m_eventSupport->x11Display);
+			self->m_eventSupport->x11Width = width;
+			self->m_eventSupport->x11Height = height;
+		}
+		if (self->m_guiResizeCb) { self->m_guiResizeCb(width, height); }
+		return true;
+	}
+#endif
+
+	if (self->m_guiParentContainer)
+	{
+		self->m_guiParentContainer->setFixedSize(static_cast<int>(width), static_cast<int>(height));
+		if (self->m_guiResizeCb) { self->m_guiResizeCb(width, height); }
+		return true;
+	}
+
 	if (self->m_guiResizeCb)
 	{
 		self->m_guiResizeCb(width, height);
@@ -913,8 +1396,117 @@ void ClapPluginInstance::hostGuiClosed(const clap_host_t* host, bool wasDestroye
 {
 	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
 	if (!self) { return; }
-	if (wasDestroyed) { self->m_guiOpen = false; }
+	if (wasDestroyed)
+	{
+#ifdef OPENLOOPS_HAS_X11_HEADERS
+		if (self->m_eventSupport) { self->m_eventSupport->destroyXWaylandWindow(); }
+#endif
+		self->m_guiParentContainer = nullptr;
+		self->m_guiOpen = false;
+		self->m_guiFloating = false;
+	}
 	if (self->m_guiClosedCb) { self->m_guiClosedCb(); }
+}
+
+bool ClapPluginInstance::hostTimerRegister(const clap_host_t* host, uint32_t periodMs, clap_id* timerId)
+{
+	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
+	if (!self || !timerId) { return false; }
+	self->ensureEventSupport();
+	if (!self->m_eventSupport) { return false; }
+
+	const clap_id id = self->m_eventSupport->nextTimerId++;
+	auto* timer = new QTimer();
+	timer->setInterval(static_cast<int>(std::max<uint32_t>(periodMs, 10u)));
+	QObject::connect(timer, &QTimer::timeout, timer, [self, id]() {
+		if (self->m_plugin && self->m_extTimerSupport && self->m_extTimerSupport->on_timer)
+		{
+			self->m_extTimerSupport->on_timer(self->m_plugin, id);
+		}
+	});
+	self->m_eventSupport->timers[id] = timer;
+	timer->start();
+	*timerId = id;
+	return true;
+}
+
+bool ClapPluginInstance::hostTimerUnregister(const clap_host_t* host, clap_id timerId)
+{
+	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
+	if (!self || !self->m_eventSupport) { return false; }
+	auto it = self->m_eventSupport->timers.find(timerId);
+	if (it == self->m_eventSupport->timers.end()) { return false; }
+	if (it->second)
+	{
+		it->second->stop();
+		delete it->second;
+	}
+	self->m_eventSupport->timers.erase(it);
+	return true;
+}
+
+bool ClapPluginInstance::hostPosixFdRegister(const clap_host_t* host, int fd, clap_posix_fd_flags_t flags)
+{
+	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
+	if (!self || fd < 0) { return false; }
+	self->ensureEventSupport();
+	if (!self->m_eventSupport) { return false; }
+	if (self->m_eventSupport->fdWatches.count(fd) > 0)
+	{
+		return hostPosixFdModify(host, fd, flags);
+	}
+	self->m_eventSupport->fdWatches[fd] = HostEventSupport::FdWatch{};
+	return hostPosixFdModify(host, fd, flags);
+}
+
+bool ClapPluginInstance::hostPosixFdModify(const clap_host_t* host, int fd, clap_posix_fd_flags_t flags)
+{
+	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
+	if (!self || !self->m_eventSupport || fd < 0) { return false; }
+	auto it = self->m_eventSupport->fdWatches.find(fd);
+	if (it == self->m_eventSupport->fdWatches.end()) { return false; }
+
+	auto& w = it->second;
+	auto syncNotifier = [self, fd](QSocketNotifier*& notifier, QSocketNotifier::Type type,
+		clap_posix_fd_flags_t flagBit, bool enabled) {
+		if (enabled)
+		{
+			if (!notifier)
+			{
+				notifier = new QSocketNotifier(fd, type);
+				QObject::connect(notifier, &QSocketNotifier::activated, notifier, [self, fd, flagBit]() {
+					if (self->m_plugin && self->m_extPosixFdSupport && self->m_extPosixFdSupport->on_fd)
+					{
+						self->m_extPosixFdSupport->on_fd(self->m_plugin, fd, flagBit);
+					}
+				});
+			}
+			notifier->setEnabled(true);
+		}
+		else if (notifier)
+		{
+			notifier->setEnabled(false);
+			delete notifier;
+			notifier = nullptr;
+		}
+	};
+
+	syncNotifier(w.read, QSocketNotifier::Read, CLAP_POSIX_FD_READ, (flags & CLAP_POSIX_FD_READ) != 0);
+	syncNotifier(w.write, QSocketNotifier::Write, CLAP_POSIX_FD_WRITE, (flags & CLAP_POSIX_FD_WRITE) != 0);
+	syncNotifier(w.error, QSocketNotifier::Exception, CLAP_POSIX_FD_ERROR, (flags & CLAP_POSIX_FD_ERROR) != 0);
+	w.flags = flags;
+	return true;
+}
+
+bool ClapPluginInstance::hostPosixFdUnregister(const clap_host_t* host, int fd)
+{
+	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
+	if (!self || !self->m_eventSupport) { return false; }
+	auto it = self->m_eventSupport->fdWatches.find(fd);
+	if (it == self->m_eventSupport->fdWatches.end()) { return false; }
+	it->second.clear();
+	self->m_eventSupport->fdWatches.erase(it);
+	return true;
 }
 
 } // namespace lmms

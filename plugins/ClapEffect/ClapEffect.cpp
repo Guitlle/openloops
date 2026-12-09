@@ -14,10 +14,13 @@
 #include "ClapEffect.h"
 
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include "AudioBuffer.h"
@@ -103,12 +106,42 @@ ClapFxControlDialog::ClapFxControlDialog(ClapFxControls* controls)
 
 	if (inst && inst->hasGui())
 	{
-		auto* uiBtn = new QPushButton(tr("Show UI"), this);
-		uiBtn->setCheckable(true);
-		connect(uiBtn, &QPushButton::toggled, this, &ClapFxControlDialog::toggleNativeGui);
-		headerRow->addWidget(uiBtn);
+		m_uiBtn = new QPushButton(tr("Show UI"), this);
+		m_uiBtn->setCheckable(true);
+		connect(m_uiBtn, &QPushButton::toggled, this, &ClapFxControlDialog::toggleNativeGui);
+		headerRow->addWidget(m_uiBtn);
+
+		inst->setGuiClosedCallback([this]() {
+			if (m_uiBtn)
+			{
+				QSignalBlocker blocker(m_uiBtn);
+				m_uiBtn->setChecked(false);
+				m_uiBtn->setText(tr("Show UI"));
+			}
+			if (m_embedHost) { m_embedHost->hide(); }
+			if (m_paramsScroll) { m_paramsScroll->show(); }
+		});
+		inst->setGuiResizeCallback([this](uint32_t w, uint32_t h) {
+			if (m_embedHost && m_embedHost->isVisible())
+			{
+				m_embedHost->setFixedSize(static_cast<int>(w), static_cast<int>(h));
+				adjustSize();
+			}
+			else if (m_guiWindow && m_guiWindow->isVisible())
+			{
+				m_guiWindow->resize(static_cast<int>(w), static_cast<int>(h));
+			}
+		});
 	}
 	root->addLayout(headerRow);
+
+	if (inst && inst->isEmbeddedGuiSupported())
+	{
+		m_embedHost = new QWidget(this);
+		m_embedHost->setAttribute(Qt::WA_NativeWindow, true);
+		m_embedHost->hide();
+		root->addWidget(m_embedHost, 0, Qt::AlignCenter);
+	}
 
 	auto* scroll = new QScrollArea(this);
 	scroll->setWidgetResizable(true);
@@ -129,6 +162,7 @@ ClapFxControlDialog::ClapFxControlDialog(ClapFxControls* controls)
 	}
 
 	scroll->setWidget(gridHost);
+	m_paramsScroll = scroll;
 	root->addWidget(scroll, 1);
 	resize(360, 220);
 }
@@ -139,6 +173,8 @@ ClapFxControlDialog::~ClapFxControlDialog()
 	{
 		if (auto* inst = m_controls->clapInstance())
 		{
+			inst->setGuiClosedCallback(nullptr);
+			inst->setGuiResizeCallback(nullptr);
 			inst->closeGui();
 		}
 	}
@@ -149,6 +185,23 @@ ClapFxControlDialog::~ClapFxControlDialog()
 	}
 }
 
+void ClapFxControlDialog::showEvent(QShowEvent* event)
+{
+	EffectControlDialog::showEvent(event);
+	if (m_autoOpenedGui || !m_uiBtn) { return; }
+	if (QGuiApplication::platformName().contains(QStringLiteral("offscreen"), Qt::CaseInsensitive))
+	{
+		return;
+	}
+	m_autoOpenedGui = true;
+	QTimer::singleShot(0, this, [this]() {
+		if (m_uiBtn && !m_uiBtn->isChecked())
+		{
+			m_uiBtn->setChecked(true);
+		}
+	});
+}
+
 void ClapFxControlDialog::toggleNativeGui(bool checked)
 {
 	if (!m_controls) { return; }
@@ -157,25 +210,41 @@ void ClapFxControlDialog::toggleNativeGui(bool checked)
 
 	if (checked)
 	{
-		if (!m_guiWindow)
+		bool opened = false;
+		if (m_embedHost && inst->isEmbeddedGuiSupported())
 		{
-			m_guiWindow = new QDialog(this);
-			m_guiWindow->setAttribute(Qt::WA_NativeWindow, true);
-			if (inst->descriptor() && inst->descriptor()->name)
+			if (m_paramsScroll) { m_paramsScroll->hide(); }
+			m_embedHost->show();
+			opened = inst->openGui(m_embedHost);
+			if (opened)
 			{
-				m_guiWindow->setWindowTitle(QString::fromUtf8(inst->descriptor()->name));
+				adjustSize();
+			}
+			else
+			{
+				m_embedHost->hide();
+				if (m_paramsScroll) { m_paramsScroll->show(); }
 			}
 		}
-		m_guiWindow->show();
-		if (!inst->openGui(m_guiWindow))
+		else
 		{
-			m_guiWindow->hide();
+			opened = inst->openGui(nullptr);
+		}
+
+		if (m_uiBtn)
+		{
+			QSignalBlocker blocker(m_uiBtn);
+			m_uiBtn->setChecked(opened);
+			m_uiBtn->setText(opened ? tr("Hide UI") : tr("Show UI"));
 		}
 	}
 	else
 	{
 		inst->closeGui();
+		if (m_embedHost) { m_embedHost->hide(); }
+		if (m_paramsScroll) { m_paramsScroll->show(); }
 		if (m_guiWindow) { m_guiWindow->hide(); }
+		if (m_uiBtn) { m_uiBtn->setText(tr("Show UI")); }
 	}
 }
 

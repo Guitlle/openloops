@@ -22,6 +22,9 @@
 #include "Instrument.h"
 #include "InstrumentView.h"
 
+class QPushButton;
+class QShowEvent;
+
 namespace lmms
 {
 
@@ -74,11 +77,18 @@ public:
 	ClapInstrumentView(ClapInstrument* instrument, QWidget* parent);
 	~ClapInstrumentView() override;
 
+protected:
+	void showEvent(QShowEvent* event) override;
+
 private slots:
 	void toggleNativeGui(bool checked);
 
 private:
+	QPushButton* m_uiBtn = nullptr;
+	QWidget* m_embedHost = nullptr;
+	QWidget* m_paramsScroll = nullptr;
 	QPointer<QDialog> m_guiWindow;
+	bool m_autoOpenedGui = false;
 };
 
 } // namespace gui

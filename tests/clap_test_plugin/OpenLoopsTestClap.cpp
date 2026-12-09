@@ -30,6 +30,9 @@ struct TestSynth
 {
 	clap_plugin_t plugin{};
 	const clap_host_t* host = nullptr;
+	const clap_host_thread_check_t* hostThreadCheck = nullptr;
+	const clap_host_timer_support_t* hostTimerSupport = nullptr;
+	bool activated = false;
 	double sampleRate = 44100.0;
 	double gain = 0.5;
 	double detuneSemis = 0.0;
@@ -217,18 +220,61 @@ bool synthStateLoad(const clap_plugin_t* p, const clap_istream_t* stream)
 }
 const clap_plugin_state_t kSynthState = { &synthStateSave, &synthStateLoad };
 
-uint32_t synthLatencyGet(const clap_plugin_t*) { return 64; }
+uint32_t synthLatencyGet(const clap_plugin_t* p)
+{
+	auto* s = static_cast<TestSynth*>(p->plugin_data);
+	// Strictly require activated state (mirrors Surge XT CLAP validator)
+	if (!s || !s->activated) { return 0; }
+	return 64;
+}
 const clap_plugin_latency_t kSynthLatency = { &synthLatencyGet };
 
-bool synthInit(const clap_plugin_t*) { return true; }
+bool synthInit(const clap_plugin_t* p)
+{
+	auto* s = static_cast<TestSynth*>(p->plugin_data);
+	if (s && s->host && s->host->get_extension)
+	{
+		s->hostThreadCheck = static_cast<const clap_host_thread_check_t*>(
+			s->host->get_extension(s->host, CLAP_EXT_THREAD_CHECK));
+		s->hostTimerSupport = static_cast<const clap_host_timer_support_t*>(
+			s->host->get_extension(s->host, CLAP_EXT_TIMER_SUPPORT));
+		if (s->hostThreadCheck && s->hostThreadCheck->is_main_thread
+			&& !s->hostThreadCheck->is_main_thread(s->host))
+		{
+			return false;
+		}
+		if (!s->hostTimerSupport) { return false; }
+	}
+	return true;
+}
 void synthDestroy(const clap_plugin_t* p) { delete static_cast<TestSynth*>(p->plugin_data); }
 bool synthActivate(const clap_plugin_t* p, double sr, uint32_t, uint32_t)
 {
-	static_cast<TestSynth*>(p->plugin_data)->sampleRate = sr;
+	auto* s = static_cast<TestSynth*>(p->plugin_data);
+	if (s->hostThreadCheck && s->hostThreadCheck->is_main_thread
+		&& !s->hostThreadCheck->is_main_thread(s->host))
+	{
+		return false;
+	}
+	s->sampleRate = sr;
+	s->activated = true;
 	return true;
 }
-void synthDeactivate(const clap_plugin_t*) {}
-bool synthStartProcessing(const clap_plugin_t*) { return true; }
+void synthDeactivate(const clap_plugin_t* p)
+{
+	static_cast<TestSynth*>(p->plugin_data)->activated = false;
+}
+bool synthStartProcessing(const clap_plugin_t* p)
+{
+	auto* s = static_cast<TestSynth*>(p->plugin_data);
+	if (!s->activated) { return false; }
+	if (s->hostThreadCheck && s->hostThreadCheck->is_audio_thread
+		&& !s->hostThreadCheck->is_audio_thread(s->host))
+	{
+		return false;
+	}
+	return true;
+}
 void synthStopProcessing(const clap_plugin_t*) {}
 void synthReset(const clap_plugin_t* p) { static_cast<TestSynth*>(p->plugin_data)->voice = {}; }
 

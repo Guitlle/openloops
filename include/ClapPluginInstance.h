@@ -147,9 +147,11 @@ public:
 
 	// Native GUI (CLAP_EXT_GUI)
 	bool hasGui() const;
+	bool isEmbeddedGuiSupported() const;
 	bool openGui(QWidget* parentContainer = nullptr);
 	void closeGui();
 	bool isGuiOpen() const { return m_guiOpen; }
+	bool isGuiFloating() const { return m_guiFloating; }
 	bool getGuiSize(uint32_t& width, uint32_t& height) const;
 	void setGuiResizeCallback(GuiResizeCallback cb) { m_guiResizeCb = std::move(cb); }
 	void setGuiClosedCallback(GuiClosedCallback cb) { m_guiClosedCb = std::move(cb); }
@@ -163,6 +165,8 @@ public:
 	bool hasSidechainInput() const { return m_audioInPorts >= 2; }
 
 private:
+	struct HostEventSupport;
+
 	struct QueuedEvent
 	{
 		union
@@ -225,6 +229,8 @@ private:
 	void initHostStruct();
 	void queryExtensions();
 	void updateLatency();
+	void ensureEventSupport();
+	void cleanupEventSupport();
 	void drainPendingEventsInto(InputEventList& dst);
 	void queueOutputParamEvents(const OutputEventList& out);
 	void drainOutputParamCallbacks();
@@ -249,6 +255,11 @@ private:
 	static bool hostGuiRequestShow(const clap_host_t* host);
 	static bool hostGuiRequestHide(const clap_host_t* host);
 	static void hostGuiClosed(const clap_host_t* host, bool wasDestroyed);
+	static bool hostTimerRegister(const clap_host_t* host, uint32_t periodMs, clap_id* timerId);
+	static bool hostTimerUnregister(const clap_host_t* host, clap_id timerId);
+	static bool hostPosixFdRegister(const clap_host_t* host, int fd, clap_posix_fd_flags_t flags);
+	static bool hostPosixFdModify(const clap_host_t* host, int fd, clap_posix_fd_flags_t flags);
+	static bool hostPosixFdUnregister(const clap_host_t* host, int fd);
 
 	std::shared_ptr<ClapLibraryHandle> m_library;
 	std::string m_pluginId;
@@ -262,6 +273,8 @@ private:
 	const clap_plugin_state_t* m_extState = nullptr;
 	const clap_plugin_latency_t* m_extLatency = nullptr;
 	const clap_plugin_gui_t* m_extGui = nullptr;
+	const clap_plugin_timer_support_t* m_extTimerSupport = nullptr;
+	const clap_plugin_posix_fd_support_t* m_extPosixFdSupport = nullptr;
 
 	// State & threading
 	std::atomic<State> m_state{State::Created};
@@ -296,7 +309,9 @@ private:
 	GuiResizeCallback m_guiResizeCb;
 	GuiClosedCallback m_guiClosedCb;
 
-	// GUI state
+	// GUI & main-thread event loop state
+	std::unique_ptr<HostEventSupport> m_eventSupport;
+	QWidget* m_guiParentContainer = nullptr;
 	bool m_guiOpen = false;
 	bool m_guiFloating = false;
 };

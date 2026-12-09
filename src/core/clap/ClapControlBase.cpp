@@ -50,10 +50,9 @@ void ClapControlBase::reload(double sampleRate, uint32_t framesPerPeriod)
 	if (!m_instance || !m_instance->isValid()) { return; }
 
 	const uint32_t maxFrames = std::max(framesPerPeriod, 64u);
-	if (m_instance->activate(sampleRate, 1, maxFrames))
-	{
-		m_instance->startProcessing();
-	}
+	// Per CLAP spec, activate() runs on the main thread while start_processing()
+	// must be called lazily on the audio thread before the first process() block.
+	m_instance->activate(sampleRate, 1, maxFrames);
 
 	buildParamModels();
 }

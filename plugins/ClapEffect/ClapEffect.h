@@ -24,6 +24,9 @@
 #include "EffectControlDialog.h"
 #include "EffectControls.h"
 
+class QPushButton;
+class QShowEvent;
+
 namespace lmms
 {
 
@@ -56,12 +59,19 @@ public:
 	explicit ClapFxControlDialog(ClapFxControls* controls);
 	~ClapFxControlDialog() override;
 
+protected:
+	void showEvent(QShowEvent* event) override;
+
 private slots:
 	void toggleNativeGui(bool checked);
 
 private:
 	ClapFxControls* m_controls;
+	QPushButton* m_uiBtn = nullptr;
+	QWidget* m_embedHost = nullptr;
+	QWidget* m_paramsScroll = nullptr;
 	QPointer<QDialog> m_guiWindow;
+	bool m_autoOpenedGui = false;
 };
 
 } // namespace gui

@@ -62,9 +62,11 @@ private slots:
 		auto synth = mgr.createInstance("org.openloops.test.sine_synth");
 		QVERIFY(synth != nullptr);
 		QVERIFY(synth->isValid());
-		QCOMPARE(synth->latencySamples(), 64u);
+		// Per CLAP spec, latency is not queried before activate()
+		QCOMPARE(synth->latencySamples(), 0u);
 
 		QVERIFY(synth->activate(48000.0, 1, 256));
+		QCOMPARE(synth->latencySamples(), 64u);
 		QVERIFY(synth->startProcessing());
 
 		// Query parameters
@@ -118,9 +120,10 @@ private slots:
 		auto fx = mgr.createInstance("org.openloops.test.gain_fx");
 		QVERIFY(fx != nullptr);
 		QVERIFY(fx->supportsState());
-		QCOMPARE(fx->latencySamples(), 32u);
+		QCOMPARE(fx->latencySamples(), 0u);
 
 		QVERIFY(fx->activate(48000.0, 1, 128));
+		QCOMPARE(fx->latencySamples(), 32u);
 		QVERIFY(fx->startProcessing());
 
 		const auto params = fx->queryParams();
