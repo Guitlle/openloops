@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(loficolor
+	LoFiColorDsp.h
+	LoFiColorControls.cpp
+	LoFiColorEffect.cpp
+	LoFiColorView.cpp
+	MOCFILES
+	LoFiColorControls.h
+	LoFiColorView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

@@ -38,6 +38,7 @@ SET(LMMS_PLUGIN_LIST
 	FrequencyShifter
 	GrooveShaper
 	Limiter
+	LoFiColor
 	LOMM
 	NoiseGate
 	Oscilloscope
