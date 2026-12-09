@@ -231,6 +231,7 @@ private:
 	void updateLatency();
 	void ensureEventSupport();
 	void cleanupEventSupport();
+	void pumpXWaylandEvents();
 	void drainPendingEventsInto(InputEventList& dst);
 	void queueOutputParamEvents(const OutputEventList& out);
 	void drainOutputParamCallbacks();
