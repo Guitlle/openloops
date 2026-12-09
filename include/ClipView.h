@@ -234,6 +234,7 @@ protected:
 	//!
 	//! @param me The QMouseEvent to handle.
 	void mouseReleaseEvent(QMouseEvent* me) override;
+	void leaveEvent(QEvent* event) override;
 
 	void resizeEvent( QResizeEvent * re ) override
 	{
@@ -258,6 +259,7 @@ protected:
 	DataFile createClipDataFiles(const QVector<ClipView *> & clips) const;
 
 	virtual void paintTextLabel(QString const & text, QPainter & painter);
+	void paintHoverHandles(QPainter& painter);
 
 	auto hasCustomColor() const -> bool;
 
@@ -365,6 +367,17 @@ private:
 	{
 		return splitClip(pos);
 	}
+
+	enum class HoverEdge
+	{
+		None,
+		Left,
+		Right
+	};
+
+	bool canSingleClipResize();
+
+	HoverEdge m_hoverEdge = HoverEdge::None;
 
 	//! @brief Chooses the correct cursor to be displayed on the widget
 	//! @param me The QMouseEvent that is triggering the cursor change

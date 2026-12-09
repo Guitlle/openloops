@@ -36,15 +36,18 @@
 #include <QTimeLine>
 
 #include <algorithm>
+#include <set>
 
 #include "ActionGroup.h"
 #include "AudioDevice.h"
 #include "AudioEngine.h"
 #include "AutomatableSlider.h"
+#include "AutomationClip.h"
 #include "ClipView.h"
 #include "ComboBox.h"
 #include "ConfigManager.h"
 #include "CPULoadWidget.h"
+#include "DataFile.h"
 #include "DeprecationHelper.h"
 #include "embed.h"
 #include "GuiApplication.h"
@@ -70,7 +73,7 @@ constexpr int MIN_PIXELS_PER_BAR = 4;
 constexpr int MAX_PIXELS_PER_BAR = 400;
 constexpr int ZOOM_STEPS = 200;
 
-constexpr std::array SNAP_SIZES{8.f, 4.f, 2.f, 1.f, 1/2.f, 1/4.f, 1/8.f, 1/16.f};
+constexpr std::array SNAP_SIZES{8.f, 4.f, 2.f, 1.f, 1/2.f, 1/4.f, 1/8.f, 1/16.f, 0.f};
 constexpr std::array PROPORTIONAL_SNAP_SIZES{64.f, 32.f, 16.f, 8.f, 4.f, 2.f, 1.f, 1/2.f, 1/4.f, 1/8.f, 1/16.f, 1/32.f, 1/64.f};
 
 }
@@ -257,7 +260,11 @@ SongEditor::SongEditor( Song * song ) :
 	m_snappingModel->setParent(this);
 	for (float bars : SNAP_SIZES)
 	{
-		if (bars > 1.0f)
+		if (bars <= 0.0f)
+		{
+			m_snappingModel->addItem(tr("None (Free)"));
+		}
+		else if (bars > 1.0f)
 		{
 			m_snappingModel->addItem(QString("%1 Bars").arg(bars));
 		}
@@ -300,7 +307,12 @@ void SongEditor::loadSettings( const QDomElement& element )
 
 float SongEditor::getSnapSize() const
 {
-	float snapSize = SNAP_SIZES[m_snappingModel->value()];
+	const int idx = std::clamp(m_snappingModel->value(), 0, static_cast<int>(SNAP_SIZES.size()) - 1);
+	float snapSize = SNAP_SIZES[idx];
+	if (snapSize <= 0.0f)
+	{
+		return 0.0f;
+	}
 
 	// If proportional snap is on, we snap to finer values when zoomed in
 	if (m_proportionalSnap)
@@ -318,7 +330,11 @@ QString SongEditor::getSnapSizeString() const
 {
 	float bars = getSnapSize();
 
-	if (bars < 1)
+	if (bars <= 0.0f)
+	{
+		return tr("None (Free)");
+	}
+	else if (bars < 1)
 	{
 		return QString(tr("1/%1 Bar")).arg(round(1 / bars));
 	}
@@ -465,9 +481,187 @@ void SongEditor::toggleProportionalSnap()
 
 
 
+QVector<ClipView*> SongEditor::selectedClipViews()
+{
+	QVector<ClipView*> result;
+	const QVector<selectableObject*> so = selectedObjects();
+	result.reserve(so.size());
+	for (selectableObject* obj : so)
+	{
+		auto* clipv = dynamic_cast<ClipView*>(obj);
+		if (clipv && clipv->getClip() && clipv->getClip()->getTrack())
+		{
+			result.push_back(clipv);
+		}
+	}
+	return result;
+}
+
+void SongEditor::copySelectedClips()
+{
+	const QVector<ClipView*> clips = selectedClipViews();
+	if (clips.isEmpty()) { return; }
+
+	TimePos minStart = clips.front()->getClip()->startPosition();
+	for (ClipView* clipv : clips)
+	{
+		minStart = std::min(minStart, clipv->getClip()->startPosition());
+	}
+
+	const TrackContainer::TrackList& tracks = m_song->tracks();
+	m_clipClipboard.clear();
+	m_clipClipboard.reserve(clips.size());
+
+	for (ClipView* clipv : clips)
+	{
+		Clip* clip = clipv->getClip();
+		Track* track = clip->getTrack();
+		const auto it = std::ranges::find(tracks, track);
+		if (it == tracks.end()) { continue; }
+
+		DataFile df(DataFile::Type::DragNDropData);
+		clip->saveState(df, df.content());
+
+		CopiedClipEntry entry;
+		entry.track = track;
+		entry.trackIndex = static_cast<int>(std::distance(tracks.begin(), it));
+		entry.trackType = track->type();
+		entry.relativeOffset = clip->startPosition() - minStart;
+		entry.stateXml = df.toString();
+		m_clipClipboard.push_back(std::move(entry));
+	}
+}
+
+void SongEditor::cutSelectedClips()
+{
+	const QVector<ClipView*> clips = selectedClipViews();
+	if (clips.isEmpty()) { return; }
+
+	copySelectedClips();
+	ClipView::remove(clips);
+	m_song->updateLength();
+	m_song->setModified();
+}
+
+void SongEditor::pasteClips()
+{
+	pasteClipsAt(m_song->getPlayPos(Song::PlayMode::Song));
+}
+
+void SongEditor::pasteClipsAt(const TimePos& targetPos)
+{
+	if (m_clipClipboard.isEmpty()) { return; }
+
+	const TrackContainer::TrackList& tracks = m_song->tracks();
+	selectAllClips(false);
+
+	std::set<Track*> journaledTracks;
+	bool pastedAny = false;
+
+	for (const CopiedClipEntry& entry : m_clipClipboard)
+	{
+		Track* targetTrack = entry.track.data();
+		if (!targetTrack || std::ranges::find(tracks, targetTrack) == tracks.end())
+		{
+			if (entry.trackIndex >= 0 && entry.trackIndex < static_cast<int>(tracks.size())
+				&& tracks[entry.trackIndex]->type() == entry.trackType)
+			{
+				targetTrack = tracks[entry.trackIndex];
+			}
+			else
+			{
+				continue;
+			}
+		}
+
+		DataFile df(entry.stateXml.toUtf8());
+		const QDomElement clipElement = df.content().firstChildElement();
+		if (clipElement.isNull()) { continue; }
+
+		if (journaledTracks.insert(targetTrack).second)
+		{
+			targetTrack->addJournalCheckPoint();
+		}
+
+		const TimePos newPos(std::max<tick_t>(0, targetPos.getTicks() + entry.relativeOffset.getTicks()));
+		Clip* newClip = targetTrack->createClip(newPos);
+		if (!newClip) { continue; }
+		newClip->restoreState(clipElement);
+		newClip->movePosition(newPos);
+		newClip->selectViewOnCreate(true);
+		pastedAny = true;
+	}
+
+	if (pastedAny)
+	{
+		AutomationClip::resolveAllIDs();
+		m_song->updateLength();
+		m_song->setModified();
+	}
+}
+
+void SongEditor::duplicateSelectedClips()
+{
+	const QVector<ClipView*> clips = selectedClipViews();
+	if (clips.isEmpty()) { return; }
+
+	TimePos minStart = clips.front()->getClip()->startPosition();
+	TimePos maxEnd = clips.front()->getClip()->endPosition();
+	for (ClipView* clipv : clips)
+	{
+		minStart = std::min(minStart, clipv->getClip()->startPosition());
+		maxEnd = std::max(maxEnd, clipv->getClip()->endPosition());
+	}
+
+	TimePos span = maxEnd - minStart;
+	if (span <= 0)
+	{
+		span = TimePos::ticksPerBar();
+	}
+
+	// Snapshot clip pointers before deselecting
+	QVector<Clip*> sourceClips;
+	sourceClips.reserve(clips.size());
+	for (ClipView* clipv : clips)
+	{
+		sourceClips.push_back(clipv->getClip());
+	}
+
+	selectAllClips(false);
+
+	std::set<Track*> journaledTracks;
+	bool duplicatedAny = false;
+
+	for (Clip* srcClip : sourceClips)
+	{
+		Track* track = srcClip->getTrack();
+		if (!track) { continue; }
+
+		if (journaledTracks.insert(track).second)
+		{
+			track->addJournalCheckPoint();
+		}
+
+		const TimePos newPos = srcClip->startPosition() + span;
+		Clip* dupClip = srcClip->clone();
+		if (!dupClip) { continue; }
+		dupClip->movePosition(newPos);
+		dupClip->selectViewOnCreate(true);
+		duplicatedAny = true;
+	}
+
+	if (duplicatedAny)
+	{
+		AutomationClip::resolveAllIDs();
+		m_song->updateLength();
+		m_song->setModified();
+	}
+}
+
 void SongEditor::keyPressEvent( QKeyEvent * ke )
 {
-	bool isShiftPressed = ke->modifiers() & Qt::ShiftModifier;
+	const bool isShiftPressed = ke->modifiers() & Qt::ShiftModifier;
+	const bool isCtrlPressed = ke->modifiers() & Qt::ControlModifier;
 	if( isShiftPressed &&
 						( ke->key() == Qt::Key_Insert || ke->key() == Qt::Key_Enter || ke->key() == Qt::Key_Return ) )
 	{
@@ -506,11 +700,29 @@ void SongEditor::keyPressEvent( QKeyEvent * ke )
 		QVector<selectableObject *> so = selectedObjects();
 		for (const auto& selectedClip : so)
 		{
-			auto clipv = dynamic_cast<ClipView*>(selectedClip);
-			clipv->remove();
+			if (auto clipv = dynamic_cast<ClipView*>(selectedClip))
+			{
+				clipv->remove();
+			}
 		}
 	}
-	else if( ke->key() == Qt::Key_A && ke->modifiers() & Qt::ControlModifier )
+	else if (isCtrlPressed && !isShiftPressed && ke->key() == Qt::Key_C)
+	{
+		copySelectedClips();
+	}
+	else if (isCtrlPressed && !isShiftPressed && ke->key() == Qt::Key_X)
+	{
+		cutSelectedClips();
+	}
+	else if (isCtrlPressed && !isShiftPressed && ke->key() == Qt::Key_V)
+	{
+		pasteClips();
+	}
+	else if (isCtrlPressed && !isShiftPressed && ke->key() == Qt::Key_D)
+	{
+		duplicateSelectedClips();
+	}
+	else if( ke->key() == Qt::Key_A && isCtrlPressed )
 	{
 		selectAllClips( !isShiftPressed );
 	}
@@ -518,7 +730,7 @@ void SongEditor::keyPressEvent( QKeyEvent * ke )
 	{
 		selectAllClips( false );
 	}
-	else if (ke->key() == Qt::Key_0 && ke->modifiers() & Qt::ControlModifier)
+	else if (ke->key() == Qt::Key_0 && isCtrlPressed)
 	{
 		m_zoomingModel->reset();
 	}
@@ -967,6 +1179,26 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	editActionsToolBar->addAction( m_drawModeAction );
 	editActionsToolBar->addAction( m_knifeModeAction );
 	editActionsToolBar->addAction( m_selectModeAction );
+	editActionsToolBar->addSeparator();
+
+	m_cutClipsAction = new QAction(embed::getIconPixmap("edit_cut"),
+		tr("Cut selected clips (Ctrl+X)"), this);
+	m_copyClipsAction = new QAction(embed::getIconPixmap("edit_copy"),
+		tr("Copy selected clips (Ctrl+C)"), this);
+	m_pasteClipsAction = new QAction(embed::getIconPixmap("edit_paste"),
+		tr("Paste clips at playhead (Ctrl+V)"), this);
+	m_duplicateClipsAction = new QAction(embed::getIconPixmap("step_btn_duplicate"),
+		tr("Duplicate selected clips (Ctrl+D)"), this);
+
+	connect(m_cutClipsAction, &QAction::triggered, m_editor, &SongEditor::cutSelectedClips);
+	connect(m_copyClipsAction, &QAction::triggered, m_editor, &SongEditor::copySelectedClips);
+	connect(m_pasteClipsAction, &QAction::triggered, m_editor, &SongEditor::pasteClips);
+	connect(m_duplicateClipsAction, &QAction::triggered, m_editor, &SongEditor::duplicateSelectedClips);
+
+	editActionsToolBar->addAction(m_cutClipsAction);
+	editActionsToolBar->addAction(m_copyClipsAction);
+	editActionsToolBar->addAction(m_pasteClipsAction);
+	editActionsToolBar->addAction(m_duplicateClipsAction);
 
 	DropToolBar *timeLineToolBar = addDropToolBarToTop(tr("Timeline controls"));
 	m_editor->m_timeLine->addToolButtons(timeLineToolBar);
@@ -1004,7 +1236,7 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 
 	//Set up quantization/snapping selector
 	m_snappingComboBox = new ComboBox( m_toolBar );
-	m_snappingComboBox->setFixedSize( 80, ComboBox::DEFAULT_HEIGHT );
+	m_snappingComboBox->setFixedSize( 96, ComboBox::DEFAULT_HEIGHT );
 	m_snappingComboBox->setModel(m_editor->m_snappingModel);
 	m_snappingComboBox->setToolTip(tr("Clip snapping size"));
 	connect(m_editor->snappingModel(), SIGNAL(dataChanged()), this, SLOT(updateSnapLabel()));

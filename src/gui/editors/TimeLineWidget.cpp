@@ -360,7 +360,9 @@ void TimeLineWidget::mouseMoveEvent( QMouseEvent* event )
 			// Catch begin == end
 			if (timeAtCursor == otherPoint)
 			{
-				const int offset = control ? 1 : m_snapSize * TimePos::ticksPerBar();
+				const int offset = (control || m_snapSize <= 0.0f)
+					? 1
+					: std::max(1, static_cast<int>(m_snapSize * TimePos::ticksPerBar()));
 				if (m_action == Action::MoveLoopBegin) { timeAtCursor -= offset; }
 				else { timeAtCursor += offset; }
 			}

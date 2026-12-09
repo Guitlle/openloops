@@ -98,7 +98,11 @@ SampleClipView::SampleClipView( SampleClip * _clip, TrackView * _tv ) :
 void SampleClipView::keyPressEvent(QKeyEvent* ke)
 {
 	// Only care about key inputs if in rename process
-	if (!m_inRename) { return; }
+	if (!m_inRename)
+	{
+		ClipView::keyPressEvent(ke);
+		return;
+	}
 
 	if (ke->key() == Qt::Key_Enter || ke->key() == Qt::Key_Return)
 	{
@@ -281,6 +285,7 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 	if( !needsUpdate() )
 	{
 		painter.drawPixmap(m_paintPixmapXPosition, 0, m_paintPixmap);
+		paintHoverHandles(painter);
 		return;
 	}
 
@@ -415,6 +420,7 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 	p.end();
 
 	painter.drawPixmap(m_paintPixmapXPosition, 0, m_paintPixmap);
+	paintHoverHandles(painter);
 }
 
 

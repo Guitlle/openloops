@@ -27,6 +27,7 @@
 #include "TrackLabelButton.h"
 
 #include <QMouseEvent>
+#include <QPainter>
 #include <QSizePolicy>
 
 #include "ConfigManager.h"
@@ -35,6 +36,7 @@
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "RenameDialog.h"
+#include "TrackFreezer.h"
 #include "TrackRenameLineEdit.h"
 #include "TrackView.h"
 #include "Track.h"
@@ -61,6 +63,7 @@ TrackLabelButton::TrackLabelButton( TrackView * _tv, QWidget * _parent ) :
 	setIconSize( QSize( 24, 24 ) );
 	connect(m_renameLineEdit, &TrackRenameLineEdit::editingFinished, this, &TrackLabelButton::renameFinished);
 	connect( m_trackView->getTrack(), SIGNAL(dataChanged()), this, SLOT(update()));
+	connect( m_trackView->getTrack()->getMutedModel(), SIGNAL(dataChanged()), this, SLOT(update()));
 	connect( m_trackView->getTrack(), SIGNAL(nameChanged()), this, SLOT(nameChanged()));
 }
 
@@ -189,9 +192,14 @@ void TrackLabelButton::mouseReleaseEvent( QMouseEvent *_me )
 
 void TrackLabelButton::paintEvent(QPaintEvent* pe)
 {
+	bool isFrozen = false;
 	if (m_trackView->getTrack()->type() == Track::Type::Instrument)
 	{
 		auto it = dynamic_cast<InstrumentTrack*>(m_trackView->getTrack());
+		if (it)
+		{
+			isFrozen = TrackFreezer::isFrozen(it);
+		}
 		const PixmapLoader* pl;
 		auto get_logo = [](InstrumentTrack* it) -> const PixmapLoader*
 		{
@@ -211,6 +219,30 @@ void TrackLabelButton::paintEvent(QPaintEvent* pe)
 		}
 	}
 	QToolButton::paintEvent(pe);
+
+	if (isFrozen && !isInCompactMode() && m_renameLineEdit->isHidden())
+	{
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		QFont badgeFont = font();
+		badgeFont.setPixelSize(9);
+		badgeFont.setBold(true);
+		p.setFont(badgeFont);
+
+		const QString badgeText = tr("FROZEN");
+		const QFontMetrics fm(badgeFont);
+		const int badgeW = fm.horizontalAdvance(badgeText) + 10;
+		const int badgeH = 15;
+		const QRect badgeRect(width() - badgeW - 4, (height() - badgeH) / 2, badgeW, badgeH);
+		if (badgeRect.left() > iconSize().width() + 8)
+		{
+			p.setPen(QPen(QColor(56, 189, 248, 220), 1));
+			p.setBrush(QColor(14, 48, 68, 232));
+			p.drawRoundedRect(badgeRect, 3, 3);
+			p.setPen(QColor(125, 211, 252));
+			p.drawText(badgeRect, Qt::AlignCenter, badgeText);
+		}
+	}
 }
 
 

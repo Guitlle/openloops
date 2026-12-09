@@ -26,7 +26,11 @@
 #ifndef LMMS_GUI_SONG_EDITOR_H
 #define LMMS_GUI_SONG_EDITOR_H
 
+#include <QPointer>
+#include <QVector>
+
 #include "Editor.h"
+#include "Track.h"
 #include "TrackContainerView.h"
 
 class QLabel;
@@ -45,6 +49,7 @@ namespace gui
 
 class ActionGroup;
 class AutomatableSlider;
+class ClipView;
 class ComboBox;
 class LcdSpinBox;
 class MeterDialog;
@@ -72,13 +77,16 @@ public:
 
 	ComboBoxModel* snappingModel() const;
 
-	//! @brief Return grid size as number of bars
+	//! @brief Return grid size as number of bars (0.0f means free / no snap)
 	float getSnapSize() const;
 
 	QString getSnapSizeString() const;
 
 	TimeLineWidget* timeLine() const { return m_timeLine; }
 	PositionLine* positionLine() const { return m_positionLine; }
+
+	bool hasClipboardClips() const { return !m_clipClipboard.isEmpty(); }
+	void pasteClipsAt(const TimePos& targetPos);
 
 public slots:
 	void scrolled( int new_pos );
@@ -91,6 +99,11 @@ public slots:
 	void setEditModeKnife();
 	void setEditModeSelect();
 	void toggleProportionalSnap();
+
+	void copySelectedClips();
+	void cutSelectedClips();
+	void pasteClips();
+	void duplicateSelectedClips();
 
 	void updatePosition();
 	void updatePositionLine();
@@ -117,6 +130,17 @@ private slots:
 	void zoomingChanged();
 
 private:
+	struct CopiedClipEntry
+	{
+		QPointer<Track> track;
+		int trackIndex = -1;
+		Track::Type trackType = Track::Type::Instrument;
+		TimePos relativeOffset = 0;
+		QString stateXml;
+	};
+
+	QVector<ClipView*> selectedClipViews();
+
 	void keyPressEvent( QKeyEvent * ke ) override;
 	void wheelEvent( QWheelEvent * we ) override;
 
@@ -169,6 +193,8 @@ private:
 	int m_rubberbandPixelsPerBar; //!< Pixels per bar when selection starts
 	bool m_selectRegion;
 
+	QVector<CopiedClipEntry> m_clipClipboard;
+
 	friend class SongEditorWindow;
 
 signals:
@@ -219,6 +245,10 @@ private:
 	QAction* m_drawModeAction;
 	QAction* m_knifeModeAction;
 	QAction* m_selectModeAction;
+	QAction* m_cutClipsAction;
+	QAction* m_copyClipsAction;
+	QAction* m_pasteClipsAction;
+	QAction* m_duplicateClipsAction;
 	QAction* m_crtlAction;
 
 	AutomatableSlider * m_zoomingSlider;

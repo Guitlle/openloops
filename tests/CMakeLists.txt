@@ -17,6 +17,7 @@ set(LMMS_TESTS
 	src/core/ProjectVersionTest.cpp
 	src/core/RelativePathsTest.cpp
 	src/core/RpcServerTest.cpp
+	src/core/SongEditorOpsTest.cpp
 	src/core/TimelineTest.cpp
 	src/core/TrackFreezeTest.cpp
 	src/tracks/AutomationTrackTest.cpp

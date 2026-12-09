@@ -55,7 +55,8 @@ TimePos::TimePos( const tick_t ticks ) :
 TimePos TimePos::quantize(float bars, bool forceRoundDown) const
 {
 	//The intervals we should snap to, our new position should be a factor of this
-	int interval = s_ticksPerBar * bars;
+	int interval = static_cast<int>(s_ticksPerBar * bars);
+	if (interval <= 0) { return *this; }
 	//The lower position we could snap to
 	int lowPos = m_ticks / interval;
 	//Offset from the lower position

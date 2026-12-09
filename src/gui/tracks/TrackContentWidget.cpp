@@ -90,23 +90,25 @@ TrackContentWidget::TrackContentWidget( TrackView * parent ) :
 
 
 void TrackContentWidget::updateBackground()
-{		
+{
 	// use snapSize to determine number of lines to draw
-	float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
+	const float rawSnapSize = getGUI()->songEditor()->m_editor->getSnapSize();
+	const bool freeSnap = rawSnapSize <= 0.0f;
+	const float snapSize = freeSnap ? 0.25f : rawSnapSize;
 
 	const TrackContainerView * tcv = m_trackView->trackContainerView();
 
 	// Assume even-pixels-per-bar. Makes sense, should be like this anyways
-	int ppb = static_cast<int>( tcv->pixelsPerBar() );
+	int ppb = std::max(1, static_cast<int>( tcv->pixelsPerBar() ));
 
 	// Coarse grid appears every bar (less frequently if quantization > 1 bar)
 	float coarseGridResolution = (snapSize >= 1) ? snapSize : 1;
 	// Fine grid appears within bars
 	float fineGridResolution = snapSize;
-	// Increase fine grid resolution (size between lines) if it results in less than	
+	// Increase fine grid resolution (size between lines) if it results in less than
 	// 4 pixels between each line to avoid cluttering
 	float pixelsBetweenLines = ppb * snapSize;
-	if (pixelsBetweenLines < MIN_PIXELS_BETWEEN_LINES) {
+	if (pixelsBetweenLines > 0.0f && pixelsBetweenLines < MIN_PIXELS_BETWEEN_LINES) {
 		// Scale fineGridResolution so that there are enough pixels between lines
 		// scaleFactor should be a power of 2
 		int scaleFactor = 1 << static_cast<int>( std::ceil( std::log2( MIN_PIXELS_BETWEEN_LINES / pixelsBetweenLines ) ) );
@@ -114,32 +116,55 @@ void TrackContentWidget::updateBackground()
 	}
 
 	int w = ppb * BARS_PER_GROUP;
-	int h = height();
-	m_background = QPixmap( w * 2, height() );
+	int h = std::max(1, height());
+	m_background = QPixmap( w * 2, h );
 	QPainter pmp( &m_background );
 
 	pmp.fillRect( 0, 0, w, h, darkerColor() );
-	pmp.fillRect( w, 0, w , h, lighterColor() );
+	pmp.fillRect( w, 0, w, h, lighterColor() );
 
 	// draw lines
-	// draw fine grid
-	pmp.setPen( QPen( fineGridColor(), fineGridWidth() ) );
-	for (float x = 0; x < w * 2; x += ppb * fineGridResolution)
+	// draw fine grid (softer in free-snap mode as a subtle beat reference)
+	QColor fineColor = fineGridColor().color();
+	if (freeSnap)
 	{
-		pmp.drawLine( QLineF( x, 0.0, x, h ) );
+		fineColor.setAlpha(std::max(40, fineColor.alpha() / 2));
+	}
+	pmp.setPen( QPen( fineColor, fineGridWidth() ) );
+	const float fineStep = ppb * fineGridResolution;
+	if (fineStep >= 1.0f)
+	{
+		for (float x = 0; x < w * 2; x += fineStep)
+		{
+			pmp.drawLine( QLineF( x, 0.0, x, h ) );
+		}
 	}
 
 	// draw coarse grid
 	pmp.setPen( QPen( coarseGridColor(), coarseGridWidth() ) );
-	for (float x = 0; x <= w * 2; x += ppb * coarseGridResolution)
+	const float coarseStep = ppb * coarseGridResolution;
+	if (coarseStep >= 1.0f)
 	{
-		pmp.drawLine( QLineF( x, 0.0, x, h ) );
+		for (float x = 0; x <= w * 2; x += coarseStep)
+		{
+			pmp.drawLine( QLineF( x, 0.0, x, h ) );
+		}
 	}
 
+	// draw subtle 4-bar phrase boundary markers for quick structural orientation
+	QColor phraseLineColor = coarseGridColor().color().lighter(135);
+	phraseLineColor.setAlpha(190);
+	pmp.setPen( QPen( phraseLineColor, std::max(1, coarseGridWidth()) ) );
+	pmp.drawLine( QLineF( 0.0, 0.0, 0.0, h ) );
+	pmp.drawLine( QLineF( static_cast<qreal>(w), 0.0, static_cast<qreal>(w), h ) );
+
 	pmp.setPen( QPen( embossColor(), embossWidth() ) );
-	for (float x = (coarseGridWidth() + embossOffset()); x < w * 2; x += ppb * coarseGridResolution)
+	if (coarseStep >= 1.0f)
 	{
-		pmp.drawLine( QLineF( x, 0.0, x, h ) );
+		for (float x = (coarseGridWidth() + embossOffset()); x < w * 2; x += coarseStep)
+		{
+			pmp.drawLine( QLineF( x, 0.0, x, h ) );
+		}
 	}
 
 	// draw horizontal line
@@ -424,13 +449,16 @@ bool TrackContentWidget::pasteSelection( TimePos clipPos, const QMimeData * md, 
 	// TODO -- Need to draw the hovericon either way, or ghost the Clips
 	// onto their final position.
 
-	float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
+	const float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
 	// All clips should be offset the same amount as the grabbed clip
 	auto offset = TimePos(clipPos - grabbedClipPos);
-	// Users expect clips to "fall" backwards, so bias the offset
-	offset -= TimePos::ticksPerBar() * snapSize / 2;
-	// The offset is quantized (rather than the positions) to preserve fine adjustments
-	offset = offset.quantize(snapSize);
+	if (snapSize > 0.0f)
+	{
+		// Users expect clips to "fall" backwards, so bias the offset
+		offset -= TimePos::ticksPerBar() * snapSize / 2;
+		// The offset is quantized (rather than the positions) to preserve fine adjustments
+		offset = offset.quantize(snapSize);
+	}
 
 	// Get the leftmost Clip and fix the offset if it reaches below bar 0
 	TimePos leftmostPos = grabbedClipPos;
@@ -457,8 +485,10 @@ bool TrackContentWidget::pasteSelection( TimePos clipPos, const QMimeData * md, 
 
 		// The new position is the old position plus the offset.
 		TimePos pos = clipElement.attributeNode( "pos" ).value().toInt() + offset;
-		// If we land on ourselves, offset by one snap
-		TimePos shift = TimePos::ticksPerBar() * getGUI()->songEditor()->m_editor->getSnapSize();
+		// If we land on ourselves, offset by one snap (or 1 bar in free-snap mode)
+		TimePos shift = snapSize > 0.0f
+			? TimePos(static_cast<tick_t>(TimePos::ticksPerBar() * snapSize))
+			: TimePos(TimePos::ticksPerBar());
 		if (offset == 0 && initialTrackIndex == currentTrackIndex) { pos += shift; }
 
 		Clip * clip = t->createClip( pos );

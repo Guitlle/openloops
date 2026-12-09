@@ -95,6 +95,7 @@ void PatternClipView::paintEvent(QPaintEvent*)
 	if( !needsUpdate() )
 	{
 		painter.drawPixmap( 0, 0, m_paintPixmap );
+		paintHoverHandles(painter);
 		return;
 	}
 
@@ -247,6 +248,7 @@ void PatternClipView::paintEvent(QPaintEvent*)
 	p.end();
 	
 	painter.drawPixmap( 0, 0, m_paintPixmap );
+	paintHoverHandles(painter);
 }
 
 

@@ -59,10 +59,10 @@ namespace lmms::gui
 
 
 //! @brief The default width of the resize grip in pixels
-constexpr int RESIZE_GRIP_WIDTH = 8;
+constexpr int RESIZE_GRIP_WIDTH = 10;
 
 //! @brief The maximum fraction of the clip width that the resize grip is allowed to take up
-constexpr float RESIZE_GRIP_MAX_WIDTH_FRACTION = 0.1f;
+constexpr float RESIZE_GRIP_MAX_WIDTH_FRACTION = 0.25f;
 
 TextFloat* ClipView::s_textFloat = nullptr;
 
@@ -343,23 +343,92 @@ void ClipView::dropEvent( QDropEvent * de )
 
 
 
+bool ClipView::canSingleClipResize()
+{
+	return !fixedClips()
+		&& m_clip->manuallyResizable()
+		&& (!isSelected() || m_trackView->trackContainerView()->selectedObjects().size() <= 1);
+}
+
+
+
+
 void ClipView::updateCursor(QMouseEvent * me)
 {
 	const auto posX = position(me).x();
+	HoverEdge newHoverEdge = HoverEdge::None;
+	const bool singleClipAllowed = !isSelected()
+		|| m_trackView->trackContainerView()->selectedObjects().size() <= 1;
 
-	// If we are at the edges, use the resize cursor
-	if (!me->buttons() && m_clip->manuallyResizable() && !isSelected()
-		&& ((posX >= width() - resizeGripWidth()) || (posX < resizeGripWidth())))
+	// If we are at the edges, use the resize cursor and highlight the trim handle
+	if (!me->buttons() && canSingleClipResize() && (posX < resizeGripWidth()))
 	{
+		newHoverEdge = HoverEdge::Left;
+		setCursor(Qt::SizeHorCursor);
+	}
+	else if (!me->buttons() && canSingleClipResize() && (posX >= width() - resizeGripWidth()))
+	{
+		newHoverEdge = HoverEdge::Right;
 		setCursor(Qt::SizeHorCursor);
 	}
 	// If we are in the middle on knife mode, use the knife cursor
-	else if (m_trackView->trackContainerView()->knifeMode() && !isSelected())
+	else if (m_trackView->trackContainerView()->knifeMode() && singleClipAllowed)
 	{
 		setCursor(Qt::SplitHCursor);
 	}
 	// If we are in the middle in any other mode, use the hand cursor
 	else { setCursor(Qt::PointingHandCursor); }
+
+	if (newHoverEdge != m_hoverEdge)
+	{
+		m_hoverEdge = newHoverEdge;
+		QWidget::update();
+	}
+}
+
+
+
+
+void ClipView::leaveEvent(QEvent* event)
+{
+	if (m_hoverEdge != HoverEdge::None)
+	{
+		m_hoverEdge = HoverEdge::None;
+		QWidget::update();
+	}
+	selectableObject::leaveEvent(event);
+}
+
+
+
+
+void ClipView::paintHoverHandles(QPainter& painter)
+{
+	HoverEdge activeEdge = m_hoverEdge;
+	if (m_action == Action::ResizeLeft) { activeEdge = HoverEdge::Left; }
+	else if (m_action == Action::Resize) { activeEdge = HoverEdge::Right; }
+
+	if (activeEdge == HoverEdge::None || fixedClips() || !m_clip->manuallyResizable())
+	{
+		return;
+	}
+
+	const int h = height();
+	const int barW = 3;
+	const int glowW = std::min(resizeGripWidth(), std::max(4, width() / 4));
+	const QColor glowColor(56, 189, 248, 55);
+	const QColor edgeColor(56, 189, 248, 235);
+
+	if (activeEdge == HoverEdge::Left)
+	{
+		painter.fillRect(1, 1, glowW, h - 2, glowColor);
+		painter.fillRect(1, 1, barW, h - 2, edgeColor);
+	}
+	else if (activeEdge == HoverEdge::Right)
+	{
+		painter.fillRect(width() - glowW - 1, 1, glowW, h - 2, glowColor);
+		painter.fillRect(width() - barW - 1, 1, barW, h - 2, edgeColor);
+	}
 }
 
 
@@ -474,21 +543,23 @@ void ClipView::mousePressEvent( QMouseEvent * me )
 		}
 		else
 		{
-			if( isSelected() )
+			const bool isMultiSelection = isSelected()
+				&& m_trackView->trackContainerView()->selectedObjects().size() > 1;
+			if( isMultiSelection )
 			{
 				m_action = Action::MoveSelection;
 			}
 			else
 			{
-				getGUI()->songEditor()->m_editor->selectAllClips( false );
-				m_clip->addJournalCheckPoint();
-
-				// Action::Move, Action::Resize and Action::ResizeLeft
-				// Action::Split action doesn't disable Clip journalling
-				if (m_action == Action::Move || m_action == Action::Resize || m_action == Action::ResizeLeft)
+				if (!isSelected())
 				{
-					m_clip->setJournalling(false);
+					getGUI()->songEditor()->m_editor->selectAllClips( false );
+					if (!knifeMode)
+					{
+						setSelected( true );
+					}
 				}
+				m_clip->addJournalCheckPoint();
 
 				setInitialPos(pos);
 				setInitialOffsets();
@@ -520,6 +591,13 @@ void ClipView::mousePressEvent( QMouseEvent * me )
 				{
 					m_action = Action::Move;
 					setCursor( Qt::SizeAllCursor );
+				}
+
+				// Action::Move, Action::Resize and Action::ResizeLeft
+				// Action::Split action doesn't disable Clip journalling
+				if (m_action == Action::Move || m_action == Action::Resize || m_action == Action::ResizeLeft)
+				{
+					m_clip->setJournalling(false);
 				}
 
 				if( m_action == Action::Move )
@@ -700,16 +778,17 @@ void ClipView::mouseMoveEvent( QMouseEvent * me )
 	else if( m_action == Action::Resize || m_action == Action::ResizeLeft )
 	{
 		const float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
-		// Length in ticks of one snap increment
-		const TimePos snapLength = TimePos( (int)(snapSize * TimePos::ticksPerBar()) );
+		const bool freeSnap = snapSize <= 0.0f;
+		// Length in ticks of one snap increment (at least 1 tick to prevent modulo-by-zero)
+		const TimePos snapLength = TimePos( std::max<int>(1, static_cast<int>(snapSize * TimePos::ticksPerBar())) );
 
 		if( m_action == Action::Resize )
 		{
 			// The clip's new length
 			TimePos l = static_cast<int>(pos.x() * TimePos::ticksPerBar() / ppb);
 
-			// If the user is holding alt, or pressed ctrl after beginning the drag, don't quantize
-			if ( unquantizedModHeld(me) )
+			// If snap is None (Free), or the user is holding alt/ctrl, don't quantize
+			if ( freeSnap || unquantizedModHeld(me) )
 			{	// We want to preserve this adjusted offset,
 				// even if the user switches to snapping later
 				setInitialPos( m_initialMousePos );
@@ -762,7 +841,7 @@ void ClipView::mouseMoveEvent( QMouseEvent * me )
 				t = std::max(t, static_cast<TimePos>(m_clip->startPosition() + m_clip->startTimeOffset()));
 			}
 
-			if( unquantizedModHeld(me) )
+			if( freeSnap || unquantizedModHeld(me) )
 			{	// We want to preserve this adjusted offset,
 				// even if the user switches to snapping later
 				setInitialPos( m_initialMousePos );
@@ -1126,22 +1205,23 @@ TimePos ClipView::draggedClipPos( QMouseEvent * me )
 {
 	//Pixels per bar
 	const float ppb = m_trackView->trackContainerView()->pixelsPerBar();
+	const float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
 	// The pixel distance that the mouse has moved
 	const int mouseOff = mapToGlobal(position(me)).x() - m_initialMouseGlobalPos.x();
 	TimePos newPos = m_initialClipPos + mouseOff * TimePos::ticksPerBar() / ppb;
 	TimePos offset = newPos - m_initialClipPos;
-	// If the user is holding alt, or pressed ctrl after beginning the drag, don't quantize
-	if ( me->button() != Qt::NoButton || unquantizedModHeld(me) )
+	// If snap is None (Free), or the user is holding alt/ctrl, don't quantize
+	if ( me->button() != Qt::NoButton || snapSize <= 0.0f || unquantizedModHeld(me) )
 	{	// We want to preserve this adjusted offset,  even if the user switches to snapping
 		setInitialPos( m_initialMousePos );
 	}
 	else if ( me->modifiers() & Qt::ShiftModifier )
 	{	// If shift is held, quantize position (Default in 1.2.0 and earlier)
 		// or end position, whichever is closest to the actual position
-		TimePos startQ = newPos.quantize( getGUI()->songEditor()->m_editor->getSnapSize() );
+		TimePos startQ = newPos.quantize( snapSize );
 		// Find start position that gives snapped clip end position
 		TimePos endQ = ( newPos + m_clip->length() );
-		endQ = endQ.quantize( getGUI()->songEditor()->m_editor->getSnapSize() );
+		endQ = endQ.quantize( snapSize );
 		endQ = endQ - m_clip->length();
 
 		// Select the position closest to actual position
@@ -1150,7 +1230,7 @@ TimePos ClipView::draggedClipPos( QMouseEvent * me )
 	}
 	else
 	{	// Otherwise, quantize moved distance (preserves user offsets)
-		newPos = m_initialClipPos + offset.quantize( getGUI()->songEditor()->m_editor->getSnapSize() );
+		newPos = m_initialClipPos + offset.quantize( snapSize );
 	}
 	return newPos;
 }
@@ -1162,7 +1242,7 @@ int ClipView::knifeMarkerPos( QMouseEvent * me )
 	const int markerPos = position(me).x();
 
 	//In unquantized mode, we don't have to mess with the position at all
-	if ( unquantizedModHeld(me) ) { return markerPos; }
+	if ( getGUI()->songEditor()->m_editor->getSnapSize() <= 0.0f || unquantizedModHeld(me) ) { return markerPos; }
 	else
 	{	//Otherwise we...
 		//1: Convert the position to a TimePos
@@ -1181,6 +1261,7 @@ int ClipView::knifeMarkerPos( QMouseEvent * me )
 TimePos ClipView::quantizeSplitPos(TimePos midiPos)
 {
 	const float snapSize = getGUI()->songEditor()->m_editor->getSnapSize();
+	if (snapSize <= 0.0f) { return midiPos; }
 	// quantize the length of the new left clip...
 	const TimePos leftPos = midiPos.quantize(snapSize);
 	//...or right clip...
