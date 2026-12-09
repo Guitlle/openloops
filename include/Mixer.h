@@ -223,6 +223,7 @@ public:
 	// return the FloatModel of fromChannel sending its output to the input of
 	// toChannel. NULL if there is no send.
 	FloatModel * channelSendModel(mix_ch_t fromChannel, mix_ch_t toChannel);
+	MixerRoute * channelSendRoute(mix_ch_t fromChannel, mix_ch_t toChannel);
 
 	void registerChannelModel(MixerChannelLcdModel* model);
 	void unregisterChannelModel(MixerChannelLcdModel* model);

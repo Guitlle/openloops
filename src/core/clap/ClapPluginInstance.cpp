@@ -584,6 +584,28 @@ void ClapPluginInstance::setParamValue(clap_id id, double value, uint32_t sample
 	}
 }
 
+void ClapPluginInstance::pushParamMod(
+	clap_id id, double amount,
+	int16_t channel, int16_t key, int32_t noteId,
+	uint32_t sampleOffset)
+{
+	QueuedEvent ev{};
+	ev.paramMod.header.size = sizeof(clap_event_param_mod_t);
+	ev.paramMod.header.time = sampleOffset;
+	ev.paramMod.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+	ev.paramMod.header.type = CLAP_EVENT_PARAM_MOD;
+	ev.paramMod.header.flags = 0;
+	ev.paramMod.param_id = id;
+	ev.paramMod.cookie = nullptr;
+	ev.paramMod.note_id = noteId;
+	ev.paramMod.port_index = (channel >= 0 || key >= 0 || noteId >= 0) ? 0 : -1;
+	ev.paramMod.channel = channel;
+	ev.paramMod.key = key;
+	ev.paramMod.amount = amount;
+
+	m_pendingEvents.tryPush(ev);
+}
+
 void ClapPluginInstance::flushParams()
 {
 	if (!m_plugin || !m_extParams || !m_extParams->flush) { return; }

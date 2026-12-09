@@ -663,6 +663,26 @@ FloatModel * Mixer::channelSendModel( mix_ch_t fromChannel, mix_ch_t toChannel )
 	return nullptr;
 }
 
+MixerRoute * Mixer::channelSendRoute( mix_ch_t fromChannel, mix_ch_t toChannel )
+{
+	if (fromChannel == toChannel
+		|| fromChannel < 0 || fromChannel >= numChannels()
+		|| toChannel < 0 || toChannel >= numChannels())
+	{
+		return nullptr;
+	}
+	const MixerChannel * from = m_mixerChannels[fromChannel];
+	const MixerChannel * to = m_mixerChannels[toChannel];
+	for (MixerRoute * route : from->m_sends)
+	{
+		if (route->receiver() == to)
+		{
+			return route;
+		}
+	}
+	return nullptr;
+}
+
 
 
 void Mixer::mixToChannel(const AudioBuffer& buffer, mix_ch_t dest, bool alreadyCompensated)

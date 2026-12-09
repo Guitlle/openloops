@@ -36,6 +36,7 @@
 #include <QStackedWidget>
 #include <QVBoxLayout>
 
+#include "AudioEngine.h"
 #include "AutomatableButton.h"
 #include "CaptionMenu.h"
 #include "ColorChooser.h"
@@ -140,6 +141,10 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	m_peakIndicator = new PeakIndicator(this);
 	connect(m_fader, &Fader::peakChanged, m_peakIndicator, &PeakIndicator::updatePeak);
 
+	m_pdcLabel = new QLabel(QStringLiteral("0.0ms"), this);
+	m_pdcLabel->setAlignment(Qt::AlignCenter);
+	m_pdcLabel->setFont(adjustedToPixelSize(font(), SMALL_FONT_SIZE));
+
 	m_effectRackView = new EffectRackView{&mixerChannel->m_fxChain, mixerView->m_racksWidget};
 	m_effectRackView->setFixedWidth(EffectRackView::DEFAULT_WIDTH);
 
@@ -155,6 +160,9 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	mainLayout->addLayout(soloMuteLayout);
 	mainLayout->addWidget(m_peakIndicator);
 	mainLayout->addWidget(m_fader, 1, Qt::AlignHCenter);
+	mainLayout->addWidget(m_pdcLabel, 0, Qt::AlignHCenter);
+
+	updatePdcDisplay();
 
 	connect(m_renameLineEdit, &QLineEdit::editingFinished, this, &MixerChannelView::renameFinished);
 
@@ -404,6 +412,42 @@ MixerChannel* MixerChannelView::mixerChannel() const
 void MixerChannelView::reset()
 {
 	m_peakIndicator->resetPeakToMinusInf();
+	m_lastDisplayedPdcSamples = -1;
+	updatePdcDisplay();
+}
+
+void MixerChannelView::updatePdcDisplay()
+{
+	if (!m_pdcLabel) { return; }
+	const MixerChannel* ch = mixerChannel();
+	if (!ch) { return; }
+
+	const int totalSamples = static_cast<int>(ch->outputLatencySamples());
+	if (totalSamples == m_lastDisplayedPdcSamples) { return; }
+	m_lastDisplayedPdcSamples = totalSamples;
+
+	const double sr = Engine::audioEngine() ? static_cast<double>(Engine::audioEngine()->outputSampleRate()) : 44100.0;
+	const double ms = sr > 0.0 ? (static_cast<double>(totalSamples) * 1000.0 / sr) : 0.0;
+
+	if (totalSamples == 0)
+	{
+		m_pdcLabel->setText(QStringLiteral("0ms"));
+		m_pdcLabel->setStyleSheet(QStringLiteral("color: #777777;"));
+	}
+	else
+	{
+		m_pdcLabel->setText(QStringLiteral("%1ms").arg(ms, 0, 'f', 1));
+		m_pdcLabel->setStyleSheet(QStringLiteral("color: #ffb020; font-weight: bold;"));
+	}
+
+	const int arrival = static_cast<int>(ch->inputArrivalLatencySamples());
+	const int ownFx = static_cast<int>(ch->m_fxChain.latencySamples());
+	m_pdcLabel->setToolTip(
+		tr("PDC output latency: %1 samples (%2 ms)\nInput arrival: %3 samples | Channel FX: %4 samples")
+			.arg(totalSamples)
+			.arg(ms, 0, 'f', 2)
+			.arg(arrival)
+			.arg(ownFx));
 }
 
 } // namespace lmms::gui

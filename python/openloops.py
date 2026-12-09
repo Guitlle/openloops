@@ -285,3 +285,33 @@ class Studio:
         """Create or reuse an instrument track (supports native names OR CLAP plugin IDs/names)."""
         self.call("add_track", {"name": name, "instrument": instrument, "reuse": reuse})
         return TrackProxy(self, name)
+
+    def mixer(self) -> list[dict]:
+        """List all mixer channels, routes, sidechains, and per-channel PDC latencies."""
+        return self.call("list_mixer")["channels"]
+
+    def add_channel(self, name: str | None = None) -> dict:
+        """Create a new mixer channel and return {index, name}."""
+        payload = {"name": name} if name else {}
+        return self.call("create_mixer_channel", payload)
+
+    def send(self, from_ch: int, to_ch: int, amount: float = 1.0, *, sidechain: bool = False) -> dict:
+        """Create or update a mixer send (set sidechain=True for Aux 3/4 sidechain routing)."""
+        return self.call("add_send", {
+            "from": int(from_ch),
+            "to": int(to_ch),
+            "amount": float(amount),
+            "sidechain": bool(sidechain),
+        })
+
+    def sidechain(self, from_ch: int, to_ch: int, amount: float = 1.0) -> dict:
+        """Route from_ch into to_ch's Aux 3/4 sidechain input with automatic PDC alignment."""
+        return self.send(from_ch, to_ch, amount=amount, sidechain=True)
+
+    def remove_send(self, from_ch: int, to_ch: int) -> dict:
+        """Remove a mixer send between from_ch and to_ch."""
+        return self.call("remove_send", {"from": int(from_ch), "to": int(to_ch)})
+
+    def pdc(self) -> dict:
+        """Return full-graph Plugin Delay Compensation metrics (master total, channels, and buses)."""
+        return self.call("get_pdc")

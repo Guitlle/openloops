@@ -54,7 +54,7 @@ public:
 	size_t controlCount() const { return m_params.size(); }
 
 	void reload(double sampleRate, uint32_t framesPerPeriod);
-	void syncModelsToClap();
+	void syncModelsToClap(f_cnt_t frames = 0);
 	void syncClapToModels();
 	ClapTransportInfo currentTransport() const;
 

@@ -128,6 +128,10 @@ public:
 	std::vector<ClapParamInfo> queryParams() const;
 	bool getParamValue(clap_id id, double& outValue) const;
 	void setParamValue(clap_id id, double value, uint32_t sampleOffset = 0);
+	void pushParamMod(
+		clap_id id, double amount,
+		int16_t channel = -1, int16_t key = -1, int32_t noteId = -1,
+		uint32_t sampleOffset = 0);
 	void flushParams();
 	std::string paramValueToText(clap_id id, double value) const;
 
@@ -167,6 +171,7 @@ private:
 			clap_event_note_t note;
 			clap_event_note_expression_t expr;
 			clap_event_param_value_t paramValue;
+			clap_event_param_mod_t paramMod;
 			clap_event_midi_t midi;
 		};
 	};

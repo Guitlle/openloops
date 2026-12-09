@@ -236,7 +236,7 @@ Effect::ProcessStatus ClapEffect::processWithSidechain(
 		m_tmpOutput.resize(static_cast<size_t>(frames));
 	}
 
-	m_controls.syncModelsToClap();
+	m_controls.syncModelsToClap(frames);
 	inst->process(buf, m_tmpOutput.data(), static_cast<uint32_t>(frames),
 		m_controls.currentTransport(), sidechain);
 

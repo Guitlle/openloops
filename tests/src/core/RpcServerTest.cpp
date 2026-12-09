@@ -84,6 +84,21 @@ with Studio(socket_name=sys.argv[2]) as s:
     assert abs(set_res[0]["value"] - 0.25) < 1e-4, set_res
 
     clap_track.mix(volume=80.0, pan=-15.0)
+
+    # Test mixer routing, sidechaining, and full-graph PDC over RPC
+    kick_ch = s.add_channel("Kick")
+    bass_ch = s.add_channel("Bass")
+    assert kick_ch["name"] == "Kick" and bass_ch["name"] == "Bass"
+    sc = s.sidechain(kick_ch["index"], bass_ch["index"], amount=0.9)
+    assert sc["sidechain"] is True and abs(sc["amount"] - 0.9) < 1e-4, sc
+    mixer_state = s.mixer()
+    kick_entry = next(c for c in mixer_state if c["index"] == kick_ch["index"])
+    assert any(r["to"] == bass_ch["index"] and r["sidechain"] for r in kick_entry["sends"]), kick_entry
+    pdc = s.pdc()
+    # ClapSine (org.openloops.test.sine_synth) reports 64 samples latency into Master
+    assert pdc["total_latency_samples"] == 64, pdc
+    rm = s.remove_send(kick_ch["index"], bass_ch["index"])
+    assert rm["removed"] is True
 print("PYTHON_LIVE_CODING_OK")
 )PY";
 

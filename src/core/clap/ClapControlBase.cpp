@@ -89,13 +89,32 @@ void ClapControlBase::buildParamModels()
 	}
 }
 
-void ClapControlBase::syncModelsToClap()
+void ClapControlBase::syncModelsToClap(f_cnt_t frames)
 {
 	if (!m_instance) { return; }
 
 	for (auto& p : m_params)
 	{
 		if (p.info.isReadOnly()) { continue; }
+		if (frames > 0)
+		{
+			if (const ValueBuffer* vb = p.model->valueBuffer())
+			{
+				const f_cnt_t n = std::min<f_cnt_t>(frames, static_cast<f_cnt_t>(vb->length()));
+				const float* vals = vb->values();
+				for (f_cnt_t f = 0; f < n; ++f)
+				{
+					const float v = vals[f];
+					if (v != p.lastSentValue)
+					{
+						p.lastSentValue = v;
+						m_instance->setParamValue(p.info.id, static_cast<double>(v), static_cast<uint32_t>(f));
+					}
+				}
+				continue;
+			}
+		}
+
 		const float v = p.model->value();
 		if (v != p.lastSentValue)
 		{

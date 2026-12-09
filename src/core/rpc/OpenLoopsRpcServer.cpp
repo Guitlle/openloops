@@ -20,12 +20,15 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 
+#include "AudioBusHandle.h"
+#include "AudioEngine.h"
 #include "AutomatableModel.h"
 #include "ClapManager.h"
 #include "Engine.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
+#include "Mixer.h"
 #include "Note.h"
 #include "Plugin.h"
 #include "PluginFactory.h"
@@ -220,6 +223,26 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
 		return makeResult(id, res);
 	}
+	if (method == "create_mixer_channel")
+	{
+		const QJsonObject res = handleCreateMixerChannel(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "list_mixer") { return makeResult(id, handleListMixer(params)); }
+	if (method == "add_send")
+	{
+		const QJsonObject res = handleAddSend(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "remove_send")
+	{
+		const QJsonObject res = handleRemoveSend(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "get_pdc") { return makeResult(id, handleGetPdc(params)); }
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }
@@ -563,6 +586,168 @@ QJsonObject OpenLoopsRpcServer::handleSetTrackMix(const QJsonObject& params)
 	res["pan"] = track->panningModel()->value();
 	res["muted"] = track->isMuted();
 	res["mixer_channel"] = track->mixerChannelModel()->value();
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleCreateMixerChannel(const QJsonObject& params)
+{
+	auto* mixer = Engine::mixer();
+	if (!mixer) { return QJsonObject{ {"_error", "Mixer unavailable"} }; }
+
+	const int idx = mixer->createChannel();
+	const QString name = params.value("name").toString().trimmed();
+	if (!name.isEmpty())
+	{
+		mixer->mixerChannel(idx)->m_name = name;
+	}
+	mixer->recalculateLatencyCompensation();
+
+	QJsonObject res;
+	res["index"] = idx;
+	res["name"] = mixer->mixerChannel(idx)->m_name;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleListMixer(const QJsonObject&)
+{
+	auto* mixer = Engine::mixer();
+	QJsonArray channels;
+	if (mixer)
+	{
+		mixer->recalculateLatencyCompensation();
+		for (int i = 0; i < mixer->numChannels(); ++i)
+		{
+			const MixerChannel* ch = mixer->mixerChannel(i);
+			QJsonArray sends;
+			for (MixerRoute* r : ch->m_sends)
+			{
+				QJsonObject s;
+				s["to"] = r->receiverIndex();
+				s["amount"] = static_cast<double>(r->amount()->value());
+				s["sidechain"] = r->isSidechain();
+				s["pdc_delay_samples"] = static_cast<int>(r->pdcDelaySamples());
+				sends.append(s);
+			}
+			QJsonObject obj;
+			obj["index"] = i;
+			obj["name"] = ch->m_name;
+			obj["volume"] = static_cast<double>(ch->m_volumeModel.value());
+			obj["muted"] = ch->m_muteModel.value();
+			obj["fx_latency_samples"] = static_cast<int>(ch->m_fxChain.latencySamples());
+			obj["input_arrival_samples"] = static_cast<int>(ch->inputArrivalLatencySamples());
+			obj["output_latency_samples"] = static_cast<int>(ch->outputLatencySamples());
+			obj["sends"] = sends;
+			channels.append(obj);
+		}
+	}
+	return QJsonObject{ {"channels", channels} };
+}
+
+QJsonObject OpenLoopsRpcServer::handleAddSend(const QJsonObject& params)
+{
+	auto* mixer = Engine::mixer();
+	if (!mixer) { return QJsonObject{ {"_error", "Mixer unavailable"} }; }
+
+	const int from = params.value("from").toInt(-1);
+	const int to = params.value("to").toInt(-1);
+	const float amount = std::clamp(static_cast<float>(params.value("amount").toDouble(1.0)), 0.0f, 1.0f);
+	const bool sidechain = params.value("sidechain").toBool(false);
+
+	if (from < 0 || from >= mixer->numChannels() || to < 0 || to >= mixer->numChannels())
+	{
+		return QJsonObject{ {"_error", "Channel index out of range"} };
+	}
+	if (mixer->isInfiniteLoop(from, to))
+	{
+		return QJsonObject{ {"_error", "Send would create an infinite feedback loop"} };
+	}
+
+	MixerRoute* route = mixer->createChannelSend(from, to, amount, sidechain);
+	if (!route) { return QJsonObject{ {"_error", "Failed to create send route"} }; }
+
+	mixer->recalculateLatencyCompensation();
+
+	QJsonObject res;
+	res["from"] = from;
+	res["to"] = to;
+	res["amount"] = static_cast<double>(route->amount()->value());
+	res["sidechain"] = route->isSidechain();
+	res["pdc_delay_samples"] = static_cast<int>(route->pdcDelaySamples());
+	res["total_latency_samples"] = static_cast<int>(mixer->totalLatencySamples());
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleRemoveSend(const QJsonObject& params)
+{
+	auto* mixer = Engine::mixer();
+	if (!mixer) { return QJsonObject{ {"_error", "Mixer unavailable"} }; }
+
+	const int from = params.value("from").toInt(-1);
+	const int to = params.value("to").toInt(-1);
+	if (from < 0 || from >= mixer->numChannels() || to < 0 || to >= mixer->numChannels())
+	{
+		return QJsonObject{ {"_error", "Channel index out of range"} };
+	}
+
+	mixer->deleteChannelSend(from, to);
+	mixer->recalculateLatencyCompensation();
+
+	QJsonObject res;
+	res["removed"] = true;
+	res["from"] = from;
+	res["to"] = to;
+	res["total_latency_samples"] = static_cast<int>(mixer->totalLatencySamples());
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleGetPdc(const QJsonObject&)
+{
+	auto* mixer = Engine::mixer();
+	auto* ae = Engine::audioEngine();
+	const double sr = ae ? static_cast<double>(ae->outputSampleRate()) : 44100.0;
+
+	QJsonObject res;
+	res["sample_rate"] = sr;
+
+	if (mixer)
+	{
+		mixer->recalculateLatencyCompensation();
+		const int totalSamples = static_cast<int>(mixer->totalLatencySamples());
+		res["total_latency_samples"] = totalSamples;
+		res["total_latency_ms"] = sr > 0.0 ? (static_cast<double>(totalSamples) * 1000.0 / sr) : 0.0;
+
+		QJsonArray chArr;
+		for (int i = 0; i < mixer->numChannels(); ++i)
+		{
+			const MixerChannel* ch = mixer->mixerChannel(i);
+			QJsonObject c;
+			c["index"] = i;
+			c["name"] = ch->m_name;
+			c["input_arrival_samples"] = static_cast<int>(ch->inputArrivalLatencySamples());
+			c["fx_latency_samples"] = static_cast<int>(ch->m_fxChain.latencySamples());
+			c["output_latency_samples"] = static_cast<int>(ch->outputLatencySamples());
+			c["direct_pdc_delay_samples"] = static_cast<int>(ch->directPdcDelaySamples());
+			chArr.append(c);
+		}
+		res["channels"] = chArr;
+	}
+
+	if (ae)
+	{
+		QJsonArray busArr;
+		for (const AudioBusHandle* bus : ae->audioBusHandles())
+		{
+			if (!bus) { continue; }
+			QJsonObject b;
+			b["name"] = bus->name();
+			b["mixer_channel"] = bus->nextMixerChannel();
+			b["latency_samples"] = static_cast<int>(bus->latencySamples());
+			b["pdc_delay_samples"] = static_cast<int>(bus->pdcDelaySamples());
+			busArr.append(b);
+		}
+		res["buses"] = busArr;
+	}
+
 	return res;
 }
 

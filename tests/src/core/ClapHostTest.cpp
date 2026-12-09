@@ -242,6 +242,89 @@ private slots:
 		QVERIFY(fx->getParamValue(gainId, finalGain));
 		QVERIFY2(std::fabs(finalGain - 1.75) < 1e-5, qPrintable(QString("finalGain=%1").arg(finalGain)));
 	}
+
+	void sampleAccurateAutomationAndParamMod()
+	{
+		ClapManager mgr;
+		mgr.clear();
+		mgr.scanDirectory(testClapDir());
+
+		auto fx = mgr.createInstance("org.openloops.test.gain_fx");
+		QVERIFY(fx != nullptr);
+		QVERIFY(fx->activate(48000.0, 1, 64));
+		QVERIFY(fx->startProcessing());
+
+		const clap_id gainId = fx->queryParams()[0].id;
+		// Queue sample-accurate automation + non-destructive modulation inside one 64-frame block
+		fx->setParamValue(gainId, 0.5, 0);
+		fx->setParamValue(gainId, 2.0, 32);
+		fx->pushParamMod(gainId, 0.5, -1, -1, -1, 48);
+
+		std::vector<SampleFrame> in(64, SampleFrame{1.0f, -1.0f});
+		std::vector<SampleFrame> out(64, SampleFrame{0.0f, 0.0f});
+		fx->process(in.data(), out.data(), 64);
+
+		for (size_t i = 0; i < 32; ++i)
+		{
+			QVERIFY(std::fabs(out[i][0] - 0.5f) < 1e-5f);
+		}
+		for (size_t i = 32; i < 48; ++i)
+		{
+			QVERIFY(std::fabs(out[i][0] - 2.0f) < 1e-5f);
+		}
+		for (size_t i = 48; i < 64; ++i)
+		{
+			QVERIFY(std::fabs(out[i][0] - 2.5f) < 1e-5f);
+		}
+
+		// Modulation is non-destructive: base param value remains 2.0
+		double baseGain = 0.0;
+		QVERIFY(fx->getParamValue(gainId, baseGain));
+		QVERIFY(std::fabs(baseGain - 2.0) < 1e-6);
+	}
+
+	void polyphonicNoteExpressionPanAndVolume()
+	{
+		ClapManager mgr;
+		mgr.clear();
+		mgr.scanDirectory(testClapDir());
+
+		auto synth = mgr.createInstance("org.openloops.test.sine_synth");
+		QVERIFY(synth != nullptr);
+		QVERIFY(synth->activate(48000.0, 1, 128));
+		QVERIFY(synth->startProcessing());
+
+		// Trigger note hard-left via CLAP_NOTE_EXPRESSION_PAN = 0.0
+		synth->pushNoteOn(0, 69, 1.0);
+		synth->pushNoteExpression(0, 69, CLAP_NOTE_EXPRESSION_PAN, 0.0);
+
+		std::vector<SampleFrame> out(128);
+		synth->process(nullptr, out.data(), 128);
+
+		float peakL = 0.0f, peakR = 0.0f;
+		for (const auto& f : out)
+		{
+			peakL = std::max(peakL, std::fabs(f[0]));
+			peakR = std::max(peakR, std::fabs(f[1]));
+		}
+		QVERIFY2(peakL > 0.45f && peakL <= 0.501f, qPrintable(QString("peakL=%1").arg(peakL)));
+		QVERIFY2(peakR < 1e-5f, qPrintable(QString("peakR=%1").arg(peakR)));
+
+		// Pan hard-right + halve voice volume via CLAP_NOTE_EXPRESSION_VOLUME = 0.5
+		synth->pushNoteExpression(0, 69, CLAP_NOTE_EXPRESSION_PAN, 1.0);
+		synth->pushNoteExpression(0, 69, CLAP_NOTE_EXPRESSION_VOLUME, 0.5);
+		synth->process(nullptr, out.data(), 128);
+
+		peakL = 0.0f;
+		peakR = 0.0f;
+		for (const auto& f : out)
+		{
+			peakL = std::max(peakL, std::fabs(f[0]));
+			peakR = std::max(peakR, std::fabs(f[1]));
+		}
+		QVERIFY2(peakL < 1e-5f, qPrintable(QString("peakL=%1").arg(peakL)));
+		QVERIFY2(peakR > 0.20f && peakR <= 0.251f, qPrintable(QString("peakR=%1").arg(peakR)));
+	}
 };
 
 QTEST_GUILESS_MAIN(ClapHostTest)

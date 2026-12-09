@@ -40,6 +40,8 @@ struct TestSynth
 		int16_t key = 69;
 		double velocity = 1.0;
 		double phase = 0.0;
+		double pan = 0.5;
+		double exprVolume = 1.0;
 	};
 	Voice voice{};
 };
@@ -155,6 +157,8 @@ void synthApplyEvents(TestSynth* s, const clap_input_events_t* in)
 			s->voice.key = ev->key;
 			s->voice.velocity = ev->velocity;
 			s->voice.phase = 0.0;
+			s->voice.pan = 0.5;
+			s->voice.exprVolume = 1.0;
 		}
 		else if (h->type == CLAP_EVENT_NOTE_OFF)
 		{
@@ -162,6 +166,21 @@ void synthApplyEvents(TestSynth* s, const clap_input_events_t* in)
 			if (s->voice.active && (ev->key == -1 || ev->key == s->voice.key))
 			{
 				s->voice.active = false;
+			}
+		}
+		else if (h->type == CLAP_EVENT_NOTE_EXPRESSION)
+		{
+			const auto* ev = reinterpret_cast<const clap_event_note_expression_t*>(h);
+			if (s->voice.active && (ev->key == -1 || ev->key == s->voice.key))
+			{
+				if (ev->expression_id == CLAP_NOTE_EXPRESSION_PAN)
+				{
+					s->voice.pan = std::clamp(ev->value, 0.0, 1.0);
+				}
+				else if (ev->expression_id == CLAP_NOTE_EXPRESSION_VOLUME)
+				{
+					s->voice.exprVolume = std::clamp(ev->value, 0.0, 4.0);
+				}
 			}
 		}
 		else if (h->type == CLAP_EVENT_PARAM_VALUE)
@@ -234,13 +253,15 @@ clap_process_status synthProcess(const clap_plugin_t* p, const clap_process_t* p
 
 	const double freq = 440.0 * std::pow(2.0, (static_cast<double>(s->voice.key) - 69.0 + s->detuneSemis) / 12.0);
 	const double phaseInc = kTwoPi * freq / s->sampleRate;
-	const double amp = s->gain * s->voice.velocity;
+	const double amp = s->gain * s->voice.velocity * s->voice.exprVolume;
+	const double gainL = s->voice.pan <= 0.5 ? 1.0 : 2.0 * (1.0 - s->voice.pan);
+	const double gainR = s->voice.pan >= 0.5 ? 1.0 : 2.0 * s->voice.pan;
 
 	for (uint32_t i = 0; i < proc->frames_count; ++i)
 	{
-		const float sample = static_cast<float>(std::sin(s->voice.phase) * amp);
-		outL[i] = sample;
-		outR[i] = sample;
+		const double sample = std::sin(s->voice.phase) * amp;
+		outL[i] = static_cast<float>(sample * gainL);
+		outR[i] = static_cast<float>(sample * gainR);
 		s->voice.phase += phaseInc;
 		if (s->voice.phase >= kTwoPi) { s->voice.phase -= kTwoPi; }
 	}
@@ -267,6 +288,7 @@ struct TestGainFx
 	clap_plugin_t plugin{};
 	const clap_host_t* host = nullptr;
 	double gain = 1.0;
+	double gainMod = 0.0;
 };
 
 constexpr clap_id kFxParamGain = 10;
@@ -312,7 +334,7 @@ bool fxParamsGetInfo(const clap_plugin_t*, uint32_t idx, clap_param_info_t* info
 	if (idx != 0) { return false; }
 	*info = {};
 	info->id = kFxParamGain;
-	info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+	info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_MODULATABLE;
 	std::snprintf(info->name, sizeof(info->name), "Gain");
 	std::snprintf(info->module, sizeof(info->module), "Utility");
 	info->min_value = 0.0;
@@ -335,21 +357,33 @@ bool fxParamsTextToValue(const clap_plugin_t*, clap_id, const char* txt, double*
 {
 	return std::sscanf(txt, "%lf", out) == 1;
 }
+void fxApplySingleEvent(TestGainFx* fx, const clap_event_header_t* h)
+{
+	if (!h || h->space_id != CLAP_CORE_EVENT_SPACE_ID) { return; }
+	if (h->type == CLAP_EVENT_PARAM_VALUE)
+	{
+		const auto* ev = reinterpret_cast<const clap_event_param_value_t*>(h);
+		if (ev->param_id == kFxParamGain)
+		{
+			fx->gain = std::clamp(ev->value, 0.0, 4.0);
+		}
+	}
+	else if (h->type == CLAP_EVENT_PARAM_MOD)
+	{
+		const auto* ev = reinterpret_cast<const clap_event_param_mod_t*>(h);
+		if (ev->param_id == kFxParamGain)
+		{
+			fx->gainMod = ev->amount;
+		}
+	}
+}
 void fxApplyEvents(TestGainFx* fx, const clap_input_events_t* in)
 {
 	if (!in) { return; }
 	const uint32_t n = in->size(in);
 	for (uint32_t i = 0; i < n; ++i)
 	{
-		const clap_event_header_t* h = in->get(in, i);
-		if (h && h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE)
-		{
-			const auto* ev = reinterpret_cast<const clap_event_param_value_t*>(h);
-			if (ev->param_id == kFxParamGain)
-			{
-				fx->gain = std::clamp(ev->value, 0.0, 4.0);
-			}
-		}
+		fxApplySingleEvent(fx, in->get(in, i));
 	}
 }
 void fxParamsFlush(const clap_plugin_t* p, const clap_input_events_t* in, const clap_output_events_t*)
@@ -384,26 +418,48 @@ bool fxActivate(const clap_plugin_t*, double, uint32_t, uint32_t) { return true;
 void fxDeactivate(const clap_plugin_t*) {}
 bool fxStartProcessing(const clap_plugin_t*) { return true; }
 void fxStopProcessing(const clap_plugin_t*) {}
-void fxReset(const clap_plugin_t*) {}
+void fxReset(const clap_plugin_t* p) { static_cast<TestGainFx*>(p->plugin_data)->gainMod = 0.0; }
 
 clap_process_status fxProcess(const clap_plugin_t* p, const clap_process_t* proc)
 {
 	auto* fx = static_cast<TestGainFx*>(p->plugin_data);
-	fxApplyEvents(fx, proc->in_events);
+	const clap_input_events_t* inEv = proc->in_events;
+	const uint32_t numEv = inEv ? inEv->size(inEv) : 0;
+	uint32_t evIdx = 0;
 
 	if (proc->audio_inputs_count == 0 || proc->audio_outputs_count == 0)
 	{
+		fxApplyEvents(fx, inEv);
 		return CLAP_PROCESS_CONTINUE;
 	}
-	const float g = static_cast<float>(fx->gain);
-	for (uint32_t ch = 0; ch < 2; ++ch)
+
+	const float* inL = proc->audio_inputs[0].data32[0];
+	const float* inR = proc->audio_inputs[0].data32[1];
+	float* outL = proc->audio_outputs[0].data32[0];
+	float* outR = proc->audio_outputs[0].data32[1];
+
+	for (uint32_t i = 0; i < proc->frames_count; ++i)
 	{
-		const float* in = proc->audio_inputs[0].data32[ch];
-		float* out = proc->audio_outputs[0].data32[ch];
-		for (uint32_t i = 0; i < proc->frames_count; ++i)
+		while (evIdx < numEv)
 		{
-			out[i] = in[i] * g;
+			const clap_event_header_t* h = inEv->get(inEv, evIdx);
+			if (!h || h->time <= i)
+			{
+				fxApplySingleEvent(fx, h);
+				++evIdx;
+			}
+			else
+			{
+				break;
+			}
 		}
+		const float g = static_cast<float>(std::clamp(fx->gain + fx->gainMod, 0.0, 4.0));
+		outL[i] = inL[i] * g;
+		outR[i] = inR[i] * g;
+	}
+	while (evIdx < numEv)
+	{
+		fxApplySingleEvent(fx, inEv->get(inEv, evIdx++));
 	}
 	return CLAP_PROCESS_CONTINUE;
 }

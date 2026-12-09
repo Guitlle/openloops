@@ -84,6 +84,7 @@ public:
 	void setStrokeInnerInactive(const QColor& c) { m_strokeInnerInactive = c; }
 
 	Fader* fader() const { return m_fader; }
+	void updatePdcDisplay();
 
 public slots:
 	void renameChannel();
@@ -113,6 +114,8 @@ private:
 
 	Knob* m_sendKnob;
 	LcdWidget* m_channelNumberLcd;
+	QLabel* m_pdcLabel = nullptr;
+	int m_lastDisplayedPdcSamples = -1;
 	QLineEdit* m_renameLineEdit;
 	QGraphicsView* m_renameLineEditView;
 	QLabel* m_sendArrow;

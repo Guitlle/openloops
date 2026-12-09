@@ -70,6 +70,11 @@ private:
 	QJsonObject handleListParams(const QJsonObject& params);
 	QJsonObject handleSetParam(const QJsonObject& params);
 	QJsonObject handleSetTrackMix(const QJsonObject& params);
+	QJsonObject handleCreateMixerChannel(const QJsonObject& params);
+	QJsonObject handleListMixer(const QJsonObject& params);
+	QJsonObject handleAddSend(const QJsonObject& params);
+	QJsonObject handleRemoveSend(const QJsonObject& params);
+	QJsonObject handleGetPdc(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef) const;
 	QList<AutomatableModel*> collectTrackParams(InstrumentTrack* track) const;

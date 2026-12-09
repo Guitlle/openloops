@@ -118,6 +118,12 @@ bool ClapInstrument::handleMidiEvent(const MidiEvent& event, const TimePos&, f_c
 		inst->pushNoteOff(channel, event.key(), vel, -1, sampleOffset);
 		return true;
 	}
+	case MidiKeyPressure:
+	{
+		const double pressure = std::clamp(static_cast<double>(event.velocity()) / 127.0, 0.0, 1.0);
+		inst->pushNoteExpression(channel, event.key(), CLAP_NOTE_EXPRESSION_PRESSURE, pressure, -1, sampleOffset);
+		return true;
+	}
 	case MidiControlChange:
 	{
 		const uint8_t status = static_cast<uint8_t>(0xB0 | (channel & 0x0F));
@@ -125,6 +131,18 @@ bool ClapInstrument::handleMidiEvent(const MidiEvent& event, const TimePos&, f_c
 			static_cast<uint8_t>(event.controllerNumber() & 0x7F),
 			static_cast<uint8_t>(event.controllerValue() & 0x7F),
 			sampleOffset);
+		return true;
+	}
+	case MidiProgramChange:
+	{
+		const uint8_t status = static_cast<uint8_t>(0xC0 | (channel & 0x0F));
+		inst->pushMidi(status, static_cast<uint8_t>(event.param(0) & 0x7F), 0, sampleOffset);
+		return true;
+	}
+	case MidiChannelPressure:
+	{
+		const uint8_t status = static_cast<uint8_t>(0xD0 | (channel & 0x0F));
+		inst->pushMidi(status, static_cast<uint8_t>(event.param(0) & 0x7F), 0, sampleOffset);
 		return true;
 	}
 	case MidiPitchBend:
@@ -136,6 +154,20 @@ bool ClapInstrument::handleMidiEvent(const MidiEvent& event, const TimePos&, f_c
 			static_cast<uint8_t>((pb >> 7) & 0x7F),
 			sampleOffset);
 		return true;
+	}
+	case MidiMetaEvent:
+	{
+		if (event.metaEvent() == MidiNotePanning)
+		{
+			// Map LMMS panning [-100..+100] -> CLAP pan [0.0..1.0] (0.5 = center)
+			const double panNorm = std::clamp(
+				(static_cast<double>(event.panning()) - static_cast<double>(PanningLeft))
+					/ static_cast<double>(PanningRight - PanningLeft),
+				0.0, 1.0);
+			inst->pushNoteExpression(channel, event.key(), CLAP_NOTE_EXPRESSION_PAN, panNorm, -1, sampleOffset);
+			return true;
+		}
+		return false;
 	}
 	default:
 		return false;
@@ -156,7 +188,7 @@ void ClapInstrument::play(SampleFrame* buf)
 		return;
 	}
 
-	syncModelsToClap();
+	syncModelsToClap(fpp);
 	inst->process(nullptr, buf, static_cast<uint32_t>(fpp), currentTransport());
 }
 
