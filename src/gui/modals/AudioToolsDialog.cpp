@@ -134,7 +134,14 @@ public:
 	void setBuffer(std::shared_ptr<const SampleBuffer> buf)
 	{
 		m_buffer = std::move(buf);
+		m_transientMarkers.clear();
 		clearSelection();
+		update();
+	}
+
+	void setTransientMarkers(std::vector<f_cnt_t> markers)
+	{
+		m_transientMarkers = std::move(markers);
 		update();
 	}
 
@@ -370,6 +377,18 @@ protected:
 			}
 		}
 
+		// Draw detected transient markers (Edison-style orange slice lines)
+		if (!m_transientMarkers.empty() && total > 0)
+		{
+			p.setPen(QPen(QColor(251, 146, 60, 210), 1.0, Qt::DashLine));
+			for (f_cnt_t mf : m_transientMarkers)
+			{
+				const int mx = static_cast<int>((static_cast<double>(mf) / static_cast<double>(total)) * w);
+				p.drawLine(mx, 0, mx, h);
+				p.fillRect(mx - 2, 0, 5, 7, QColor(251, 146, 60));
+			}
+		}
+
 		// Draw selected region highlight
 		if (m_selEnd > m_selStart)
 		{
@@ -384,6 +403,7 @@ protected:
 
 private:
 	std::shared_ptr<const SampleBuffer> m_buffer;
+	std::vector<f_cnt_t> m_transientMarkers;
 	std::vector<float> m_livePeaks;
 	bool m_liveRecording = false;
 	float m_gainLinear = 1.0f;
@@ -473,6 +493,49 @@ void AudioToolsDialog::buildUi()
 	recTopRow->addStretch(1);
 	recVBox->addLayout(recTopRow);
 
+	auto* recOptsRow = new QHBoxLayout();
+	recOptsRow->addWidget(new QLabel(tr("Count-In:"), recGroup));
+	m_countInCombo = new QComboBox(recGroup);
+	m_countInCombo->addItem(tr("Off"), 0);
+	m_countInCombo->addItem(tr("1 Bar"), 1);
+	m_countInCombo->addItem(tr("2 Bars"), 2);
+	connect(m_countInCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
+		{
+			ae->audioRecorder()->setCountInBars(m_countInCombo->itemData(idx).toInt());
+		}
+	});
+	recOptsRow->addWidget(m_countInCombo);
+
+	recOptsRow->addSpacing(8);
+	m_autoThreshCheck = new QCheckBox(tr("On Input"), recGroup);
+	m_autoThreshCheck->setToolTip(tr("Edison-style auto-start: wait until input exceeds threshold before recording"));
+	recOptsRow->addWidget(m_autoThreshCheck);
+
+	m_autoThreshSpin = new QDoubleSpinBox(recGroup);
+	m_autoThreshSpin->setRange(-60.0, -3.0);
+	m_autoThreshSpin->setSingleStep(1.0);
+	m_autoThreshSpin->setValue(-36.0);
+	m_autoThreshSpin->setSuffix(QStringLiteral(" dB"));
+	m_autoThreshSpin->setEnabled(false);
+	recOptsRow->addWidget(m_autoThreshSpin);
+
+	connect(m_autoThreshCheck, &QCheckBox::toggled, this, [this](bool en) {
+		m_autoThreshSpin->setEnabled(en);
+		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
+		{
+			ae->audioRecorder()->setAutoThresholdEnabled(en);
+		}
+	});
+	connect(m_autoThreshSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [](double db) {
+		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
+		{
+			ae->audioRecorder()->setAutoThresholdDb(static_cast<float>(db));
+		}
+	});
+	recOptsRow->addStretch(1);
+	recVBox->addLayout(recOptsRow);
+
 	auto* recBotRow = new QHBoxLayout();
 	m_recordBtn = new QPushButton(tr("● Record"), recGroup);
 	m_recordBtn->setMinimumWidth(115);
@@ -481,9 +544,26 @@ void AudioToolsDialog::buildUi()
 		"QPushButton:hover { background: #e74c3c; }"));
 	recBotRow->addWidget(m_recordBtn);
 
+	m_splitTakeBtn = new QPushButton(tr("Split Take"), recGroup);
+	m_splitTakeBtn->setEnabled(false);
+	m_splitTakeBtn->setToolTip(tr("Finalize current take to a WAV clip and immediately start the next take"));
+	connect(m_splitTakeBtn, &QPushButton::clicked, this, [this]() {
+		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder() && ae->audioRecorder()->isRecording())
+		{
+			Song* song = Engine::getSong();
+			const TimePos nextPos = song ? song->getPlayPos(Song::PlayMode::Song) : TimePos(0);
+			RecordingResult prev = ae->audioRecorder()->splitTake(nextPos, false);
+			if (prev.createdClip)
+			{
+				setTargetClip(prev.createdClip);
+			}
+		}
+	});
+	recBotRow->addWidget(m_splitTakeBtn);
+
 	m_recordTimeLabel = new QLabel(QStringLiteral("00:00.0"), recGroup);
-	m_recordTimeLabel->setMinimumWidth(68);
-	m_recordTimeLabel->setStyleSheet(QStringLiteral("font-family: monospace; font-size: 14px; font-weight: bold; color: #f8fafc;"));
+	m_recordTimeLabel->setMinimumWidth(88);
+	m_recordTimeLabel->setStyleSheet(QStringLiteral("font-family: monospace; font-size: 13px; font-weight: bold; color: #f8fafc;"));
 	recBotRow->addWidget(m_recordTimeLabel);
 
 	m_inputMeter = new StereoInputMeterWidget(recGroup);
@@ -509,6 +589,15 @@ void AudioToolsDialog::buildUi()
 	auto* loadBtn = new QPushButton(tr("Load WAV..."), waveGroup);
 	auto* saveBtn = new QPushButton(tr("Save WAV As..."), waveGroup);
 	auto* insertBtn = new QPushButton(tr("Insert to Song"), waveGroup);
+	auto* detectTransBtn = new QPushButton(tr("Detect Transients"), waveGroup);
+	connect(detectTransBtn, &QPushButton::clicked, this, [this]() {
+		auto buf = activeBuffer();
+		if (!buf || buf->empty()) { return; }
+		auto markers = AudioTools::detectTransients(*buf, 0.5f, 60.0f);
+		const int count = static_cast<int>(markers.size());
+		m_waveformWidget->setTransientMarkers(std::move(markers));
+		m_analysisLabel->setText(tr("Detected %1 transient%2").arg(count).arg(count == 1 ? QString() : QStringLiteral("s")));
+	});
 	m_zeroCrossCheck = new QCheckBox(tr("Snap Zero-Crossing"), waveGroup);
 	m_zeroCrossCheck->setChecked(true);
 
@@ -517,6 +606,7 @@ void AudioToolsDialog::buildUi()
 	waveBar->addWidget(loadBtn);
 	waveBar->addWidget(saveBtn);
 	waveBar->addWidget(insertBtn);
+	waveBar->addWidget(detectTransBtn);
 	waveBar->addStretch(1);
 	waveBar->addWidget(m_zeroCrossCheck);
 	waveVBox->addLayout(waveBar);
@@ -776,8 +866,16 @@ void AudioToolsDialog::refreshState()
 		{
 			QSignalBlocker b1(m_inputModeCombo);
 			QSignalBlocker b2(m_inputGainSpin);
+			QSignalBlocker b3(m_countInCombo);
+			QSignalBlocker b4(m_autoThreshCheck);
+			QSignalBlocker b5(m_autoThreshSpin);
 			m_inputModeCombo->setCurrentIndex(static_cast<int>(rec->inputChannelMode()));
 			m_inputGainSpin->setValue(rec->inputGainDb());
+			const int ciIdx = m_countInCombo->findData(rec->countInBars());
+			if (ciIdx >= 0) { m_countInCombo->setCurrentIndex(ciIdx); }
+			m_autoThreshCheck->setChecked(rec->isAutoThresholdEnabled());
+			m_autoThreshSpin->setEnabled(rec->isAutoThresholdEnabled());
+			m_autoThreshSpin->setValue(rec->autoThresholdDb());
 		}
 	}
 }
@@ -961,15 +1059,27 @@ void AudioToolsDialog::onMeterTimer()
 
 	const bool recording = rec->isRecording();
 	m_recordBtn->setText(recording ? tr("■ Stop Rec") : tr("● Record"));
+	if (m_splitTakeBtn) { m_splitTakeBtn->setEnabled(recording); }
 
 	if (recording)
 	{
-		const double sec = rec->recordedSeconds();
-		const int mins = static_cast<int>(sec) / 60;
-		const double remSec = sec - mins * 60;
-		m_recordTimeLabel->setText(QStringLiteral("%1:%2")
-			.arg(mins, 2, 10, QLatin1Char('0'))
-			.arg(remSec, 4, 'f', 1, QLatin1Char('0')));
+		if (rec->isInCountIn())
+		{
+			m_recordTimeLabel->setText(tr("IN: %1").arg(rec->countInBeatsRemaining()));
+		}
+		else if (rec->isWaitingForInput())
+		{
+			m_recordTimeLabel->setText(tr("WAIT IN"));
+		}
+		else
+		{
+			const double sec = rec->recordedSeconds();
+			const int mins = static_cast<int>(sec) / 60;
+			const double remSec = sec - mins * 60;
+			m_recordTimeLabel->setText(QStringLiteral("%1:%2")
+				.arg(mins, 2, 10, QLatin1Char('0'))
+				.arg(remSec, 4, 'f', 1, QLatin1Char('0')));
+		}
 		m_waveformWidget->setLiveRecordingPeaks(rec->liveOverviewSnapshot(), true);
 	}
 	else

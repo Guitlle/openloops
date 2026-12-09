@@ -104,6 +104,37 @@ int AudioRecorder::countInBars() const noexcept
 	return m_countInBars.load(std::memory_order_relaxed);
 }
 
+void AudioRecorder::setAutoThresholdEnabled(bool enabled) noexcept
+{
+	m_autoThresholdEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool AudioRecorder::isAutoThresholdEnabled() const noexcept
+{
+	return m_autoThresholdEnabled.load(std::memory_order_relaxed);
+}
+
+void AudioRecorder::setAutoThresholdDb(float db) noexcept
+{
+	const float clamped = std::clamp(db, -60.0f, -3.0f);
+	m_autoThresholdDb.store(clamped, std::memory_order_relaxed);
+	m_autoThresholdLinear.store(AudioTools::dbToLinear(clamped), std::memory_order_relaxed);
+}
+
+float AudioRecorder::autoThresholdDb() const noexcept
+{
+	return m_autoThresholdDb.load(std::memory_order_relaxed);
+}
+
+int AudioRecorder::countInBeatsRemaining() const noexcept
+{
+	if (!isRecording()) { return 0; }
+	const uint64_t rem = m_countInRemainingFrames.load(std::memory_order_relaxed);
+	if (rem == 0) { return 0; }
+	const uint64_t fpb = std::max<uint64_t>(1, m_framesPerBeat.load(std::memory_order_relaxed));
+	return static_cast<int>((rem + fpb - 1) / fpb);
+}
+
 double AudioRecorder::recordedSeconds() const noexcept
 {
 	if (m_sampleRate <= 0) { return 0.0; }
@@ -165,7 +196,8 @@ bool AudioRecorder::startRecording(
 
 	const QString stem = targetTrack ? sanitizeRecordingStem(targetTrack->name()) : QStringLiteral("audio_take");
 	const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
-	const QString wavPath = QDir(dir).filePath(QStringLiteral("%1_%2.wav").arg(stem).arg(stamp));
+	const QString wavPath = QDir(dir).filePath(
+		QStringLiteral("%1_t%2_%3.wav").arg(stem).arg(m_takeNumber).arg(stamp));
 
 	const sample_rate_t sr = sampleRate > 0 ? sampleRate : 44100;
 	SF_INFO sfInfo{};
@@ -182,9 +214,30 @@ bool AudioRecorder::startRecording(
 
 	m_sndFile = sf;
 	m_wavPath = wavPath;
+	m_outputDir = dir;
 	m_sampleRate = sr;
 	m_startPos = startPos;
 	m_targetTrack = targetTrack;
+
+	// Compute sample-exact count-in pre-roll duration from project tempo & time signature
+	const int ciBars = m_countInBars.load(std::memory_order_relaxed);
+	double bpm = 120.0;
+	int num = 4;
+	int den = 4;
+	if (Song* song = Engine::getSong())
+	{
+		bpm = std::max(20.0, static_cast<double>(song->getTempo()));
+		num = std::max(1, song->getTimeSigModel().getNumerator());
+		den = std::max(1, song->getTimeSigModel().getDenominator());
+	}
+	const double beatsPerBar = static_cast<double>(num) * (4.0 / static_cast<double>(den));
+	const double framesPerBeat = static_cast<double>(sr) * (60.0 / bpm);
+	m_framesPerBeat.store(static_cast<uint64_t>(std::max<long long>(1LL, std::llround(framesPerBeat))), std::memory_order_relaxed);
+	const uint64_t ciFrames = (ciBars > 0)
+		? static_cast<uint64_t>(std::llround(static_cast<double>(ciBars) * beatsPerBar * framesPerBeat))
+		: 0;
+	m_countInRemainingFrames.store(ciFrames, std::memory_order_relaxed);
+	m_triggered.store(!m_autoThresholdEnabled.load(std::memory_order_relaxed), std::memory_order_relaxed);
 
 	m_ringWrite.store(0, std::memory_order_relaxed);
 	m_ringRead.store(0, std::memory_order_relaxed);
@@ -204,6 +257,34 @@ bool AudioRecorder::startRecording(
 
 	emit recordingStarted(m_wavPath);
 	return true;
+}
+
+RecordingResult AudioRecorder::splitTake(const TimePos& nextStartPos, bool mutePreviousClip)
+{
+	if (!isRecording())
+	{
+		RecordingResult err;
+		err.ok = false;
+		err.error = QStringLiteral("Recorder is not active");
+		return err;
+	}
+
+	SampleTrack* track = m_targetTrack.data();
+	const sample_rate_t sr = m_sampleRate;
+	const QString dir = m_outputDir;
+
+	RecordingResult prev = stopRecording(true);
+	if (mutePreviousClip && prev.createdClip)
+	{
+		prev.createdClip->setMuted(true);
+	}
+
+	++m_takeNumber;
+	// Start next take immediately without re-triggering count-in pre-roll
+	const int savedCountIn = m_countInBars.exchange(0, std::memory_order_relaxed);
+	startRecording(track, nextStartPos, sr, dir);
+	m_countInBars.store(savedCountIn, std::memory_order_relaxed);
+	return prev;
 }
 
 RecordingResult AudioRecorder::stopRecording(bool createClipOnTrack)
@@ -329,21 +410,62 @@ void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcep
 		return;
 	}
 
+	size_t startOffset = 0;
+	const size_t totalCount = static_cast<size_t>(count);
+
+	// 1. Sample-accurate Count-In pre-roll
+	const uint64_t ciRem = m_countInRemainingFrames.load(std::memory_order_relaxed);
+	if (ciRem > 0)
+	{
+		if (totalCount <= ciRem)
+		{
+			m_countInRemainingFrames.store(ciRem - totalCount, std::memory_order_relaxed);
+			return;
+		}
+		startOffset = static_cast<size_t>(ciRem);
+		m_countInRemainingFrames.store(0, std::memory_order_relaxed);
+	}
+
+	// 2. Edison-style "On Input" threshold trigger
+	if (!m_triggered.load(std::memory_order_relaxed))
+	{
+		const float thresh = m_autoThresholdLinear.load(std::memory_order_relaxed);
+		bool hit = false;
+		for (size_t i = startOffset; i < totalCount; ++i)
+		{
+			const float p = std::max(std::abs(m_monitorBuffer[i][0]), std::abs(m_monitorBuffer[i][1]));
+			if (p >= thresh)
+			{
+				startOffset = i;
+				hit = true;
+				break;
+			}
+		}
+		if (!hit)
+		{
+			return;
+		}
+		m_triggered.store(true, std::memory_order_release);
+	}
+
+	const size_t recordCount = totalCount - startOffset;
+	if (recordCount == 0) { return; }
+
 	// Wait-free SPSC ringbuffer push
 	const size_t w = m_ringWrite.load(std::memory_order_relaxed);
 	const size_t r = m_ringRead.load(std::memory_order_acquire);
 	const size_t used = w - r;
 	const size_t avail = kDiskRingCapacity - used;
-	const size_t toWrite = std::min<size_t>(static_cast<size_t>(count), avail);
+	const size_t toWrite = std::min<size_t>(recordCount, avail);
 
-	if (toWrite < static_cast<size_t>(count))
+	if (toWrite < recordCount)
 	{
-		m_droppedFrames.fetch_add(static_cast<uint64_t>(count) - toWrite, std::memory_order_relaxed);
+		m_droppedFrames.fetch_add(static_cast<uint64_t>(recordCount - toWrite), std::memory_order_relaxed);
 	}
 
 	for (size_t i = 0; i < toWrite; ++i)
 	{
-		const SampleFrame& f = m_monitorBuffer[i];
+		const SampleFrame& f = m_monitorBuffer[startOffset + i];
 		m_diskRing[(w + i) & kDiskRingMask] = f;
 
 		const float p = std::max(std::abs(f[0]), std::abs(f[1]));

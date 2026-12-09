@@ -20,6 +20,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <vector>
 
 #include "LmmsTypes.h"
 #include "lmms_export.h"
@@ -28,6 +29,7 @@ namespace lmms
 {
 
 class SampleBuffer;
+class SampleClip;
 
 enum class FadeCurve : int
 {
@@ -174,6 +176,14 @@ public:
 	//! Pitch-shift by semitones (-24..+24) while preserving clip duration (WSOLA + Sinc resample).
 	static std::shared_ptr<const SampleBuffer> pitchShiftPreserveDuration(
 		const SampleBuffer& buf, float semitones);
+
+	//! Detect percussive / musical transient onset frame indices (sensitivity 0.0..1.0, minGapMs >= 15).
+	static std::vector<f_cnt_t> detectTransients(
+		const SampleBuffer& buf, float sensitivity = 0.5f, float minGapMs = 60.0f);
+
+	//! Split a SampleClip on its SampleTrack into zero-crossing-aligned slices at detected transients.
+	//! Returns the total number of clips produced (1 if no internal transients were found).
+	static int sliceAtTransients(SampleClip* clip, float sensitivity = 0.5f, float minGapMs = 60.0f);
 
 	//! Write a SampleBuffer to a 32-bit float stereo WAV file via libsndfile.
 	static bool writeWavFile(const SampleBuffer& buf, const QString& filePath, QString* errorOut = nullptr);

@@ -199,6 +199,80 @@ private slots:
 		QVERIFY(normResp.contains("result"));
 		QVERIFY(normResp["result"].toObject()["gain_db"].toDouble() > 10.0);
 	}
+
+	void autoThresholdCountInAndSplitTake()
+	{
+		QTemporaryDir tmpDir;
+		QVERIFY(tmpDir.isValid());
+
+		AudioEngine* ae = Engine::audioEngine();
+		AudioRecorder* rec = ae->audioRecorder();
+		Song* song = Engine::getSong();
+		auto* track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(track != nullptr);
+		track->setName("Take Comp Track");
+
+		// 1. Auto-threshold ("On Input"): silent blocks must NOT record until signal exceeds -20 dBFS (0.1)
+		rec->setCountInBars(0);
+		rec->setAutoThresholdDb(-20.0f);
+		rec->setAutoThresholdEnabled(true);
+		QVERIFY(rec->startRecording(track, TimePos(0), 48000, tmpDir.path()));
+		QVERIFY(rec->isWaitingForInput());
+
+		std::vector<SampleFrame> quiet(512, SampleFrame{0.01f, 0.01f});
+		rec->captureBlock(quiet.data(), 512);
+		QVERIFY(rec->isWaitingForInput());
+		QCOMPARE(rec->framesRecorded(), f_cnt_t{0});
+
+		// Signal crosses threshold at sample 100 -> should record remaining 412 samples!
+		std::vector<SampleFrame> triggerBlock(512, SampleFrame{0.01f, 0.01f});
+		for (size_t i = 100; i < 512; ++i) { triggerBlock[i] = SampleFrame{0.4f, 0.4f}; }
+		rec->captureBlock(triggerBlock.data(), 512);
+		QVERIFY(!rec->isWaitingForInput());
+		QCOMPARE(rec->framesRecorded(), f_cnt_t{412});
+
+		// 2. Split Take: finalizes Take 1 into clip (muted) and starts Take 2 immediately
+		const int takeBefore = rec->takeNumber();
+		RecordingResult prev = rec->splitTake(TimePos(DefaultTicksPerBar), true);
+		QVERIFY(prev.ok);
+		QCOMPARE(prev.framesRecorded, f_cnt_t{412});
+		QVERIFY(prev.createdClip != nullptr);
+		QVERIFY(prev.createdClip->isMuted());
+		QVERIFY(rec->isRecording());
+		QCOMPARE(rec->takeNumber(), takeBefore + 1);
+
+		// Disable auto-threshold for Take 2 capture & stop
+		rec->setAutoThresholdEnabled(false);
+		std::vector<SampleFrame> loud(512, SampleFrame{0.5f, 0.5f});
+		rec->captureBlock(loud.data(), 512);
+		RecordingResult take2 = rec->stopRecording(true);
+		QVERIFY(take2.ok);
+		QCOMPARE(take2.framesRecorded, f_cnt_t{512});
+		QCOMPARE(track->numOfClips(), 2);
+
+		// 3. Count-in pre-roll: 1 bar @ 120 BPM, 4/4, 48000 Hz = 96000 frames skipped before recording
+		song->setTempo(120);
+		rec->setCountInBars(1);
+		rec->setAutoThresholdEnabled(false);
+		QVERIFY(rec->startRecording(track, TimePos(0), 48000, tmpDir.path()));
+		QVERIFY(rec->isInCountIn());
+		QCOMPARE(rec->countInBeatsRemaining(), 4);
+
+		// Feed 1 bar (96000 frames) -> still 0 recorded frames
+		std::vector<SampleFrame> chunk(1000, SampleFrame{0.3f, 0.3f});
+		for (int i = 0; i < 96; ++i) { rec->captureBlock(chunk.data(), 1000); }
+		QCOMPARE(rec->framesRecorded(), f_cnt_t{0});
+		QVERIFY(!rec->isInCountIn());
+
+		// Next 1000 frames are recorded right on the downbeat!
+		rec->captureBlock(chunk.data(), 1000);
+		QCOMPARE(rec->framesRecorded(), f_cnt_t{1000});
+
+		RecordingResult ciRes = rec->stopRecording(false);
+		QVERIFY(ciRes.ok);
+		QCOMPARE(ciRes.framesRecorded, f_cnt_t{1000});
+		rec->setCountInBars(0);
+	}
 };
 
 QTEST_GUILESS_MAIN(AudioRecorderTest)

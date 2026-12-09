@@ -289,6 +289,12 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
 		return makeResult(id, res);
 	}
+	if (method == "record_split_take")
+	{
+		const QJsonObject res = handleRecordSplitTake(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
 	if (method == "track_arm")
 	{
 		const QJsonObject res = handleTrackArm(params);
@@ -298,6 +304,12 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "clip_audio_tools")
 	{
 		const QJsonObject res = handleClipAudioTools(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "consolidate")
+	{
+		const QJsonObject res = handleConsolidate(params);
 		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
 		return makeResult(id, res);
 	}
@@ -1000,6 +1012,13 @@ QJsonObject OpenLoopsRpcServer::handleRecordStatus(const QJsonObject&)
 	res["supports_capture"] = ae && ae->audioDev() && ae->audioDev()->supportsCapture();
 	res["audio_device"] = ae ? ae->audioDevName() : QString{};
 	res["recording"] = rec && rec->isRecording();
+	res["in_count_in"] = rec && rec->isInCountIn();
+	res["waiting_for_input"] = rec && rec->isWaitingForInput();
+	res["count_in_bars"] = rec ? rec->countInBars() : 0;
+	res["count_in_beats_remaining"] = rec ? rec->countInBeatsRemaining() : 0;
+	res["auto_threshold"] = rec && rec->isAutoThresholdEnabled();
+	res["auto_threshold_db"] = rec ? static_cast<double>(rec->autoThresholdDb()) : -36.0;
+	res["take_number"] = rec ? rec->takeNumber() : 1;
 	res["frames_recorded"] = rec ? static_cast<int>(rec->framesRecorded()) : 0;
 	res["dropped_frames"] = rec ? static_cast<int>(rec->droppedFrames()) : 0;
 	res["seconds_recorded"] = rec ? rec->recordedSeconds() : 0.0;
@@ -1073,6 +1092,16 @@ QJsonObject OpenLoopsRpcServer::handleRecordStart(const QJsonObject& params)
 
 	if (params.contains("input_gain_db")) { rec->setInputGainDb(static_cast<float>(params.value("input_gain_db").toDouble(0.0))); }
 	if (params.contains("input_mode")) { rec->setInputChannelMode(static_cast<InputChannelMode>(params.value("input_mode").toInt(0))); }
+	if (params.contains("count_in_bars")) { rec->setCountInBars(params.value("count_in_bars").toInt(0)); }
+	if (params.contains("auto_threshold_db"))
+	{
+		rec->setAutoThresholdDb(static_cast<float>(params.value("auto_threshold_db").toDouble(-36.0)));
+		rec->setAutoThresholdEnabled(params.value("auto_threshold").toBool(true));
+	}
+	else if (params.contains("auto_threshold"))
+	{
+		rec->setAutoThresholdEnabled(params.value("auto_threshold").toBool(false));
+	}
 
 	SampleTrack* target = nullptr;
 	const QString trackName = params.value("track").toString();
@@ -1116,6 +1145,9 @@ QJsonObject OpenLoopsRpcServer::handleRecordStart(const QJsonObject& params)
 	res["recording"] = true;
 	res["track"] = target ? target->name() : QString{};
 	res["wav_path"] = rec->currentWavPath();
+	res["count_in_bars"] = rec->countInBars();
+	res["auto_threshold"] = rec->isAutoThresholdEnabled();
+	res["take_number"] = rec->takeNumber();
 	return res;
 }
 
@@ -1141,6 +1173,29 @@ QJsonObject OpenLoopsRpcServer::handleRecordStop(const QJsonObject& params)
 	res["sample_rate"] = static_cast<int>(rr.sampleRate);
 	res["created_clip"] = rr.createdClip != nullptr;
 	if (!rr.error.isEmpty()) { res["error"] = rr.error; }
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleRecordSplitTake(const QJsonObject& params)
+{
+	AudioEngine* ae = Engine::audioEngine();
+	AudioRecorder* rec = ae ? ae->audioRecorder() : nullptr;
+	Song* song = Engine::getSong();
+	if (!rec || !rec->isRecording())
+	{
+		return QJsonObject{ {"_error", QStringLiteral("Recorder is not active")} };
+	}
+
+	const TimePos nextPos(params.value("next_tick").toInt(song ? song->getPlayPos(Song::PlayMode::Song).getTicks() : 0));
+	const bool mutePrev = params.value("mute_previous").toBool(false);
+	const RecordingResult prev = rec->splitTake(nextPos, mutePrev);
+
+	QJsonObject res;
+	res["previous_ok"] = prev.ok;
+	res["previous_wav_path"] = prev.wavPath;
+	res["previous_frames"] = static_cast<int>(prev.framesRecorded);
+	res["take_number"] = rec->takeNumber();
+	res["new_wav_path"] = rec->currentWavPath();
 	return res;
 }
 
@@ -1184,6 +1239,9 @@ QJsonObject OpenLoopsRpcServer::handleClipAudioTools(const QJsonObject& params)
 	}
 
 	const QString op = params.value("op").toString(QStringLiteral("analyze")).toLower();
+	QJsonArray transientsArr;
+	int slicesCreated = 0;
+
 	if (op == "normalize")
 	{
 		const float targetDb = static_cast<float>(params.value("target_db").toDouble(-0.1));
@@ -1231,6 +1289,22 @@ QJsonObject OpenLoopsRpcServer::handleClipAudioTools(const QJsonObject& params)
 		const float semitones = static_cast<float>(params.value("semitones").toDouble(0.0));
 		clip->setSampleBuffer(AudioTools::pitchShiftPreserveDuration(clip->sample().buffer(), semitones));
 	}
+	else if (op == "detect_transients")
+	{
+		const float sens = static_cast<float>(params.value("sensitivity").toDouble(0.5));
+		const float minGapMs = static_cast<float>(params.value("min_gap_ms").toDouble(60.0));
+		const auto markers = AudioTools::detectTransients(clip->sample().buffer(), sens, minGapMs);
+		for (f_cnt_t m : markers)
+		{
+			transientsArr.append(static_cast<qint64>(m));
+		}
+	}
+	else if (op == "slice_transients")
+	{
+		const float sens = static_cast<float>(params.value("sensitivity").toDouble(0.5));
+		const float minGapMs = static_cast<float>(params.value("min_gap_ms").toDouble(60.0));
+		slicesCreated = AudioTools::sliceAtTransients(clip, sens, minGapMs);
+	}
 	else if (op == "set_props")
 	{
 		if (params.contains("gain_db")) { clip->setGainDb(static_cast<float>(params.value("gain_db").toDouble())); }
@@ -1258,6 +1332,44 @@ QJsonObject OpenLoopsRpcServer::handleClipAudioTools(const QJsonObject& params)
 	res["frames"] = static_cast<int>(stats.numFrames);
 	res["detected_pitch_hz"] = pitch.valid ? static_cast<double>(pitch.frequencyHz) : 0.0;
 	res["detected_note"] = pitch.valid ? pitch.noteName : QStringLiteral("--");
+	if (op == "detect_transients")
+	{
+		res["transients"] = transientsArr;
+		res["transient_count"] = transientsArr.size();
+	}
+	if (op == "slice_transients")
+	{
+		res["slices_created"] = slicesCreated;
+	}
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleConsolidate(const QJsonObject& params)
+{
+	TrackFreezer::ConsolidateOptions opts;
+	opts.startBar = params.value("start_bar").toInt(0);
+	opts.bars = params.value("bars").toInt(0);
+	opts.tailSeconds = static_cast<float>(params.value("tail_seconds").toDouble(0.5));
+	opts.outputDir = params.value("output_dir").toString();
+	if (params.contains("name") && !params.value("name").toString().isEmpty())
+	{
+		opts.trackName = params.value("name").toString();
+	}
+	opts.muteSourceTracks = params.value("mute_sources").toBool(false);
+
+	const TrackFreezer::FreezeResult fr = TrackFreezer::consolidateRange(opts);
+	if (!fr.ok)
+	{
+		return QJsonObject{ {"_error", fr.error} };
+	}
+
+	QJsonObject res;
+	res["ok"] = true;
+	res["track"] = fr.frozenTrackName;
+	res["wav_path"] = fr.wavPath;
+	res["rendered_frames"] = fr.renderedFrames;
+	res["sample_rate"] = static_cast<int>(fr.sampleRate);
+	res["peak_amplitude"] = static_cast<double>(fr.peakAmplitude);
 	return res;
 }
 

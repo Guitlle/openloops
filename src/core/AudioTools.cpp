@@ -24,7 +24,11 @@
 #include <sndfile.h>
 
 #include "AudioResampler.h"
+#include "Engine.h"
 #include "SampleBuffer.h"
+#include "SampleClip.h"
+#include "SampleTrack.h"
+#include "Song.h"
 
 namespace lmms
 {
@@ -792,6 +796,170 @@ std::shared_ptr<const SampleBuffer> AudioTools::pitchShiftPreserveDuration(
 	}
 
 	return std::make_shared<const SampleBuffer>(std::move(out), sr);
+}
+
+std::vector<f_cnt_t> AudioTools::detectTransients(
+	const SampleBuffer& buf, float sensitivity, float minGapMs)
+{
+	std::vector<f_cnt_t> markers;
+	const size_t n = buf.size();
+	const int sr = buf.sampleRate() > 0 ? buf.sampleRate() : 44100;
+	if (n < 256) { return markers; }
+
+	const float sens = std::clamp(sensitivity, 0.0f, 1.0f);
+	const size_t hop = std::max<size_t>(64, static_cast<size_t>(std::lround(0.005 * static_cast<double>(sr)))); // 5 ms
+	const size_t win = hop * 2; // 10 ms
+	if (n <= win) { return markers; }
+
+	const size_t numHops = (n - win) / hop + 1;
+	if (numHops < 4) { return markers; }
+
+	std::vector<float> energy(numHops, 0.0f);
+	const SampleFrame* data = buf.data();
+	float prev = 0.0f;
+
+	for (size_t h = 0; h < numHops; ++h)
+	{
+		const size_t base = h * hop;
+		double sumSq = 0.0;
+		for (size_t i = 0; i < win; ++i)
+		{
+			const float m = 0.5f * (data[base + i][0] + data[base + i][1]);
+			// High-frequency pre-emphasis sharpens percussive & plucked attacks
+			const float hp = m - 0.85f * prev;
+			prev = m;
+			sumSq += static_cast<double>(hp) * static_cast<double>(hp)
+				+ 0.25 * static_cast<double>(m) * static_cast<double>(m);
+		}
+		const double rms = std::sqrt(sumSq / static_cast<double>(win));
+		energy[h] = static_cast<float>(std::log1p(12.0 * rms));
+	}
+
+	// Half-wave rectified positive spectral/energy novelty
+	std::vector<float> flux(numHops, 0.0f);
+	float maxFlux = 0.0f;
+	for (size_t h = 1; h < numHops; ++h)
+	{
+		const float d = std::max(0.0f, energy[h] - energy[h - 1]);
+		flux[h] = d;
+		if (d > maxFlux) { maxFlux = d; }
+	}
+	if (maxFlux < 1e-4f) { return markers; }
+
+	// Adaptive threshold multiplier: sensitivity 0 -> strict (3.2x local mean), 1 -> sensitive (1.35x)
+	const float mult = 3.2f - sens * 1.85f;
+	const float floorThresh = maxFlux * (0.14f - sens * 0.10f);
+	const size_t minGapFrames = static_cast<size_t>(
+		std::max(15.0f, minGapMs) * 0.001f * static_cast<float>(sr));
+	const size_t localRadius = 10; // ±50 ms
+
+	for (size_t h = 1; h + 1 < numHops; ++h)
+	{
+		const float v = flux[h];
+		if (v < floorThresh) { continue; }
+		if (v < flux[h - 1] || v <= flux[h + 1]) { continue; }
+
+		const size_t lo = h > localRadius ? (h - localRadius) : 0;
+		const size_t hi = std::min(numHops, h + localRadius + 1);
+		double mean = 0.0;
+		for (size_t k = lo; k < hi; ++k) { mean += flux[k]; }
+		mean /= static_cast<double>(hi - lo);
+
+		if (v >= static_cast<float>(mean) * mult)
+		{
+			// Back-track slightly toward attack start and snap to nearest zero crossing
+			const size_t rawFrame = h * hop;
+			const size_t backFrame = rawFrame > (hop / 2) ? (rawFrame - hop / 2) : 0;
+			const f_cnt_t snapped = findZeroCrossing(buf, static_cast<f_cnt_t>(backFrame), static_cast<f_cnt_t>(hop));
+			if (markers.empty() || snapped >= markers.back() + static_cast<f_cnt_t>(minGapFrames))
+			{
+				markers.push_back(snapped);
+			}
+		}
+	}
+
+	return markers;
+}
+
+int AudioTools::sliceAtTransients(SampleClip* clip, float sensitivity, float minGapMs)
+{
+	if (!clip) { return 0; }
+	auto* track = dynamic_cast<SampleTrack*>(clip->getTrack());
+	if (!track) { return 0; }
+
+	const SampleBuffer& buf = clip->sample().buffer();
+	const f_cnt_t totalFrames = static_cast<f_cnt_t>(buf.size());
+	if (totalFrames < 512) { return 1; }
+
+	const auto detected = detectTransients(buf, sensitivity, minGapMs);
+	const f_cnt_t minEdgeFrames = static_cast<f_cnt_t>(std::max<int>(64, buf.sampleRate() / 50)); // 20 ms from edges
+
+	std::vector<f_cnt_t> cuts;
+	cuts.push_back(0);
+	for (f_cnt_t t : detected)
+	{
+		if (t >= minEdgeFrames && t + minEdgeFrames < totalFrames)
+		{
+			if (cuts.empty() || t > cuts.back() + minEdgeFrames)
+			{
+				cuts.push_back(t);
+			}
+		}
+	}
+	cuts.push_back(totalFrames);
+
+	const int numSlices = static_cast<int>(cuts.size()) - 1;
+	if (numSlices <= 1) { return 1; }
+
+	// Snapshot original clip properties before replacing
+	const tick_t baseTick = clip->startPosition().getTicks();
+	const float gainDb = clip->gainDb();
+	const float pitchSt = clip->pitchSemitones();
+	const DeclickMode declick = (clip->declickMode() == DeclickMode::None)
+		? DeclickMode::Transient
+		: clip->declickMode();
+	const auto color = clip->color();
+	const QString baseName = clip->name();
+	const double framesPerTick = std::max(1.0, static_cast<double>(Engine::framesPerTick(buf.sampleRate())));
+
+	// Pre-slice buffers
+	std::vector<std::shared_ptr<const SampleBuffer>> sliceBuffers;
+	sliceBuffers.reserve(static_cast<size_t>(numSlices));
+	for (int i = 0; i < numSlices; ++i)
+	{
+		sliceBuffers.push_back(crop(buf, cuts[static_cast<size_t>(i)], cuts[static_cast<size_t>(i + 1)]));
+	}
+
+	// Keep slice 0 inside the original clip (preserves view identity/selection) and spawn slices 1..N-1
+	clip->setSampleBuffer(sliceBuffers[0]);
+	clip->setGainDb(gainDb);
+	clip->setPitchSemitones(pitchSt);
+	clip->setDeclickMode(declick);
+	clip->setAutoResize(true);
+	clip->updateLength();
+
+	for (int i = 1; i < numSlices; ++i)
+	{
+		const tick_t offsetTicks = static_cast<tick_t>(
+			std::llround(static_cast<double>(cuts[static_cast<size_t>(i)]) / framesPerTick));
+		auto* sliceClip = dynamic_cast<SampleClip*>(track->createClip(TimePos(baseTick + offsetTicks)));
+		if (!sliceClip) { continue; }
+		sliceClip->setSampleBuffer(sliceBuffers[static_cast<size_t>(i)]);
+		sliceClip->setGainDb(gainDb);
+		sliceClip->setPitchSemitones(pitchSt);
+		sliceClip->setDeclickMode(declick);
+		if (color) { sliceClip->setColor(color); }
+		if (!baseName.isEmpty()) { static_cast<Clip*>(sliceClip)->setName(QStringLiteral("%1 #%2").arg(baseName).arg(i + 1)); }
+		sliceClip->setAutoResize(true);
+		sliceClip->updateLength();
+	}
+
+	if (Song* song = Engine::getSong())
+	{
+		song->setModified();
+	}
+
+	return numSlices;
 }
 
 bool AudioTools::writeWavFile(const SampleBuffer& buf, const QString& filePath, QString* errorOut)

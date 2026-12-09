@@ -254,9 +254,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_rstart.add_argument("--track", default="", help="Optional SampleTrack name")
     p_rstart.add_argument("--gain", type=float, default=None, help="Input gain in dB (-24..+24)")
     p_rstart.add_argument("--mode", type=int, default=None, help="Input mode: 0=Stereo, 1=MonoL, 2=MonoR, 3=MonoSum")
+    p_rstart.add_argument("--count-in", type=int, default=None, help="Count-in pre-roll bars (0..4)")
+    p_rstart.add_argument("--auto-thresh", type=float, default=None, help="Edison On-Input trigger threshold in dBFS (e.g. -36)")
     p_rstart.add_argument("--output-dir", default="", help="Optional WAV directory")
     p_rstop = rec_sub.add_parser("stop", help="Stop recording and insert WAV clip on track")
     p_rstop.add_argument("--no-clip", action="store_true", help="Do not create a SampleClip on the track")
+    p_rsplit = rec_sub.add_parser("split-take", help="Finish current take WAV and immediately begin next take")
+    p_rsplit.add_argument("--mute-previous", action="store_true", help="Mute previous take clip for comping")
 
     # clip (audio clip tools)
     p_clip = sub.add_parser("clip", help="Audio clip analysis and non-destructive/offline audio tools")
@@ -296,6 +300,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_cpitch.add_argument("semitones", type=float, help="Semitone shift (-24..+24)")
     p_cpitch.add_argument("--clip", type=int, default=0, help="Clip index (default 0)")
 
+    p_ctrans = clip_sub.add_parser("transients", help="Detect percussive/musical transient frame positions")
+    p_ctrans.add_argument("track", help="SampleTrack name")
+    p_ctrans.add_argument("--sensitivity", type=float, default=0.5, help="Detection sensitivity (0.0..1.0)")
+    p_ctrans.add_argument("--min-gap-ms", type=float, default=60.0, help="Minimum gap between transients (ms)")
+    p_ctrans.add_argument("--clip", type=int, default=0, help="Clip index (default 0)")
+
+    p_cslice = clip_sub.add_parser("slice", help="Auto-slice a SampleClip on its track at detected transients")
+    p_cslice.add_argument("track", help="SampleTrack name")
+    p_cslice.add_argument("--sensitivity", type=float, default=0.5, help="Detection sensitivity (0.0..1.0)")
+    p_cslice.add_argument("--min-gap-ms", type=float, default=60.0, help="Minimum gap between slices (ms)")
+    p_cslice.add_argument("--clip", type=int, default=0, help="Clip index (default 0)")
+
     p_cprops = clip_sub.add_parser("props", help="Set non-destructive gain, pitch, fades, or declick mode on a SampleClip")
     p_cprops.add_argument("track", help="SampleTrack name")
     p_cprops.add_argument("--clip", type=int, default=0, help="Clip index (default 0)")
@@ -304,6 +320,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_cprops.add_argument("--fade-in", type=float, default=None, help="Fade-in duration in ms")
     p_cprops.add_argument("--fade-out", type=float, default=None, help="Fade-out duration in ms")
     p_cprops.add_argument("--declick", type=int, default=None, help="0=None, 1=Transient, 2=Generic, 3=Smooth")
+
+    # consolidate
+    p_cons = sub.add_parser("consolidate", help="Consolidate Song range to a WAV audio clip on a new SampleTrack")
+    p_cons.add_argument("--start-bar", type=int, default=0, help="Start bar (0-indexed)")
+    p_cons.add_argument("--bars", type=int, default=0, help="Length in bars (0=auto)")
+    p_cons.add_argument("--tail", type=float, default=0.5, help="Extra reverb/delay tail in seconds")
+    p_cons.add_argument("--name", default="Consolidated", help="Output SampleTrack name")
+    p_cons.add_argument("--mute-sources", action="store_true", help="Mute existing tracks after consolidating")
+    p_cons.add_argument("--output-dir", default="", help="Optional WAV directory")
 
     # rpc (raw escape hatch)
     p_rpc = sub.add_parser("rpc", help="Send a raw JSON-RPC method call")
@@ -583,16 +608,26 @@ def main(argv: list[str] | None = None) -> int:
                         payload["input_gain_db"] = args.gain
                     if args.mode is not None:
                         payload["input_mode"] = args.mode
+                    if args.count_in is not None:
+                        payload["count_in_bars"] = args.count_in
+                    if args.auto_thresh is not None:
+                        payload["auto_threshold_db"] = args.auto_thresh
+                        payload["auto_threshold"] = True
                     if args.output_dir:
                         payload["output_dir"] = args.output_dir
                     res = studio.call("record_start", payload)
                     _emit(res, as_json=as_json, human_fn=lambda d: print(
-                        f"Recording started on '{d['track']}' -> {d['wav_path']}"
+                        f"Recording started on '{d['track']}' (take #{d.get('take_number', 1)}) -> {d['wav_path']}"
                     ))
                 elif args.rec_cmd == "stop":
                     res = studio.call("record_stop", {"create_clip": not args.no_clip})
                     _emit(res, as_json=as_json, human_fn=lambda d: print(
                         f"Recording stopped: ok={d['ok']} frames={d['frames_recorded']} wav={d['wav_path']}"
+                    ))
+                elif args.rec_cmd == "split-take":
+                    res = studio.record_split_take(mute_previous=args.mute_previous)
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Saved previous take ({d['previous_frames']} frames) -> started take #{d['take_number']} ({d['new_wav_path']})"
                     ))
 
             elif args.cmd == "clip":
@@ -605,6 +640,8 @@ def main(argv: list[str] | None = None) -> int:
                     "stretch": "time_stretch",
                     "fit-tempo": "fit_tempo",
                     "pitch-shift": "pitch_shift",
+                    "transients": "detect_transients",
+                    "slice": "slice_transients",
                     "props": "set_props",
                 }
                 payload = {"track": args.track, "clip_index": args.clip, "op": op_map[args.clip_cmd]}
@@ -625,6 +662,9 @@ def main(argv: list[str] | None = None) -> int:
                         payload["target_bpm"] = args.target_bpm
                 elif args.clip_cmd == "pitch-shift":
                     payload["semitones"] = args.semitones
+                elif args.clip_cmd in ("transients", "slice"):
+                    payload["sensitivity"] = args.sensitivity
+                    payload["min_gap_ms"] = args.min_gap_ms
                 elif args.clip_cmd == "props":
                     if args.gain_db is not None:
                         payload["gain_db"] = args.gain_db
@@ -637,10 +677,31 @@ def main(argv: list[str] | None = None) -> int:
                     if args.declick is not None:
                         payload["declick_mode"] = args.declick
                 res = studio.call("clip_audio_tools", payload)
+                def _show_clip(d: dict) -> None:
+                    extra = ""
+                    if "transient_count" in d:
+                        extra = f" transients={d['transient_count']}"
+                    elif "slices_created" in d:
+                        extra = f" slices={d['slices_created']}"
+                    print(
+                        f"Clip '{d['track']}'[{d['clip_index']}]: peak={d['peak_db']:.1f}dB rms={d['rms_db']:.1f}dB "
+                        f"gain={d['gain_db']:+.1f}dB pitch={d['pitch_semitones']:+.1f}st "
+                        f"note={d['detected_note']} ({d['detected_pitch_hz']:.1f} Hz){extra}"
+                    )
+                _emit(res, as_json=as_json, human_fn=_show_clip)
+
+            elif args.cmd == "consolidate":
+                res = studio.consolidate(
+                    start_bar=args.start_bar,
+                    bars=args.bars,
+                    tail_seconds=args.tail,
+                    name=args.name,
+                    mute_sources=args.mute_sources,
+                    output_dir=args.output_dir,
+                )
                 _emit(res, as_json=as_json, human_fn=lambda d: print(
-                    f"Clip '{d['track']}'[{d['clip_index']}]: peak={d['peak_db']:.1f}dB rms={d['rms_db']:.1f}dB "
-                    f"gain={d['gain_db']:+.1f}dB pitch={d['pitch_semitones']:+.1f}st "
-                    f"note={d['detected_note']} ({d['detected_pitch_hz']:.1f} Hz)"
+                    f"Consolidated -> '{d['track']}' ({d['rendered_frames']} frames @ {d['sample_rate']} Hz, "
+                    f"peak={d['peak_amplitude']:.3f}) [{d['wav_path']}]"
                 ))
 
             elif args.cmd == "rpc":

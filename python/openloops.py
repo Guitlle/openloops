@@ -434,9 +434,11 @@ class Studio:
         track: str | None = None,
         input_gain_db: float | None = None,
         input_mode: int | None = None,
+        count_in_bars: int | None = None,
+        auto_threshold_db: float | None = None,
         output_dir: str | None = None,
     ) -> dict:
-        """Start lock-free WAV recording onto an armed SampleTrack."""
+        """Start lock-free WAV recording onto an armed SampleTrack (optional count-in & Edison auto-threshold)."""
         payload: dict = {}
         if track is not None:
             payload["track"] = track
@@ -444,6 +446,11 @@ class Studio:
             payload["input_gain_db"] = float(input_gain_db)
         if input_mode is not None:
             payload["input_mode"] = int(input_mode)
+        if count_in_bars is not None:
+            payload["count_in_bars"] = int(count_in_bars)
+        if auto_threshold_db is not None:
+            payload["auto_threshold_db"] = float(auto_threshold_db)
+            payload["auto_threshold"] = True
         if output_dir is not None:
             payload["output_dir"] = output_dir
         return self.call("record_start", payload)
@@ -452,7 +459,36 @@ class Studio:
         """Stop active WAV recording and optionally insert a SampleClip on the armed track."""
         return self.call("record_stop", {"create_clip": bool(create_clip)})
 
+    def record_split_take(self, *, next_tick: int | None = None, mute_previous: bool = False) -> dict:
+        """Finalize current recording take into a clip and immediately begin the next take WAV."""
+        payload: dict = {"mute_previous": bool(mute_previous)}
+        if next_tick is not None:
+            payload["next_tick"] = int(next_tick)
+        return self.call("record_split_take", payload)
+
     def clip_audio_tools(self, track: str, op: str = "analyze", *, clip_index: int = 0, **kwargs) -> dict:
-        """Run audio clip analysis or non-destructive/offline tools (analyze, normalize, trim_silence, remove_dc, fit_bars, time_stretch, fit_tempo, pitch_shift, set_props)."""
+        """Run audio clip analysis or non-destructive/offline tools (analyze, normalize, trim_silence, remove_dc, fit_bars, time_stretch, fit_tempo, pitch_shift, detect_transients, slice_transients, set_props)."""
         payload = {"track": track, "clip_index": int(clip_index), "op": op, **kwargs}
         return self.call("clip_audio_tools", payload)
+
+    def consolidate(
+        self,
+        *,
+        start_bar: int = 0,
+        bars: int = 0,
+        tail_seconds: float = 0.5,
+        name: str = "Consolidated",
+        mute_sources: bool = False,
+        output_dir: str = "",
+    ) -> dict:
+        """Consolidate the active Song mix over [start_bar, start_bar + bars) to a WAV SampleClip on a new SampleTrack."""
+        payload: dict = {
+            "start_bar": int(start_bar),
+            "bars": int(bars),
+            "tail_seconds": float(tail_seconds),
+            "name": name,
+            "mute_sources": bool(mute_sources),
+        }
+        if output_dir:
+            payload["output_dir"] = output_dir
+        return self.call("consolidate", payload)

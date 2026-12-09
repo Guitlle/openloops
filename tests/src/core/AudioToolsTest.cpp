@@ -301,6 +301,45 @@ private slots:
 		QCOMPARE(reloaded->m_invertPhaseModel.value(), true);
 		QCOMPARE(reloaded->m_swapStereoModel.value(), true);
 	}
+
+	void detectTransientsAndAutoSliceClip()
+	{
+		// Build a 1.0s @ 48 kHz buffer with 4 crisp percussive hits (beat 1 near start + 3 internal beats)
+		constexpr int sr = 48000;
+		constexpr int total = sr;
+		std::vector<SampleFrame> frames(total, SampleFrame{0.0f, 0.0f});
+		const std::array<int, 4> hitStarts = {600, 12600, 24600, 36600};
+		for (int start : hitStarts)
+		{
+			for (int i = 0; i < 4000 && start + i < total; ++i)
+			{
+				const float env = std::exp(-static_cast<float>(i) / 450.0f);
+				const float sig = 0.85f * env * std::sin(2.0f * std::numbers::pi_v<float> * 1200.0f * i / static_cast<float>(sr));
+				frames[static_cast<size_t>(start + i)] = SampleFrame{sig, sig};
+			}
+		}
+
+		auto buf = std::make_shared<const SampleBuffer>(std::move(frames), sr);
+		const auto markers = AudioTools::detectTransients(*buf, 0.5f, 80.0f);
+		QVERIFY2(markers.size() == 4, qPrintable(QStringLiteral("Expected 4 transients, got %1").arg(markers.size())));
+		for (size_t i = 0; i < 4; ++i)
+		{
+			const int diff = std::abs(static_cast<int>(markers[i]) - hitStarts[i]);
+			QVERIFY2(diff < 700, qPrintable(QStringLiteral("Transient %1 off by %2 frames").arg(i).arg(diff)));
+		}
+
+		// Auto-slice a SampleClip on a SampleTrack -> creates 4 clips!
+		Song* song = Engine::getSong();
+		auto* track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(track != nullptr);
+		auto* clip = dynamic_cast<SampleClip*>(track->createClip(TimePos(0)));
+		QVERIFY(clip != nullptr);
+		clip->setSampleBuffer(buf);
+
+		const int slices = AudioTools::sliceAtTransients(clip, 0.5f, 80.0f);
+		QCOMPARE(slices, 4);
+		QCOMPARE(track->numOfClips(), 4);
+	}
 };
 
 QTEST_GUILESS_MAIN(AudioToolsTest)

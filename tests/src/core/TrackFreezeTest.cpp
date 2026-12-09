@@ -166,6 +166,22 @@ private slots:
 		QVERIFY(TrackFreezer::findFrozenTrack(track) == nullptr);
 		QVERIFY(!track->isMuted());
 		QVERIFY(!QFileInfo::exists(res2.wavPath));
+
+		// 4. Consolidate range [bar 0, 1 bar) to a new SampleTrack WAV clip
+		TrackFreezer::ConsolidateOptions cOpts;
+		cOpts.startBar = 0;
+		cOpts.bars = 1;
+		cOpts.tailSeconds = 0.25f;
+		cOpts.outputDir = tmpDir.path();
+		cOpts.trackName = QStringLiteral("Consolidated Mix");
+		cOpts.muteSourceTracks = true;
+
+		const auto cRes = TrackFreezer::consolidateRange(cOpts);
+		QVERIFY2(cRes.ok, qPrintable(cRes.error));
+		QVERIFY(QFileInfo::exists(cRes.wavPath));
+		QVERIFY(cRes.renderedFrames > 0);
+		QVERIFY(cRes.peakAmplitude > 0.05f);
+		QVERIFY(track->isMuted());
 	}
 };
 

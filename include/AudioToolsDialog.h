@@ -115,8 +115,12 @@ private:
 	QPushButton* m_newTrackBtn = nullptr;
 	QComboBox* m_inputModeCombo = nullptr;
 	QDoubleSpinBox* m_inputGainSpin = nullptr;
+	QComboBox* m_countInCombo = nullptr;
+	QCheckBox* m_autoThreshCheck = nullptr;
+	QDoubleSpinBox* m_autoThreshSpin = nullptr;
 	QCheckBox* m_monitorCheck = nullptr;
 	QPushButton* m_recordBtn = nullptr;
+	QPushButton* m_splitTakeBtn = nullptr;
 	QLabel* m_recordTimeLabel = nullptr;
 	QLabel* m_captureStatusLabel = nullptr;
 	StereoInputMeterWidget* m_inputMeter = nullptr;

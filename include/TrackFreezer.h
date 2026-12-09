@@ -67,6 +67,22 @@ public:
 		int mixerChannel = 0;
 	};
 
+	struct ConsolidateOptions
+	{
+		//! Starting bar (0-indexed) of the range to consolidate.
+		int startBar = 0;
+		//! Number of bars to consolidate (0 = infer from Song length, min 1 bar).
+		int bars = 0;
+		//! Extra tail rendered after the range ends (seconds, 0..30).
+		float tailSeconds = 0.5f;
+		//! Directory to store consolidated WAV files (empty -> <workingDir>/consolidated).
+		QString outputDir;
+		//! Name of the created consolidated SampleTrack.
+		QString trackName = QStringLiteral("Consolidated");
+		//! Optionally mute all existing unmuted tracks after consolidation.
+		bool muteSourceTracks = false;
+	};
+
 	static QString frozenTrackNameFor(const InstrumentTrack* track);
 	static SampleTrack* findFrozenTrack(const InstrumentTrack* track);
 	static bool isFrozen(const InstrumentTrack* track);
@@ -74,6 +90,9 @@ public:
 	static FreezeResult freezeTrack(InstrumentTrack* track);
 	static FreezeResult freezeTrack(InstrumentTrack* track, const FreezeOptions& opts);
 	static bool unfreezeTrack(InstrumentTrack* track, bool removeAudioFile = false);
+
+	//! Consolidate the active Song mix (all unmuted tracks + mixer FX) over [startBar, startBar + bars) to a WAV SampleClip.
+	static FreezeResult consolidateRange(const ConsolidateOptions& opts);
 };
 
 } // namespace lmms

@@ -363,4 +363,163 @@ bool TrackFreezer::unfreezeTrack(InstrumentTrack* track, bool removeAudioFile)
 	return true;
 }
 
+TrackFreezer::FreezeResult TrackFreezer::consolidateRange(const ConsolidateOptions& opts)
+{
+	FreezeResult result;
+	Song* song = Engine::getSong();
+	AudioEngine* ae = Engine::audioEngine();
+	if (!song || !ae)
+	{
+		result.error = QStringLiteral("Audio engine or song is not initialized");
+		return result;
+	}
+
+	QString outDir = opts.outputDir;
+	if (outDir.isEmpty())
+	{
+		outDir = ConfigManager::inst()->workingDir() + QStringLiteral("/consolidated");
+	}
+	if (!QDir().mkpath(outDir))
+	{
+		result.error = QStringLiteral("Failed to create consolidate directory: %1").arg(outDir);
+		return result;
+	}
+
+	const int startBar = std::max(0, opts.startBar);
+	int lengthBars = opts.bars;
+	if (lengthBars <= 0)
+	{
+		tick_t maxTick = 0;
+		for (const Track* t : song->tracks())
+		{
+			if (!t || t->isMuted()) { continue; }
+			for (const Clip* c : t->getClips())
+			{
+				if (c) { maxTick = std::max<tick_t>(maxTick, c->endPosition().getTicks()); }
+			}
+		}
+		const int endBar = std::max(startBar + 1, static_cast<int>((maxTick + DefaultTicksPerBar - 1) / DefaultTicksPerBar));
+		lengthBars = std::max(1, endBar - startBar);
+	}
+
+	const sample_rate_t sr = ae->outputSampleRate();
+	const double framesPerTick = static_cast<double>(Engine::framesPerTick(sr));
+	const tick_t startTick = static_cast<tick_t>(startBar) * DefaultTicksPerBar;
+	const tick_t endTick = static_cast<tick_t>(startBar + lengthBars) * DefaultTicksPerBar;
+	const float clampedTail = std::clamp(opts.tailSeconds, 0.0f, 30.0f);
+
+	const f_cnt_t skipFrames = static_cast<f_cnt_t>(std::llround(static_cast<double>(startTick) * framesPerTick));
+	const f_cnt_t rangeFrames = static_cast<f_cnt_t>(std::ceil(static_cast<double>(endTick - startTick) * framesPerTick));
+	const f_cnt_t tailFrames = static_cast<f_cnt_t>(std::ceil(static_cast<double>(clampedTail) * static_cast<double>(sr)));
+	const f_cnt_t keepFrames = std::max<f_cnt_t>(ae->framesPerPeriod(), rangeFrames + tailFrames);
+	const f_cnt_t totalRenderFrames = skipFrames + keepFrames;
+
+	const QString trackLabel = opts.trackName.trimmed().isEmpty() ? QStringLiteral("Consolidated") : opts.trackName.trimmed();
+	const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
+	const QString wavPath = QDir(outDir).filePath(
+		QStringLiteral("%1_%2.wav").arg(sanitizeFileStem(trackLabel)).arg(stamp));
+
+	std::vector<Track*> existingTracks;
+	for (Track* t : song->tracks())
+	{
+		if (t) { existingTracks.push_back(t); }
+	}
+
+	std::vector<SampleFrame> captured;
+	captured.reserve(static_cast<size_t>(keepFrames));
+	float peakAmp = 0.0f;
+
+	AudioDevice* dev = ae->audioDev();
+	if (dev) { dev->stopProcessing(); }
+	song->stop();
+
+	ae->clear();
+	ae->renderNextPeriod();
+
+	song->startExport();
+	ae->renderNextPeriod(); // Skip initial empty double-buffered period
+
+	f_cnt_t renderedSoFar = 0;
+	while (renderedSoFar < totalRenderFrames)
+	{
+		const auto period = ae->renderNextPeriod();
+		if (period.empty()) { break; }
+		for (size_t i = 0; i < period.size() && renderedSoFar < totalRenderFrames; ++i, ++renderedSoFar)
+		{
+			if (renderedSoFar >= skipFrames)
+			{
+				const SampleFrame& f = period[i];
+				captured.push_back(f);
+				peakAmp = std::max(peakAmp, std::max(std::abs(f[0]), std::abs(f[1])));
+			}
+		}
+	}
+
+	song->stopExport();
+	ae->clear();
+	ae->renderNextPeriod();
+
+	if (dev) { dev->startProcessing(); }
+	ae->reclaimRetiredPlayHandles();
+
+	if (captured.empty())
+	{
+		result.error = QStringLiteral("Consolidation render produced zero frames");
+		return result;
+	}
+
+	const int renderedCount = static_cast<int>(captured.size());
+	auto bounceJob = std::make_shared<OfflineDspBounceJob>(
+		QStringLiteral("Consolidate: %1").arg(trackLabel),
+		std::move(captured),
+		sr,
+		nullptr,
+		wavPath);
+	const uint64_t jobId = AsyncJobManager::instance()->submit(bounceJob);
+	const bool finished = AsyncJobManager::instance()->waitForJob(jobId, 30000);
+	if (!finished || bounceJob->status() != AsyncAudioJob::Status::Completed)
+	{
+		result.error = bounceJob->errorMessage().isEmpty()
+			? QStringLiteral("Failed to write consolidated WAV file")
+			: bounceJob->errorMessage();
+		return result;
+	}
+
+	auto* outTrack = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+	if (!outTrack)
+	{
+		result.error = QStringLiteral("Failed to create consolidated SampleTrack");
+		return result;
+	}
+	outTrack->setName(trackLabel);
+	outTrack->mixerChannelModel()->setValue(0);
+	outTrack->setMuted(false);
+
+	auto* clip = dynamic_cast<SampleClip*>(outTrack->createClip(TimePos(startTick)));
+	if (!clip)
+	{
+		result.error = QStringLiteral("Failed to create consolidated SampleClip");
+		return result;
+	}
+	clip->setSampleFile(wavPath);
+
+	if (opts.muteSourceTracks)
+	{
+		for (Track* t : existingTracks)
+		{
+			if (t && t != outTrack) { t->setMuted(true); }
+		}
+	}
+	song->setModified();
+
+	result.ok = true;
+	result.wavPath = wavPath;
+	result.frozenTrackName = outTrack->name();
+	result.renderedFrames = renderedCount;
+	result.sampleRate = sr;
+	result.peakAmplitude = peakAmp;
+	result.mixerChannel = 0;
+	return result;
+}
+
 } // namespace lmms

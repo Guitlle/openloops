@@ -84,8 +84,10 @@ private:
 	QJsonObject handleRecordStatus(const QJsonObject& params);
 	QJsonObject handleRecordStart(const QJsonObject& params);
 	QJsonObject handleRecordStop(const QJsonObject& params);
+	QJsonObject handleRecordSplitTake(const QJsonObject& params);
 	QJsonObject handleTrackArm(const QJsonObject& params);
 	QJsonObject handleClipAudioTools(const QJsonObject& params);
+	QJsonObject handleConsolidate(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef) const;
 	QList<AutomatableModel*> collectTrackParams(InstrumentTrack* track) const;

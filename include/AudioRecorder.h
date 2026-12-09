@@ -82,6 +82,12 @@ public:
 	void setCountInBars(int bars) noexcept;
 	int countInBars() const noexcept;
 
+	//! Edison-style "On Input" recording trigger: wait until input peak exceeds threshold dBFS before writing frames.
+	void setAutoThresholdEnabled(bool enabled) noexcept;
+	bool isAutoThresholdEnabled() const noexcept;
+	void setAutoThresholdDb(float db) noexcept;
+	float autoThresholdDb() const noexcept;
+
 	// ---- Recording lifecycle (call from main/control thread) ----
 	bool startRecording(
 		SampleTrack* targetTrack,
@@ -91,7 +97,14 @@ public:
 
 	RecordingResult stopRecording(bool createClipOnTrack = true);
 
+	//! Finalize the current take into a WAV clip and immediately start a new take WAV (for loop/comping workflows).
+	RecordingResult splitTake(const TimePos& nextStartPos, bool mutePreviousClip = false);
+
 	bool isRecording() const noexcept { return m_recording.load(std::memory_order_acquire); }
+	bool isInCountIn() const noexcept { return m_recording.load(std::memory_order_acquire) && m_countInRemainingFrames.load(std::memory_order_relaxed) > 0; }
+	bool isWaitingForInput() const noexcept { return m_recording.load(std::memory_order_acquire) && !isInCountIn() && !m_triggered.load(std::memory_order_relaxed); }
+	int countInBeatsRemaining() const noexcept;
+	int takeNumber() const noexcept { return m_takeNumber; }
 	f_cnt_t framesRecorded() const noexcept { return static_cast<f_cnt_t>(m_framesRecorded.load(std::memory_order_relaxed)); }
 	f_cnt_t droppedFrames() const noexcept { return static_cast<f_cnt_t>(m_droppedFrames.load(std::memory_order_relaxed)); }
 	double recordedSeconds() const noexcept;
@@ -136,11 +149,17 @@ private:
 	std::atomic<float> m_inputGainDb{0.0f};
 	std::atomic<float> m_inputGainLinear{1.0f};
 	std::atomic<int> m_countInBars{0};
+	std::atomic<bool> m_autoThresholdEnabled{false};
+	std::atomic<float> m_autoThresholdDb{-36.0f};
+	std::atomic<float> m_autoThresholdLinear{0.0158489f};
 
 	// Atomic metering & counters
 	std::atomic<float> m_inputPeakL{0.0f};
 	std::atomic<float> m_inputPeakR{0.0f};
 	std::atomic<bool> m_recording{false};
+	std::atomic<bool> m_triggered{true};
+	std::atomic<uint64_t> m_countInRemainingFrames{0};
+	std::atomic<uint64_t> m_framesPerBeat{22050};
 	std::atomic<bool> m_writerStopRequested{false};
 	std::atomic<uint64_t> m_framesRecorded{0};
 	std::atomic<uint64_t> m_droppedFrames{0};
@@ -155,8 +174,10 @@ private:
 	SNDFILE* m_sndFile = nullptr;
 	std::thread m_writerThread;
 	QString m_wavPath;
+	QString m_outputDir;
 	sample_rate_t m_sampleRate = 44100;
 	TimePos m_startPos{0};
+	int m_takeNumber = 1;
 	QPointer<SampleTrack> m_targetTrack;
 };
 

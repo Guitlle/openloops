@@ -198,6 +198,20 @@ void SampleClipView::constructContextMenu(QMenu* cm)
 		}
 	});
 
+	auto* sliceMenu = cm->addMenu(tr("Slice at transients (Auto-Slice)"));
+	sliceMenu->setEnabled(hasSample);
+	for (const auto& [label, sens] : std::array<std::pair<QString, float>, 3>{
+		{ {tr("Low sensitivity (major hits)"), 0.25f},
+		  {tr("Medium sensitivity (default)"), 0.50f},
+		  {tr("High sensitivity (fine slices)"), 0.80f} } })
+	{
+		sliceMenu->addAction(label, this, [this, sens]() {
+			if (m_clip->sample().sampleSize() == 0) { return; }
+			AudioTools::sliceAtTransients(m_clip, sens);
+			update();
+		});
+	}
+
 	cm->addAction(
 		embed::getIconPixmap("flip_x"),
 		tr("Reverse sample"),
