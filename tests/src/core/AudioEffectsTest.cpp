@@ -1,0 +1,186 @@
+/*
+ * AudioEffectsTest.cpp - DSP and plugin tests for Limiter and StereoUtility stock audio tools
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include <cmath>
+#include <memory>
+#include <numbers>
+#include <vector>
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QDomDocument>
+#include <QTest>
+
+#include "AudioBuffer.h"
+#include "Effect.h"
+#include "EffectControls.h"
+#include "Engine.h"
+#include "PluginFactory.h"
+#include "SampleFrame.h"
+
+#include "../../../plugins/Limiter/LimiterDsp.h"
+#include "../../../plugins/StereoUtility/StereoUtilityDsp.h"
+
+using namespace lmms;
+
+class AudioEffectsTest : public QObject
+{
+	Q_OBJECT
+
+private slots:
+	void initTestCase()
+	{
+		qputenv("OPENLOOPS_DISABLE_RPC", "1");
+		QDir::addSearchPath("plugins", QCoreApplication::applicationDirPath() + "/../plugins");
+		Engine::init(true);
+		getPluginFactory()->discoverPlugins();
+	}
+
+	void cleanupTestCase()
+	{
+		Engine::destroy();
+	}
+
+	void limiterBrickwallAndSoftClipEnforceCeiling()
+	{
+		constexpr double sr = 48000.0;
+		constexpr int frames = 2048;
+
+		// Brickwall mode: +12 dB drive into -1.0 dB ceiling must NEVER exceed ceiling
+		StereoLimiterDsp lim;
+		StereoLimiterDsp::Params p;
+		p.inputGainDb = 12.0f;
+		p.ceilingDb = -1.0f;
+		p.releaseMs = 50.0f;
+		p.lookaheadMs = 2.0f;
+		p.mode = LimiterMode::Brickwall;
+
+		const float ceilingAmp = std::pow(10.0f, p.ceilingDb / 20.0f);
+		std::vector<SampleFrame> buf(frames);
+		for (int i = 0; i < frames; ++i)
+		{
+			const float s = std::sin(2.0f * std::numbers::pi_v<float> * 440.0f * i / static_cast<float>(sr));
+			buf[static_cast<size_t>(i)] = SampleFrame{s, s};
+		}
+
+		lim.processBlock(buf.data(), frames, sr, p);
+
+		float maxOut = 0.0f;
+		for (const auto& f : buf)
+		{
+			QVERIFY(std::isfinite(f[0]) && std::isfinite(f[1]));
+			maxOut = std::max(maxOut, std::max(std::abs(f[0]), std::abs(f[1])));
+		}
+		QVERIFY2(maxOut <= ceilingAmp + 1e-4f, qPrintable(QStringLiteral("maxOut=%1 ceil=%2").arg(maxOut).arg(ceilingAmp)));
+		QVERIFY(lim.gainReductionDb() > 6.0f);
+
+		// Soft Clip mode: smooth tanh bounding below ceiling
+		p.mode = LimiterMode::SoftClip;
+		for (int i = 0; i < frames; ++i)
+		{
+			const float s = 2.5f * std::sin(2.0f * std::numbers::pi_v<float> * 220.0f * i / static_cast<float>(sr));
+			buf[static_cast<size_t>(i)] = SampleFrame{s, -s};
+		}
+		lim.processBlock(buf.data(), frames, sr, p);
+		for (const auto& f : buf)
+		{
+			QVERIFY(std::abs(f[0]) <= ceilingAmp + 1e-4f);
+			QVERIFY(std::abs(f[1]) <= ceilingAmp + 1e-4f);
+		}
+	}
+
+	void stereoUtilityWidthMonoBassAndPhase()
+	{
+		constexpr double sr = 48000.0;
+		constexpr int frames = 4096;
+
+		StereoUtilityDsp util;
+		StereoUtilityDsp::Params p;
+
+		// 1. Width = 0% collapses out-of-phase stereo to mono (L == R)
+		p.widthPercent = 0.0f;
+		std::vector<SampleFrame> buf(frames);
+		for (int i = 0; i < frames; ++i)
+		{
+			buf[static_cast<size_t>(i)] = SampleFrame{0.8f, 0.2f};
+		}
+		util.processBlock(buf.data(), frames, sr, p);
+		QVERIFY(std::abs(buf[100][0] - 0.5f) < 1e-4f);
+		QVERIFY(std::abs(buf[100][1] - 0.5f) < 1e-4f);
+		QVERIFY(util.correlation() > 0.99f);
+
+		// 2. Mono-bass crossover at 200 Hz attenuates 50 Hz side signal while passing 2 kHz side signal
+		util.reset();
+		p = StereoUtilityDsp::Params{};
+		p.monoBassHz = 200.0f;
+
+		// Low frequency pure side signal (L = +s, R = -s)
+		for (int i = 0; i < frames; ++i)
+		{
+			const float s = std::sin(2.0f * std::numbers::pi_v<float> * 50.0f * i / static_cast<float>(sr));
+			buf[static_cast<size_t>(i)] = SampleFrame{s, -s};
+		}
+		util.processBlock(buf.data(), frames, sr, p);
+		double lowSideEnergy = 0.0;
+		for (int i = 2048; i < frames; ++i)
+		{
+			const float side = 0.5f * (buf[static_cast<size_t>(i)][0] - buf[static_cast<size_t>(i)][1]);
+			lowSideEnergy += side * side;
+		}
+		const double lowSideRms = std::sqrt(lowSideEnergy / (frames - 2048));
+		QVERIFY2(lowSideRms < 0.08, qPrintable(QStringLiteral("50 Hz side RMS too high: %1").arg(lowSideRms)));
+
+		// High frequency pure side signal (2 kHz)
+		util.reset();
+		for (int i = 0; i < frames; ++i)
+		{
+			const float s = std::sin(2.0f * std::numbers::pi_v<float> * 2000.0f * i / static_cast<float>(sr));
+			buf[static_cast<size_t>(i)] = SampleFrame{s, -s};
+		}
+		util.processBlock(buf.data(), frames, sr, p);
+		double highSideEnergy = 0.0;
+		for (int i = 2048; i < frames; ++i)
+		{
+			const float side = 0.5f * (buf[static_cast<size_t>(i)][0] - buf[static_cast<size_t>(i)][1]);
+			highSideEnergy += side * side;
+		}
+		const double highSideRms = std::sqrt(highSideEnergy / (frames - 2048));
+		QVERIFY2(highSideRms > 0.65, qPrintable(QStringLiteral("2 kHz side RMS too low: %1").arg(highSideRms)));
+
+		// 3. Swap L/R + Invert L
+		p = StereoUtilityDsp::Params{};
+		p.swapLR = true;
+		p.invertLeft = true;
+		buf[0] = SampleFrame{0.3f, 0.7f};
+		util.processBlock(buf.data(), 1, sr, p);
+		QVERIFY(std::abs(buf[0][0] - (-0.7f)) < 1e-4f);
+		QVERIFY(std::abs(buf[0][1] - 0.3f) < 1e-4f);
+	}
+
+	void instantiateLimiterAndStereoUtilityPlugins()
+	{
+		std::unique_ptr<Effect> lim(Effect::instantiate("limiter", nullptr, nullptr));
+		QVERIFY(lim != nullptr);
+		QVERIFY(lim->isOkay());
+		// Default Brickwall 2 ms lookahead should report > 0 PDC latency samples
+		QVERIFY(lim->latencySamples() > 0);
+
+		std::unique_ptr<Effect> util(Effect::instantiate("stereoutility", nullptr, nullptr));
+		QVERIFY(util != nullptr);
+		QVERIFY(util->isOkay());
+		QCOMPARE(util->latencySamples(), f_cnt_t{0});
+	}
+};
+
+QTEST_GUILESS_MAIN(AudioEffectsTest)
+#include "AudioEffectsTest.moc"

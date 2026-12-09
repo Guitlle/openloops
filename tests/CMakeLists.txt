@@ -7,6 +7,7 @@ set(LMMS_TESTS
 	src/core/ArrayVectorTest.cpp
 	src/core/AsyncJobTest.cpp
 	src/core/AudioBufferTest.cpp
+	src/core/AudioEffectsTest.cpp
 	src/core/AudioRecorderTest.cpp
 	src/core/AudioToolsTest.cpp
 	src/core/AutomatableModelTest.cpp
@@ -59,6 +60,8 @@ foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)
 	)
 endforeach()
 
+add_dependencies(AudioEffectsTest limiter stereoutility)
+set_target_properties(AudioEffectsTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(ClapHostTest openloops_test_clap)
 add_dependencies(ContentManagerTest openloops_test_clap)
 add_dependencies(GrooveGeneratorTest audiofileprocessor)

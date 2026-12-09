@@ -34,6 +34,7 @@ SET(LMMS_PLUGIN_LIST
 	Dispersion
 	Eq
 	FrequencyShifter
+	Limiter
 	LOMM
 	Oscilloscope
 	ParametricEq
@@ -41,6 +42,7 @@ SET(LMMS_PLUGIN_LIST
 	ReverbSC
 	SlewDistortion
 	SpectrumAnalyzer
+	StereoUtility
 	# I/O & Open Plugin Formats
 	ClapEffect
 	ClapInstrument
