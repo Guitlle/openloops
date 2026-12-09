@@ -42,6 +42,7 @@ SET(LMMS_PLUGIN_LIST
 	SlewDistortion
 	SoftClipper
 	SpectrumAnalyzer
+	Utility
 	# I/O & Open Plugin Formats
 	ClapEffect
 	ClapInstrument

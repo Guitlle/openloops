@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(utility
+	UtilityDsp.h
+	UtilityControls.cpp
+	UtilityEffect.cpp
+	UtilityView.cpp
+	MOCFILES
+	UtilityControls.h
+	UtilityView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

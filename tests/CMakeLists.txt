@@ -21,6 +21,7 @@ set(LMMS_TESTS
 	src/core/SongEditorOpsTest.cpp
 	src/core/TimelineTest.cpp
 	src/core/TrackFreezeTest.cpp
+	src/core/UtilityTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
@@ -71,3 +72,5 @@ target_link_libraries(SoftClipperTest PRIVATE hiir)
 set_target_properties(SoftClipperTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(TrackFreezeTest openloops_test_clap clapinstrument)
 set_target_properties(TrackFreezeTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(UtilityTest utility)
+set_target_properties(UtilityTest PROPERTIES ENABLE_EXPORTS ON)
