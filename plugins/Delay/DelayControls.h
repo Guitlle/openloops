@@ -25,8 +25,9 @@
 #ifndef DELAYCONTROLS_H
 #define DELAYCONTROLS_H
 
-#include "EffectControls.h"
+#include "ComboBoxModel.h"
 #include "DelayControlsDialog.h"
+#include "EffectControls.h"
 
 namespace lmms
 {
@@ -48,8 +49,9 @@ public:
 		return "Delay";
 	}
 	int controlCount() override{
-		return 9;
+		return 10;
 	}
+	void applyPreset(int index);
 	gui::EffectControlDialog* createView() override
 	{
 		return new gui::DelayControlsDialog( this );
@@ -61,9 +63,11 @@ public:
 
 private slots:
 	void changeSampleRate();
+	void onPresetChanged();
 
 private:
 	DelayEffect* m_effect;
+	ComboBoxModel m_presetModel;
 	TempoSyncKnobModel m_delayTimeModel;
 	FloatModel m_feedbackModel;
 	TempoSyncKnobModel m_lfoTimeModel;
@@ -73,6 +77,7 @@ private:
 	FloatModel m_hpFreqModel;
 	FloatModel m_lpFreqModel;
 	FloatModel m_duckingModel;
+	bool m_applyingPreset = false;
 
 	friend class gui::DelayControlsDialog;
 	friend class DelayEffect;

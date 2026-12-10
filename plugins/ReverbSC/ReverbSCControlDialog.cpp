@@ -51,6 +51,17 @@ ReverbSCControlDialog::ReverbSCControlDialog( ReverbSCControls* controls ) :
 	root->setContentsMargins(10, 8, 10, 8);
 	root->setSpacing(6);
 
+	auto* presetRow = new QHBoxLayout();
+	presetRow->setSpacing(6);
+	auto* presetLabel = new QLabel(tr("Preset:"), this);
+	presetLabel->setStyleSheet(QStringLiteral("color: #7DD3FC; font-size: 10px; font-weight: 700;"));
+	auto* presetCombo = new ComboBox(this, tr("Preset"));
+	presetCombo->setModel(&controls->m_presetModel);
+	presetCombo->setFixedHeight(ComboBox::DEFAULT_HEIGHT);
+	presetRow->addWidget(presetLabel);
+	presetRow->addWidget(presetCombo, 1);
+	root->addLayout(presetRow);
+
 	auto* modeRow = new QHBoxLayout();
 	modeRow->setSpacing(6);
 	auto* modeLabel = new QLabel(tr("Mode:"), this);
@@ -70,7 +81,7 @@ ReverbSCControlDialog::ReverbSCControlDialog( ReverbSCControls* controls ) :
 	knobLayout->setContentsMargins(2, 2, 2, 0);
 	knobLayout->setHorizontalSpacing(14);
 	knobLayout->setVerticalSpacing(8);
-	setFixedSize(236, 158);
+	setFixedSize(250, 188);
 
 	auto inputGainKnob = new Knob(KnobType::Bright26, tr("Input"), this);
 	inputGainKnob->setModel( &controls->m_inputGainModel );

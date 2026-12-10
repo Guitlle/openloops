@@ -61,6 +61,9 @@ DelayEffect::DelayEffect( Model* parent, const Plugin::Descriptor::SubPluginFeat
 	m_delay = new StereoDelay( 20, Engine::audioEngine()->outputSampleRate() );
 	m_lfo = new Lfo( Engine::audioEngine()->outputSampleRate() );
 	m_outGain = 1.0;
+
+	// Default to a natural 32% wet / 68% dry insert blend so dry audio stays intact
+	wetDryModel()->setInitValue(0.32f);
 }
 
 

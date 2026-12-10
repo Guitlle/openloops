@@ -108,6 +108,11 @@ public:
 		return m_wetDryModel.value();
 	}
 
+	inline FloatModel* wetDryModel()
+	{
+		return &m_wetDryModel;
+	}
+
 	inline float dryLevel() const
 	{
 		return 1.0f - m_wetDryModel.value();

@@ -70,6 +70,9 @@ ReverbSCEffect::ReverbSCEffect( Model* parent, const Descriptor::SubPluginFeatur
 	sp_dcblock_init(sp, dcblk[0], 1);
 	sp_dcblock_init(sp, dcblk[1], 1);
 
+	// Default to a natural 30% wet / 70% dry insert blend instead of 100% wet wash
+	wetDryModel()->setInitValue(0.30f);
+
 	initAuxState(static_cast<float>(sp->sr));
 }
 

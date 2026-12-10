@@ -60,8 +60,10 @@ public:
 
 	int controlCount() override
 	{
-		return 9;
+		return 10;
 	}
+
+	void applyPreset(int index);
 
 	gui::EffectControlDialog* createView() override
 	{
@@ -72,9 +74,11 @@ public:
 private slots:
 	void changeControl();
 	void changeSampleRate();
+	void onPresetChanged();
 
 private:
 	ReverbSCEffect* m_effect;
+	ComboBoxModel m_presetModel;
 	ComboBoxModel m_modeModel;
 	FloatModel m_inputGainModel;
 	FloatModel m_sizeModel;
@@ -84,6 +88,7 @@ private:
 	FloatModel m_lowCutModel;
 	FloatModel m_widthModel;
 	FloatModel m_duckingModel;
+	bool m_applyingPreset = false;
 
 	friend class gui::ReverbSCControlDialog;
 	friend class ReverbSCEffect;

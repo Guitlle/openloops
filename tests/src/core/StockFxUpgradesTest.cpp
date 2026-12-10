@@ -124,7 +124,11 @@ private slots:
 		// 1. Ping-Pong bounce verification: Tap 1 -> L, Tap 2 -> R, Tap 3 -> L
 		std::unique_ptr<Effect> fx(Effect::instantiate(QStringLiteral("delay"), nullptr, nullptr));
 		QVERIFY2(fx != nullptr, "Failed to instantiate delay plugin");
+		// Verify musical insert defaults (32% wet instead of 100% wet)
+		QVERIFY(std::abs(fx->wetLevel() - 0.32f) < 0.02f);
+		fx->wetDryModel()->setValue(1.0f);
 		setControlAttrs(fx.get(), {
+			{QStringLiteral("DelayTimeSamples_syncmode"), QStringLiteral("0")},
 			{QStringLiteral("DelayTimeSamples"), QStringLiteral("0.02")},
 			{QStringLiteral("FeebackAmount"), QStringLiteral("0.7")},
 			{QStringLiteral("PingPong"), QStringLiteral("1")},
@@ -152,10 +156,14 @@ private slots:
 		auto runDelayLp = [&](const QString& lpHz) -> double {
 			std::unique_ptr<Effect> d(Effect::instantiate(QStringLiteral("delay"), nullptr, nullptr));
 			if (!d) { return -1.0; }
+			d->wetDryModel()->setValue(1.0f);
 			setControlAttrs(d.get(), {
+				{QStringLiteral("DelayTimeSamples_syncmode"), QStringLiteral("0")},
 				{QStringLiteral("DelayTimeSamples"), QStringLiteral("0.02")},
 				{QStringLiteral("FeebackAmount"), QStringLiteral("0.8")},
 				{QStringLiteral("PingPong"), QStringLiteral("0")},
+				{QStringLiteral("HpFreq"), QStringLiteral("20")},
+				{QStringLiteral("Ducking"), QStringLiteral("0")},
 				{QStringLiteral("LpFreq"), lpHz}
 			});
 			std::vector<SampleFrame> b(tapSamples * 5 + 256, SampleFrame{0.0f, 0.0f});
@@ -175,9 +183,13 @@ private slots:
 		auto runDelayDuck = [&](const QString& duckAmt) -> double {
 			std::unique_ptr<Effect> d(Effect::instantiate(QStringLiteral("delay"), nullptr, nullptr));
 			if (!d) { return -1.0; }
+			d->wetDryModel()->setValue(1.0f);
 			setControlAttrs(d.get(), {
+				{QStringLiteral("DelayTimeSamples_syncmode"), QStringLiteral("0")},
 				{QStringLiteral("DelayTimeSamples"), QStringLiteral("0.02")},
 				{QStringLiteral("FeebackAmount"), QStringLiteral("0.5")},
+				{QStringLiteral("HpFreq"), QStringLiteral("20")},
+				{QStringLiteral("LpFreq"), QStringLiteral("20000")},
 				{QStringLiteral("Ducking"), duckAmt}
 			});
 			std::vector<SampleFrame> b(tapSamples * 3 + 256, SampleFrame{0.8f, 0.8f});
@@ -202,7 +214,11 @@ private slots:
 		// 1. Pre-delay (80 ms): first 65 ms of wet output must stay silent, tail audible afterwards
 		std::unique_ptr<Effect> rev(Effect::instantiate(QStringLiteral("reverbsc"), nullptr, nullptr));
 		QVERIFY2(rev != nullptr, "Failed to instantiate reverbsc plugin");
+		// Verify musical insert defaults (30% wet instead of 100% wet)
+		QVERIFY(std::abs(rev->wetLevel() - 0.30f) < 0.02f);
+		rev->wetDryModel()->setValue(1.0f);
 		setControlAttrs(rev.get(), {
+			{QStringLiteral("mode"), QStringLiteral("0")},
 			{QStringLiteral("size"), QStringLiteral("0.85")},
 			{QStringLiteral("color"), QStringLiteral("10000")},
 			{QStringLiteral("pre_delay"), QStringLiteral("80")},
@@ -227,7 +243,9 @@ private slots:
 		auto runLowCut = [&](const QString& lowCutHz) -> double {
 			std::unique_ptr<Effect> r(Effect::instantiate(QStringLiteral("reverbsc"), nullptr, nullptr));
 			if (!r) { return -1.0; }
+			r->wetDryModel()->setValue(1.0f);
 			setControlAttrs(r.get(), {
+				{QStringLiteral("mode"), QStringLiteral("0")},
 				{QStringLiteral("size"), QStringLiteral("0.85")},
 				{QStringLiteral("low_cut"), lowCutHz},
 				{QStringLiteral("pre_delay"), QStringLiteral("0")}
@@ -248,6 +266,7 @@ private slots:
 		// 3. Width = 0% collapses wet reverb to pure mono (L == R)
 		std::unique_ptr<Effect> monoRev(Effect::instantiate(QStringLiteral("reverbsc"), nullptr, nullptr));
 		QVERIFY(monoRev != nullptr);
+		monoRev->wetDryModel()->setValue(1.0f);
 		setControlAttrs(monoRev.get(), {
 			{QStringLiteral("size"), QStringLiteral("0.85")},
 			{QStringLiteral("width"), QStringLiteral("0")}
@@ -266,7 +285,9 @@ private slots:
 		auto runRevDuck = [&](const QString& duckAmt) -> double {
 			std::unique_ptr<Effect> r(Effect::instantiate(QStringLiteral("reverbsc"), nullptr, nullptr));
 			if (!r) { return -1.0; }
+			r->wetDryModel()->setValue(1.0f);
 			setControlAttrs(r.get(), {
+				{QStringLiteral("mode"), QStringLiteral("0")},
 				{QStringLiteral("size"), QStringLiteral("0.85")},
 				{QStringLiteral("ducking"), duckAmt}
 			});
@@ -289,6 +310,7 @@ private slots:
 		{
 			std::unique_ptr<Effect> awRev(Effect::instantiate(QStringLiteral("reverbsc"), nullptr, nullptr));
 			QVERIFY(awRev != nullptr);
+			awRev->wetDryModel()->setValue(1.0f);
 			setControlAttrs(awRev.get(), {
 				{QStringLiteral("mode"), QString::number(mode)},
 				{QStringLiteral("size"), QStringLiteral("0.85")},
