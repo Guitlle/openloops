@@ -25,6 +25,8 @@
 
 #include "LOMMControlDialog.h"
 
+#include <QComboBox>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 
@@ -45,7 +47,7 @@ LOMMControlDialog::LOMMControlDialog(LOMMControls* controls) :
 	QPalette pal;
 	pal.setBrush(backgroundRole(), PLUGIN_NAME::getIconPixmap("artwork"));
 	setPalette(pal);
-	setFixedSize(400, 256);
+	setFixedSize(400, 286);
 
 	createKnob(KnobType::Bright26, this, 10, 4, &controls->m_depthModel, tr("Depth:"), "", tr("Compression amount for all bands"));
 	createKnob(KnobType::Bright26, this, 10, 41, &controls->m_timeModel, tr("Time:"), "", tr("Attack/release scaling for all bands"));
@@ -117,6 +119,28 @@ LOMMControlDialog::LOMMControlDialog(LOMMControls* controls) :
 	PixmapButton* initButton = createPixmapButton(tr("Clear all parameters"), this, 84, 237, nullptr, "init_active", "init_inactive", tr("Clear all parameters"));
 	initButton->setCheckable(false);
 
+	// Bottom factory preset bar (below the 256px artwork)
+	auto* presetLabel = new QLabel(tr("Preset:"), this);
+	presetLabel->setGeometry(10, 260, 48, 22);
+	presetLabel->setStyleSheet("QLabel { color: #cbd5e1; font-size: 11px; font-weight: 600; background: transparent; }");
+
+	m_presetCombo = new QComboBox(this);
+	m_presetCombo->setGeometry(60, 260, 330, 22);
+	m_presetCombo->setToolTip(tr("Load a factory LOMM (OTT) multiband preset"));
+	for (int i = 0; i < controls->m_presetModel.size(); ++i)
+	{
+		m_presetCombo->addItem(controls->m_presetModel.itemText(i));
+	}
+	m_presetCombo->setCurrentIndex(controls->m_presetModel.value());
+
+	connect(m_presetCombo, &QComboBox::activated, this, [this](int idx) {
+		if (!m_syncingPreset && idx >= 0)
+		{
+			m_controls->applyPreset(static_cast<LOMMPreset>(idx));
+		}
+	});
+	connect(&controls->m_presetModel, &ComboBoxModel::dataChanged, this, &LOMMControlDialog::syncPresetCombo);
+
 	connect(initButton, SIGNAL(clicked()), m_controls, SLOT(resetAllParameters()));
 	connect(&controls->m_lookaheadEnableModel, SIGNAL(dataChanged()), this, SLOT(updateFeedbackVisibility()));
 	connect(&controls->m_midsideModel, SIGNAL(dataChanged()), this, SLOT(updateLowSideUpwardSuppressVisibility()));
@@ -141,12 +165,25 @@ void LOMMControlDialog::updateDisplay()
 	update();
 }
 
+void LOMMControlDialog::syncPresetCombo()
+{
+	if (!m_presetCombo) { return; }
+	m_syncingPreset = true;
+	m_presetCombo->setCurrentIndex(m_controls->m_presetModel.value());
+	m_syncingPreset = false;
+}
+
 void LOMMControlDialog::paintEvent(QPaintEvent *event)
 {
 	if (!isVisible()) { return; }
 
 	QPainter p;
 	p.begin(this);
+
+	// Paint solid dark bar beneath the 256px background artwork for the Preset selector
+	p.fillRect(0, 256, width(), height() - 256, QColor(24, 27, 32));
+	p.setPen(QColor(55, 62, 74));
+	p.drawLine(0, 256, width(), 256);
 
 	// Draw threshold lines
 	QColor aColor(255, 255, 0, 31);

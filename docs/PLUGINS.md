@@ -84,8 +84,10 @@ OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments
   * **Attack Speed** (`2–40 ms`, default `12 ms`), **Release** (`30–500 ms`, default `160 ms`)
   * **Output Gain** (`-12..+12 dB`), **Soft Clip** safety limiter toggle (default `On`).
 
-### `LOMM` — Multiband Upward/Downward Compressor
-* Classic 3-band OTT-style upward/downward dynamics processor for aggressive sound design and bus energy.
+### `LOMM (OTT)` — Multiband Upward/Downward Compressor
+* Classic 3-band OTT-style upward/downward dynamics processor for aggressive sound design and bus energy (searchable as `LOMM` or `OTT`, CLI key `lomm` / `ott`).
+* **9 Built-in Factory Presets** (selectable in the bottom Preset bar or scriptable via `Preset` parameter `0..8`):
+  * `0` **Classic OTT (Default)**, `1` **Subtle Glue (25% OTT)**, `2` **Hyper-Crisp Synth / Lead**, `3` **Tight Sub & Rolling Bass**, `4` **Punchy Drum Bus**, `5` **Vocal Presence & Air**, `6` **Mid/Side Wide Enhancer**, `7` **Upward-Only Exciter**, `8` **Clean Slate (Init)**.
 
 ---
 

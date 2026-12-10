@@ -428,6 +428,32 @@ print("PYTHON_LIVE_CODING_OK")
 		const QJsonObject fxRmRes = callRpc("remove_effect", {{"channel", 0}, {"effect", 0}});
 		QVERIFY2(!fxRmRes.contains("error"), qPrintable(QJsonDocument(fxRmRes).toJson()));
 
+		// 4b. LOMM (OTT) searchable as "ott" + scriptable factory presets
+		const QJsonObject addOtt = callRpc("add_effect", {{"channel", 0}, {"effect", "ott"}});
+		QVERIFY2(!addOtt.contains("error"), qPrintable(QJsonDocument(addOtt).toJson()));
+		QCOMPARE(addOtt["result"].toObject()["plugin"].toString(), QString("lomm"));
+
+		// Switch to preset 3 (Tight Sub & Rolling Bass -> Mid/Low Split = 140 Hz)
+		const QJsonObject setOttPreset = callRpc("set_effect_param", {
+			{"channel", 0},
+			{"effect", "ott"},
+			{"param", "preset"},
+			{"value", 3},
+			{"normalized", false}
+		});
+		QVERIFY2(!setOttPreset.contains("error"), qPrintable(QJsonDocument(setOttPreset).toJson()));
+
+		const QJsonObject ottList = callRpc("list_effects", {{"channel", 0}});
+		const QJsonArray ottParams = ottList["result"].toObject()["effects"].toArray()[0].toObject()["params"].toArray();
+		double split2Val = 0.0;
+		for (const QJsonValue& pv : ottParams)
+		{
+			const QJsonObject po = pv.toObject();
+			if (po["name"].toString() == "Mid/Low Split") { split2Val = po["value"].toDouble(); }
+		}
+		QVERIFY(std::fabs(split2Val - 140.0) < 1e-2);
+		QVERIFY(!callRpc("remove_effect", {{"channel", 0}, {"effect", "ott"}}).contains("error"));
+
 		// 5. Project Save RPC (.olp)
 		QTemporaryDir saveDir;
 		QVERIFY(saveDir.isValid());

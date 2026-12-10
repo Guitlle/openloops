@@ -36,8 +36,8 @@ extern "C"
 	Plugin::Descriptor PLUGIN_EXPORT lomm_plugin_descriptor =
 	{
 		LMMS_STRINGIFY(PLUGIN_NAME),
-		"LOMM",
-		QT_TRANSLATE_NOOP("PluginBrowser", "Upwards/downwards multiband compression plugin powered by the eldritch elder god LOMMUS."),
+		"LOMM (OTT)",
+		QT_TRANSLATE_NOOP("PluginBrowser", "OTT-style 3-band upwards/downwards multiband compressor with factory presets."),
 		"Lost Robot <r94231/at/gmail/dot/com>",
 		0x0100,
 		Plugin::Type::Effect,

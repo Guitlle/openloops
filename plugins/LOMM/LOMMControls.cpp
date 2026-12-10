@@ -26,6 +26,7 @@
 #include "LOMMControls.h"
 #include "LOMM.h"
 
+#include <QDomElement>
 #include <QMessageBox>
 
 namespace lmms
@@ -34,6 +35,7 @@ namespace lmms
 LOMMControls::LOMMControls(LOMMEffect* effect) :
 	EffectControls(effect),
 	m_effect(effect),
+	m_presetModel(this, tr("Preset")),
 	m_depthModel(0.4f, 0, 1, 0.00001f, this, tr("Depth")),
 	m_timeModel(1, 0, 10, 0.00001f, this, tr("Time")),
 	m_inVolModel(0, -48, 48, 0.00001f, this, tr("Input Volume")),
@@ -91,6 +93,270 @@ LOMMControls::LOMMControls(LOMMEffect* effect) :
 		&m_atkHModel, &m_atkMModel, &m_atkLModel, &m_relHModel, &m_relMModel, &m_relLModel,
 		&m_rmsTimeModel, &m_balanceModel};
 	for (auto model : models) { model->setScaleLogarithmic(true); }
+
+	m_presetModel.addItem(tr("Classic OTT (Default)"));
+	m_presetModel.addItem(tr("Subtle Glue (25% OTT)"));
+	m_presetModel.addItem(tr("Hyper-Crisp Synth / Lead"));
+	m_presetModel.addItem(tr("Tight Sub & Rolling Bass"));
+	m_presetModel.addItem(tr("Punchy Drum Bus"));
+	m_presetModel.addItem(tr("Vocal Presence & Air"));
+	m_presetModel.addItem(tr("Mid/Side Wide Enhancer"));
+	m_presetModel.addItem(tr("Upward-Only Exciter"));
+	m_presetModel.addItem(tr("Clean Slate (Init)"));
+	m_presetModel.setInitValue(0);
+
+	connect(&m_presetModel, &ComboBoxModel::dataChanged, this, [this]() {
+		if (!m_loadingSettings && !m_applyingPreset)
+		{
+			applyPreset(static_cast<LOMMPreset>(m_presetModel.value()));
+		}
+	});
+}
+
+
+void LOMMControls::applyPreset(LOMMPreset preset)
+{
+	if (m_applyingPreset) { return; }
+	m_applyingPreset = true;
+	addJournalCheckPoint();
+
+	// Start from calibrated Classic OTT baseline so every preset defines a complete, predictable state
+	setInitAndReset(m_depthModel, 0.4f);
+	setInitAndReset(m_timeModel, 1.0f);
+	setInitAndReset(m_inVolModel, 0.0f);
+	setInitAndReset(m_outVolModel, 8.0f);
+	setInitAndReset(m_upwardModel, 1.0f);
+	setInitAndReset(m_downwardModel, 1.0f);
+	setInitAndReset(m_split1Model, 2500.0f);
+	setInitAndReset(m_split2Model, 88.3f);
+	setInitAndReset(m_split1EnabledModel, true);
+	setInitAndReset(m_split2EnabledModel, true);
+	setInitAndReset(m_band1EnabledModel, true);
+	setInitAndReset(m_band2EnabledModel, true);
+	setInitAndReset(m_band3EnabledModel, true);
+	setInitAndReset(m_inHighModel, 0.0f);
+	setInitAndReset(m_inMidModel, 0.0f);
+	setInitAndReset(m_inLowModel, 0.0f);
+	setInitAndReset(m_outHighModel, 4.6f);
+	setInitAndReset(m_outMidModel, 0.0f);
+	setInitAndReset(m_outLowModel, 4.6f);
+	setInitAndReset(m_aThreshHModel, -30.3f);
+	setInitAndReset(m_aThreshMModel, -25.0f);
+	setInitAndReset(m_aThreshLModel, -28.6f);
+	setInitAndReset(m_aRatioHModel, 99.99f);
+	setInitAndReset(m_aRatioMModel, 66.7f);
+	setInitAndReset(m_aRatioLModel, 66.7f);
+	setInitAndReset(m_bThreshHModel, -35.6f);
+	setInitAndReset(m_bThreshMModel, -36.6f);
+	setInitAndReset(m_bThreshLModel, -35.6f);
+	setInitAndReset(m_bRatioHModel, 4.17f);
+	setInitAndReset(m_bRatioMModel, 4.17f);
+	setInitAndReset(m_bRatioLModel, 4.17f);
+	setInitAndReset(m_atkHModel, 13.5f);
+	setInitAndReset(m_atkMModel, 22.4f);
+	setInitAndReset(m_atkLModel, 47.8f);
+	setInitAndReset(m_relHModel, 132.0f);
+	setInitAndReset(m_relMModel, 282.0f);
+	setInitAndReset(m_relLModel, 282.0f);
+	setInitAndReset(m_rmsTimeModel, 10.0f);
+	setInitAndReset(m_kneeModel, 6.0f);
+	setInitAndReset(m_rangeModel, 36.0f);
+	setInitAndReset(m_balanceModel, 0.0f);
+	setInitAndReset(m_depthScalingModel, true);
+	setInitAndReset(m_stereoLinkModel, false);
+	setInitAndReset(m_autoTimeModel, 0.0f);
+	setInitAndReset(m_mixModel, 1.0f);
+	setInitAndReset(m_feedbackModel, false);
+	setInitAndReset(m_midsideModel, false);
+	setInitAndReset(m_lookaheadEnableModel, false);
+	setInitAndReset(m_lookaheadModel, 0.0f);
+	setInitAndReset(m_lowSideUpwardSuppressModel, false);
+
+	switch (preset)
+	{
+		case LOMMPreset::ClassicOtt:
+			break;
+
+		case LOMMPreset::SubtleGlue:
+			setInitAndReset(m_depthModel, 0.25f);
+			setInitAndReset(m_outVolModel, 3.0f);
+			setInitAndReset(m_outHighModel, 2.5f);
+			setInitAndReset(m_outLowModel, 2.0f);
+			setInitAndReset(m_aRatioHModel, 6.0f);
+			setInitAndReset(m_aRatioMModel, 4.0f);
+			setInitAndReset(m_aRatioLModel, 4.0f);
+			setInitAndReset(m_bRatioHModel, 2.5f);
+			setInitAndReset(m_bRatioMModel, 2.5f);
+			setInitAndReset(m_bRatioLModel, 2.2f);
+			setInitAndReset(m_kneeModel, 10.0f);
+			setInitAndReset(m_stereoLinkModel, true);
+			setInitAndReset(m_autoTimeModel, 0.35f);
+			setInitAndReset(m_mixModel, 0.75f);
+			break;
+
+		case LOMMPreset::HyperCrispSynth:
+			setInitAndReset(m_depthModel, 0.65f);
+			setInitAndReset(m_timeModel, 0.65f);
+			setInitAndReset(m_upwardModel, 1.2f);
+			setInitAndReset(m_outVolModel, 7.0f);
+			setInitAndReset(m_split1Model, 3200.0f);
+			setInitAndReset(m_split2Model, 120.0f);
+			setInitAndReset(m_outHighModel, 6.5f);
+			setInitAndReset(m_outMidModel, 1.0f);
+			setInitAndReset(m_outLowModel, 2.0f);
+			setInitAndReset(m_atkHModel, 6.0f);
+			setInitAndReset(m_atkMModel, 12.0f);
+			setInitAndReset(m_relHModel, 85.0f);
+			setInitAndReset(m_relMModel, 180.0f);
+			setInitAndReset(m_rmsTimeModel, 4.0f);
+			break;
+
+		case LOMMPreset::TightSubBass:
+			setInitAndReset(m_depthModel, 0.55f);
+			setInitAndReset(m_timeModel, 0.85f);
+			setInitAndReset(m_outVolModel, 5.0f);
+			setInitAndReset(m_split1Model, 2200.0f);
+			setInitAndReset(m_split2Model, 140.0f);
+			setInitAndReset(m_outHighModel, 3.5f);
+			setInitAndReset(m_outMidModel, 1.5f);
+			setInitAndReset(m_outLowModel, 4.0f);
+			setInitAndReset(m_aThreshLModel, -24.0f);
+			setInitAndReset(m_aRatioLModel, 12.0f);
+			setInitAndReset(m_bThreshLModel, LOMM_DISPLAY_MIN);
+			setInitAndReset(m_bRatioLModel, 1.0f);
+			setInitAndReset(m_bThreshMModel, -34.0f);
+			setInitAndReset(m_bRatioMModel, 3.5f);
+			setInitAndReset(m_bThreshHModel, -36.0f);
+			setInitAndReset(m_bRatioHModel, 4.0f);
+			setInitAndReset(m_atkLModel, 18.0f);
+			setInitAndReset(m_relLModel, 120.0f);
+			setInitAndReset(m_rmsTimeModel, 6.0f);
+			setInitAndReset(m_stereoLinkModel, true);
+			break;
+
+		case LOMMPreset::PunchyDrumBus:
+			setInitAndReset(m_depthModel, 0.45f);
+			setInitAndReset(m_timeModel, 1.25f);
+			setInitAndReset(m_outVolModel, 4.5f);
+			setInitAndReset(m_split1Model, 3500.0f);
+			setInitAndReset(m_split2Model, 120.0f);
+			setInitAndReset(m_outHighModel, 3.5f);
+			setInitAndReset(m_outMidModel, 1.0f);
+			setInitAndReset(m_outLowModel, 3.5f);
+			setInitAndReset(m_aRatioHModel, 8.0f);
+			setInitAndReset(m_aRatioMModel, 6.0f);
+			setInitAndReset(m_aRatioLModel, 8.0f);
+			setInitAndReset(m_bRatioHModel, 3.0f);
+			setInitAndReset(m_bRatioMModel, 2.8f);
+			setInitAndReset(m_bRatioLModel, 2.2f);
+			setInitAndReset(m_atkHModel, 20.0f);
+			setInitAndReset(m_atkMModel, 35.0f);
+			setInitAndReset(m_atkLModel, 55.0f);
+			setInitAndReset(m_relHModel, 110.0f);
+			setInitAndReset(m_relMModel, 180.0f);
+			setInitAndReset(m_relLModel, 200.0f);
+			setInitAndReset(m_kneeModel, 8.0f);
+			setInitAndReset(m_autoTimeModel, 0.4f);
+			setInitAndReset(m_mixModel, 0.7f);
+			break;
+
+		case LOMMPreset::VocalPresence:
+			setInitAndReset(m_depthModel, 0.35f);
+			setInitAndReset(m_timeModel, 1.1f);
+			setInitAndReset(m_outVolModel, 3.5f);
+			setInitAndReset(m_split1Model, 4000.0f);
+			setInitAndReset(m_split2Model, 180.0f);
+			setInitAndReset(m_outHighModel, 4.5f);
+			setInitAndReset(m_outMidModel, 2.0f);
+			setInitAndReset(m_outLowModel, -1.0f);
+			setInitAndReset(m_aThreshHModel, -24.0f);
+			setInitAndReset(m_aThreshMModel, -20.0f);
+			setInitAndReset(m_aThreshLModel, -26.0f);
+			setInitAndReset(m_aRatioHModel, 4.5f);
+			setInitAndReset(m_aRatioMModel, 3.5f);
+			setInitAndReset(m_aRatioLModel, 4.0f);
+			setInitAndReset(m_bThreshHModel, -40.0f);
+			setInitAndReset(m_bThreshMModel, -38.0f);
+			setInitAndReset(m_bThreshLModel, -45.0f);
+			setInitAndReset(m_bRatioHModel, 2.5f);
+			setInitAndReset(m_bRatioMModel, 2.2f);
+			setInitAndReset(m_bRatioLModel, 1.5f);
+			setInitAndReset(m_atkHModel, 10.0f);
+			setInitAndReset(m_atkMModel, 18.0f);
+			setInitAndReset(m_atkLModel, 30.0f);
+			setInitAndReset(m_relHModel, 140.0f);
+			setInitAndReset(m_relMModel, 220.0f);
+			setInitAndReset(m_relLModel, 240.0f);
+			setInitAndReset(m_rmsTimeModel, 18.0f);
+			setInitAndReset(m_kneeModel, 12.0f);
+			setInitAndReset(m_stereoLinkModel, true);
+			break;
+
+		case LOMMPreset::MidSideWide:
+			setInitAndReset(m_depthModel, 0.45f);
+			setInitAndReset(m_outVolModel, 4.5f);
+			setInitAndReset(m_split1Model, 2800.0f);
+			setInitAndReset(m_split2Model, 150.0f);
+			setInitAndReset(m_outHighModel, 5.5f);
+			setInitAndReset(m_outMidModel, 1.5f);
+			setInitAndReset(m_outLowModel, 2.5f);
+			setInitAndReset(m_aRatioHModel, 10.0f);
+			setInitAndReset(m_aRatioMModel, 8.0f);
+			setInitAndReset(m_aRatioLModel, 12.0f);
+			setInitAndReset(m_bRatioHModel, 3.8f);
+			setInitAndReset(m_bRatioMModel, 3.2f);
+			setInitAndReset(m_bRatioLModel, 2.5f);
+			setInitAndReset(m_kneeModel, 8.0f);
+			setInitAndReset(m_mixModel, 0.8f);
+			setInitAndReset(m_midsideModel, true);
+			setInitAndReset(m_lowSideUpwardSuppressModel, true);
+			break;
+
+		case LOMMPreset::UpwardExciter:
+			setInitAndReset(m_depthModel, 0.5f);
+			setInitAndReset(m_upwardModel, 1.25f);
+			setInitAndReset(m_downwardModel, 0.0f);
+			setInitAndReset(m_outVolModel, 0.0f);
+			setInitAndReset(m_split1Model, 3000.0f);
+			setInitAndReset(m_split2Model, 120.0f);
+			setInitAndReset(m_outHighModel, 2.5f);
+			setInitAndReset(m_outMidModel, 0.5f);
+			setInitAndReset(m_outLowModel, 1.5f);
+			setInitAndReset(m_bThreshHModel, -32.0f);
+			setInitAndReset(m_bThreshMModel, -34.0f);
+			setInitAndReset(m_bThreshLModel, -38.0f);
+			setInitAndReset(m_bRatioHModel, 4.0f);
+			setInitAndReset(m_bRatioMModel, 3.2f);
+			setInitAndReset(m_bRatioLModel, 2.2f);
+			setInitAndReset(m_rangeModel, 24.0f);
+			setInitAndReset(m_kneeModel, 10.0f);
+			setInitAndReset(m_mixModel, 0.65f);
+			break;
+
+		case LOMMPreset::CleanSlate:
+			setInitAndReset(m_depthModel, 1.0f);
+			setInitAndReset(m_outVolModel, 0.0f);
+			setInitAndReset(m_split2Model, 88.0f);
+			setInitAndReset(m_outHighModel, 0.0f);
+			setInitAndReset(m_outMidModel, 0.0f);
+			setInitAndReset(m_outLowModel, 0.0f);
+			setInitAndReset(m_aThreshHModel, m_aThreshHModel.maxValue());
+			setInitAndReset(m_aThreshMModel, m_aThreshMModel.maxValue());
+			setInitAndReset(m_aThreshLModel, m_aThreshLModel.maxValue());
+			setInitAndReset(m_aRatioHModel, 1.0f);
+			setInitAndReset(m_aRatioMModel, 1.0f);
+			setInitAndReset(m_aRatioLModel, 1.0f);
+			setInitAndReset(m_bThreshHModel, m_bThreshHModel.minValue());
+			setInitAndReset(m_bThreshMModel, m_bThreshMModel.minValue());
+			setInitAndReset(m_bThreshLModel, m_bThreshLModel.minValue());
+			setInitAndReset(m_bRatioHModel, 1.0f);
+			setInitAndReset(m_bRatioMModel, 1.0f);
+			setInitAndReset(m_bRatioLModel, 1.0f);
+			break;
+	}
+
+	m_presetModel.setValue(static_cast<int>(preset));
+	m_applyingPreset = false;
 }
 
 
@@ -161,6 +427,11 @@ void LOMMControls::resetAllParameters()
 
 void LOMMControls::loadSettings(const QDomElement& parent)
 {
+	m_loadingSettings = true;
+	if (parent.hasAttribute("preset"))
+	{
+		m_presetModel.loadSettings(parent, "preset");
+	}
 	m_depthModel.loadSettings(parent, "depth");
 	m_timeModel.loadSettings(parent, "time");
 	m_inVolModel.loadSettings(parent, "inVol");
@@ -211,6 +482,7 @@ void LOMMControls::loadSettings(const QDomElement& parent)
 	m_lookaheadEnableModel.loadSettings(parent, "lookaheadEnable");
 	m_lookaheadModel.loadSettings(parent, "lookahead");
 	m_lowSideUpwardSuppressModel.loadSettings(parent, "lowSideUpwardSuppress");
+	m_loadingSettings = false;
 }
 
 
@@ -218,6 +490,7 @@ void LOMMControls::loadSettings(const QDomElement& parent)
 
 void LOMMControls::saveSettings(QDomDocument& doc, QDomElement& parent)
 {
+	m_presetModel.saveSettings(doc, parent, "preset");
 	m_depthModel.saveSettings(doc, parent, "depth");
 	m_timeModel.saveSettings(doc, parent, "time");
 	m_inVolModel.saveSettings(doc, parent, "inVol");

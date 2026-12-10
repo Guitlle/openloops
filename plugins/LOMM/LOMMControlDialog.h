@@ -33,6 +33,8 @@
 #include "LcdFloatSpinBox.h"
 #include "PixmapButton.h"
 
+class QComboBox;
+
 namespace lmms
 {
 
@@ -109,11 +111,14 @@ private:
 	
 	PixmapButton* m_feedbackButton;
 	PixmapButton* m_lowSideUpwardSuppressButton;
+	QComboBox* m_presetCombo = nullptr;
+	bool m_syncingPreset = false;
 
 private slots:
 	void updateFeedbackVisibility();
 	void updateLowSideUpwardSuppressVisibility();
 	void updateDisplay();
+	void syncPresetCombo();
 };
 
 

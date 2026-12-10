@@ -25,12 +25,26 @@
 #ifndef LMMS_LOMM_CONTROLS_H
 #define LMMS_LOMM_CONTROLS_H
 
-#include "LOMMControlDialog.h"
+#include "ComboBoxModel.h"
 #include "EffectControls.h"
+#include "LOMMControlDialog.h"
 
 namespace lmms
 {
 class LOMMEffect;
+
+enum class LOMMPreset : int
+{
+	ClassicOtt = 0,
+	SubtleGlue,
+	HyperCrispSynth,
+	TightSubBass,
+	PunchyDrumBus,
+	VocalPresence,
+	MidSideWide,
+	UpwardExciter,
+	CleanSlate
+};
 
 class LOMMControls : public EffectControls
 {
@@ -48,7 +62,7 @@ public:
 
 	int controlCount() override
 	{
-		return 49;
+		return 50;
 	}
 
 	gui::EffectControlDialog* createView() override
@@ -63,13 +77,19 @@ public:
 		model.setInitValue(initValue);
 		model.reset();
 	}
+
+	void applyPreset(LOMMPreset preset);
 	
 public slots:
 	void resetAllParameters();
 
 private:
 	LOMMEffect* m_effect;
-	gui::LOMMControlDialog* m_view;
+	gui::LOMMControlDialog* m_view = nullptr;
+	bool m_loadingSettings = false;
+	bool m_applyingPreset = false;
+
+	ComboBoxModel m_presetModel;
 	
 	FloatModel m_depthModel;
 	FloatModel m_timeModel;
