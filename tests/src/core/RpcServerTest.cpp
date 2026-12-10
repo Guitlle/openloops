@@ -16,6 +16,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QEventLoop>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
@@ -23,12 +24,18 @@
 #include <QTimer>
 #include <QtTest>
 
+#include "AutomationClip.h"
+#include "AutomationTrack.h"
 #include "ClapManager.h"
+#include "Effect.h"
+#include "EffectChain.h"
 #include "Engine.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
+#include "Mixer.h"
 #include "OpenLoopsRpcServer.h"
+#include "PatternStore.h"
 #include "PluginFactory.h"
 #include "Song.h"
 
@@ -274,6 +281,163 @@ print("PYTHON_LIVE_CODING_OK")
 		auto [c18, o18] = runCli({"rpc", "ping"});
 		QVERIFY2(c18 == 0, qPrintable(o18));
 		QVERIFY(QJsonDocument::fromJson(o18.toUtf8()).object().value("pong").toBool());
+	}
+
+	void patternEditorFxAutomationAndSaveRpc()
+	{
+		OpenLoopsRpcServer server;
+		int reqId = 1;
+		auto callRpc = [&](const QString& method, const QJsonObject& params = {}) -> QJsonObject {
+			QJsonObject req;
+			req["jsonrpc"] = "2.0";
+			req["id"] = reqId++;
+			req["method"] = method;
+			req["params"] = params;
+			return server.dispatchRequest(req);
+		};
+
+		// 1. Hyphen/underscore-tolerant param matching on TripleOscillator
+		const QJsonObject addOsc = callRpc("add_track", {
+			{"name", "HyphenOsc"},
+			{"instrument", "tripleoscillator"}
+		});
+		QVERIFY2(!addOsc.contains("error"), qPrintable(QJsonDocument(addOsc).toJson()));
+
+		const QJsonObject setDetune = callRpc("set_param", {
+			{"track", "HyphenOsc"},
+			{"param", "osc_1_stereo_phase_detuning"},
+			{"value", 45.0},
+			{"normalized", false}
+		});
+		QVERIFY2(!setDetune.contains("error"), qPrintable(QJsonDocument(setDetune).toJson()));
+		QVERIFY(std::fabs(setDetune["result"].toObject()["value"].toDouble() - 45.0) < 1e-3);
+
+		// 2. Pattern Editor pitched-note support (PatternStore track)
+		auto* ps = Engine::patternStore();
+		QVERIFY(ps != nullptr);
+		auto* patTrack = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		QVERIFY(patTrack != nullptr);
+		patTrack->loadInstrument("tripleoscillator");
+		patTrack->setName("bass00");
+
+		QJsonArray lydianNotes;
+		const int keys[] = {41, 43, 45, 47, 48}; // F2, G2, A2, B2, C3 (F Lydian)
+		for (int i = 0; i < 5; ++i)
+		{
+			lydianNotes.append(QJsonObject{
+				{"key", keys[i]},
+				{"start", i * (DefaultTicksPerBar / 8)},
+				{"length", DefaultTicksPerBar / 8},
+				{"volume", 110}
+			});
+		}
+		const QJsonObject setPat = callRpc("set_pattern", {
+			{"track", "bass00"},
+			{"pattern", 0},
+			{"bars", 1},
+			{"notes", lydianNotes}
+		});
+		QVERIFY2(!setPat.contains("error"), qPrintable(QJsonDocument(setPat).toJson()));
+		QCOMPARE(setPat["result"].toObject()["scope"].toString(), QString("pattern"));
+		QCOMPARE(setPat["result"].toObject()["note_count"].toInt(), 5);
+
+		auto* patClip = dynamic_cast<MidiClip*>(patTrack->getClip(0));
+		QVERIFY(patClip != nullptr);
+		QCOMPARE(patClip->notes().size(), size_t{5});
+
+		// Pattern Editor track param lookup works via fallback without explicit pattern flag
+		const QJsonObject patParams = callRpc("list_params", {{"track", "bass00"}});
+		QVERIFY2(!patParams.contains("error"), qPrintable(QJsonDocument(patParams).toJson()));
+		QVERIFY(!patParams["result"].toObject()["params"].toArray().isEmpty());
+
+		// 3. FX Chain RPC (built-in effects in list_plugins + Mixer Channel FX + Track FX)
+		const QJsonObject pluginsRes = callRpc("list_plugins");
+		QVERIFY(!pluginsRes["result"].toObject()["builtin_effects"].toArray().isEmpty());
+
+		const QJsonObject addFx = callRpc("add_effect", {
+			{"channel", 0},
+			{"effect", "gain_fx"}
+		});
+		// Fallback to any built-in effect if CLAP test effect isn't matched by name;
+		// use 'clap' gain_fx or built-in 'compressor'
+		QString chosenFx = "compressor";
+		QJsonObject fxAddRes = addFx;
+		if (fxAddRes.contains("error"))
+		{
+			fxAddRes = callRpc("add_effect", {{"channel", 0}, {"effect", chosenFx}});
+		}
+		else
+		{
+			chosenFx = "gain_fx";
+		}
+		QVERIFY2(!fxAddRes.contains("error"), qPrintable(QJsonDocument(fxAddRes).toJson()));
+		QCOMPARE(fxAddRes["result"].toObject()["reused"].toBool(), false);
+
+		// Idempotent reuse
+		const QJsonObject fxReuseRes = callRpc("add_effect", {{"channel", 0}, {"effect", chosenFx}});
+		QVERIFY2(!fxReuseRes.contains("error"), qPrintable(QJsonDocument(fxReuseRes).toJson()));
+		QCOMPARE(fxReuseRes["result"].toObject()["reused"].toBool(), true);
+
+		// List effects & toggle enabled + set Wet/Dry mix
+		const QJsonObject fxListRes = callRpc("list_effects", {{"channel", 0}});
+		QVERIFY2(!fxListRes.contains("error"), qPrintable(QJsonDocument(fxListRes).toJson()));
+		QVERIFY(!fxListRes["result"].toObject()["effects"].toArray().isEmpty());
+
+		const QJsonObject fxSetRes = callRpc("set_effect_param", {
+			{"channel", 0},
+			{"effect", 0},
+			{"param", "wet_dry_mix"},
+			{"value", 0.5},
+			{"normalized", false}
+		});
+		QVERIFY2(!fxSetRes.contains("error"), qPrintable(QJsonDocument(fxSetRes).toJson()));
+		QVERIFY(std::fabs(fxSetRes["result"].toObject()["value"].toDouble() - 0.5) < 1e-3);
+
+		// 4. Automation Clip RPC (track param + effect param)
+		QJsonArray sweepPts;
+		sweepPts.append(QJsonObject{{"bar", 0.0}, {"value", 0.1}});
+		sweepPts.append(QJsonObject{{"bar", 4.0}, {"value", 0.9}});
+		const QJsonObject autoRes = callRpc("set_automation", {
+			{"track", "HyphenOsc"},
+			{"param", "osc_1_stereo_phase_detuning"},
+			{"bar", 4},
+			{"bars", 4},
+			{"normalized", true},
+			{"curve", "linear"},
+			{"points", sweepPts}
+		});
+		QVERIFY2(!autoRes.contains("error"), qPrintable(QJsonDocument(autoRes).toJson()));
+		QCOMPARE(autoRes["result"].toObject()["point_count"].toInt(), 2);
+		QCOMPARE(autoRes["result"].toObject()["bars"].toInt(), 4);
+
+		const QJsonObject autoFxRes = callRpc("set_automation", {
+			{"channel", 0},
+			{"effect", 0},
+			{"param", "wet_dry_mix"},
+			{"bar", 0},
+			{"bars", 2},
+			{"curve", "cubic"},
+			{"points", QJsonArray{
+				QJsonObject{{"bar", 0.0}, {"value", 0.0}},
+				QJsonObject{{"bar", 2.0}, {"value", 1.0}}
+			}}
+		});
+		QVERIFY2(!autoFxRes.contains("error"), qPrintable(QJsonDocument(autoFxRes).toJson()));
+
+		// Remove effect cleanly
+		const QJsonObject fxRmRes = callRpc("remove_effect", {{"channel", 0}, {"effect", 0}});
+		QVERIFY2(!fxRmRes.contains("error"), qPrintable(QJsonDocument(fxRmRes).toJson()));
+
+		// 5. Project Save RPC (.olp)
+		QTemporaryDir saveDir;
+		QVERIFY(saveDir.isValid());
+		const QString saveTarget = saveDir.path() + "/scripted_jam";
+		const QJsonObject saveRes = callRpc("save_project", {{"path", saveTarget}});
+		QVERIFY2(!saveRes.contains("error"), qPrintable(QJsonDocument(saveRes).toJson()));
+		const QString savedPath = saveRes["result"].toObject()["path"].toString();
+		QVERIFY(savedPath.endsWith(".olp"));
+		QVERIFY(QFileInfo::exists(savedPath));
+		QVERIFY(QFileInfo(savedPath).size() > 0);
 	}
 };
 

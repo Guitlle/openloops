@@ -27,7 +27,10 @@ namespace lmms
 {
 
 class AutomatableModel;
+class Effect;
+class EffectChain;
 class InstrumentTrack;
+class MixerChannel;
 
 /**
  * Newline-delimited JSON-RPC 2.0 server over QLocalServer (Unix socket / named pipe).
@@ -92,9 +95,23 @@ private:
 	QJsonObject handleClipAudioTools(const QJsonObject& params);
 	QJsonObject handleConsolidate(const QJsonObject& params);
 	QJsonObject handlePatternSteps(const QJsonObject& params);
+	QJsonObject handleAddEffect(const QJsonObject& params);
+	QJsonObject handleListEffects(const QJsonObject& params);
+	QJsonObject handleSetEffectParam(const QJsonObject& params);
+	QJsonObject handleRemoveEffect(const QJsonObject& params);
+	QJsonObject handleSetAutomation(const QJsonObject& params);
+	QJsonObject handleSaveProject(const QJsonObject& params);
 
-	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef) const;
+	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef,
+		bool preferPatternStore = false,
+		bool* outInPatternStore = nullptr) const;
+	MixerChannel* findMixerChannel(const QJsonValue& channelRef) const;
+	EffectChain* resolveEffectChain(const QJsonObject& params, QString* outTargetLabel = nullptr) const;
+	Effect* findEffect(EffectChain* chain, const QJsonValue& effectRef) const;
 	QList<AutomatableModel*> collectTrackParams(InstrumentTrack* track) const;
+	QList<AutomatableModel*> collectEffectParams(Effect* effect) const;
+	QList<AutomatableModel*> collectMixerChannelParams(MixerChannel* channel) const;
+	static AutomatableModel* matchParam(const QList<AutomatableModel*>& models, const QJsonValue& paramRef);
 
 	QLocalServer m_server;
 	QString m_socketName;

@@ -17,6 +17,8 @@
 #include <cmath>
 
 #include <QDebug>
+#include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 
@@ -26,7 +28,12 @@
 #include "AudioRecorder.h"
 #include "AudioTools.h"
 #include "AutomatableModel.h"
+#include "AutomationClip.h"
+#include "AutomationTrack.h"
 #include "ClapManager.h"
+#include "DataFile.h"
+#include "Effect.h"
+#include "EffectChain.h"
 #include "Engine.h"
 #include "GrooveGenerator.h"
 #include "Instrument.h"
@@ -69,6 +76,15 @@ QJsonObject makeError(const QJsonValue& id, int code, const QString& message)
 	resp["id"] = id;
 	resp["error"] = err;
 	return resp;
+}
+
+QString normalizeParamName(const QString& name)
+{
+	QString out = name.toLower();
+	out.replace(QLatin1Char('_'), QLatin1Char(' '));
+	out.replace(QLatin1Char('-'), QLatin1Char(' '));
+	out.replace(QLatin1Char('/'), QLatin1Char(' '));
+	return out.simplified();
 }
 
 } // namespace
@@ -338,6 +354,42 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
 		return makeResult(id, res);
 	}
+	if (method == "add_effect")
+	{
+		const QJsonObject res = handleAddEffect(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "list_effects")
+	{
+		const QJsonObject res = handleListEffects(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "set_effect_param")
+	{
+		const QJsonObject res = handleSetEffectParam(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "remove_effect")
+	{
+		const QJsonObject res = handleRemoveEffect(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "set_automation")
+	{
+		const QJsonObject res = handleSetAutomation(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "save_project")
+	{
+		const QJsonObject res = handleSaveProject(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }
@@ -511,7 +563,9 @@ QJsonObject OpenLoopsRpcServer::handleAddTrack(const QJsonObject& params)
 
 QJsonObject OpenLoopsRpcServer::handleSetPattern(const QJsonObject& params)
 {
-	InstrumentTrack* track = findInstrumentTrack(params.value("track"));
+	const bool hasPatternParam = params.contains("pattern") && !params.value("pattern").isNull();
+	bool inPatternStore = false;
+	InstrumentTrack* track = findInstrumentTrack(params.value("track"), hasPatternParam, &inPatternStore);
 	if (!track)
 	{
 		return QJsonObject{ {"_error", "Track not found"} };
@@ -519,21 +573,39 @@ QJsonObject OpenLoopsRpcServer::handleSetPattern(const QJsonObject& params)
 
 	const int bar = std::max(0, params.value("bar").toInt(0));
 	const int bars = std::max(1, params.value("bars").toInt(1));
-	const TimePos clipPos(bar, 0);
-
 	MidiClip* clip = nullptr;
-	for (Clip* c : track->getClips())
+	int patternIdx = -1;
+
+	if (inPatternStore)
 	{
-		if (c->startPosition() == clipPos)
+		auto* ps = Engine::patternStore();
+		if (!ps) { return QJsonObject{ {"_error", "PatternStore not initialized"} }; }
+		patternIdx = params.value("pattern").isDouble()
+			? std::max(0, params.value("pattern").toInt(ps->currentPattern()))
+			: ps->currentPattern();
+		if (patternIdx >= track->numOfClips())
 		{
-			clip = dynamic_cast<MidiClip*>(c);
-			break;
+			track->createClipsForPattern(patternIdx);
+		}
+		clip = dynamic_cast<MidiClip*>(track->getClip(patternIdx));
+	}
+	else
+	{
+		const TimePos clipPos(bar, 0);
+		for (Clip* c : track->getClips())
+		{
+			if (c->startPosition() == clipPos)
+			{
+				clip = dynamic_cast<MidiClip*>(c);
+				break;
+			}
+		}
+		if (!clip)
+		{
+			clip = dynamic_cast<MidiClip*>(track->createClip(clipPos));
 		}
 	}
-	if (!clip)
-	{
-		clip = dynamic_cast<MidiClip*>(track->createClip(clipPos));
-	}
+
 	if (!clip)
 	{
 		return QJsonObject{ {"_error", "Failed to create MidiClip"} };
@@ -560,9 +632,16 @@ QJsonObject OpenLoopsRpcServer::handleSetPattern(const QJsonObject& params)
 
 	clip->changeLength(TimePos(bars, 0));
 
+	if (auto* song = Engine::getSong())
+	{
+		song->setModified();
+	}
+
 	QJsonObject res;
 	res["track"] = track->name();
-	res["bar"] = bar;
+	res["scope"] = inPatternStore ? QStringLiteral("pattern") : QStringLiteral("song");
+	if (inPatternStore) { res["pattern"] = patternIdx; }
+	else { res["bar"] = bar; }
 	res["bars"] = bars;
 	res["note_count"] = added;
 	return res;
@@ -570,7 +649,8 @@ QJsonObject OpenLoopsRpcServer::handleSetPattern(const QJsonObject& params)
 
 QJsonObject OpenLoopsRpcServer::handleListParams(const QJsonObject& params)
 {
-	InstrumentTrack* track = findInstrumentTrack(params.value("track"));
+	const bool preferPattern = params.contains("pattern") && !params.value("pattern").isNull();
+	InstrumentTrack* track = findInstrumentTrack(params.value("track"), preferPattern);
 	if (!track) { return QJsonObject{ {"_error", "Track not found"} }; }
 
 	const auto models = collectTrackParams(track);
@@ -595,42 +675,13 @@ QJsonObject OpenLoopsRpcServer::handleListParams(const QJsonObject& params)
 
 QJsonObject OpenLoopsRpcServer::handleSetParam(const QJsonObject& params)
 {
-	InstrumentTrack* track = findInstrumentTrack(params.value("track"));
+	const bool preferPattern = params.contains("pattern") && !params.value("pattern").isNull();
+	InstrumentTrack* track = findInstrumentTrack(params.value("track"), preferPattern);
 	if (!track) { return QJsonObject{ {"_error", "Track not found"} }; }
 
 	const auto models = collectTrackParams(track);
-	AutomatableModel* target = nullptr;
 	const QJsonValue paramRef = params.value("param");
-
-	if (paramRef.isDouble())
-	{
-		const int idx = paramRef.toInt(-1);
-		if (idx >= 0 && idx < models.size()) { target = models[idx]; }
-	}
-	else if (paramRef.isString())
-	{
-		const QString needle = paramRef.toString().toLower().trimmed();
-		// Exact match first, then substring match
-		for (AutomatableModel* m : models)
-		{
-			if (m->displayName().toLower() == needle)
-			{
-				target = m;
-				break;
-			}
-		}
-		if (!target)
-		{
-			for (AutomatableModel* m : models)
-			{
-				if (m->displayName().toLower().contains(needle))
-				{
-					target = m;
-					break;
-				}
-			}
-		}
-	}
+	AutomatableModel* target = matchParam(models, paramRef);
 
 	if (!target)
 	{
@@ -945,6 +996,16 @@ QJsonObject OpenLoopsRpcServer::handleListPlugins(const QJsonObject&)
 		builtinInst.append(o);
 	}
 
+	QJsonArray builtinFx;
+	for (const Plugin::Descriptor* d : getPluginFactory()->descriptors(Plugin::Type::Effect))
+	{
+		if (!d || !d->name) { continue; }
+		QJsonObject o;
+		o["name"] = QString::fromUtf8(d->name);
+		o["display_name"] = d->displayName ? QString::fromUtf8(d->displayName) : o["name"].toString();
+		builtinFx.append(o);
+	}
+
 	QJsonArray clapInst;
 	QJsonArray clapFx;
 	if (auto* mgr = Engine::getClapManager())
@@ -963,6 +1024,7 @@ QJsonObject OpenLoopsRpcServer::handleListPlugins(const QJsonObject&)
 
 	QJsonObject res;
 	res["builtin_instruments"] = builtinInst;
+	res["builtin_effects"] = builtinFx;
 	res["clap_instruments"] = clapInst;
 	res["clap_effects"] = clapFx;
 	return res;
@@ -1713,37 +1775,682 @@ QJsonObject OpenLoopsRpcServer::handlePatternSteps(const QJsonObject& params)
 	return res;
 }
 
+QJsonObject OpenLoopsRpcServer::handleAddEffect(const QJsonObject& params)
+{
+	QString targetLabel;
+	EffectChain* chain = resolveEffectChain(params, &targetLabel);
+	if (!chain)
+	{
+		return QJsonObject{ {"_error", "Target mixer channel or track not found"} };
+	}
+
+	const QString fxQuery = params.value("effect").toString().trimmed();
+	if (fxQuery.isEmpty())
+	{
+		return QJsonObject{ {"_error", "Missing required parameter: effect"} };
+	}
+
+	// Resolve built-in effect descriptor or CLAP effect ID
+	QString builtinPluginName;
+	QString matchedClapId;
+	const QString normQuery = normalizeParamName(fxQuery);
+
+	for (const Plugin::Descriptor* d : getPluginFactory()->descriptors(Plugin::Type::Effect))
+	{
+		if (!d || !d->name) { continue; }
+		const QString pName = QString::fromUtf8(d->name);
+		const QString dName = d->displayName ? QString::fromUtf8(d->displayName) : pName;
+		if (pName.compare(fxQuery, Qt::CaseInsensitive) == 0
+			|| normalizeParamName(pName) == normQuery
+			|| normalizeParamName(dName) == normQuery)
+		{
+			builtinPluginName = pName;
+			break;
+		}
+	}
+
+	if (builtinPluginName.isEmpty())
+	{
+		if (auto* clapMgr = Engine::getClapManager())
+		{
+			if (const auto* exact = clapMgr->getPluginInfo(fxQuery.toStdString());
+				exact && !exact->isInstrument())
+			{
+				matchedClapId = QString::fromStdString(exact->id);
+			}
+			else
+			{
+				const QString qLower = fxQuery.toLower();
+				for (const auto& [cid, info] : clapMgr->plugins())
+				{
+					if (info.isInstrument()) { continue; }
+					const QString idQ = QString::fromStdString(cid).toLower();
+					const QString nameQ = QString::fromStdString(info.name).toLower();
+					if (idQ.contains(qLower) || nameQ.contains(qLower))
+					{
+						matchedClapId = QString::fromStdString(cid);
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	if (builtinPluginName.isEmpty() && matchedClapId.isEmpty())
+	{
+		// Fuzzy substring fallback against built-in effects
+		for (const Plugin::Descriptor* d : getPluginFactory()->descriptors(Plugin::Type::Effect))
+		{
+			if (!d || !d->name) { continue; }
+			const QString pName = QString::fromUtf8(d->name);
+			const QString dName = d->displayName ? QString::fromUtf8(d->displayName) : pName;
+			if (normalizeParamName(pName).contains(normQuery) || normalizeParamName(dName).contains(normQuery))
+			{
+				builtinPluginName = pName;
+				break;
+			}
+		}
+	}
+
+	if (builtinPluginName.isEmpty() && matchedClapId.isEmpty())
+	{
+		return QJsonObject{ {"_error", QStringLiteral("Effect plugin not found: %1").arg(fxQuery)} };
+	}
+
+	// Idempotent reuse when requested (default true)
+	if (params.value("reuse").toBool(true))
+	{
+		const auto& existing = chain->effects();
+		for (size_t i = 0; i < existing.size(); ++i)
+		{
+			Effect* fx = existing[i];
+			if (!fx) { continue; }
+			const QString existingKey = fx->descriptor() && fx->descriptor()->name
+				? QString::fromUtf8(fx->descriptor()->name)
+				: QString();
+			const QString existingName = fx->displayName();
+			const bool matches = !builtinPluginName.isEmpty()
+				? (existingKey.compare(builtinPluginName, Qt::CaseInsensitive) == 0)
+				: (normalizeParamName(existingName).contains(normQuery)
+					|| existingName.compare(matchedClapId, Qt::CaseInsensitive) == 0);
+			if (matches)
+			{
+				QJsonObject res;
+				res["target"] = targetLabel;
+				res["index"] = static_cast<int>(i);
+				res["name"] = existingName;
+				res["plugin"] = existingKey;
+				res["enabled"] = fx->isEnabled();
+				res["reused"] = true;
+				return res;
+			}
+		}
+	}
+
+	Effect* fx = nullptr;
+	if (!matchedClapId.isEmpty())
+	{
+		Plugin::Descriptor::SubPluginFeatures::Key key;
+		key.name = matchedClapId;
+		key.attributes["id"] = matchedClapId;
+		fx = Effect::instantiate("clapeffect", chain, &key);
+	}
+	else
+	{
+		Plugin::Descriptor::SubPluginFeatures::Key key;
+		key.name = builtinPluginName;
+		fx = Effect::instantiate(builtinPluginName, chain, &key);
+	}
+
+	if (!fx || !fx->isOkay())
+	{
+		delete fx;
+		return QJsonObject{ {"_error", QStringLiteral("Failed to instantiate effect: %1").arg(fxQuery)} };
+	}
+
+	chain->appendEffect(fx);
+	if (auto* mixer = Engine::mixer())
+	{
+		mixer->recalculateLatencyCompensation();
+	}
+	if (auto* song = Engine::getSong())
+	{
+		song->setModified();
+	}
+
+	QJsonObject res;
+	res["target"] = targetLabel;
+	res["index"] = static_cast<int>(chain->effects().size()) - 1;
+	res["name"] = fx->displayName();
+	res["plugin"] = fx->descriptor() && fx->descriptor()->name
+		? QString::fromUtf8(fx->descriptor()->name)
+		: builtinPluginName;
+	if (!matchedClapId.isEmpty()) { res["clap_id"] = matchedClapId; }
+	res["enabled"] = fx->isEnabled();
+	res["latency_samples"] = static_cast<int>(fx->latencySamples());
+	res["reused"] = false;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleListEffects(const QJsonObject& params)
+{
+	QString targetLabel;
+	EffectChain* chain = resolveEffectChain(params, &targetLabel);
+	if (!chain)
+	{
+		return QJsonObject{ {"_error", "Target mixer channel or track not found"} };
+	}
+
+	const bool includeParams = params.value("include_params").toBool(true);
+	QJsonArray arr;
+	const auto& effects = chain->effects();
+	for (size_t i = 0; i < effects.size(); ++i)
+	{
+		Effect* fx = effects[i];
+		if (!fx) { continue; }
+		QJsonObject o;
+		o["index"] = static_cast<int>(i);
+		o["name"] = fx->displayName();
+		o["plugin"] = fx->descriptor() && fx->descriptor()->name
+			? QString::fromUtf8(fx->descriptor()->name)
+			: QString();
+		o["enabled"] = fx->isEnabled();
+		o["wet"] = static_cast<double>(fx->wetLevel());
+		o["latency_samples"] = static_cast<int>(fx->latencySamples());
+
+		if (includeParams)
+		{
+			QJsonArray pArr;
+			const auto models = collectEffectParams(fx);
+			for (int pi = 0; pi < models.size(); ++pi)
+			{
+				AutomatableModel* m = models[pi];
+				QJsonObject po;
+				po["index"] = pi;
+				po["name"] = m->displayName();
+				po["value"] = static_cast<double>(m->value<float>());
+				po["min"] = static_cast<double>(m->minValue<float>());
+				po["max"] = static_cast<double>(m->maxValue<float>());
+				pArr.append(po);
+			}
+			o["params"] = pArr;
+		}
+		arr.append(o);
+	}
+
+	QJsonObject res;
+	res["target"] = targetLabel;
+	res["chain_enabled"] = chain->isEnabled();
+	res["latency_samples"] = static_cast<int>(chain->latencySamples());
+	res["effects"] = arr;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleSetEffectParam(const QJsonObject& params)
+{
+	QString targetLabel;
+	EffectChain* chain = resolveEffectChain(params, &targetLabel);
+	if (!chain)
+	{
+		return QJsonObject{ {"_error", "Target mixer channel or track not found"} };
+	}
+
+	Effect* fx = findEffect(chain, params.value("effect"));
+	if (!fx)
+	{
+		return QJsonObject{ {"_error", QStringLiteral("Effect not found: %1").arg(params.value("effect").toVariant().toString())} };
+	}
+
+	QJsonObject res;
+	res["target"] = targetLabel;
+	res["effect"] = fx->displayName();
+
+	bool updated = false;
+	if (params.contains("enabled"))
+	{
+		fx->setEnabled(params.value("enabled").toBool(true));
+		res["enabled"] = fx->isEnabled();
+		updated = true;
+	}
+
+	if (params.contains("param") && !params.value("param").isNull())
+	{
+		const auto models = collectEffectParams(fx);
+		const QJsonValue paramRef = params.value("param");
+		AutomatableModel* target = matchParam(models, paramRef);
+		if (!target)
+		{
+			return QJsonObject{ {"_error", QStringLiteral("Effect parameter not found: %1").arg(paramRef.toVariant().toString())} };
+		}
+
+		const double rawVal = params.value("value").toDouble(0.0);
+		const bool normalized = params.value("normalized").toBool(false);
+		const float minV = target->minValue<float>();
+		const float maxV = target->maxValue<float>();
+		const float applied = normalized
+			? minV + static_cast<float>(std::clamp(rawVal, 0.0, 1.0)) * (maxV - minV)
+			: std::clamp(static_cast<float>(rawVal), minV, maxV);
+
+		target->setValue(applied);
+		res["param"] = target->displayName();
+		res["value"] = static_cast<double>(target->value<float>());
+		updated = true;
+	}
+
+	if (!updated)
+	{
+		return QJsonObject{ {"_error", "Provide either 'param' (+ 'value') or 'enabled'"} };
+	}
+
+	if (auto* mixer = Engine::mixer())
+	{
+		mixer->recalculateLatencyCompensation();
+	}
+	if (auto* song = Engine::getSong())
+	{
+		song->setModified();
+	}
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleRemoveEffect(const QJsonObject& params)
+{
+	QString targetLabel;
+	EffectChain* chain = resolveEffectChain(params, &targetLabel);
+	if (!chain)
+	{
+		return QJsonObject{ {"_error", "Target mixer channel or track not found"} };
+	}
+
+	Effect* fx = findEffect(chain, params.value("effect"));
+	if (!fx)
+	{
+		return QJsonObject{ {"_error", QStringLiteral("Effect not found: %1").arg(params.value("effect").toVariant().toString())} };
+	}
+
+	const QString removedName = fx->displayName();
+	chain->removeEffect(fx);
+	delete fx;
+
+	if (auto* mixer = Engine::mixer())
+	{
+		mixer->recalculateLatencyCompensation();
+	}
+	if (auto* song = Engine::getSong())
+	{
+		song->setModified();
+	}
+
+	QJsonObject res;
+	res["target"] = targetLabel;
+	res["removed"] = removedName;
+	res["remaining"] = static_cast<int>(chain->effects().size());
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleSetAutomation(const QJsonObject& params)
+{
+	auto* song = Engine::getSong();
+	if (!song) { return QJsonObject{ {"_error", "Song not initialized"} }; }
+
+	// Resolve target AutomatableModel:
+	// 1) Effect param if "effect" is provided (on mixer channel or track)
+	// 2) Instrument/track param if "track" is provided
+	// 3) Mixer channel strip param if "channel" is provided
+	AutomatableModel* targetModel = nullptr;
+	QString targetLabel;
+	const QJsonValue paramRef = params.value("param");
+
+	if (params.contains("effect") && !params.value("effect").isNull())
+	{
+		QString chainLabel;
+		EffectChain* chain = resolveEffectChain(params, &chainLabel);
+		if (!chain) { return QJsonObject{ {"_error", "Target mixer channel or track not found"} }; }
+		Effect* fx = findEffect(chain, params.value("effect"));
+		if (!fx) { return QJsonObject{ {"_error", "Target effect not found"} }; }
+		targetModel = matchParam(collectEffectParams(fx), paramRef);
+		targetLabel = QStringLiteral("%1 / %2").arg(chainLabel, fx->displayName());
+	}
+	else if (params.contains("track") && !params.value("track").isNull())
+	{
+		const bool preferPattern = params.contains("pattern") && !params.value("pattern").isNull();
+		InstrumentTrack* track = findInstrumentTrack(params.value("track"), preferPattern);
+		if (!track) { return QJsonObject{ {"_error", "Track not found"} }; }
+		targetModel = matchParam(collectTrackParams(track), paramRef);
+		targetLabel = track->name();
+	}
+	else if (params.contains("channel") && !params.value("channel").isNull())
+	{
+		MixerChannel* ch = findMixerChannel(params.value("channel"));
+		if (!ch) { return QJsonObject{ {"_error", "Mixer channel not found"} }; }
+		targetModel = matchParam(collectMixerChannelParams(ch), paramRef);
+		targetLabel = ch->m_name;
+	}
+	else
+	{
+		return QJsonObject{ {"_error", "Specify target via 'track', 'channel', or ('track'/'channel' + 'effect')"} };
+	}
+
+	if (!targetModel)
+	{
+		return QJsonObject{ {"_error", QStringLiteral("Parameter not found: %1").arg(paramRef.toVariant().toString())} };
+	}
+
+	const QJsonArray pointsArr = params.value("points").toArray();
+	if (pointsArr.isEmpty())
+	{
+		return QJsonObject{ {"_error", "Missing or empty 'points' array"} };
+	}
+
+	const int startBar = std::max(0, params.value("bar").toInt(0));
+	const bool normalized = params.value("normalized").toBool(false);
+	const QString autoTrackName = params.value("track_name").toString().trimmed().isEmpty()
+		? QStringLiteral("Auto: %1 - %2").arg(targetLabel, targetModel->displayName())
+		: params.value("track_name").toString().trimmed();
+
+	// Reuse existing AutomationTrack with the same name if present
+	AutomationTrack* autoTrack = nullptr;
+	for (Track* t : song->tracks())
+	{
+		if (t->type() == Track::Type::Automation
+			&& t->name().compare(autoTrackName, Qt::CaseInsensitive) == 0)
+		{
+			autoTrack = static_cast<AutomationTrack*>(t);
+			break;
+		}
+	}
+	if (!autoTrack)
+	{
+		autoTrack = static_cast<AutomationTrack*>(Track::create(Track::Type::Automation, song));
+		if (!autoTrack) { return QJsonObject{ {"_error", "Failed to create AutomationTrack"} }; }
+		autoTrack->setName(autoTrackName);
+	}
+
+	const TimePos clipPos(startBar, 0);
+	AutomationClip* clip = nullptr;
+	for (Clip* c : autoTrack->getClips())
+	{
+		if (c->startPosition() == clipPos)
+		{
+			clip = dynamic_cast<AutomationClip*>(c);
+			break;
+		}
+	}
+	if (!clip)
+	{
+		clip = dynamic_cast<AutomationClip*>(autoTrack->createClip(clipPos));
+	}
+	if (!clip) { return QJsonObject{ {"_error", "Failed to create AutomationClip"} }; }
+
+	if (params.value("clear").toBool(true))
+	{
+		clip->clear();
+	}
+	clip->addObject(targetModel, true);
+
+	const QString curve = params.value("curve").toString("linear").toLower().trimmed();
+	if (curve == "discrete" || curve == "step")
+	{
+		clip->setProgressionType(AutomationClip::ProgressionType::Discrete);
+	}
+	else if (curve == "cubic" || curve == "hermite" || curve == "smooth")
+	{
+		clip->setProgressionType(AutomationClip::ProgressionType::CubicHermite);
+	}
+	else
+	{
+		clip->setProgressionType(AutomationClip::ProgressionType::Linear);
+	}
+
+	const float minV = targetModel->minValue<float>();
+	const float maxV = targetModel->maxValue<float>();
+	int maxTick = 0;
+	int pointCount = 0;
+
+	for (const QJsonValue& pv : pointsArr)
+	{
+		if (!pv.isObject()) { continue; }
+		const QJsonObject po = pv.toObject();
+		int tick = 0;
+		if (po.contains("tick"))
+		{
+			tick = std::max(0, po.value("tick").toInt(0));
+		}
+		else
+		{
+			const double barOffset = std::max(0.0, po.value("bar").toDouble(0.0));
+			tick = static_cast<int>(std::llround(barOffset * DefaultTicksPerBar));
+		}
+
+		const double rawVal = po.value("value").toDouble(0.0);
+		const float applied = normalized
+			? minV + static_cast<float>(std::clamp(rawVal, 0.0, 1.0)) * (maxV - minV)
+			: std::clamp(static_cast<float>(rawVal), minV, maxV);
+
+		clip->putValue(TimePos(tick), applied, false, true);
+		maxTick = std::max(maxTick, tick);
+		++pointCount;
+	}
+
+	const int autoBars = std::max(1, (maxTick + DefaultTicksPerBar - 1) / DefaultTicksPerBar);
+	const int bars = params.contains("bars") ? std::max(1, params.value("bars").toInt(autoBars)) : autoBars;
+	clip->changeLength(TimePos(bars, 0));
+	song->setModified();
+
+	QJsonObject res;
+	res["track_name"] = autoTrack->name();
+	res["target"] = targetLabel;
+	res["param"] = targetModel->displayName();
+	res["bar"] = startBar;
+	res["bars"] = bars;
+	res["curve"] = curve;
+	res["point_count"] = pointCount;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleSaveProject(const QJsonObject& params)
+{
+	auto* song = Engine::getSong();
+	if (!song) { return QJsonObject{ {"_error", "Song not initialized"} }; }
+
+	const QString rawPath = params.value("path").toString().trimmed();
+	if (rawPath.isEmpty())
+	{
+		return QJsonObject{ {"_error", "Missing required parameter: path"} };
+	}
+
+	const QFileInfo fi(rawPath);
+	const QString absInput = fi.absoluteFilePath();
+	QDir().mkpath(fi.absolutePath());
+
+	DataFile df(DataFile::Type::SongProject);
+	const QString resolvedPath = df.nameWithExtension(absInput);
+
+	const bool withResources = params.value("with_resources").toBool(false);
+	const bool ok = song->saveProjectFile(resolvedPath, withResources);
+	if (!ok)
+	{
+		return QJsonObject{ {"_error", QStringLiteral("Failed to save project file: %1").arg(resolvedPath)} };
+	}
+
+	QJsonObject res;
+	res["saved"] = true;
+	res["path"] = resolvedPath;
+	return res;
+}
+
 // ============================================================================
 // Helpers
 // ============================================================================
 
-InstrumentTrack* OpenLoopsRpcServer::findInstrumentTrack(const QJsonValue& trackRef) const
+InstrumentTrack* OpenLoopsRpcServer::findInstrumentTrack(const QJsonValue& trackRef,
+	bool preferPatternStore,
+	bool* outInPatternStore) const
 {
-	auto* song = Engine::getSong();
-	if (!song) { return nullptr; }
+	if (outInPatternStore) { *outInPatternStore = false; }
 
-	QList<InstrumentTrack*> instTracks;
-	for (Track* t : song->tracks())
+	auto searchContainer = [&](TrackContainer* tc) -> InstrumentTrack*
 	{
-		if (t->type() == Track::Type::Instrument)
+		if (!tc) { return nullptr; }
+		QList<InstrumentTrack*> instTracks;
+		for (Track* t : tc->tracks())
 		{
-			instTracks.append(static_cast<InstrumentTrack*>(t));
+			if (t->type() == Track::Type::Instrument)
+			{
+				instTracks.append(static_cast<InstrumentTrack*>(t));
+			}
+		}
+
+		if (trackRef.isDouble())
+		{
+			const int idx = trackRef.toInt(-1);
+			return (idx >= 0 && idx < instTracks.size()) ? instTracks[idx] : nullptr;
+		}
+		if (trackRef.isString())
+		{
+			const QString needle = trackRef.toString().trimmed();
+			for (InstrumentTrack* it : instTracks)
+			{
+				if (it->name().compare(needle, Qt::CaseInsensitive) == 0)
+				{
+					return it;
+				}
+			}
+		}
+		return nullptr;
+	};
+
+	if (preferPatternStore)
+	{
+		if (InstrumentTrack* found = searchContainer(Engine::patternStore()))
+		{
+			if (outInPatternStore) { *outInPatternStore = true; }
+			return found;
+		}
+		return nullptr;
+	}
+
+	if (InstrumentTrack* found = searchContainer(Engine::getSong()))
+	{
+		return found;
+	}
+	if (InstrumentTrack* found = searchContainer(Engine::patternStore()))
+	{
+		if (outInPatternStore) { *outInPatternStore = true; }
+		return found;
+	}
+	return nullptr;
+}
+
+MixerChannel* OpenLoopsRpcServer::findMixerChannel(const QJsonValue& channelRef) const
+{
+	auto* mixer = Engine::mixer();
+	if (!mixer) { return nullptr; }
+
+	if (channelRef.isDouble())
+	{
+		const int idx = channelRef.toInt(-1);
+		if (idx >= 0 && idx < mixer->numChannels())
+		{
+			return mixer->mixerChannel(idx);
+		}
+		return nullptr;
+	}
+	if (channelRef.isString())
+	{
+		const QString needle = channelRef.toString().trimmed();
+		bool ok = false;
+		const int asInt = needle.toInt(&ok);
+		if (ok && asInt >= 0 && asInt < mixer->numChannels())
+		{
+			return mixer->mixerChannel(asInt);
+		}
+		for (int i = 0; i < mixer->numChannels(); ++i)
+		{
+			MixerChannel* ch = mixer->mixerChannel(i);
+			if (ch && ch->m_name.compare(needle, Qt::CaseInsensitive) == 0)
+			{
+				return ch;
+			}
 		}
 	}
+	return nullptr;
+}
 
-	if (trackRef.isDouble())
+EffectChain* OpenLoopsRpcServer::resolveEffectChain(const QJsonObject& params, QString* outTargetLabel) const
+{
+	if (params.contains("channel") && !params.value("channel").isNull())
 	{
-		const int idx = trackRef.toInt(-1);
-		return (idx >= 0 && idx < instTracks.size()) ? instTracks[idx] : nullptr;
-	}
-	if (trackRef.isString())
-	{
-		const QString needle = trackRef.toString();
-		for (InstrumentTrack* it : instTracks)
+		if (MixerChannel* ch = findMixerChannel(params.value("channel")))
 		{
-			if (it->name().compare(needle, Qt::CaseInsensitive) == 0)
+			if (outTargetLabel)
 			{
-				return it;
+				*outTargetLabel = QStringLiteral("mixer:%1 (%2)").arg(ch->index()).arg(ch->m_name);
+			}
+			return &ch->m_fxChain;
+		}
+		return nullptr;
+	}
+	if (params.contains("track") && !params.value("track").isNull())
+	{
+		const bool preferPattern = params.contains("pattern") && !params.value("pattern").isNull();
+		if (InstrumentTrack* track = findInstrumentTrack(params.value("track"), preferPattern))
+		{
+			if (outTargetLabel)
+			{
+				*outTargetLabel = QStringLiteral("track:%1").arg(track->name());
+			}
+			return track->audioBusHandle()->effects();
+		}
+	}
+	return nullptr;
+}
+
+Effect* OpenLoopsRpcServer::findEffect(EffectChain* chain, const QJsonValue& effectRef) const
+{
+	if (!chain) { return nullptr; }
+	const auto& effects = chain->effects();
+
+	if (effectRef.isDouble())
+	{
+		const int idx = effectRef.toInt(-1);
+		return (idx >= 0 && idx < static_cast<int>(effects.size())) ? effects[idx] : nullptr;
+	}
+	if (effectRef.isString())
+	{
+		const QString needle = effectRef.toString().trimmed();
+		bool ok = false;
+		const int asInt = needle.toInt(&ok);
+		if (ok && asInt >= 0 && asInt < static_cast<int>(effects.size()))
+		{
+			return effects[asInt];
+		}
+
+		const QString normNeedle = normalizeParamName(needle);
+		// Exact match on plugin key or display name first
+		for (Effect* fx : effects)
+		{
+			if (!fx) { continue; }
+			const QString key = fx->descriptor() && fx->descriptor()->name
+				? QString::fromUtf8(fx->descriptor()->name)
+				: QString();
+			if (normalizeParamName(fx->displayName()) == normNeedle
+				|| normalizeParamName(key) == normNeedle)
+			{
+				return fx;
+			}
+		}
+		// Substring match fallback
+		for (Effect* fx : effects)
+		{
+			if (!fx) { continue; }
+			const QString key = fx->descriptor() && fx->descriptor()->name
+				? QString::fromUtf8(fx->descriptor()->name)
+				: QString();
+			if (normalizeParamName(fx->displayName()).contains(normNeedle)
+				|| normalizeParamName(key).contains(normNeedle))
+			{
+				return fx;
 			}
 		}
 	}
@@ -1771,6 +2478,70 @@ QList<AutomatableModel*> OpenLoopsRpcServer::collectTrackParams(InstrumentTrack*
 	result.append(track->panningModel());
 	result.append(track->pitchModel());
 	return result;
+}
+
+QList<AutomatableModel*> OpenLoopsRpcServer::collectEffectParams(Effect* effect) const
+{
+	QList<AutomatableModel*> result;
+	if (!effect) { return result; }
+
+	const auto children = effect->findChildren<AutomatableModel*>();
+	for (AutomatableModel* m : children)
+	{
+		if (!m->displayName().isEmpty())
+		{
+			result.append(m);
+		}
+	}
+	return result;
+}
+
+QList<AutomatableModel*> OpenLoopsRpcServer::collectMixerChannelParams(MixerChannel* channel) const
+{
+	QList<AutomatableModel*> result;
+	if (!channel) { return result; }
+
+	result.append(&channel->m_volumeModel);
+	result.append(&channel->m_panModel);
+	result.append(&channel->m_stereoWidthModel);
+	result.append(&channel->m_muteModel);
+	result.append(&channel->m_soloModel);
+	result.append(&channel->m_invertPhaseModel);
+	result.append(&channel->m_swapStereoModel);
+	return result;
+}
+
+AutomatableModel* OpenLoopsRpcServer::matchParam(const QList<AutomatableModel*>& models,
+	const QJsonValue& paramRef)
+{
+	if (paramRef.isDouble())
+	{
+		const int idx = paramRef.toInt(-1);
+		return (idx >= 0 && idx < models.size()) ? models[idx] : nullptr;
+	}
+	if (paramRef.isString())
+	{
+		const QString needle = normalizeParamName(paramRef.toString());
+		if (needle.isEmpty()) { return nullptr; }
+
+		// Exact normalized match first
+		for (AutomatableModel* m : models)
+		{
+			if (normalizeParamName(m->displayName()) == needle)
+			{
+				return m;
+			}
+		}
+		// Substring normalized match fallback
+		for (AutomatableModel* m : models)
+		{
+			if (normalizeParamName(m->displayName()).contains(needle))
+			{
+				return m;
+			}
+		}
+	}
+	return nullptr;
 }
 
 } // namespace lmms

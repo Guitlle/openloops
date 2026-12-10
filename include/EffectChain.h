@@ -59,11 +59,15 @@ public:
 		return "fxchain";
 	}
 
+	using EffectList = std::vector<Effect*>;
+
 	void appendEffect( Effect * _effect );
 	void removeEffect( Effect * _effect );
 	void moveDown( Effect * _effect );
 	void moveUp( Effect * _effect );
 	bool processAudioBuffer(AudioBuffer& buffer);
+
+	const EffectList& effects() const { return m_effects; }
 
 	//! Cumulative latency in samples of all enabled effects in this chain.
 	f_cnt_t latencySamples() const;
@@ -74,7 +78,6 @@ public:
 
 
 private:
-	using EffectList = std::vector<Effect*>;
 	EffectList m_effects;
 
 	BoolModel m_enabledModel;
