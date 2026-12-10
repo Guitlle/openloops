@@ -1223,6 +1223,12 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 			{
 				m_modulatorRack.loadSettings(node.toElement());
 			}
+			else if (node.nodeName() == QLatin1String("chordcreator")
+				|| node.nodeName() == QLatin1String("arpeggiator"))
+			{
+				// Legacy LMMS note-stacking / arpeggiator XML elements superseded by <midifxchain>;
+				// ignore them so the fallback below doesn't replace m_instrument with a DummyInstrument.
+			}
 			else if( m_midiPort.nodeName() == node.nodeName() )
 			{
 				m_midiPort.restoreState( node.toElement() );
