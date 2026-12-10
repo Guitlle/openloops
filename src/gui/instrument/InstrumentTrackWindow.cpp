@@ -94,7 +94,8 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	vlayout->setContentsMargins(0, 0, 0, 0);
 	vlayout->setSpacing( 0 );
 
-	auto generalSettingsWidget = new QWidget(this);
+	m_generalSettingsWidget = new QWidget(this);
+	auto generalSettingsWidget = m_generalSettingsWidget;
 	auto generalSettingsLayout = new QVBoxLayout(generalSettingsWidget);
 
 	auto nameAndChangeTrackWidget = new QWidget(generalSettingsWidget);
@@ -502,30 +503,39 @@ void InstrumentTrackWindow::updateInstrumentView()
 		m_tabWidget->setActiveTab( 0 );
 
 		// If instrument is resizable, unset size constraints on tabs.
-		// Otherwise, prevent other tabs from exceeding the size of the
-		// instrument tab
-		const auto maxSize = m_instrumentView->isResizable()
+		// Otherwise, match the wider of the instrument view and the top control bar
+		// (so the tab bar and tabs like MIDI FX fill the window cleanly with no dead strip).
+		const int headerW = m_generalSettingsWidget
+			? m_generalSettingsWidget->sizeHint().width()
+			: INSTRUMENT_WIDTH;
+		const int targetWidth = std::max({INSTRUMENT_WIDTH, m_instrumentView->width(), headerW});
+		const int targetTabHeight = std::max(
+			INSTRUMENT_HEIGHT + GRAPHIC_TAB_HEIGHT - 4 - 1,
+			m_instrumentView->maximumHeight() + GRAPHIC_TAB_HEIGHT - 1);
+		const int targetChildHeight = std::max(120, targetTabHeight - GRAPHIC_TAB_HEIGHT);
+
+		const auto tabMaxSize = m_instrumentView->isResizable()
 			? QSize{QWIDGETSIZE_MAX, QWIDGETSIZE_MAX}
-			: QSize{
-				std::max(INSTRUMENT_WIDTH, m_instrumentView->width()),
-				std::max(INSTRUMENT_HEIGHT, m_instrumentView->maximumHeight()),
-			};
-		m_tabWidget->setMaximumSize(maxSize);
+			: QSize{targetWidth, targetTabHeight};
+		const auto childMaxSize = m_instrumentView->isResizable()
+			? QSize{QWIDGETSIZE_MAX, QWIDGETSIZE_MAX}
+			: QSize{targetWidth - 4, targetChildHeight};
+
+		m_tabWidget->setMaximumSize(tabMaxSize);
 		// Individual tabs must also have their maximum widths set,
 		// otherwise they will remain wide, and their overflowing contents
 		// will get clipped.
-		m_ssView->setMaximumSize(maxSize);
-		m_midiFxView->setMaximumSize(maxSize);
-		m_effectView->setMaximumSize(maxSize);
-		m_midiView->setMaximumSize(maxSize);
-		m_tuningView->setMaximumSize(maxSize);
+		m_ssView->setMaximumSize(childMaxSize);
+		m_midiFxView->setMaximumSize(childMaxSize);
+		m_effectView->setMaximumSize(childMaxSize);
+		m_midiView->setMaximumSize(childMaxSize);
+		m_tuningView->setMaximumSize(childMaxSize);
 
 		m_ssView->setFunctionsHidden(m_track->m_instrument->isSingleStreamed());
 
 		modelChanged(); 		// Get the instrument window to refresh
 		m_track->dataChanged(); // Get the text on the trackButton to change
 
-		adjustTabSize(m_instrumentView);
 		m_pianoView->setVisible(m_track->m_instrument->hasNoteInput());
 		// adjust window size
 		layout()->invalidate();
@@ -534,6 +544,12 @@ void InstrumentTrackWindow::updateInstrumentView()
 		{
 			parentWidget()->resize(parentWidget()->sizeHint());
 		}
+		adjustTabSize(m_instrumentView);
+		adjustTabSize(m_midiFxView);
+		adjustTabSize(m_ssView);
+		adjustTabSize(m_effectView);
+		adjustTabSize(m_midiView);
+		adjustTabSize(m_tuningView);
 		update();
 		m_instrumentView->update();
 	}
@@ -783,12 +799,19 @@ void InstrumentTrackWindow::viewPrevInstrument()
 void InstrumentTrackWindow::adjustTabSize(QWidget *w)
 {
 	if (!w) { return; }
+	const int targetW = (m_tabWidget && m_tabWidget->maximumWidth() < QWIDGETSIZE_MAX)
+		? std::min(width(), m_tabWidget->maximumWidth())
+		: width();
+	const int tabContentW = std::max(0, targetW - 4);
 	// Subtract visible ModulatorRackView height so tab contents never overlap the inline MOD bay
 	const int modHeight = (m_modulatorRackView && m_modulatorRackView->isVisible())
-		? m_modulatorRackView->height()
+		? std::max(m_modulatorRackView->height(), m_modulatorRackView->sizeHint().height())
 		: 0;
 	const int tabContentH = std::max(120, height() - 180 - modHeight);
-	w->resize(width() - 4, tabContentH);
+	w->resize(tabContentW, tabContentH);
+	// Center narrower fixed-size tab widgets (e.g. classic 250px instrument artwork) horizontally
+	const int xOff = (w->width() < tabContentW) ? (2 + (tabContentW - w->width()) / 2) : 2;
+	w->move(xOff, GRAPHIC_TAB_HEIGHT - 1);
 	w->update();
 }
 

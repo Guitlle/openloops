@@ -15,8 +15,11 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDomDocument>
+#include <QFrame>
 #include <QPixmap>
 #include <QProcess>
+#include <QPushButton>
+#include <QScrollArea>
 #include <QtTest>
 
 #include <array>
@@ -766,6 +769,94 @@ private slots:
 		QVERIFY(cliOut.contains("\"stutter\""));
 
 		server.stop();
+	}
+
+	void testMidiFxChainViewLayoutNoClipping()
+	{
+		auto* song = Engine::getSong();
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+
+		MidiFxDeviceConfig scale;
+		scale.type = MidiFxType::ScaleLock;
+		scale.scaleRoot = 2; // D
+		scale.scaleType = 1; // Natural Minor
+		track->midiFxChain()->addDevice(scale);
+
+		MidiFxDeviceConfig arp;
+		arp.type = MidiFxType::Arpeggiator;
+		arp.arpRate = 2; // 1/16
+		arp.arpDirection = 2; // Up & Down
+		track->midiFxChain()->addDevice(arp);
+
+		MidiFxDeviceConfig stutter;
+		stutter.type = MidiFxType::Stutter;
+		stutter.stutterDivision = 0; // 1/8
+		stutter.stutterCount = 6;
+		stutter.stutterGate = 40.0f;
+		stutter.stutterPitchStep = 2;
+		stutter.stutterPanSpread = 53;
+		stutter.stutterVelRamp = 60.0f;
+		stutter.stutterDiatonic = true;
+		stutter.condMode = 1; // Every N Notes
+		stutter.condOffset = 2;
+		stutter.condInterval = 4;
+		track->midiFxChain()->addDevice(stutter);
+
+		gui::MidiFxChainView view(track);
+		view.resize(296, 250);
+		view.show();
+		QCoreApplication::processEvents();
+
+		auto* scrollArea = view.findChild<QScrollArea*>();
+		QVERIFY(scrollArea != nullptr);
+		const int viewportW = scrollArea->viewport()->width();
+		QVERIFY2(viewportW >= 250, qPrintable(QStringLiteral("Viewport too narrow: %1").arg(viewportW)));
+
+		// Verify top-level toolbar buttons fit inside the view width
+		for (auto* btn : view.findChildren<QPushButton*>(QString(), Qt::FindDirectChildrenOnly))
+		{
+			if (btn->isVisible())
+			{
+				QVERIFY2(btn->geometry().right() < view.width(),
+					qPrintable(QStringLiteral("Toolbar button '%1' clipped: right=%2 viewW=%3")
+						.arg(btn->text()).arg(btn->geometry().right()).arg(view.width())));
+			}
+		}
+
+		// Verify every device card uses scoped QFrame#midiFxCard and zero children clip horizontally
+		const auto cards = view.findChildren<QFrame*>(QStringLiteral("midiFxCard"));
+		QCOMPARE(cards.size(), 3);
+		for (QFrame* card : cards)
+		{
+			QVERIFY2(card->styleSheet().contains(QStringLiteral("QFrame#midiFxCard")),
+				"Card stylesheet must be scoped to QFrame#midiFxCard so child QLabels do not inherit borders");
+			QVERIFY2(card->width() <= viewportW,
+				qPrintable(QStringLiteral("Card overflowed viewport: cardW=%1 viewportW=%2")
+					.arg(card->width()).arg(viewportW)));
+			for (QWidget* child : card->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly))
+			{
+				if (child->isVisible())
+				{
+					QVERIFY2(child->geometry().right() < card->width(),
+						qPrintable(QStringLiteral("Child widget %1 clipped in card: right=%2 cardW=%3")
+							.arg(QString::fromLatin1(child->metaObject()->className()))
+							.arg(child->geometry().right()).arg(card->width())));
+				}
+			}
+		}
+
+		// Optional screenshot capture for visual verification
+		const QByteArray dumpPath = qgetenv("OPENLOOPS_DUMP_UI_PNG");
+		if (!dumpPath.isEmpty())
+		{
+			view.resize(296, 480);
+			QCoreApplication::processEvents();
+			view.grab().save(QString::fromUtf8(dumpPath));
+		}
+
+		song->removeTrack(track);
+		delete track;
 	}
 };
 

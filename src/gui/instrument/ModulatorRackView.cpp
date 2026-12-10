@@ -224,8 +224,17 @@ ModulatorRackView::ModulatorRackView(InstrumentTrack* track, QWidget* parent)
 		"  background: #10141C; color: #E2E8F0; border: 1px solid #2A3549; border-radius: 3px;"
 		"  padding: 1px 4px; font-size: 10px;"
 		"}"
-		"#ModulatorRackView QCheckBox { color: #CBD5E1; font-size: 10px; spacing: 3px; }"
-		"#ModulatorRackView QLabel { color: #94A3B8; font-size: 10px; }"
+		"#ModulatorRackView QCheckBox { color: #CBD5E1; font-size: 10px; spacing: 4px; background: transparent; border: none; }"
+		"#ModulatorRackView QCheckBox::indicator {"
+		"  width: 12px; height: 12px; border: 1px solid #64748B; border-radius: 3px; background: #10141C;"
+		"}"
+		"#ModulatorRackView QCheckBox::indicator:hover { border-color: #7DD3FC; }"
+		"#ModulatorRackView QCheckBox::indicator:checked {"
+		"  background: qradialgradient(cx:0.5, cy:0.5, radius:0.42, fx:0.5, fy:0.5,"
+		"    stop:0 #FFFFFF, stop:0.62 #38BDF8, stop:0.75 #0284C7, stop:1 #0284C7);"
+		"  border-color: #7DD3FC;"
+		"}"
+		"#ModulatorRackView QLabel { background: transparent; border: none; color: #94A3B8; font-size: 10px; }"
 	));
 
 	auto* root = new QVBoxLayout(this);
@@ -271,8 +280,9 @@ ModulatorRackView::ModulatorRackView(InstrumentTrack* track, QWidget* parent)
 
 	// Active Bitwig-style Mapping Mode banner
 	m_mappingBanner = new QFrame(this);
+	m_mappingBanner->setObjectName(QStringLiteral("modMappingBanner"));
 	m_mappingBanner->setStyleSheet(QStringLiteral(
-		"QFrame { background: #0E2A3F; border: 1px solid #38BDF8; border-radius: 4px; }"));
+		"QFrame#modMappingBanner { background: #0E2A3F; border: 1px solid #38BDF8; border-radius: 4px; }"));
 	auto* banLay = new QHBoxLayout(m_mappingBanner);
 	banLay->setContentsMargins(6, 3, 6, 3);
 	banLay->setSpacing(6);
@@ -319,8 +329,9 @@ ModulatorRackView::ModulatorRackView(InstrumentTrack* track, QWidget* parent)
 
 	// Target mappings strip for selected modulator
 	m_routesFrame = new QFrame(this);
+	m_routesFrame->setObjectName(QStringLiteral("modRoutesFrame"));
 	m_routesFrame->setStyleSheet(QStringLiteral(
-		"QFrame { background: #161C27; border: 1px solid #243045; border-radius: 4px; }"));
+		"QFrame#modRoutesFrame { background: #161C27; border: 1px solid #243045; border-radius: 4px; }"));
 	m_routesLayout = new QVBoxLayout(m_routesFrame);
 	m_routesLayout->setContentsMargins(6, 4, 6, 4);
 	m_routesLayout->setSpacing(3);
@@ -462,6 +473,7 @@ QWidget* ModulatorRackView::createModulatorCard(size_t index, const ModulatorCon
 	const uint32_t modId = cfg.id;
 
 	auto* card = new QFrame(m_cardsContainer);
+	card->setObjectName(QStringLiteral("modCard"));
 	card->setProperty(kModCardProp, true);
 	card->setFixedWidth(182);
 	card->setFixedHeight(106);
@@ -469,7 +481,7 @@ QWidget* ModulatorRackView::createModulatorCard(size_t index, const ModulatorCon
 	const QString borderCol = isMappingThis ? QStringLiteral("#38BDF8")
 		: (isSelected ? QStringLiteral("#475569") : QStringLiteral("#253042"));
 	card->setStyleSheet(QStringLiteral(
-		"QFrame { background: %1; border: 1px solid %2; border-radius: 5px; }")
+		"QFrame#modCard { background: %1; border: 1px solid %2; border-radius: 5px; }")
 		.arg(cfg.enabled ? QStringLiteral("#18202D") : QStringLiteral("#131822"), borderCol));
 
 	auto* vbox = new QVBoxLayout(card);

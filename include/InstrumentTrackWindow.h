@@ -141,6 +141,7 @@ private:
 	InstrumentTrackView * m_itv;
 
 	// widgets on the top of an instrument-track-window
+	QWidget* m_generalSettingsWidget = nullptr;
 	QLineEdit * m_nameLineEdit;
 	LeftRightNav * m_leftRightNav;
 	Knob * m_volumeKnob;
