@@ -93,6 +93,7 @@ public:
 	using ParamRescanCallback = std::function<void(clap_param_rescan_flags)>;
 	using GuiResizeCallback = std::function<void(uint32_t, uint32_t)>;
 	using GuiClosedCallback = std::function<void()>;
+	using PresetLoadedCallback = std::function<void(uint32_t, const std::string&, const std::string&)>;
 
 	ClapPluginInstance(
 		std::shared_ptr<ClapLibraryHandle> library,
@@ -148,6 +149,11 @@ public:
 	bool supportsState() const { return m_extState != nullptr; }
 	std::vector<uint8_t> saveState() const;
 	bool loadState(std::span<const uint8_t> data);
+
+	// Native Preset Loading (CLAP_EXT_PRESET_LOAD)
+	bool supportsPresetLoad() const { return m_extPresetLoad != nullptr && m_extPresetLoad->from_location != nullptr; }
+	bool loadPresetFromLocation(uint32_t locationKind, const std::string& location, const std::string& loadKey = {});
+	void setPresetLoadedCallback(PresetLoadedCallback cb);
 
 	// Native GUI (CLAP_EXT_GUI)
 	bool hasGui() const;
@@ -278,6 +284,10 @@ private:
 	static bool hostPosixFdRegister(const clap_host_t* host, int fd, clap_posix_fd_flags_t flags);
 	static bool hostPosixFdModify(const clap_host_t* host, int fd, clap_posix_fd_flags_t flags);
 	static bool hostPosixFdUnregister(const clap_host_t* host, int fd);
+	static void hostPresetLoadOnError(const clap_host_t* host, uint32_t locationKind, const char* location,
+		const char* loadKey, int32_t osError, const char* msg);
+	static void hostPresetLoadLoaded(const clap_host_t* host, uint32_t locationKind, const char* location,
+		const char* loadKey);
 
 	std::shared_ptr<ClapLibraryHandle> m_library;
 	std::string m_pluginId;
@@ -293,6 +303,7 @@ private:
 	const clap_plugin_gui_t* m_extGui = nullptr;
 	const clap_plugin_timer_support_t* m_extTimerSupport = nullptr;
 	const clap_plugin_posix_fd_support_t* m_extPosixFdSupport = nullptr;
+	const clap_plugin_preset_load_t* m_extPresetLoad = nullptr;
 
 	// State & threading
 	std::atomic<State> m_state{State::Created};
@@ -337,6 +348,7 @@ private:
 	ParamRescanCallback m_paramRescanCb;
 	GuiResizeCallback m_guiResizeCb;
 	GuiClosedCallback m_guiClosedCb;
+	PresetLoadedCallback m_presetLoadedCb;
 
 	// GUI & main-thread event loop state
 	std::unique_ptr<HostEventSupport> m_eventSupport;

@@ -27,6 +27,7 @@
 #include "AudioBuffer.h"
 #include "AudioEngine.h"
 #include "AutomationClip.h"
+#include "ClapPresetBar.h"
 #include "ClapSubPluginFeatures.h"
 #include "Engine.h"
 #include "Knob.h"
@@ -173,6 +174,11 @@ ClapFxControlDialog::ClapFxControlDialog(ClapFxControls* controls)
 		});
 	}
 	root->addLayout(headerRow);
+
+	if (inst && inst->isValid())
+	{
+		root->addWidget(new ClapPresetBar(controls, this));
+	}
 
 	if (inst && inst->isEmbeddedGuiSupported())
 	{

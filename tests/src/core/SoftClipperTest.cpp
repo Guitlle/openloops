@@ -16,6 +16,7 @@
 #include <numbers>
 #include <vector>
 
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDomDocument>
@@ -134,6 +135,14 @@ private slots:
 		QVERIFY(view != nullptr);
 		view->resize(620, 320);
 		view->grab();
+
+		// Verify all 8 curves (including Airwindows modes 5..7) sync cleanly in SoftClipperView
+		const auto combos = view->findChildren<QComboBox*>();
+		QVERIFY(!combos.isEmpty());
+		QComboBox* curveCombo = combos.first();
+		QCOMPARE(curveCombo->count(), 8);
+		curveCombo->setCurrentIndex(7);
+		QCOMPARE(curveCombo->currentIndex(), 7);
 
 		AudioBuffer audio(256);
 		audio.allocateInterleavedBuffer();

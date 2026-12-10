@@ -334,6 +334,41 @@ clap_process_status synthProcess(const clap_plugin_t* p, const clap_process_t* p
 	return CLAP_PROCESS_CONTINUE;
 }
 
+bool synthPresetLoadFromLocation(
+	const clap_plugin_t* p, uint32_t locationKind, const char* location, const char* loadKey)
+{
+	auto* s = static_cast<TestSynth*>(p->plugin_data);
+	if (!s || locationKind != CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN || !loadKey) { return false; }
+
+	if (std::strcmp(loadKey, "warm_sub") == 0)
+	{
+		s->gain = 0.8;
+		s->detuneSemis = -12.0;
+	}
+	else if (std::strcmp(loadKey, "bright_lead") == 0)
+	{
+		s->gain = 0.65;
+		s->detuneSemis = 7.0;
+	}
+	else
+	{
+		return false;
+	}
+
+	if (s->host && s->host->get_extension)
+	{
+		if (const auto* hostPresetLoad = static_cast<const clap_host_preset_load_t*>(
+				s->host->get_extension(s->host, CLAP_EXT_PRESET_LOAD));
+			hostPresetLoad && hostPresetLoad->loaded)
+		{
+			hostPresetLoad->loaded(s->host, locationKind, location, loadKey);
+		}
+	}
+	return true;
+}
+
+const clap_plugin_preset_load_t kSynthPresetLoad = { &synthPresetLoadFromLocation };
+
 const void* synthGetExtension(const clap_plugin_t*, const char* id)
 {
 	if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) { return &kSynthAudioPorts; }
@@ -341,6 +376,11 @@ const void* synthGetExtension(const clap_plugin_t*, const char* id)
 	if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) { return &kSynthParams; }
 	if (std::strcmp(id, CLAP_EXT_STATE) == 0) { return &kSynthState; }
 	if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) { return &kSynthLatency; }
+	if (std::strcmp(id, CLAP_EXT_PRESET_LOAD) == 0
+		|| std::strcmp(id, CLAP_EXT_PRESET_LOAD_COMPAT) == 0)
+	{
+		return &kSynthPresetLoad;
+	}
 	return nullptr;
 }
 void synthOnMainThread(const clap_plugin_t*) {}
@@ -735,6 +775,115 @@ const clap_plugin_factory_t kFactory = {
 	&factoryCreatePlugin
 };
 
+// ============================================================================
+// CLAP Preset Discovery Factory (2 built-in synth presets for automated testing)
+// ============================================================================
+
+struct TestPresetProvider
+{
+	clap_preset_discovery_provider_t provider{};
+	const clap_preset_discovery_indexer_t* indexer = nullptr;
+};
+
+const clap_preset_discovery_provider_descriptor_t kPresetProviderDesc = {
+	CLAP_VERSION,
+	"org.openloops.test.presets",
+	"OpenLoops Test Presets",
+	"OpenLoops Studio"
+};
+
+bool presetProviderInit(const clap_preset_discovery_provider_t* p)
+{
+	auto* self = static_cast<TestPresetProvider*>(p->provider_data);
+	if (!self || !self->indexer || !self->indexer->declare_location) { return false; }
+
+	clap_preset_discovery_soundpack_t sp{};
+	sp.flags = CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT;
+	sp.id = "factory_bank";
+	sp.name = "Factory";
+	sp.vendor = "OpenLoops Studio";
+	if (self->indexer->declare_soundpack)
+	{
+		self->indexer->declare_soundpack(self->indexer, &sp);
+	}
+
+	clap_preset_discovery_location_t loc{};
+	loc.flags = CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT;
+	loc.name = "Factory";
+	loc.kind = CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN;
+	loc.location = nullptr;
+	return self->indexer->declare_location(self->indexer, &loc);
+}
+
+void presetProviderDestroy(const clap_preset_discovery_provider_t* p)
+{
+	delete static_cast<TestPresetProvider*>(p->provider_data);
+}
+
+bool presetProviderGetMetadata(
+	const clap_preset_discovery_provider_t*,
+	uint32_t locationKind,
+	const char*,
+	const clap_preset_discovery_metadata_receiver_t* receiver)
+{
+	if (!receiver || !receiver->begin_preset || locationKind != CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN)
+	{
+		return false;
+	}
+
+	const clap_universal_plugin_id_t synthUid{ "clap", kSynthDescriptor.id };
+
+	if (receiver->begin_preset(receiver, "Warm Sub", "warm_sub"))
+	{
+		if (receiver->add_plugin_id) { receiver->add_plugin_id(receiver, &synthUid); }
+		if (receiver->set_soundpack_id) { receiver->set_soundpack_id(receiver, "factory_bank"); }
+		if (receiver->add_feature) { receiver->add_feature(receiver, "Bass"); }
+		if (receiver->add_creator) { receiver->add_creator(receiver, "OpenLoops"); }
+	}
+	if (receiver->begin_preset(receiver, "Bright Lead", "bright_lead"))
+	{
+		if (receiver->add_plugin_id) { receiver->add_plugin_id(receiver, &synthUid); }
+		if (receiver->set_soundpack_id) { receiver->set_soundpack_id(receiver, "factory_bank"); }
+		if (receiver->add_feature) { receiver->add_feature(receiver, "Lead"); }
+		if (receiver->add_creator) { receiver->add_creator(receiver, "OpenLoops"); }
+	}
+	return true;
+}
+
+const void* presetProviderGetExtension(const clap_preset_discovery_provider_t*, const char*) { return nullptr; }
+
+uint32_t presetFactoryCount(const clap_preset_discovery_factory_t*) { return 1; }
+const clap_preset_discovery_provider_descriptor_t* presetFactoryGetDesc(
+	const clap_preset_discovery_factory_t*, uint32_t idx)
+{
+	return idx == 0 ? &kPresetProviderDesc : nullptr;
+}
+const clap_preset_discovery_provider_t* presetFactoryCreate(
+	const clap_preset_discovery_factory_t*,
+	const clap_preset_discovery_indexer_t* indexer,
+	const char* providerId)
+{
+	if (!indexer || !providerId || std::strcmp(providerId, kPresetProviderDesc.id) != 0)
+	{
+		return nullptr;
+	}
+	auto* tp = new TestPresetProvider();
+	tp->indexer = indexer;
+	tp->provider.desc = &kPresetProviderDesc;
+	tp->provider.provider_data = tp;
+	tp->provider.init = &presetProviderInit;
+	tp->provider.destroy = &presetProviderDestroy;
+	tp->provider.get_metadata = &presetProviderGetMetadata;
+	tp->provider.get_extension = &presetProviderGetExtension;
+	return &tp->provider;
+}
+
+const clap_preset_discovery_factory_t kPresetDiscoveryFactory = {
+	&presetFactoryCount,
+	&presetFactoryGetDesc,
+	&presetFactoryCreate
+};
+
 bool entryInit(const char*) { return true; }
 void entryDeinit() {}
 const void* entryGetFactory(const char* factoryId)
@@ -742,6 +891,11 @@ const void* entryGetFactory(const char* factoryId)
 	if (factoryId && std::strcmp(factoryId, CLAP_PLUGIN_FACTORY_ID) == 0)
 	{
 		return &kFactory;
+	}
+	if (factoryId && (std::strcmp(factoryId, CLAP_PRESET_DISCOVERY_FACTORY_ID) == 0
+		|| std::strcmp(factoryId, CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT) == 0))
+	{
+		return &kPresetDiscoveryFactory;
 	}
 	return nullptr;
 }

@@ -278,8 +278,10 @@ SoftClipperView::SoftClipperView(SoftClipperControls* controls)
 void SoftClipperView::syncFromModels()
 {
 	m_syncing = true;
-	m_curveCombo->setCurrentIndex(std::clamp(m_controls->curveModel().value(), 0, 4));
-	m_osCombo->setCurrentIndex(std::clamp(m_controls->oversampleModel().value(), 0, 3));
+	m_curveCombo->setCurrentIndex(
+		std::clamp(m_controls->curveModel().value(), 0, std::max(0, m_curveCombo->count() - 1)));
+	m_osCombo->setCurrentIndex(
+		std::clamp(m_controls->oversampleModel().value(), 0, std::max(0, m_osCombo->count() - 1)));
 	m_autoGainCheck->setChecked(m_controls->autoGainModel().value());
 	m_driveSpin->setValue(m_controls->driveModel().value());
 	m_ceilingSpin->setValue(m_controls->ceilingModel().value());

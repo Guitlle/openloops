@@ -17,6 +17,8 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QFile>
+#include <QFileInfo>
 #include <QMetaObject>
 #include <QThread>
 
@@ -49,6 +51,7 @@ ClapControlBase::~ClapControlBase()
 			{
 				m_instance->setParamChangedCallback(nullptr);
 				m_instance->setParamRescanCallback(nullptr);
+				m_instance->setPresetLoadedCallback(nullptr);
 			}
 			oldInstance = std::move(m_instance);
 			oldParams = std::move(m_params);
@@ -91,6 +94,7 @@ void ClapControlBase::reload(double sampleRate, uint32_t framesPerPeriod)
 		{
 			m_instance->setParamChangedCallback(nullptr);
 			m_instance->setParamRescanCallback(nullptr);
+			m_instance->setPresetLoadedCallback(nullptr);
 		}
 		oldInstance = std::move(m_instance);
 		oldParams = std::move(m_params);
@@ -211,6 +215,91 @@ void ClapControlBase::buildParamModels()
 			syncClapToModels();
 		}
 	});
+
+	// Keep OpenLoops' preset bar synced when user switches presets inside the plugin's native GUI
+	m_instance->setPresetLoadedCallback([this](uint32_t locationKind, const std::string& location, const std::string& loadKey) {
+		QString displayName;
+		if (locationKind == CLAP_PRESET_DISCOVERY_LOCATION_FILE && !location.empty())
+		{
+			displayName = QFileInfo(QString::fromStdString(location)).completeBaseName();
+		}
+		else if (!loadKey.empty())
+		{
+			displayName = QString::fromStdString(loadKey);
+		}
+		if (!displayName.isEmpty())
+		{
+			m_currentPresetName = displayName;
+			if (m_presetChangedCb) { m_presetChangedCb(m_currentPresetName); }
+		}
+	});
+}
+
+std::vector<ClapPresetInfo> ClapControlBase::availablePresets(bool forceRescan) const
+{
+	auto* mgr = Engine::getClapManager();
+	if (!mgr || m_pluginId.isEmpty()) { return {}; }
+	return mgr->discoverPresets(m_pluginId.toStdString(), forceRescan);
+}
+
+bool ClapControlBase::loadPreset(const ClapPresetInfo& preset)
+{
+	if (!m_instance || !m_instance->isValid()) { return false; }
+
+	bool ok = false;
+	if (preset.source == ClapPresetInfo::Source::ClapNative)
+	{
+		if (m_instance->supportsPresetLoad())
+		{
+			ok = m_instance->loadPresetFromLocation(preset.locationKind, preset.location, preset.loadKey);
+		}
+	}
+	else if (preset.source == ClapPresetInfo::Source::OpenLoopsState)
+	{
+		if (m_instance->supportsState() && !preset.location.empty())
+		{
+			QFile f(QString::fromStdString(preset.location));
+			if (f.open(QIODevice::ReadOnly))
+			{
+				const QByteArray bytes = f.readAll();
+				if (!bytes.isEmpty())
+				{
+					ok = m_instance->loadState(std::span<const uint8_t>(
+						reinterpret_cast<const uint8_t*>(bytes.constData()),
+						static_cast<size_t>(bytes.size())));
+				}
+			}
+		}
+	}
+
+	if (ok)
+	{
+		syncClapToModels();
+		m_currentPresetName = QString::fromStdString(preset.name);
+		if (m_presetChangedCb) { m_presetChangedCb(m_currentPresetName); }
+	}
+	return ok;
+}
+
+bool ClapControlBase::saveUserPreset(const QString& presetName, QString* outPath)
+{
+	if (!m_instance || !m_instance->isValid() || !m_instance->supportsState() || m_pluginId.isEmpty())
+	{
+		return false;
+	}
+	const QString trimmed = presetName.trimmed();
+	if (trimmed.isEmpty()) { return false; }
+
+	const std::vector<uint8_t> bytes = m_instance->saveState();
+	if (bytes.empty()) { return false; }
+
+	const QString savedPath = ClapManager::saveUserPresetFile(m_pluginId.toStdString(), trimmed, bytes);
+	if (savedPath.isEmpty()) { return false; }
+
+	if (outPath) { *outPath = savedPath; }
+	m_currentPresetName = QFileInfo(savedPath).completeBaseName();
+	if (m_presetChangedCb) { m_presetChangedCb(m_currentPresetName); }
+	return true;
 }
 
 void ClapControlBase::syncModelsToClap(f_cnt_t frames)
@@ -307,6 +396,10 @@ void ClapControlBase::saveClapSettings(QDomDocument& doc, QDomElement& parent) c
 	}
 
 	parent.setAttribute("id", m_pluginId);
+	if (!m_currentPresetName.isEmpty())
+	{
+		parent.setAttribute("preset_name", m_currentPresetName);
+	}
 
 	for (const auto& p : m_params)
 	{
@@ -345,6 +438,12 @@ void ClapControlBase::loadClapSettings(const QDomElement& parent)
 		const double sr = ae ? static_cast<double>(ae->outputSampleRate()) : 44100.0;
 		const uint32_t fpp = ae ? static_cast<uint32_t>(ae->framesPerPeriod()) : 256u;
 		reload(sr, fpp);
+	}
+
+	if (parent.hasAttribute("preset_name"))
+	{
+		m_currentPresetName = parent.attribute("preset_name");
+		if (m_presetChangedCb) { m_presetChangedCb(m_currentPresetName); }
 	}
 
 	bool stateLoaded = false;

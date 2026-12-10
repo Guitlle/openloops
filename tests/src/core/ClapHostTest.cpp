@@ -18,10 +18,17 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QDomDocument>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QtTest>
 
+#include "ClapControlBase.h"
 #include "ClapManager.h"
 #include "ClapPluginInstance.h"
+#include "ClapPresetBar.h"
+#include "ConfigManager.h"
+#include "Engine.h"
 
 using namespace lmms;
 
@@ -400,7 +407,152 @@ private slots:
 		audioThread.join();
 		QCOMPARE(synth->latencySamples(), 64u);
 	}
+
+	void nativePresetDiscoveryLoadAndUserStatePresets()
+	{
+		ClapManager mgr;
+		mgr.clear();
+		mgr.scanDirectory(testClapDir());
+
+		// 1. Native CLAP preset discovery returns the 2 factory presets for sine_synth only
+		const auto synthPresets = mgr.discoverPresets("org.openloops.test.sine_synth", true);
+		int nativeCount = 0;
+		const ClapPresetInfo* warmSub = nullptr;
+		const ClapPresetInfo* brightLead = nullptr;
+		for (const auto& p : synthPresets)
+		{
+			if (p.source == ClapPresetInfo::Source::ClapNative)
+			{
+				++nativeCount;
+				if (p.loadKey == "warm_sub") { warmSub = &p; }
+				if (p.loadKey == "bright_lead") { brightLead = &p; }
+			}
+		}
+		QCOMPARE(nativeCount, 2);
+		QVERIFY(warmSub != nullptr);
+		QVERIFY(brightLead != nullptr);
+		QCOMPARE(QString::fromStdString(warmSub->name), QString("Warm Sub"));
+		QCOMPARE(QString::fromStdString(brightLead->name), QString("Bright Lead"));
+
+		// gain_fx must NOT receive sine_synth's native presets
+		const auto fxPresets = mgr.discoverPresets("org.openloops.test.gain_fx", true);
+		for (const auto& p : fxPresets)
+		{
+			QVERIFY(p.source != ClapPresetInfo::Source::ClapNative);
+		}
+
+		// 2. Native CLAP preset load applies internal state and fires host loaded callback
+		auto synth = mgr.createInstance("org.openloops.test.sine_synth");
+		QVERIFY(synth != nullptr);
+		QVERIFY(synth->supportsPresetLoad());
+
+		std::string loadedKey;
+		synth->setPresetLoadedCallback([&](uint32_t, const std::string&, const std::string& key) {
+			loadedKey = key;
+		});
+
+		QVERIFY(synth->loadPresetFromLocation(warmSub->locationKind, warmSub->location, warmSub->loadKey));
+		QCOMPARE(QString::fromStdString(loadedKey), QString("warm_sub"));
+
+		const auto params = synth->queryParams();
+		QCOMPARE(params.size(), size_t(2));
+		double gainVal = 0.0, detuneVal = 0.0;
+		QVERIFY(synth->getParamValue(params[0].id, gainVal));
+		QVERIFY(synth->getParamValue(params[1].id, detuneVal));
+		QVERIFY(std::fabs(gainVal - 0.8) < 1e-6);
+		QVERIFY(std::fabs(detuneVal - (-12.0)) < 1e-6);
+
+		QVERIFY(synth->loadPresetFromLocation(brightLead->locationKind, brightLead->location, brightLead->loadKey));
+		QCOMPARE(QString::fromStdString(loadedKey), QString("bright_lead"));
+		QVERIFY(synth->getParamValue(params[0].id, gainVal));
+		QVERIFY(synth->getParamValue(params[1].id, detuneVal));
+		QVERIFY(std::fabs(gainVal - 0.65) < 1e-6);
+		QVERIFY(std::fabs(detuneVal - 7.0) < 1e-6);
+	}
+
+	void presetBarUiAndControlBaseRoundTrip()
+	{
+		qputenv("OPENLOOPS_DISABLE_RPC", "1");
+		Engine::init(true);
+		auto* mgr = Engine::getClapManager();
+		QVERIFY(mgr != nullptr);
+		mgr->clear();
+		mgr->scanDirectory(testClapDir());
+
+		QTemporaryDir tmpPresets;
+		QVERIFY(tmpPresets.isValid());
+		const QString origUserDir = ConfigManager::inst()->workingDir();
+		ConfigManager::inst()->setWorkingDir(tmpPresets.path());
+
+		{
+			ClapControlBase ctrl(nullptr, QStringLiteral("org.openloops.test.sine_synth"));
+			QVERIFY(ctrl.isLoaded());
+
+			gui::ClapPresetBar bar(&ctrl);
+			bar.refreshPresets(true);
+			QVERIFY(bar.presets().size() >= 2);
+			bar.resize(360, 32);
+			bar.grab();
+
+			// Load native preset via ClapPresetBar
+			int warmIdx = -1;
+			for (size_t i = 0; i < bar.presets().size(); ++i)
+			{
+				if (bar.presets()[i].loadKey == "warm_sub")
+				{
+					warmIdx = static_cast<int>(i);
+					break;
+				}
+			}
+			QVERIFY(warmIdx >= 0);
+			QVERIFY(bar.selectPresetByIndex(warmIdx));
+			QCOMPARE(ctrl.currentPresetName(), QString("Warm Sub"));
+			QVERIFY(std::fabs(ctrl.paramBindings()[0].model->value() - 0.8f) < 1e-5f);
+
+			// Save universal OpenLoops .clapstate user preset
+			QString savedPath;
+			QVERIFY(ctrl.saveUserPreset(QStringLiteral("My Acid Sub"), &savedPath));
+			QVERIFY(QFile::exists(savedPath));
+			QCOMPARE(ctrl.currentPresetName(), QString("My Acid Sub"));
+
+			// Switch to another native preset, then reload our saved user preset
+			int leadIdx = -1;
+			bar.refreshPresets(false);
+			int userIdx = -1;
+			for (size_t i = 0; i < bar.presets().size(); ++i)
+			{
+				if (bar.presets()[i].loadKey == "bright_lead") { leadIdx = static_cast<int>(i); }
+				if (bar.presets()[i].source == ClapPresetInfo::Source::OpenLoopsState
+					&& bar.presets()[i].name == "My Acid Sub")
+				{
+					userIdx = static_cast<int>(i);
+				}
+			}
+			QVERIFY(leadIdx >= 0);
+			QVERIFY(userIdx >= 0);
+			QVERIFY(bar.selectPresetByIndex(leadIdx));
+			QVERIFY(std::fabs(ctrl.paramBindings()[0].model->value() - 0.65f) < 1e-5f);
+
+			QVERIFY(bar.selectPresetByIndex(userIdx));
+			QCOMPARE(ctrl.currentPresetName(), QString("My Acid Sub"));
+			QVERIFY(std::fabs(ctrl.paramBindings()[0].model->value() - 0.8f) < 1e-5f);
+
+			// XML settings round-trip preserves preset_name
+			QDomDocument doc("openloops-test");
+			QDomElement el = doc.createElement("clap");
+			doc.appendChild(el);
+			ctrl.saveClapSettings(doc, el);
+			QCOMPARE(el.attribute("preset_name"), QString("My Acid Sub"));
+
+			ClapControlBase ctrl2(nullptr, QStringLiteral("org.openloops.test.sine_synth"));
+			ctrl2.loadClapSettings(el);
+			QCOMPARE(ctrl2.currentPresetName(), QString("My Acid Sub"));
+		}
+
+		ConfigManager::inst()->setWorkingDir(origUserDir);
+		Engine::destroy();
+	}
 };
 
-QTEST_GUILESS_MAIN(ClapHostTest)
+QTEST_MAIN(ClapHostTest)
 #include "ClapHostTest.moc"

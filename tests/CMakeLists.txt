@@ -102,3 +102,14 @@ add_dependencies(TrackFreezeTest openloops_test_clap clapinstrument)
 set_target_properties(TrackFreezeTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(UiBatchATest drumrack loficolor)
 set_target_properties(UiBatchATest PROPERTIES ENABLE_EXPORTS ON)
+
+# On-demand live network E2E test (excluded from default build and CTest suite)
+add_executable(ContentManagerLiveE2ETest EXCLUDE_FROM_ALL e2e/ContentManagerLiveE2ETest.cpp)
+target_include_directories(ContentManagerLiveE2ETest PRIVATE $<TARGET_PROPERTY:lmmsobjs,INCLUDE_DIRECTORIES>)
+target_static_libraries(ContentManagerLiveE2ETest PRIVATE lmmsobjs)
+target_link_libraries(ContentManagerLiveE2ETest PRIVATE ${QT_LIBRARIES} ${QT_QTTEST_LIBRARY})
+target_compile_features(ContentManagerLiveE2ETest PRIVATE cxx_std_20)
+target_compile_definitions(ContentManagerLiveE2ETest PRIVATE
+	LMMS_TESTING
+	OPENLOOPS_CATALOG_PATH="${CMAKE_SOURCE_DIR}/data/content/catalog.json"
+)

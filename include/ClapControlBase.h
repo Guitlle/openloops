@@ -27,6 +27,7 @@
 #include <QString>
 
 #include "AutomatableModel.h"
+#include "ClapManager.h"
 #include "ClapPluginInstance.h"
 #include "lmms_export.h"
 
@@ -46,6 +47,7 @@ public:
 	};
 
 	using LastTweakedCallback = std::function<void(FloatModel*, const QString&)>;
+	using PresetChangedCallback = std::function<void(const QString&)>;
 
 	ClapControlBase(Model* ownerModel, const QString& pluginId);
 	virtual ~ClapControlBase();
@@ -73,6 +75,13 @@ public:
 	bool hasLastTweakedParam() const { return m_lastTweakedIndex.has_value(); }
 	void setLastTweakedCallback(LastTweakedCallback cb) { m_lastTweakedCb = std::move(cb); }
 
+	//! Native CLAP presets + universal OpenLoops .clapstate user presets
+	std::vector<ClapPresetInfo> availablePresets(bool forceRescan = false) const;
+	bool loadPreset(const ClapPresetInfo& preset);
+	bool saveUserPreset(const QString& presetName, QString* outPath = nullptr);
+	const QString& currentPresetName() const { return m_currentPresetName; }
+	void setPresetChangedCallback(PresetChangedCallback cb) { m_presetChangedCb = std::move(cb); }
+
 	void reload(double sampleRate, uint32_t framesPerPeriod);
 	void syncModelsToClap(f_cnt_t frames = 0);
 	void syncClapToModels();
@@ -93,6 +102,8 @@ private:
 	std::unordered_map<clap_id, size_t> m_paramIndexById;
 	std::optional<size_t> m_lastTweakedIndex;
 	LastTweakedCallback m_lastTweakedCb;
+	PresetChangedCallback m_presetChangedCb;
+	QString m_currentPresetName;
 	bool m_updatingFromPlugin = false;
 };
 

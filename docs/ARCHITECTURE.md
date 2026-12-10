@@ -24,10 +24,24 @@ cmake --build build -j"$(nproc)"
 ```
 
 ### Running the Headless CTest Suite (29 Suites)
-Every core subsystem and modern built-in plugin has automated DSP, XML round-trip, and headless Qt `offscreen` GUI verification:
+Every core subsystem and modern built-in plugin has automated offline DSP, XML round-trip, and headless Qt `offscreen` GUI verification:
 
 ```bash
 QT_QPA_PLATFORM=offscreen ctest --test-dir build/tests --output-on-failure
+```
+
+### On-Demand Live Network E2E Tests (`tests/e2e/`)
+End-to-end tests that download real upstream release packages over the network are intentionally separated under [`tests/e2e/`](../tests/e2e/) and declared `EXCLUDE_FROM_ALL` (and **not** registered with `add_test()`), so normal builds and `ctest` runs remain 100% offline, deterministic, and fast.
+
+To build and run the live Content Manager + CLAP preset discovery E2E suite on demand:
+
+```bash
+cmake --build build --target ContentManagerLiveE2ETest
+# Run all live E2E slots (Dragonfly Reverb 3.2.10, OB-Xf 1.0.3, Surge XT 1.3.4):
+QT_QPA_PLATFORM=offscreen ./build/tests/ContentManagerLiveE2ETest
+# Or run an individual slot:
+QT_QPA_PLATFORM=offscreen ./build/tests/ContentManagerLiveE2ETest dragonflyAndObxfLiveInstall
+QT_QPA_PLATFORM=offscreen ./build/tests/ContentManagerLiveE2ETest surgeXtLiveInstallAndPresetDiscovery
 ```
 
 ### Packaging Linux Releases (AppImage & Portable Tarball)
@@ -72,7 +86,8 @@ Audio callbacks (`Effect::processImpl`, `Effect::processAudioBufferImpl`, `Instr
 | :--- | :--- | :--- |
 | **Full-Graph DAG PDC** | `src/core/Mixer.cpp`, `src/core/AudioBusHandle.cpp`, `include/Effect.h`, `include/Instrument.h` | Traverses Instruments, Track FX, Mixer DAG, and Aux 3/4 sidechain sends; inserts automatic delay compensation based on `latencySamples()`. |
 | **Multi-Bus Aux 3/4 Sidechain** | `include/AudioBuffer.h`, `src/core/Effect.cpp` | `AudioBuffer` supports stereo channel groups (`groupBuffers(0)` = Main 1/2, `groupBuffers(1)` = Aux 3/4). Effects override `processAudioBufferImpl(AudioBuffer&)` to read group 1 cleanly while `Effect::processAudioBuffer` handles planar sync and silence tracking. |
-| **CLAP Hosting** | `src/core/clap/`, `plugins/ClapInstrument/`, `plugins/ClapEffect/` | Native CLAP 1.x host with lock-free RT queues, sample-accurate automation, polyphonic note expressions, multi-bus sidechain, XWayland/X11 GUI lifecycle, timer/POSIX-FD extensions, and sidebar hot-reload. |
+| **CLAP Hosting & Presets** | `src/core/clap/`, `src/gui/widgets/ClapPresetBar.cpp`, `plugins/ClapInstrument/`, `plugins/ClapEffect/` | Native CLAP 1.x host with lock-free RT queues, sample-accurate automation, polyphonic note expressions, multi-bus sidechain, XWayland/X11 GUI lifecycle, timer/POSIX-FD extensions, `CLAP_PRESET_DISCOVERY` + `CLAP_EXT_PRESET_LOAD`, universal `.clapstate` user presets, and sidebar hot-reload. |
+| **Content & Plugin Manager** | `src/core/ContentManager.cpp`, `src/gui/modals/ContentManagerDialog.cpp`, `data/content/catalog.json` | Manifest-driven streaming downloader with per-platform `platform_sha256` verification, automatic `.deb`/`.zip`/`.tar.*` archive extraction (including `usr/share/` companion factory data), and multi-file uninstall tracking. |
 | **Offline DSP & Track Freeze** | `src/core/AsyncJob.cpp`, `src/core/TrackFreezer.cpp`, `src/core/AudioTools.cpp` | `AsyncAudioJob` seam for off-RT bouncing, non-destructive `TrackFreezer`, WSOLA time-stretch/pitch-shift, transient detection/slicing, and Song range consolidation. |
 | **Live Recording** | `src/core/AudioRecorder.cpp`, `src/core/audio/AudioJack.cpp`, `src/core/audio/AudioPortAudio.cpp` | Lock-free ring buffer capture to WAV with Count-In, On-Input auto-threshold, monitoring, and Split-Take comping. |
 | **Local JSON-RPC Server** | `src/core/rpc/OpenLoopsRpcServer.cpp` | Unix domain socket JSON-RPC 2.0 server dispatching UI/model mutations onto the Qt main thread cleanly. |

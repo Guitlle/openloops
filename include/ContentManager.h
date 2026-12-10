@@ -50,6 +50,8 @@ struct LMMS_EXPORT InstalledContentRecord
 	QString version;
 	QString category;
 	QString installedPath;
+	QStringList installedFiles;
+	QStringList installedDataDirs;
 	QString installedAt;
 };
 

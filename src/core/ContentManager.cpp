@@ -13,6 +13,8 @@
 
 #include "ContentManager.h"
 
+#include <memory>
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -26,6 +28,8 @@
 #include <QNetworkRequest>
 #include <QProcess>
 #include <QSet>
+#include <QSslCertificate>
+#include <QSslConfiguration>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
@@ -129,13 +133,28 @@ bool ContentManager::loadCatalogFromJson(const QByteArray& jsonBytes)
 		item.setAsDefault = obj.value("set_as_default").toBool(false);
 
 		const QJsonObject urls = obj.value("platform_urls").toObject();
+		QString chosenUrlKey;
 		if (urls.contains(platKey) && !urls.value(platKey).toString().isEmpty())
 		{
 			item.downloadUrl = urls.value(platKey).toString();
+			chosenUrlKey = platKey;
 		}
 		else if (urls.contains("any"))
 		{
 			item.downloadUrl = urls.value("any").toString();
+			chosenUrlKey = QStringLiteral("any");
+		}
+
+		// Optional per-platform SHA-256 overrides top-level sha256 when matching the selected platform URL
+		const QJsonObject hashes = obj.value("platform_sha256").toObject();
+		if (!chosenUrlKey.isEmpty() && hashes.contains(chosenUrlKey)
+			&& !hashes.value(chosenUrlKey).toString().trimmed().isEmpty())
+		{
+			item.sha256 = hashes.value(chosenUrlKey).toString().trimmed().toLower();
+		}
+		else if (hashes.contains("any") && !hashes.value("any").toString().trimmed().isEmpty())
+		{
+			item.sha256 = hashes.value("any").toString().trimmed().toLower();
 		}
 
 		if (!item.id.isEmpty() && !item.name.isEmpty())
@@ -178,7 +197,12 @@ bool ContentManager::isInstalled(const QString& id) const
 {
 	auto it = m_installed.constFind(id);
 	if (it == m_installed.constEnd()) { return false; }
-	return QFileInfo::exists(it->installedPath);
+	if (!it->installedPath.isEmpty() && QFileInfo::exists(it->installedPath)) { return true; }
+	for (const QString& p : it->installedFiles)
+	{
+		if (QFileInfo::exists(p)) { return true; }
+	}
+	return false;
 }
 
 QString ContentManager::installedPath(const QString& id) const
@@ -186,6 +210,39 @@ QString ContentManager::installedPath(const QString& id) const
 	auto it = m_installed.constFind(id);
 	return it != m_installed.constEnd() ? it->installedPath : QString();
 }
+
+namespace
+{
+
+void applySslCertFileEnv(QNetworkRequest& req)
+{
+#ifndef QT_NO_SSL
+	const QString certFile = qEnvironmentVariable("SSL_CERT_FILE");
+	if (certFile.isEmpty() || !QFileInfo::exists(certFile)) { return; }
+	const QList<QSslCertificate> certs = QSslCertificate::fromPath(certFile, QSsl::Pem);
+	if (certs.isEmpty()) { return; }
+	QSslConfiguration sslCfg = QSslConfiguration::defaultConfiguration();
+	sslCfg.addCaCertificates(certs);
+	req.setSslConfiguration(sslCfg);
+#else
+	Q_UNUSED(req);
+#endif
+}
+
+bool isPackageArchiveName(const QString& fileName)
+{
+	const QString lower = fileName.toLower();
+	return lower.endsWith(QStringLiteral(".deb"))
+		|| lower.endsWith(QStringLiteral(".zip"))
+		|| lower.endsWith(QStringLiteral(".tar.gz"))
+		|| lower.endsWith(QStringLiteral(".tgz"))
+		|| lower.endsWith(QStringLiteral(".tar.xz"))
+		|| lower.endsWith(QStringLiteral(".tar.zst"))
+		|| lower.endsWith(QStringLiteral(".tar.bz2"))
+		|| lower.endsWith(QStringLiteral(".tar"));
+}
+
+} // namespace
 
 bool ContentManager::installItem(const QString& id)
 {
@@ -210,15 +267,58 @@ bool ContentManager::installItem(const QString& id)
 	}
 
 	const QUrl url(item.downloadUrl);
-	const QString filename = !item.installFilename.isEmpty()
-		? item.installFilename
-		: QFileInfo(url.path()).fileName();
-	const QString destPath = targetDir + "/" + filename;
-	const QString partPath = destPath + ".part";
+	const QString urlFileName = QFileInfo(url.path()).fileName();
+	const bool isArchiveDownload = isPackageArchiveName(urlFileName)
+		|| (!item.installFilename.isEmpty() && isPackageArchiveName(item.installFilename));
+
+	QString destPath;
+	QString partPath;
+	QString archiveTempDir;
+	if (isArchiveDownload)
+	{
+		archiveTempDir = m_baseDir + QStringLiteral("/tmp");
+		if (!QDir().mkpath(archiveTempDir))
+		{
+			emit installFailed(id, QStringLiteral("Failed to create temporary download directory: %1").arg(archiveTempDir));
+			return false;
+		}
+		const QString archiveName = !urlFileName.isEmpty() ? urlFileName : item.installFilename;
+		destPath = archiveTempDir + "/" + archiveName;
+		partPath = destPath + ".part";
+	}
+	else
+	{
+		const QString filename = !item.installFilename.isEmpty()
+			? item.installFilename
+			: urlFileName;
+		destPath = targetDir + "/" + filename;
+		partPath = destPath + ".part";
+	}
+
+	QFile::remove(partPath);
+	auto outFile = std::make_shared<QFile>(partPath);
+	if (!outFile->open(QIODevice::WriteOnly | QIODevice::Truncate))
+	{
+		emit installFailed(id, QStringLiteral("Cannot write temporary file: %1").arg(partPath));
+		return false;
+	}
+	auto writeError = std::make_shared<bool>(false);
 
 	QNetworkRequest req(url);
 	req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+	applySslCertFileEnv(req);
 	QNetworkReply* reply = m_nam.get(req);
+
+	// Stream chunks directly to disk so large release archives do not buffer in RAM
+	connect(reply, &QNetworkReply::readyRead, this,
+		[reply, outFile, writeError]() {
+			if (*writeError || !outFile->isOpen()) { return; }
+			const QByteArray chunk = reply->readAll();
+			if (!chunk.isEmpty() && outFile->write(chunk) != chunk.size())
+			{
+				*writeError = true;
+			}
+		});
 
 	connect(reply, &QNetworkReply::downloadProgress, this,
 		[this, id](qint64 received, qint64 total) {
@@ -226,30 +326,35 @@ bool ContentManager::installItem(const QString& id)
 		});
 
 	connect(reply, &QNetworkReply::finished, this,
-		[this, reply, item, destPath, partPath]() {
+		[this, reply, item, destPath, partPath, isArchiveDownload, outFile, writeError]() {
 			reply->deleteLater();
+			if (outFile->isOpen())
+			{
+				if (!*writeError)
+				{
+					const QByteArray remaining = reply->readAll();
+					if (!remaining.isEmpty() && outFile->write(remaining) != remaining.size())
+					{
+						*writeError = true;
+					}
+				}
+				outFile->flush();
+				outFile->close();
+			}
+
 			if (reply->error() != QNetworkReply::NoError)
 			{
+				QFile::remove(partPath);
 				emit installFailed(item.id, reply->errorString());
 				return;
 			}
 
-			QFile::remove(partPath);
-			QFile outFile(partPath);
-			if (!outFile.open(QIODevice::WriteOnly))
+			if (*writeError)
 			{
-				emit installFailed(item.id, QStringLiteral("Cannot write temporary file: %1").arg(partPath));
-				return;
-			}
-			const QByteArray payload = reply->readAll();
-			if (outFile.write(payload) != payload.size())
-			{
-				outFile.close();
 				QFile::remove(partPath);
 				emit installFailed(item.id, QStringLiteral("Incomplete write to disk"));
 				return;
 			}
-			outFile.close();
 
 			// Verify SHA-256 checksum if provided in manifest
 			if (!item.sha256.isEmpty())
@@ -265,6 +370,59 @@ bool ContentManager::installItem(const QString& id)
 				}
 			}
 
+			// Check redirected URL filename as well in case the redirect reveals an archive extension
+			const QString finalUrlName = QFileInfo(reply->url().path()).fileName();
+			const bool extractArchive = isArchiveDownload || isPackageArchiveName(finalUrlName);
+
+			if (extractArchive)
+			{
+				QString archivePath = destPath;
+				if (!isPackageArchiveName(QFileInfo(archivePath).fileName()) && isPackageArchiveName(finalUrlName))
+				{
+					const QString tmpDir = m_baseDir + QStringLiteral("/tmp");
+					QDir().mkpath(tmpDir);
+					archivePath = tmpDir + "/" + finalUrlName;
+				}
+				QFile::remove(archivePath);
+				if (!QFile::rename(partPath, archivePath))
+				{
+					QFile::remove(partPath);
+					emit installFailed(item.id, QStringLiteral("Failed to stage downloaded archive: %1").arg(archivePath));
+					return;
+				}
+
+				const ImportResult imported = importLocalPackage(archivePath);
+				QFile::remove(archivePath);
+				if (!imported.ok)
+				{
+					emit installFailed(item.id, imported.error);
+					return;
+				}
+
+				QStringList allFiles;
+				allFiles.append(imported.installedClapFiles);
+				allFiles.append(imported.installedSoundfonts);
+				const QString primaryPath = !allFiles.isEmpty() ? allFiles.first() : QString();
+
+				InstalledContentRecord rec;
+				rec.id = item.id;
+				rec.version = item.version;
+				rec.category = item.category;
+				rec.installedPath = primaryPath;
+				rec.installedFiles = allFiles;
+				rec.installedDataDirs = imported.installedDataDirs;
+				rec.installedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+				m_installed.insert(item.id, rec);
+				saveInstalledRegistry();
+
+				if (item.category == "soundfont" && !imported.installedSoundfonts.isEmpty())
+				{
+					applyPostInstallHooks(item, imported.installedSoundfonts.first());
+				}
+				emit installFinished(item.id, primaryPath);
+				return;
+			}
+
 			QFile::remove(destPath);
 			if (!QFile::rename(partPath, destPath))
 			{
@@ -278,6 +436,7 @@ bool ContentManager::installItem(const QString& id)
 			rec.version = item.version;
 			rec.category = item.category;
 			rec.installedPath = destPath;
+			rec.installedFiles = { destPath };
 			rec.installedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
 			m_installed.insert(item.id, rec);
 			saveInstalledRegistry();
@@ -294,13 +453,38 @@ bool ContentManager::uninstallItem(const QString& id)
 	auto it = m_installed.find(id);
 	if (it == m_installed.end()) { return false; }
 
-	const QString path = it->installedPath;
-	if (QFileInfo::exists(path))
+	const QString category = it->category;
+	QStringList pathsToRemove = it->installedFiles;
+	if (!it->installedPath.isEmpty() && !pathsToRemove.contains(it->installedPath))
 	{
-		QFile::remove(path);
+		pathsToRemove.append(it->installedPath);
 	}
+
+	for (const QString& path : pathsToRemove)
+	{
+		const QFileInfo fi(path);
+		if (!fi.exists()) { continue; }
+		if (fi.isDir() && !fi.isSymLink())
+		{
+			QDir(path).removeRecursively();
+		}
+		else
+		{
+			QFile::remove(path);
+		}
+	}
+
 	m_installed.erase(it);
 	saveInstalledRegistry();
+
+	if (category == "clap_plugin")
+	{
+		if (auto* clapMgr = Engine::getClapManager())
+		{
+			clapMgr->scanPlugins();
+		}
+	}
+
 	emit itemUninstalled(id);
 	return true;
 }
@@ -596,6 +780,24 @@ void ContentManager::loadInstalledRegistry()
 		rec.category = obj.value("category").toString();
 		rec.installedPath = obj.value("installed_path").toString();
 		rec.installedAt = obj.value("installed_at").toString();
+		for (const QJsonValue& fv : obj.value("installed_files").toArray())
+		{
+			if (const QString s = fv.toString(); !s.isEmpty())
+			{
+				rec.installedFiles.append(s);
+			}
+		}
+		if (rec.installedFiles.isEmpty() && !rec.installedPath.isEmpty())
+		{
+			rec.installedFiles.append(rec.installedPath);
+		}
+		for (const QJsonValue& dv : obj.value("installed_data_dirs").toArray())
+		{
+			if (const QString s = dv.toString(); !s.isEmpty())
+			{
+				rec.installedDataDirs.append(s);
+			}
+		}
 		m_installed.insert(rec.id, rec);
 	}
 }
@@ -610,6 +812,14 @@ void ContentManager::saveInstalledRegistry() const
 		obj["category"] = it->category;
 		obj["installed_path"] = it->installedPath;
 		obj["installed_at"] = it->installedAt;
+		if (!it->installedFiles.isEmpty())
+		{
+			obj["installed_files"] = QJsonArray::fromStringList(it->installedFiles);
+		}
+		if (!it->installedDataDirs.isEmpty())
+		{
+			obj["installed_data_dirs"] = QJsonArray::fromStringList(it->installedDataDirs);
+		}
 		root[it.key()] = obj;
 	}
 

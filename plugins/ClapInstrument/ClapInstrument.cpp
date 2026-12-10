@@ -26,6 +26,7 @@
 
 #include "AudioEngine.h"
 #include "AutomationClip.h"
+#include "ClapPresetBar.h"
 #include "ClapSubPluginFeatures.h"
 #include "Engine.h"
 #include "InstrumentPlayHandle.h"
@@ -305,6 +306,12 @@ ClapInstrumentView::ClapInstrumentView(ClapInstrument* instrument, QWidget* pare
 		});
 	}
 	root->addLayout(headerRow);
+
+	// Native CLAP preset discovery/load + universal OpenLoops user preset selector
+	if (inst && inst->isValid())
+	{
+		root->addWidget(new ClapPresetBar(instrument, this));
+	}
 
 	// Optional inline native UI container (used on X11/XCB, Windows, macOS)
 	if (inst && inst->isEmbeddedGuiSupported())

@@ -92,7 +92,7 @@ ContentManagerDialog::ContentManagerDialog(QWidget* parent)
 		{
 			m_statusLabel->setText(tr("Imported %1 item(s).").arg(summary.size()));
 			QMessageBox::information(this, tr("Import Complete"),
-				tr("Imported into OpenLoops Studio:\n\n• %1\n\nCLAP effects are ready immediately under Mixer → Add Effect → CLAP.\nRestart OpenLoops Studio to refresh newly added synths in the Instrument Plugins sidebar.")
+				tr("Imported into OpenLoops Studio:\n\n• %1\n\nNewly added CLAP instruments and effects are available immediately in the Instrument Plugins sidebar and Mixer → Add Effect.")
 					.arg(summary.join(QStringLiteral("\n• "))));
 		}
 		if (!errors.isEmpty())

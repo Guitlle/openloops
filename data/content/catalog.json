@@ -40,12 +40,16 @@
       "category": "clap_plugin",
       "version": "1.3.4",
       "license": "GPL-3.0",
-      "size_mb": 95.0,
-      "description": "Flagship open-source hybrid synthesizer (subtractive, wavetable, FM, physical modeling, 2,700+ presets) with native CLAP polyphonic modulation.",
+      "size_mb": 213.0,
+      "description": "Flagship open-source hybrid synthesizer (subtractive, wavetable, FM, physical modeling, 2,700+ presets) with native CLAP polyphonic modulation and factory wavetables/patches.",
       "homepage": "https://surge-synthesizer.github.io/",
       "install_filename": "Surge XT.clap",
       "platform_urls": {
-        "any": ""
+        "linux_x86_64": "https://github.com/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-linux-x64-1.3.4.deb",
+        "windows_x64": "https://github.com/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-win64-1.3.4-portable-install.zip"
+      },
+      "platform_sha256": {
+        "linux_x86_64": "a6e55064487f624147d515b9ae5fc79a568b69746675b2083abde628ca7bb151"
       },
       "sha256": ""
     },
@@ -53,14 +57,18 @@
       "id": "clap.ob_xf",
       "name": "OB-Xf",
       "category": "clap_plugin",
-      "version": "1.0.0",
+      "version": "1.0.3",
       "license": "GPL-3.0",
-      "size_mb": 18.0,
-      "description": "Open-source Oberheim OB-X analog synthesizer emulation maintained by the Surge Synth Team.",
+      "size_mb": 36.7,
+      "description": "Open-source Oberheim OB-X analog synthesizer emulation with factory patches maintained by the Surge Synth Team.",
       "homepage": "https://github.com/surge-synthesizer/OB-Xf",
       "install_filename": "OB-Xf.clap",
       "platform_urls": {
-        "any": ""
+        "linux_x86_64": "https://github.com/surge-synthesizer/OB-Xf/releases/download/v1.0.3/ob-xf-Linux-v1.0.3.deb",
+        "windows_x64": "https://github.com/surge-synthesizer/OB-Xf/releases/download/v1.0.3/ob-xf-Windows-v1.0.3.zip"
+      },
+      "platform_sha256": {
+        "linux_x86_64": "c61077525634be5c96693f81326ab6b29b5bbb4f8e8fd3a0482b9bb827898853"
       },
       "sha256": ""
     },
@@ -68,14 +76,14 @@
       "id": "clap.odin2",
       "name": "Odin 2",
       "category": "clap_plugin",
-      "version": "2.4.0",
+      "version": "2.4.1",
       "license": "GPL-3.0",
-      "size_mb": 25.0,
+      "size_mb": 59.0,
       "description": "24-voice polyphonic hybrid synthesizer featuring analog, wavetable, FM, chiptune, and custom drawable oscillators.",
       "homepage": "https://thewavewarden.com/pages/odin-2",
       "install_filename": "Odin2.clap",
       "platform_urls": {
-        "any": ""
+        "linux_x86_64": "https://github.com/TheWaveWarden/odin2/releases/download/NightlyDevel/Odin2-synth_2.4-1.deb"
       },
       "sha256": ""
     },
@@ -83,14 +91,21 @@
       "id": "clap.dexed",
       "name": "Dexed",
       "category": "clap_plugin",
-      "version": "0.9.8",
+      "version": "1.1.1",
       "license": "GPL-3.0",
-      "size_mb": 12.0,
+      "size_mb": 10.0,
       "description": "Faithful 6-operator Yamaha DX7 FM synthesizer supporting classic DX7 SysEx patch banks and native CLAP.",
       "homepage": "https://asb2m10.github.io/dexed/",
       "install_filename": "Dexed.clap",
       "platform_urls": {
-        "any": ""
+        "linux_x86_64": "https://github.com/asb2m10/dexed/releases/download/v1.1.1/Dexed-1.1.1-lnx.zip",
+        "macos_universal": "https://github.com/asb2m10/dexed/releases/download/v1.1.1/Dexed-1.1.1-macOS.zip",
+        "windows_x64": "https://github.com/asb2m10/dexed/releases/download/v1.1.1/Dexed-1.1.1-win.zip"
+      },
+      "platform_sha256": {
+        "linux_x86_64": "54127bb66a88e5dff23001d2c4141b47da233f71290b02be070e3f7326cb7ba6",
+        "macos_universal": "d65ec1deea4172dc993aa60e5a96e439702be19e18b72050c4a2243bc7e1fba6",
+        "windows_x64": "567eabcfd15674aaae51ca8cbe30b003c6562aeb18ee5bef1f86249cbb3e319c"
       },
       "sha256": ""
     },
@@ -100,12 +115,16 @@
       "category": "clap_plugin",
       "version": "3.2.10",
       "license": "GPL-3.0",
-      "size_mb": 8.0,
-      "description": "Open-source concert hall, room, plate, and early-reflections reverb suite.",
+      "size_mb": 2.2,
+      "description": "Open-source concert hall, room, plate, and early-reflections reverb suite (4 native CLAP effects).",
       "homepage": "https://michaelwillis.github.io/dragonfly-reverb/",
       "install_filename": "DragonflyHallReverb.clap",
       "platform_urls": {
-        "any": ""
+        "linux_x86_64": "https://github.com/michaelwillis/dragonfly-reverb/releases/download/3.2.10/dragonfly-reverb-3.2.10-linux-x86_64.tar.xz",
+        "windows_x64": "https://github.com/michaelwillis/dragonfly-reverb/releases/download/3.2.10/dragonfly-reverb-3.2.10-win64.zip"
+      },
+      "platform_sha256": {
+        "linux_x86_64": "59f1593120de82e31dd194e2ab1536af14fec2b3ec6ec45abf6d9c8ac02ef430"
       },
       "sha256": ""
     },
@@ -113,11 +132,11 @@
       "id": "clap.airwindows_consolidated",
       "name": "Airwindows Consolidated",
       "category": "clap_plugin",
-      "version": "1.0.0",
+      "version": "DAWPlugin",
       "license": "MIT",
-      "size_mb": 14.0,
+      "size_mb": 32.4,
       "description": "300+ minimalist open-source mixing, tape saturation, console emulation, and mastering effects in a single CLAP plugin.",
-      "homepage": "https://github.com/baconpaul/airwin2rack",
+      "homepage": "https://github.com/baconpaul/airwin2rack/releases/tag/DAWPlugin",
       "install_filename": "Airwindows Consolidated.clap",
       "platform_urls": {
         "any": ""

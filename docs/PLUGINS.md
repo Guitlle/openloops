@@ -42,7 +42,7 @@ OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments
 * **`Sf2Player`** — SoundFont2 (`.sf2` / `.sf3`) player powered by FluidSynth.
 * **`Lb302`** — Monophonic acid bassline synthesizer with slide, accent, and 2-pole/3-pole resonant filter.
 * **`Monstro`** — 3-oscillator modular synthesizer with modulation matrix.
-* **`ClapInstrument`** — Native CLAP instrument host with sample-accurate automation and polyphonic note expressions.
+* **`ClapInstrument`** — Native CLAP instrument host with sample-accurate automation, polyphonic note expressions, and a built-in searchable preset selector (`CLAP_PRESET_DISCOVERY` + `CLAP_EXT_PRESET_LOAD` + universal `.clapstate` user presets).
 
 ---
 
@@ -189,6 +189,6 @@ OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments
 * **`Tuner`** — Zero-latency real-time chromatic YIN pitch tuner with analog needle + cents readout, configurable A4 calibration (`415–465 Hz`), and silent mute-while-tuning switch.
 * **`Oscilloscope`** — Real-time stereo waveform visualizer.
 * **`SpectrumAnalyzer`** — Real-time FFT frequency analyzer.
-* **`ClapEffect`** — Native CLAP audio effect host with full-graph PDC and multi-bus Aux 3/4 sidechain support.
+* **`ClapEffect`** — Native CLAP audio effect host with full-graph PDC, multi-bus Aux 3/4 sidechain support, and a built-in searchable preset selector (`CLAP_PRESET_DISCOVERY` + `CLAP_EXT_PRESET_LOAD` + universal `.clapstate` user presets).
 * **`Lv2Instrument` / `Lv2Effect`** — Open-standard LV2 instrument and effect hosting via `lilv`.
 * **`MidiImport` / `MidiExport`** — Standard MIDI file (`.mid`) import and export.

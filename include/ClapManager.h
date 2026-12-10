@@ -14,7 +14,9 @@
 #ifndef OPENLOOPS_CLAP_MANAGER_H
 #define OPENLOOPS_CLAP_MANAGER_H
 
+#include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -33,6 +35,24 @@ namespace lmms
 {
 
 struct ClapLibraryHandle;
+
+struct LMMS_EXPORT ClapPresetInfo
+{
+	enum class Source
+	{
+		ClapNative,    //!< Discovered via CLAP preset-discovery & loaded via CLAP_EXT_PRESET_LOAD
+		OpenLoopsState //!< Saved via CLAP_EXT_STATE (.clapstate) in OpenLoops user presets dir
+	};
+
+	Source source = Source::ClapNative;
+	std::string name;
+	std::string category;
+	std::string creator;
+	uint32_t locationKind = CLAP_PRESET_DISCOVERY_LOCATION_FILE;
+	std::string location;
+	std::string loadKey;
+	bool isUser = false;
+};
 
 struct LMMS_EXPORT ClapPluginInfo
 {
@@ -84,6 +104,13 @@ public:
 	//! Instantiate a CLAP plugin by ID
 	std::unique_ptr<ClapPluginInstance> createInstance(const std::string& pluginId);
 
+	//! Discover native CLAP presets (cached lazily) merged with OpenLoops user state presets
+	std::vector<ClapPresetInfo> discoverPresets(const std::string& pluginId, bool forceRescan = false);
+	bool hasCachedPresets(const std::string& pluginId) const;
+	static QString userPresetDir(const std::string& pluginId);
+	static QString saveUserPresetFile(
+		const std::string& pluginId, const QString& presetName, std::span<const uint8_t> stateBytes);
+
 	//! Clear discovered plugin cache (does not unload active instances)
 	void clear();
 
@@ -94,10 +121,13 @@ signals:
 private:
 	std::shared_ptr<ClapLibraryHandle> loadLibrary(const QString& filePath);
 	static Plugin::Type classifyFeatures(const char* const* features);
+	std::vector<ClapPresetInfo> scanNativeClapPresets(const ClapPluginInfo& info);
+	static std::vector<ClapPresetInfo> scanUserStatePresets(const std::string& pluginId);
 
 	QStringList m_searchPaths;
 	std::unordered_map<std::string, ClapPluginInfo> m_plugins;
 	std::unordered_map<std::string, std::weak_ptr<ClapLibraryHandle>> m_loadedLibraries;
+	std::unordered_map<std::string, std::vector<ClapPresetInfo>> m_presetCache;
 	bool m_batchScanning = false;
 };
 

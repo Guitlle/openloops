@@ -14,14 +14,21 @@
 #include "ClapManager.h"
 #include "ClapLibraryHandle.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstring>
+#include <unordered_set>
 
 #include <QDebug>
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QLibrary>
 #include <QStandardPaths>
+
+#include "ConfigManager.h"
+#include "lmmsversion.h"
 
 namespace lmms
 {
@@ -92,12 +99,14 @@ void ClapManager::addSearchPath(const QString& dirPath)
 void ClapManager::clear()
 {
 	m_plugins.clear();
+	m_presetCache.clear();
 	emit pluginsChanged();
 }
 
 void ClapManager::scanPlugins()
 {
 	m_batchScanning = true;
+	m_presetCache.clear();
 	for (const QString& dirPath : m_searchPaths)
 	{
 		scanDirectory(dirPath);
@@ -285,6 +294,454 @@ std::unique_ptr<ClapPluginInstance> ClapManager::createInstance(const std::strin
 	auto instance = std::make_unique<ClapPluginInstance>(std::move(handle), pluginId);
 	if (!instance->isValid()) { return nullptr; }
 	return instance;
+}
+
+namespace
+{
+
+std::string toLowerAscii(std::string s)
+{
+	std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
+		return static_cast<char>(std::tolower(c));
+	});
+	return s;
+}
+
+QString sanitizeFileSegment(const QString& input)
+{
+	QString out;
+	out.reserve(input.size());
+	for (const QChar c : input.trimmed())
+	{
+		if (c.isLetterOrNumber() || c == '-' || c == '_' || c == '.' || c == ' ')
+		{
+			out.append(c);
+		}
+		else
+		{
+			out.append('_');
+		}
+	}
+	out = out.trimmed();
+	while (out.contains(QStringLiteral("..")))
+	{
+		out.replace(QStringLiteral(".."), QStringLiteral("_"));
+	}
+	if (out.isEmpty() || out == QStringLiteral("."))
+	{
+		return QStringLiteral("preset");
+	}
+	return out;
+}
+
+} // namespace
+
+bool ClapManager::hasCachedPresets(const std::string& pluginId) const
+{
+	return m_presetCache.find(pluginId) != m_presetCache.end();
+}
+
+QString ClapManager::userPresetDir(const std::string& pluginId)
+{
+	QString root;
+	if (auto* cfg = ConfigManager::inst())
+	{
+		root = cfg->userPresetsDir();
+	}
+	if (root.isEmpty())
+	{
+		root = QDir::homePath() + QStringLiteral("/.local/share/openloops/presets");
+	}
+	const QString pluginSeg = sanitizeFileSegment(QString::fromStdString(pluginId));
+	return QDir::cleanPath(root + QStringLiteral("/CLAP/") + pluginSeg);
+}
+
+QString ClapManager::saveUserPresetFile(
+	const std::string& pluginId, const QString& presetName, std::span<const uint8_t> stateBytes)
+{
+	if (pluginId.empty() || stateBytes.empty()) { return QString(); }
+
+	const QString dirPath = userPresetDir(pluginId);
+	if (!QDir().mkpath(dirPath)) { return QString(); }
+
+	const QString safeName = sanitizeFileSegment(presetName);
+	const QString filePath = dirPath + QStringLiteral("/") + safeName + QStringLiteral(".clapstate");
+	const QString partPath = filePath + QStringLiteral(".part");
+
+	QFile f(partPath);
+	if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) { return QString(); }
+	const qint64 written = f.write(
+		reinterpret_cast<const char*>(stateBytes.data()),
+		static_cast<qint64>(stateBytes.size()));
+	f.flush();
+	f.close();
+	if (written != static_cast<qint64>(stateBytes.size()))
+	{
+		QFile::remove(partPath);
+		return QString();
+	}
+
+	QFile::remove(filePath);
+	if (!QFile::rename(partPath, filePath))
+	{
+		QFile::remove(partPath);
+		return QString();
+	}
+	return filePath;
+}
+
+std::vector<ClapPresetInfo> ClapManager::scanUserStatePresets(const std::string& pluginId)
+{
+	std::vector<ClapPresetInfo> results;
+	const QDir dir(userPresetDir(pluginId));
+	if (!dir.exists()) { return results; }
+
+	const auto entries = dir.entryInfoList(
+		{QStringLiteral("*.clapstate")}, QDir::Files | QDir::Readable, QDir::Name | QDir::IgnoreCase);
+	results.reserve(static_cast<size_t>(entries.size()));
+	for (const QFileInfo& fi : entries)
+	{
+		ClapPresetInfo info;
+		info.source = ClapPresetInfo::Source::OpenLoopsState;
+		info.name = fi.completeBaseName().toStdString();
+		info.category = "User";
+		info.locationKind = CLAP_PRESET_DISCOVERY_LOCATION_FILE;
+		info.location = fi.absoluteFilePath().toStdString();
+		info.isUser = true;
+		results.push_back(std::move(info));
+	}
+	return results;
+}
+
+std::vector<ClapPresetInfo> ClapManager::scanNativeClapPresets(const ClapPluginInfo& pluginInfo)
+{
+	std::vector<ClapPresetInfo> results;
+	auto handle = loadLibrary(QString::fromStdString(pluginInfo.libraryPath));
+	if (!handle || !handle->entry || !handle->entry->get_factory) { return results; }
+
+	const auto* factory = static_cast<const clap_preset_discovery_factory_t*>(
+		handle->entry->get_factory(CLAP_PRESET_DISCOVERY_FACTORY_ID));
+	if (!factory)
+	{
+		factory = static_cast<const clap_preset_discovery_factory_t*>(
+			handle->entry->get_factory(CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT));
+	}
+	if (!factory || !factory->count || !factory->get_descriptor || !factory->create)
+	{
+		return results;
+	}
+
+	struct DeclaredLocation
+	{
+		uint32_t flags = 0;
+		std::string name;
+		uint32_t kind = CLAP_PRESET_DISCOVERY_LOCATION_FILE;
+		std::string location;
+	};
+
+	struct IndexerContext
+	{
+		std::vector<std::string> extensions; // lowercase without leading '.'
+		bool matchAllFiles = false;
+		std::vector<DeclaredLocation> locations;
+		std::unordered_map<std::string, std::string> soundpacks;
+	};
+
+	std::unordered_set<std::string> seenKeys;
+	const uint32_t providerCount = factory->count(factory);
+
+	for (uint32_t pIdx = 0; pIdx < providerCount; ++pIdx)
+	{
+		const auto* desc = factory->get_descriptor(factory, pIdx);
+		if (!desc || !desc->id) { continue; }
+
+		IndexerContext idxCtx;
+		clap_preset_discovery_indexer_t indexer{};
+		indexer.clap_version = CLAP_VERSION;
+		indexer.name = "OpenLoops Studio";
+		indexer.vendor = "OpenLoops Studio Contributors";
+		indexer.url = "https://github.com/Guitlle/openloops";
+		indexer.version = LMMS_VERSION;
+		indexer.indexer_data = &idxCtx;
+		indexer.declare_filetype = [](const clap_preset_discovery_indexer_t* idx,
+			const clap_preset_discovery_filetype_t* ft) -> bool {
+			if (!idx || !idx->indexer_data || !ft) { return false; }
+			auto* ctx = static_cast<IndexerContext*>(idx->indexer_data);
+			if (!ft->file_extension || ft->file_extension[0] == '\0')
+			{
+				ctx->matchAllFiles = true;
+			}
+			else
+			{
+				std::string ext = ft->file_extension;
+				if (!ext.empty() && ext[0] == '.') { ext.erase(0, 1); }
+				ctx->extensions.push_back(toLowerAscii(std::move(ext)));
+			}
+			return true;
+		};
+		indexer.declare_location = [](const clap_preset_discovery_indexer_t* idx,
+			const clap_preset_discovery_location_t* loc) -> bool {
+			if (!idx || !idx->indexer_data || !loc) { return false; }
+			auto* ctx = static_cast<IndexerContext*>(idx->indexer_data);
+			DeclaredLocation dl;
+			dl.flags = loc->flags;
+			dl.name = loc->name ? loc->name : "";
+			dl.kind = loc->kind;
+			dl.location = loc->location ? loc->location : "";
+			ctx->locations.push_back(std::move(dl));
+			return true;
+		};
+		indexer.declare_soundpack = [](const clap_preset_discovery_indexer_t* idx,
+			const clap_preset_discovery_soundpack_t* sp) -> bool {
+			if (!idx || !idx->indexer_data || !sp || !sp->id) { return false; }
+			auto* ctx = static_cast<IndexerContext*>(idx->indexer_data);
+			ctx->soundpacks[sp->id] = sp->name ? sp->name : sp->id;
+			return true;
+		};
+		indexer.get_extension = [](const clap_preset_discovery_indexer_t*, const char*) -> const void* {
+			return nullptr;
+		};
+
+		const auto* provider = factory->create(factory, &indexer, desc->id);
+		if (!provider) { continue; }
+		if (!provider->init || !provider->init(provider))
+		{
+			if (provider->destroy) { provider->destroy(provider); }
+			continue;
+		}
+
+		struct ReceiverState
+		{
+			const std::string* targetPluginId = nullptr;
+			const std::unordered_map<std::string, std::string>* soundpacks = nullptr;
+			std::vector<ClapPresetInfo>* out = nullptr;
+			std::unordered_set<std::string>* seenKeys = nullptr;
+
+			uint32_t currentLocationKind = CLAP_PRESET_DISCOVERY_LOCATION_FILE;
+			std::string currentLocation;
+			std::string fallbackName;
+			std::string fallbackCategory;
+			uint32_t defaultFlags = 0;
+
+			bool hasPending = false;
+			ClapPresetInfo pending;
+			bool sawPluginId = false;
+			bool matchesPluginId = false;
+			std::string soundpackName;
+			std::string firstFeature;
+			uint32_t pendingFlags = 0;
+
+			void flushPending()
+			{
+				if (!hasPending) { return; }
+				hasPending = false;
+				if (sawPluginId && !matchesPluginId) { return; }
+
+				if (pending.name.empty()) { pending.name = fallbackName; }
+				if (pending.name.empty()) { return; }
+
+				if (pending.category.empty())
+				{
+					if (!fallbackCategory.empty())
+					{
+						pending.category = fallbackCategory;
+					}
+					else if (!soundpackName.empty() && !firstFeature.empty())
+					{
+						pending.category = soundpackName + " / " + firstFeature;
+					}
+					else if (!firstFeature.empty())
+					{
+						pending.category = firstFeature;
+					}
+					else if (!soundpackName.empty())
+					{
+						pending.category = soundpackName;
+					}
+					else
+					{
+						pending.category = ((pendingFlags & CLAP_PRESET_DISCOVERY_IS_USER_CONTENT) != 0)
+							? "User"
+							: "Factory";
+					}
+				}
+				pending.isUser = (pendingFlags & CLAP_PRESET_DISCOVERY_IS_USER_CONTENT) != 0;
+
+				const std::string dedupKey = std::to_string(pending.locationKind)
+					+ "|" + pending.location + "|" + pending.loadKey;
+				if (seenKeys->insert(dedupKey).second)
+				{
+					out->push_back(std::move(pending));
+				}
+			}
+		};
+
+		ReceiverState rState;
+		rState.targetPluginId = &pluginInfo.id;
+		rState.soundpacks = &idxCtx.soundpacks;
+		rState.out = &results;
+		rState.seenKeys = &seenKeys;
+
+		clap_preset_discovery_metadata_receiver_t receiver{};
+		receiver.receiver_data = &rState;
+		receiver.on_error = [](const clap_preset_discovery_metadata_receiver_t*, int32_t, const char*) {};
+		receiver.begin_preset = [](const clap_preset_discovery_metadata_receiver_t* r,
+			const char* name, const char* loadKey) -> bool {
+			auto* st = static_cast<ReceiverState*>(r->receiver_data);
+			st->flushPending();
+			st->hasPending = true;
+			st->pending = ClapPresetInfo{};
+			st->pending.source = ClapPresetInfo::Source::ClapNative;
+			st->pending.name = name ? name : "";
+			st->pending.locationKind = st->currentLocationKind;
+			st->pending.location = st->currentLocation;
+			st->pending.loadKey = loadKey ? loadKey : "";
+			st->sawPluginId = false;
+			st->matchesPluginId = false;
+			st->soundpackName.clear();
+			st->firstFeature.clear();
+			st->pendingFlags = st->defaultFlags;
+			return true;
+		};
+		receiver.add_plugin_id = [](const clap_preset_discovery_metadata_receiver_t* r,
+			const clap_universal_plugin_id_t* uid) {
+			auto* st = static_cast<ReceiverState*>(r->receiver_data);
+			if (!st->hasPending || !uid || !uid->id) { return; }
+			st->sawPluginId = true;
+			const bool isClapAbi = !uid->abi || uid->abi[0] == '\0'
+				|| toLowerAscii(uid->abi) == "clap";
+			if (isClapAbi && *st->targetPluginId == uid->id)
+			{
+				st->matchesPluginId = true;
+			}
+		};
+		receiver.set_soundpack_id = [](const clap_preset_discovery_metadata_receiver_t* r, const char* spId) {
+			auto* st = static_cast<ReceiverState*>(r->receiver_data);
+			if (!st->hasPending || !spId) { return; }
+			if (auto it = st->soundpacks->find(spId); it != st->soundpacks->end())
+			{
+				st->soundpackName = it->second;
+			}
+			else
+			{
+				st->soundpackName = spId;
+			}
+		};
+		receiver.set_flags = [](const clap_preset_discovery_metadata_receiver_t* r, uint32_t flags) {
+			auto* st = static_cast<ReceiverState*>(r->receiver_data);
+			if (st->hasPending) { st->pendingFlags = flags; }
+		};
+		receiver.add_creator = [](const clap_preset_discovery_metadata_receiver_t* r, const char* creator) {
+			auto* st = static_cast<ReceiverState*>(r->receiver_data);
+			if (st->hasPending && creator && st->pending.creator.empty())
+			{
+				st->pending.creator = creator;
+			}
+		};
+		receiver.set_description = [](const clap_preset_discovery_metadata_receiver_t*, const char*) {};
+		receiver.set_timestamps = [](const clap_preset_discovery_metadata_receiver_t*, clap_timestamp, clap_timestamp) {};
+		receiver.add_feature = [](const clap_preset_discovery_metadata_receiver_t* r, const char* feature) {
+			auto* st = static_cast<ReceiverState*>(r->receiver_data);
+			if (!st->hasPending || !feature || feature[0] == '\0') { return; }
+			if (st->firstFeature.empty()) { st->firstFeature = feature; }
+		};
+		receiver.add_extra_info = [](const clap_preset_discovery_metadata_receiver_t*, const char*, const char*) {};
+
+		auto extensionMatches = [&](const QFileInfo& fi) -> bool {
+			if (idxCtx.matchAllFiles || idxCtx.extensions.empty()) { return true; }
+			const std::string ext = fi.suffix().toLower().toStdString();
+			return std::find(idxCtx.extensions.begin(), idxCtx.extensions.end(), ext) != idxCtx.extensions.end();
+		};
+
+		for (const auto& loc : idxCtx.locations)
+		{
+			if (!provider->get_metadata) { break; }
+			rState.defaultFlags = loc.flags;
+
+			if (loc.kind == CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN)
+			{
+				rState.currentLocationKind = CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN;
+				rState.currentLocation.clear();
+				rState.fallbackName.clear();
+				rState.fallbackCategory = loc.name;
+				provider->get_metadata(provider, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, &receiver);
+				rState.flushPending();
+				continue;
+			}
+
+			if (loc.kind != CLAP_PRESET_DISCOVERY_LOCATION_FILE || loc.location.empty()) { continue; }
+
+			const QString locPath = QString::fromStdString(loc.location);
+			const QFileInfo locInfo(locPath);
+			if (!locInfo.exists()) { continue; }
+
+			if (locInfo.isFile())
+			{
+				rState.currentLocationKind = CLAP_PRESET_DISCOVERY_LOCATION_FILE;
+				rState.currentLocation = loc.location;
+				rState.fallbackName = locInfo.completeBaseName().toStdString();
+				rState.fallbackCategory = loc.name;
+				provider->get_metadata(provider, CLAP_PRESET_DISCOVERY_LOCATION_FILE, loc.location.c_str(), &receiver);
+				rState.flushPending();
+			}
+			else if (locInfo.isDir())
+			{
+				const QDir rootDir(locPath);
+				QDirIterator it(locPath, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+				while (it.hasNext())
+				{
+					const QString filePath = it.next();
+					const QFileInfo fi(filePath);
+					if (!extensionMatches(fi)) { continue; }
+
+					const QString relDir = QFileInfo(rootDir.relativeFilePath(filePath)).path();
+					std::string cat = loc.name;
+					if (!relDir.isEmpty() && relDir != QStringLiteral("."))
+					{
+						const std::string sub = relDir.toStdString();
+						cat = cat.empty() ? sub : (cat + " / " + sub);
+					}
+
+					const std::string fileUtf8 = filePath.toStdString();
+					rState.currentLocationKind = CLAP_PRESET_DISCOVERY_LOCATION_FILE;
+					rState.currentLocation = fileUtf8;
+					rState.fallbackName = fi.completeBaseName().toStdString();
+					rState.fallbackCategory = std::move(cat);
+					provider->get_metadata(provider, CLAP_PRESET_DISCOVERY_LOCATION_FILE, fileUtf8.c_str(), &receiver);
+					rState.flushPending();
+				}
+			}
+		}
+
+		if (provider->destroy) { provider->destroy(provider); }
+	}
+
+	std::sort(results.begin(), results.end(), [](const ClapPresetInfo& a, const ClapPresetInfo& b) {
+		const std::string ca = toLowerAscii(a.category);
+		const std::string cb = toLowerAscii(b.category);
+		if (ca != cb) { return ca < cb; }
+		return toLowerAscii(a.name) < toLowerAscii(b.name);
+	});
+	return results;
+}
+
+std::vector<ClapPresetInfo> ClapManager::discoverPresets(const std::string& pluginId, bool forceRescan)
+{
+	std::vector<ClapPresetInfo> merged = scanUserStatePresets(pluginId);
+
+	auto it = m_presetCache.find(pluginId);
+	if (forceRescan || it == m_presetCache.end())
+	{
+		std::vector<ClapPresetInfo> nativePresets;
+		if (const ClapPluginInfo* info = getPluginInfo(pluginId))
+		{
+			nativePresets = scanNativeClapPresets(*info);
+		}
+		it = m_presetCache.insert_or_assign(pluginId, std::move(nativePresets)).first;
+	}
+
+	merged.insert(merged.end(), it->second.begin(), it->second.end());
+	return merged;
 }
 
 } // namespace lmms

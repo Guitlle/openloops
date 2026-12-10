@@ -129,12 +129,16 @@ OpenLoops automatically traverses the entire audio graph — Instruments, Track 
 
 ---
 
-## 6. CLAP Plugins & Content Manager
+## 6. CLAP Plugins, Preset Browser & Content Manager
 
 Open via **`Tools → Content & Plugin Manager...`**:
-* **Starter Catalog:** One-click download & install for curated open SoundFonts and free CLAP instruments/effects defined in `data/content/catalog.json`.
-* **Local Package Import:** Import `.clap` bundles, `.sf2`/`.sf3` SoundFonts, or archives (`.deb`, `.zip`, `.tar.gz`, `.tar.xz`, `.tar.bz2`) directly into your OpenLoops user plugin directory.
-* **Instant Hot-Reload:** Newly installed or rescanned CLAP instruments appear immediately in the Instrument Plugins sidebar without restarting OpenLoops Studio.
+* **1-Click Starter Catalog (`data/content/catalog.json`):** Stream-downloads official upstream open-source releases (e.g., **Surge XT**, **OB-Xf**, **Odin 2**, **Dexed**, **Dragonfly Reverb**, **MuseScore General SF3**), verifies per-platform SHA-256 checksums, automatically extracts `.deb` / `.zip` / `.tar.*` packages (including companion `usr/share/` factory patches and wavetables), and supports clean multi-file uninstall.
+* **Local Package Import:** Import `.clap` bundles, `.sf2`/`.sf3` SoundFonts, or downloaded archives (`.deb`, `.zip`, `.tar.gz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`) directly into your OpenLoops user plugin directory.
+* **Instant Hot-Reload:** Newly installed, uninstalled, or rescanned CLAP instruments and effects update immediately in the Instrument Plugins sidebar and Mixer without restarting OpenLoops Studio.
+* **Built-In CLAP Preset Selector (`◀` / `Presets ▾` / `▶` / `Save`):** Every CLAP instrument and effect header includes a compact preset bar:
+  * **Native CLAP Preset Discovery & Load:** For plugins supporting `CLAP_PRESET_DISCOVERY` and `CLAP_EXT_PRESET_LOAD` (such as **Surge XT**'s 2,955 factory presets), presets are lazily indexed, searchable by name/category/creator, steppable with `◀` / `▶`, and kept in two-way sync when switching patches inside the plugin's native GUI.
+  * **Universal User Presets (`Save`):** For *any* CLAP plugin supporting `clap.state` (even plugins without native CLAP preset discovery), click **`Save`** to store a `.clapstate` user preset under `presets/CLAP/<plugin-id>/` and browse/recall it right alongside factory patches.
+  * **Project Persistence:** The active CLAP preset name is saved alongside the plugin state in `.olp` projects.
 
 ---
 

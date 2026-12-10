@@ -80,6 +80,13 @@ private slots:
 		QVERIFY(surge != nullptr);
 		QCOMPARE(surge->category, QString("clap_plugin"));
 		QCOMPARE(surge->license, QString("GPL-3.0"));
+#if !defined(_WIN32) && !defined(__APPLE__)
+		QVERIFY(surge->hasDirectDownload());
+		QCOMPARE(surge->sha256.size(), 64);
+		QVERIFY(mgr.findItem("clap.ob_xf") && mgr.findItem("clap.ob_xf")->hasDirectDownload());
+		QVERIFY(mgr.findItem("clap.dexed") && mgr.findItem("clap.dexed")->hasDirectDownload());
+		QVERIFY(mgr.findItem("clap.dragonfly_reverb") && mgr.findItem("clap.dragonfly_reverb")->hasDirectDownload());
+#endif
 	}
 
 	void installSoundFontClapVerifySha256AndUninstall()
@@ -228,6 +235,70 @@ private slots:
 		QCOMPARE(res.installedClapFiles.size(), 1);
 		QVERIFY(QFileInfo::exists(res.installedClapFiles.first()));
 		QVERIFY(Engine::getClapManager()->getPluginInfo("org.openloops.test.sine_synth") != nullptr);
+	}
+
+	void installArchiveViaDirectDownloadAndUninstall()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		// Pack two CLAP plugins inside a .tar.gz archive (like Dragonfly Reverb / Surge XT)
+		const QString srcClap = QCoreApplication::applicationDirPath() + "/clap_test_plugins/openloops_test_clap.clap";
+		QVERIFY(QFileInfo::exists(srcClap));
+
+		const QString pkgRoot = tmp.path() + "/archive_root";
+		QVERIFY(QDir().mkpath(pkgRoot + "/suite"));
+		QVERIFY(QFile::copy(srcClap, pkgRoot + "/suite/SuiteSynthA.clap"));
+		QVERIFY(QFile::copy(srcClap, pkgRoot + "/suite/SuiteSynthB.clap"));
+
+		const QString tgzPath = tmp.path() + "/clap-suite-1.0.tar.gz";
+		QCOMPARE(QProcess::execute("tar", {"-czf", tgzPath, "-C", pkgRoot, "."}), 0);
+		QVERIFY(QFileInfo::exists(tgzPath));
+		const QString tgzSha = sha256File(tgzPath);
+		QCOMPARE(tgzSha.size(), 64);
+
+		const QString platKey = ContentManager::currentPlatformKey();
+		QJsonArray items;
+		items.append(QJsonObject{
+			{"id", "test.clap_suite"},
+			{"name", "Test CLAP Suite"},
+			{"category", "clap_plugin"},
+			{"version", "1.0.0"},
+			{"license", "GPL-3.0"},
+			{"install_filename", "SuiteSynthA.clap"},
+			{"platform_urls", QJsonObject{{platKey, QUrl::fromLocalFile(tgzPath).toString()}}},
+			{"platform_sha256", QJsonObject{{platKey, tgzSha}}}
+		});
+
+		const QString installRoot = tmp.path() + "/openloops_archive_install";
+		ContentManager mgr(installRoot);
+		QVERIFY(mgr.loadCatalogFromJson(QJsonDocument(QJsonObject{{"items", items}}).toJson()));
+		const ContentItem* suite = mgr.findItem("test.clap_suite");
+		QVERIFY(suite != nullptr);
+		QCOMPARE(suite->sha256, tgzSha);
+
+		Engine::getClapManager()->clear();
+		QSignalSpy okSpy(&mgr, &ContentManager::installFinished);
+		QSignalSpy failSpy(&mgr, &ContentManager::installFailed);
+		QVERIFY(mgr.installItem("test.clap_suite"));
+		QVERIFY(okSpy.wait(5000));
+		QCOMPARE(failSpy.count(), 0);
+		QVERIFY(mgr.isInstalled("test.clap_suite"));
+
+		const QString clapA = mgr.clapDir() + "/SuiteSynthA.clap";
+		const QString clapB = mgr.clapDir() + "/SuiteSynthB.clap";
+		QVERIFY(QFileInfo::exists(clapA));
+		QVERIFY(QFileInfo::exists(clapB));
+		QVERIFY(Engine::getClapManager()->getPluginInfo("org.openloops.test.sine_synth") != nullptr);
+
+		// Reload registry from disk and verify multi-file uninstall removes both CLAP binaries
+		ContentManager mgrReloaded(installRoot);
+		QVERIFY(mgrReloaded.isInstalled("test.clap_suite"));
+		QCOMPARE(mgrReloaded.installedRecords().value("test.clap_suite").installedFiles.size(), 2);
+		QVERIFY(mgrReloaded.uninstallItem("test.clap_suite"));
+		QVERIFY(!mgrReloaded.isInstalled("test.clap_suite"));
+		QVERIFY(!QFileInfo::exists(clapA));
+		QVERIFY(!QFileInfo::exists(clapB));
 	}
 };
 

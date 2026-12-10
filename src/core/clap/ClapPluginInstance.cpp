@@ -437,6 +437,13 @@ void ClapPluginInstance::queryExtensions()
 		m_plugin->get_extension(m_plugin, CLAP_EXT_TIMER_SUPPORT));
 	m_extPosixFdSupport = static_cast<const clap_plugin_posix_fd_support_t*>(
 		m_plugin->get_extension(m_plugin, CLAP_EXT_POSIX_FD_SUPPORT));
+	m_extPresetLoad = static_cast<const clap_plugin_preset_load_t*>(
+		m_plugin->get_extension(m_plugin, CLAP_EXT_PRESET_LOAD));
+	if (!m_extPresetLoad)
+	{
+		m_extPresetLoad = static_cast<const clap_plugin_preset_load_t*>(
+			m_plugin->get_extension(m_plugin, CLAP_EXT_PRESET_LOAD_COMPAT));
+	}
 
 	queryAudioPortLayout();
 	queryParamCookies();
@@ -1163,6 +1170,39 @@ bool ClapPluginInstance::loadState(std::span<const uint8_t> data)
 }
 
 // ============================================================================
+// Native Preset Loading (CLAP_EXT_PRESET_LOAD)
+// ============================================================================
+
+bool ClapPluginInstance::loadPresetFromLocation(
+	uint32_t locationKind, const std::string& location, const std::string& loadKey)
+{
+	if (!m_plugin || !m_extPresetLoad || !m_extPresetLoad->from_location) { return false; }
+
+	bool ok = false;
+	{
+		// Serialize against audio-thread process() (which uses non-blocking try_to_lock)
+		std::lock_guard<std::mutex> lock(m_processMutex);
+		ok = m_extPresetLoad->from_location(
+			m_plugin,
+			locationKind,
+			location.empty() ? nullptr : location.c_str(),
+			loadKey.empty() ? nullptr : loadKey.c_str());
+	}
+
+	if (ok)
+	{
+		m_paramsRescanFlags.fetch_or(CLAP_PARAM_RESCAN_VALUES, std::memory_order_acq_rel);
+	}
+	return ok;
+}
+
+void ClapPluginInstance::setPresetLoadedCallback(PresetLoadedCallback cb)
+{
+	std::lock_guard<std::mutex> lock(m_callbackMutex);
+	m_presetLoadedCb = std::move(cb);
+}
+
+// ============================================================================
 // Native GUI
 // ============================================================================
 
@@ -1675,6 +1715,10 @@ const void* ClapPluginInstance::hostGetExtension(const clap_host_t*, const char*
 		&ClapPluginInstance::hostPosixFdUnregister
 	};
 #endif
+	static const clap_host_preset_load_t hostPresetLoadExt = {
+		&ClapPluginInstance::hostPresetLoadOnError,
+		&ClapPluginInstance::hostPresetLoadLoaded
+	};
 
 	if (std::strcmp(extensionId, CLAP_EXT_LOG) == 0) { return &hostLogExt; }
 	if (std::strcmp(extensionId, CLAP_EXT_THREAD_CHECK) == 0) { return &hostThreadCheckExt; }
@@ -1686,6 +1730,11 @@ const void* ClapPluginInstance::hostGetExtension(const clap_host_t*, const char*
 #if !defined(_WIN32)
 	if (std::strcmp(extensionId, CLAP_EXT_POSIX_FD_SUPPORT) == 0) { return &hostPosixFdExt; }
 #endif
+	if (std::strcmp(extensionId, CLAP_EXT_PRESET_LOAD) == 0
+		|| std::strcmp(extensionId, CLAP_EXT_PRESET_LOAD_COMPAT) == 0)
+	{
+		return &hostPresetLoadExt;
+	}
 	return nullptr;
 }
 
@@ -1963,6 +2012,53 @@ bool ClapPluginInstance::hostPosixFdUnregister(const clap_host_t* host, int fd)
 	it->second.clear();
 	self->m_eventSupport->fdWatches.erase(it);
 	return true;
+}
+
+void ClapPluginInstance::hostPresetLoadOnError(
+	const clap_host_t* host, uint32_t locationKind, const char* location,
+	const char* loadKey, int32_t osError, const char* msg)
+{
+	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
+	qWarning() << "CLAP preset-load error:"
+			   << (self ? QString::fromStdString(self->m_pluginId) : QString())
+			   << "kind=" << locationKind
+			   << "location=" << (location ? location : "")
+			   << "loadKey=" << (loadKey ? loadKey : "")
+			   << "osError=" << osError
+			   << "msg=" << (msg ? msg : "");
+}
+
+void ClapPluginInstance::hostPresetLoadLoaded(
+	const clap_host_t* host, uint32_t locationKind, const char* location, const char* loadKey)
+{
+	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
+	if (!self) { return; }
+
+	const std::string locStr = location ? location : "";
+	const std::string keyStr = loadKey ? loadKey : "";
+
+	if (QCoreApplication* app = QCoreApplication::instance();
+		app && QThread::currentThread() != app->thread())
+	{
+		auto alive = self->m_alive;
+		QMetaObject::invokeMethod(app, [self, alive, locationKind, locStr, keyStr]() {
+			if (!alive || !alive->load(std::memory_order_acquire)) { return; }
+			PresetLoadedCallback cb;
+			{
+				std::lock_guard<std::mutex> lock(self->m_callbackMutex);
+				cb = self->m_presetLoadedCb;
+			}
+			if (cb) { cb(locationKind, locStr, keyStr); }
+		}, Qt::QueuedConnection);
+		return;
+	}
+
+	PresetLoadedCallback cb;
+	{
+		std::lock_guard<std::mutex> lock(self->m_callbackMutex);
+		cb = self->m_presetLoadedCb;
+	}
+	if (cb) { cb(locationKind, locStr, keyStr); }
 }
 
 } // namespace lmms
