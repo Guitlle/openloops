@@ -71,6 +71,7 @@ set(LMMS_SRCS
 	core/PresetPreviewPlayHandle.cpp
 	core/ProjectJournal.cpp
 	core/ProjectRenderer.cpp
+	core/ProjectScriptStore.cpp
 	core/ProjectVersion.cpp
 	core/RemotePlugin.cpp
 	core/RenderManager.cpp
@@ -83,6 +84,7 @@ set(LMMS_SRCS
 	core/SampleRecordHandle.cpp
 	core/SampleThumbnailCache.cpp
 	core/Scale.cpp
+	core/ScriptRunner.cpp
 	core/LmmsSemaphore.cpp
 	core/SerializingObject.cpp
 	core/Song.cpp

@@ -26,6 +26,7 @@
 #define LMMS_SONG_H
 
 #include <array>
+#include <atomic>
 #include <memory>
 
 #include <QString>
@@ -34,6 +35,7 @@
 #include "AudioEngine.h"
 #include "Controller.h"
 #include "Metronome.h"
+#include "ProjectScriptStore.h"
 #include "lmms_constants.h"
 #include "MeterModel.h"
 #include "Timeline.h"
@@ -327,6 +329,14 @@ public:
 	const std::string& syncKey() const noexcept { return m_vstSyncController.sharedMemoryKey(); }
 
 	Metronome& metronome() { return m_metronome; }
+	ProjectScriptStore* scriptStore() { return &m_scriptStore; }
+	const ProjectScriptStore* scriptStore() const { return &m_scriptStore; }
+
+	//! Queue a PatternStore pattern switch quantized to a bar/beat/pattern boundary.
+	//! quantizeTicks < 0: immediate; == 0: end of current pattern; > 0: next multiple of quantizeTicks.
+	void queuePattern(int patternIndex, int quantizeTicks = 0);
+	void cancelQueuedPattern();
+	int queuedPattern() const { return m_queuedPatternIndex.load(std::memory_order_acquire); }
 
 	void removeOldAutomatedValue(AutomatableModel* am);
 	void clearRecordingFlag();
@@ -463,12 +473,18 @@ private:
 	AutomatedValueMap m_oldAutomatedValues;
 
 	Metronome m_metronome;
+	ProjectScriptStore m_scriptStore;
 
 	// Parked pre-roll count-in state (used when recording from near Bar 1 with Count-In enabled)
 	tick_t m_countInPreRollTicks = 0;
 	tick_t m_countInPreRollElapsedTicks = 0;
 	float m_countInPreRollFrameOffset = 0.0f;
 	tick_t m_countInEndTick = -1;
+
+	// Lock-free RT quantized pattern queue state (PlayMode::Pattern)
+	std::atomic<int> m_queuedPatternIndex{-1};
+	std::atomic<int> m_queuedPatternRemainingTicks{0};
+	std::atomic<int> m_activePatternOverride{-1};
 
 	friend class Engine;
 	friend class gui::SongEditor;
@@ -488,6 +504,7 @@ signals:
 	void projectFileNameChanged();
 	void scaleListChanged(int index);
 	void keymapListChanged(int index);
+	void queuedPatternChanged(int patternIndex);
 } ;
 
 

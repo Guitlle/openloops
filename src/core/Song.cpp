@@ -231,7 +231,10 @@ void Song::processNextBuffer()
 		case PlayMode::Pattern:
 			if (Engine::patternStore()->numOfPatterns() > 0)
 			{
-				clipNum = Engine::patternStore()->currentPattern();
+				const int overridePat = m_activePatternOverride.load(std::memory_order_acquire);
+				clipNum = (overridePat >= 0 && overridePat < Engine::patternStore()->numOfPatterns())
+					? overridePat
+					: Engine::patternStore()->currentPattern();
 				if (PatternTrack* pt = PatternTrack::findPatternTrack(clipNum))
 				{
 					trackList.push_back(pt);
@@ -348,7 +351,40 @@ void Song::processNextBuffer()
 			// loop back to the beginning when we reach the end
 			if (m_playMode == PlayMode::Pattern)
 			{
-				enforceLoop(TimePos{0}, TimePos{Engine::patternStore()->lengthOfCurrentPattern(), 0});
+				bool switchedPattern = false;
+				if (m_queuedPatternIndex.load(std::memory_order_acquire) >= 0)
+				{
+					const int rem = m_queuedPatternRemainingTicks.fetch_sub(
+						elapsedTicks, std::memory_order_acq_rel) - elapsedTicks;
+					if (rem <= 0)
+					{
+						const int nextPat = m_queuedPatternIndex.exchange(-1, std::memory_order_acq_rel);
+						if (nextPat >= 0 && nextPat < Engine::patternStore()->numOfPatterns())
+						{
+							m_activePatternOverride.store(nextPat, std::memory_order_release);
+							timeline.setTicks(0);
+							clipNum = nextPat;
+							trackList.clear();
+							if (PatternTrack* pt = PatternTrack::findPatternTrack(nextPat))
+							{
+								trackList.push_back(pt);
+							}
+							switchedPattern = true;
+							QMetaObject::invokeMethod(this, [this, nextPat]() {
+								Engine::patternStore()->setCurrentPattern(nextPat);
+								int expected = nextPat;
+								m_activePatternOverride.compare_exchange_strong(
+									expected, -1, std::memory_order_acq_rel);
+								emit queuedPatternChanged(-1);
+							}, Qt::QueuedConnection);
+						}
+					}
+				}
+				if (!switchedPattern)
+				{
+					const bar_t patBars = std::max<bar_t>(1, Engine::patternStore()->lengthOfPattern(clipNum));
+					enforceLoop(TimePos{0}, TimePos{patBars, 0});
+				}
 			}
 			else if (m_playMode == PlayMode::MidiClip && m_loopMidiClip && !loopEnabled)
 			{
@@ -612,6 +648,11 @@ void Song::playSong()
 	m_countInPreRollElapsedTicks = 0;
 	m_countInPreRollFrameOffset = 0.0f;
 	m_countInEndTick = -1;
+	m_activePatternOverride.store(-1, std::memory_order_release);
+	if (m_queuedPatternIndex.exchange(-1, std::memory_order_acq_rel) >= 0)
+	{
+		emit queuedPatternChanged(-1);
+	}
 
 	if( isStopped() == false )
 	{
@@ -810,6 +851,61 @@ void Song::playPattern()
 	emit playbackStateChanged();
 }
 
+void Song::queuePattern(int patternIndex, int quantizeTicks)
+{
+	auto* ps = Engine::patternStore();
+	if (!ps || patternIndex < 0 || patternIndex >= ps->numOfPatterns())
+	{
+		return;
+	}
+
+	// Switch immediately if requested or if we are not actively playing in Pattern mode.
+	if (quantizeTicks < 0 || !m_playing || m_playMode != PlayMode::Pattern)
+	{
+		m_activePatternOverride.store(-1, std::memory_order_release);
+		const bool hadQueued = (m_queuedPatternIndex.exchange(-1, std::memory_order_acq_rel) >= 0);
+		ps->setCurrentPattern(patternIndex);
+		if (m_playing && m_playMode == PlayMode::Pattern)
+		{
+			getTimeline(PlayMode::Pattern).setTicks(0);
+		}
+		if (hadQueued)
+		{
+			emit queuedPatternChanged(-1);
+		}
+		return;
+	}
+
+	const int ticksPerBar = std::max(1, TimePos::ticksPerBar());
+	const int curPat = (m_activePatternOverride.load(std::memory_order_acquire) >= 0)
+		? m_activePatternOverride.load(std::memory_order_acquire)
+		: ps->currentPattern();
+	const int patLenTicks = std::max(ticksPerBar, static_cast<int>(ps->lengthOfPattern(curPat)) * ticksPerBar);
+	const int curTick = std::max(0, static_cast<int>(getPlayPos(PlayMode::Pattern).getTicks()));
+
+	int remaining = patLenTicks - (curTick % patLenTicks);
+	if (quantizeTicks > 0)
+	{
+		remaining = quantizeTicks - (curTick % quantizeTicks);
+	}
+	if (remaining <= 0)
+	{
+		remaining = (quantizeTicks > 0) ? quantizeTicks : patLenTicks;
+	}
+
+	m_queuedPatternRemainingTicks.store(remaining, std::memory_order_relaxed);
+	m_queuedPatternIndex.store(patternIndex, std::memory_order_release);
+	emit queuedPatternChanged(patternIndex);
+}
+
+void Song::cancelQueuedPattern()
+{
+	if (m_queuedPatternIndex.exchange(-1, std::memory_order_acq_rel) >= 0)
+	{
+		emit queuedPatternChanged(-1);
+	}
+}
+
 
 
 
@@ -917,6 +1013,11 @@ void Song::stop()
 	m_countInPreRollElapsedTicks = 0;
 	m_countInPreRollFrameOffset = 0.0f;
 	m_countInEndTick = -1;
+	m_activePatternOverride.store(-1, std::memory_order_release);
+	if (m_queuedPatternIndex.exchange(-1, std::memory_order_acq_rel) >= 0)
+	{
+		emit queuedPatternChanged(-1);
+	}
 
 	switch (timeline.stopBehaviour())
 	{
@@ -1150,6 +1251,12 @@ void Song::clearProject()
 	Engine::patternStore()->setSwingPercent(0.0f);
 	clearAllTracks();
 	ModulationRouter::instance()->clearAllModulationStates();
+	m_scriptStore.clear();
+	m_activePatternOverride.store(-1, std::memory_order_release);
+	if (m_queuedPatternIndex.exchange(-1, std::memory_order_acq_rel) >= 0)
+	{
+		emit queuedPatternChanged(-1);
+	}
 
 	Engine::mixer()->clear();
 
@@ -1402,6 +1509,10 @@ void Song::loadProject( const QString & fileName )
 			{
 				restoreKeymapStates(node.toElement());
 			}
+			else if (node.nodeName() == "scripts")
+			{
+				m_scriptStore.loadSettings(node.toElement());
+			}
 			else if( getGUI() != nullptr )
 			{
 				if( node.nodeName() == getGUI()->getControllerRackView()->nodeName() )
@@ -1516,6 +1627,7 @@ bool Song::saveProjectFile(const QString & filename, bool withResources)
 
 	saveScaleStates(dataFile, dataFile.content());
 	saveKeymapStates(dataFile, dataFile.content());
+	m_scriptStore.saveSettings(dataFile, dataFile.content());
 
 	m_savingProject = false;
 

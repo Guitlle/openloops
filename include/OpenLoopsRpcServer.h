@@ -111,6 +111,8 @@ private:
 	QJsonObject handleUndo(const QJsonObject& params);
 	QJsonObject handleRedo(const QJsonObject& params);
 	QJsonObject handleUndoHistory(const QJsonObject& params);
+	QJsonObject handleBeginUndoMacro(const QJsonObject& params);
+	QJsonObject handleEndUndoMacro(const QJsonObject& params);
 	QJsonObject handleListModulators(const QJsonObject& params);
 	QJsonObject handleAddModulator(const QJsonObject& params);
 	QJsonObject handleSetModulator(const QJsonObject& params);
@@ -118,6 +120,10 @@ private:
 	QJsonObject handleMapModulator(const QJsonObject& params);
 	QJsonObject handleUnmapModulator(const QJsonObject& params);
 	QJsonObject handleClearModulators(const QJsonObject& params);
+	QJsonObject handleListPatterns(const QJsonObject& params);
+	QJsonObject handleEnsurePattern(const QJsonObject& params);
+	QJsonObject handleQueuePattern(const QJsonObject& params);
+	QJsonObject handleCancelQueuedPattern(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef,
 		bool preferPatternStore = false,

@@ -43,6 +43,7 @@
 #include "Mixer.h"
 #include "Note.h"
 #include "PatternStore.h"
+#include "PatternTrack.h"
 #include "Plugin.h"
 #include "PluginFactory.h"
 #include "ProjectJournal.h"
@@ -437,6 +438,8 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "undo") { return makeResult(id, handleUndo(params)); }
 	if (method == "redo") { return makeResult(id, handleRedo(params)); }
 	if (method == "undo_history") { return makeResult(id, handleUndoHistory(params)); }
+	if (method == "begin_undo_macro") { return makeResult(id, handleBeginUndoMacro(params)); }
+	if (method == "end_undo_macro") { return makeResult(id, handleEndUndoMacro(params)); }
 	auto dispatchMod = [&](QJsonObject (OpenLoopsRpcServer::*fn)(const QJsonObject&)) {
 		const QJsonObject res = (this->*fn)(params);
 		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
@@ -449,6 +452,10 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "map_modulator") { return dispatchMod(&OpenLoopsRpcServer::handleMapModulator); }
 	if (method == "unmap_modulator") { return dispatchMod(&OpenLoopsRpcServer::handleUnmapModulator); }
 	if (method == "clear_modulators") { return dispatchMod(&OpenLoopsRpcServer::handleClearModulators); }
+	if (method == "list_patterns") { return dispatchMod(&OpenLoopsRpcServer::handleListPatterns); }
+	if (method == "ensure_pattern") { return dispatchMod(&OpenLoopsRpcServer::handleEnsurePattern); }
+	if (method == "queue_pattern") { return dispatchMod(&OpenLoopsRpcServer::handleQueuePattern); }
+	if (method == "cancel_queued_pattern") { return dispatchMod(&OpenLoopsRpcServer::handleCancelQueuedPattern); }
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }
@@ -496,6 +503,29 @@ QJsonObject OpenLoopsRpcServer::handleGetState(const QJsonObject&)
 			tracks.append(obj);
 		}
 		res["tracks"] = tracks;
+
+		if (auto* ps = Engine::patternStore())
+		{
+			QJsonArray patTracks;
+			int pIdx = 0;
+			for (Track* t : ps->tracks())
+			{
+				if (t->type() != Track::Type::Instrument) { continue; }
+				auto* it = static_cast<InstrumentTrack*>(t);
+				QJsonObject obj;
+				obj["index"] = pIdx++;
+				obj["name"] = it->name();
+				obj["instrument"] = it->instrument() ? it->instrument()->nodeName() : QString();
+				obj["volume"] = it->volumeModel()->value();
+				obj["pan"] = it->panningModel()->value();
+				obj["muted"] = it->isMuted();
+				obj["mixer_channel"] = it->mixerChannelModel()->value();
+				patTracks.append(obj);
+			}
+			res["pattern_tracks"] = patTracks;
+			res["current_pattern"] = ps->currentPattern();
+			res["queued_pattern"] = song->queuedPattern();
+		}
 	}
 
 	QJsonArray clapPlugins;
@@ -553,21 +583,40 @@ QJsonObject OpenLoopsRpcServer::handleAddTrack(const QJsonObject& params)
 
 	const QString name = params.value("name").toString("Track");
 	const QString instQuery = params.value("instrument").toString("tripleoscillator");
+	const QString target = params.value("target").toString(params.value("scope").toString("song")).trimmed().toLower();
+	const bool inPatternStore = (target == QLatin1String("pattern") || target == QLatin1String("pattern_editor")
+		|| params.value("in_pattern").toBool(false));
 
-	// Reuse existing track with same name if requested (idempotent live coding!)
+	TrackContainer* container = song;
+	if (inPatternStore)
+	{
+		auto* ps = Engine::patternStore();
+		if (!ps) { return QJsonObject{ {"_error", "PatternStore not initialized"} }; }
+		if (ps->numOfPatterns() == 0)
+		{
+			Track::create(Track::Type::Pattern, song);
+			ps->updateComboBox();
+		}
+		container = ps;
+	}
+
+	// Reuse existing track with same name in the target container if requested (idempotent live coding!)
 	if (params.value("reuse").toBool(true))
 	{
-		if (InstrumentTrack* existing = findInstrumentTrack(name))
+		bool foundInPat = false;
+		if (InstrumentTrack* existing = findInstrumentTrack(name, inPatternStore, &foundInPat);
+			existing && foundInPat == inPatternStore)
 		{
 			QJsonObject res;
 			res["name"] = existing->name();
 			res["reused"] = true;
+			res["scope"] = inPatternStore ? QStringLiteral("pattern") : QStringLiteral("song");
 			res["instrument"] = existing->instrument() ? existing->instrument()->nodeName() : QString();
 			return res;
 		}
 	}
 
-	auto* track = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+	auto* track = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, container));
 	if (!track) { return QJsonObject{ {"_error", "Failed to create InstrumentTrack"} }; }
 
 	// Check if instQuery matches a discovered CLAP instrument (exact ID or fuzzy name)
@@ -614,6 +663,7 @@ QJsonObject OpenLoopsRpcServer::handleAddTrack(const QJsonObject& params)
 	QJsonObject res;
 	res["name"] = track->name();
 	res["reused"] = false;
+	res["scope"] = inPatternStore ? QStringLiteral("pattern") : QStringLiteral("song");
 	res["loaded"] = loaded != nullptr;
 	res["instrument"] = loaded ? loaded->nodeName() : QString();
 	if (!matchedClapId.isEmpty()) { res["clap_id"] = matchedClapId; }
@@ -766,7 +816,8 @@ QJsonObject OpenLoopsRpcServer::handleSetParam(const QJsonObject& params)
 
 QJsonObject OpenLoopsRpcServer::handleSetTrackMix(const QJsonObject& params)
 {
-	InstrumentTrack* track = findInstrumentTrack(params.value("track"));
+	const bool preferPat = params.contains("pattern") || params.value("target").toString() == QLatin1String("pattern");
+	InstrumentTrack* track = findInstrumentTrack(params.value("track"), preferPat);
 	if (!track) { return QJsonObject{ {"_error", "Track not found"} }; }
 
 	if (params.contains("volume"))
@@ -3143,6 +3194,32 @@ QJsonObject OpenLoopsRpcServer::handleUndoHistory(const QJsonObject& params)
 	return serializeUndoHistory(journal);
 }
 
+QJsonObject OpenLoopsRpcServer::handleBeginUndoMacro(const QJsonObject& params)
+{
+	auto* journal = Engine::projectJournal();
+	const QString label = params.value("label").toString(QStringLiteral("Script"));
+	const QString category = params.value("category").toString(QStringLiteral("Script"));
+	if (journal)
+	{
+		journal->beginMacro(label, category);
+	}
+	QJsonObject out;
+	out["ok"] = (journal != nullptr);
+	out["label"] = label;
+	out["category"] = category;
+	return out;
+}
+
+QJsonObject OpenLoopsRpcServer::handleEndUndoMacro(const QJsonObject&)
+{
+	auto* journal = Engine::projectJournal();
+	if (journal)
+	{
+		journal->endMacro();
+	}
+	return serializeUndoHistory(journal);
+}
+
 namespace
 {
 
@@ -3438,6 +3515,198 @@ QJsonObject OpenLoopsRpcServer::handleClearModulators(const QJsonObject& params)
 	if (!track) { return QJsonObject{{"_error", QStringLiteral("Track not found")}}; }
 	track->modulatorRack()->clear();
 	return serializeModulatorRack(track);
+}
+
+namespace
+{
+
+int parseQuantizeTicks(const QJsonValue& val)
+{
+	const int ticksPerBar = std::max(1, TimePos::ticksPerBar());
+	const int ticksPerBeat = std::max(1, ticksPerBar / std::max(1, Engine::getSong()->getTimeSigModel().getNumerator()));
+
+	if (val.isDouble())
+	{
+		return val.toInt(ticksPerBar);
+	}
+	const QString s = val.toString().trimmed().toLower();
+	if (s.isEmpty() || s == QLatin1String("1 bar") || s == QLatin1String("bar") || s == QLatin1String("1bar"))
+	{
+		return ticksPerBar;
+	}
+	if (s == QLatin1String("immediate") || s == QLatin1String("now") || s == QLatin1String("none"))
+	{
+		return -1;
+	}
+	if (s == QLatin1String("end") || s == QLatin1String("pattern") || s == QLatin1String("end_of_pattern"))
+	{
+		return 0;
+	}
+	if (s == QLatin1String("1 beat") || s == QLatin1String("beat") || s == QLatin1String("1beat"))
+	{
+		return ticksPerBeat;
+	}
+	if (s == QLatin1String("2 bars") || s == QLatin1String("2bars"))
+	{
+		return ticksPerBar * 2;
+	}
+	if (s == QLatin1String("4 bars") || s == QLatin1String("4bars"))
+	{
+		return ticksPerBar * 4;
+	}
+	if (s == QLatin1String("8 bars") || s == QLatin1String("8bars"))
+	{
+		return ticksPerBar * 8;
+	}
+	return ticksPerBar;
+}
+
+int resolvePatternIndex(const QJsonValue& val)
+{
+	auto* ps = Engine::patternStore();
+	if (!ps) { return -1; }
+	const int count = ps->numOfPatterns();
+	if (val.isDouble())
+	{
+		const int idx = val.toInt(-1);
+		return (idx >= 0 && idx < count) ? idx : -1;
+	}
+	const QString needle = val.toString().trimmed();
+	if (needle.isEmpty()) { return -1; }
+	for (int i = 0; i < count; ++i)
+	{
+		if (PatternTrack* pt = PatternTrack::findPatternTrack(i))
+		{
+			if (pt->name().compare(needle, Qt::CaseInsensitive) == 0)
+			{
+				return i;
+			}
+		}
+	}
+	bool ok = false;
+	const int parsed = needle.toInt(&ok);
+	if (ok && parsed >= 0 && parsed < count) { return parsed; }
+	return -1;
+}
+
+} // namespace
+
+QJsonObject OpenLoopsRpcServer::handleListPatterns(const QJsonObject&)
+{
+	auto* ps = Engine::patternStore();
+	auto* song = Engine::getSong();
+	if (!ps || !song) { return QJsonObject{{"_error", QStringLiteral("PatternStore unavailable")}}; }
+
+	const int count = ps->numOfPatterns();
+	const int current = ps->currentPattern();
+	const int queued = song->queuedPattern();
+
+	QJsonArray arr;
+	for (int i = 0; i < count; ++i)
+	{
+		PatternTrack* pt = PatternTrack::findPatternTrack(i);
+		QJsonObject item;
+		item["index"] = i;
+		item["name"] = pt ? pt->name() : QStringLiteral("Pattern %1").arg(i);
+		item["length_bars"] = static_cast<int>(ps->lengthOfPattern(i));
+		item["active"] = (i == current);
+		item["queued"] = (i == queued);
+		arr.append(item);
+	}
+
+	QJsonObject out;
+	out["patterns"] = arr;
+	out["current"] = current;
+	out["queued"] = queued;
+	return out;
+}
+
+QJsonObject OpenLoopsRpcServer::handleEnsurePattern(const QJsonObject& params)
+{
+	auto* ps = Engine::patternStore();
+	auto* song = Engine::getSong();
+	if (!ps || !song) { return QJsonObject{{"_error", QStringLiteral("PatternStore unavailable")}}; }
+
+	const QString name = params.value("name").toString().trimmed();
+	if (!name.isEmpty())
+	{
+		const int existing = resolvePatternIndex(name);
+		if (existing >= 0)
+		{
+			PatternTrack* pt = PatternTrack::findPatternTrack(existing);
+			QJsonObject out;
+			out["index"] = existing;
+			out["name"] = pt ? pt->name() : name;
+			out["created"] = false;
+			out["length_bars"] = static_cast<int>(ps->lengthOfPattern(existing));
+			return out;
+		}
+	}
+
+	auto* pt = dynamic_cast<PatternTrack*>(Track::create(Track::Type::Pattern, song));
+	if (!pt)
+	{
+		return QJsonObject{{"_error", QStringLiteral("Failed to create PatternTrack")}};
+	}
+	if (!name.isEmpty())
+	{
+		pt->setName(name);
+	}
+	ps->updateComboBox();
+	const int idx = pt->patternIndex();
+
+	QJsonObject out;
+	out["index"] = idx;
+	out["name"] = pt->name();
+	out["created"] = true;
+	out["length_bars"] = static_cast<int>(ps->lengthOfPattern(idx));
+	return out;
+}
+
+QJsonObject OpenLoopsRpcServer::handleQueuePattern(const QJsonObject& params)
+{
+	auto* ps = Engine::patternStore();
+	auto* song = Engine::getSong();
+	if (!ps || !song) { return QJsonObject{{"_error", QStringLiteral("PatternStore unavailable")}}; }
+
+	const int idx = resolvePatternIndex(params.value("pattern"));
+	if (idx < 0)
+	{
+		return QJsonObject{{"_error", QStringLiteral("Pattern not found")}};
+	}
+
+	const int qTicks = parseQuantizeTicks(params.value("quantize"));
+	const bool startPlay = params.value("play").toBool(false);
+	if (startPlay && (!song->isPlaying() || song->playMode() != Song::PlayMode::Pattern))
+	{
+		ps->setCurrentPattern(idx);
+		song->playPattern();
+	}
+	else
+	{
+		song->queuePattern(idx, qTicks);
+	}
+
+	PatternTrack* pt = PatternTrack::findPatternTrack(idx);
+	QJsonObject out;
+	out["pattern"] = idx;
+	out["name"] = pt ? pt->name() : QStringLiteral("Pattern %1").arg(idx);
+	out["current"] = ps->currentPattern();
+	out["queued"] = song->queuedPattern();
+	out["quantize_ticks"] = qTicks;
+	return out;
+}
+
+QJsonObject OpenLoopsRpcServer::handleCancelQueuedPattern(const QJsonObject&)
+{
+	auto* song = Engine::getSong();
+	auto* ps = Engine::patternStore();
+	if (!song || !ps) { return QJsonObject{{"_error", QStringLiteral("Song unavailable")}}; }
+	song->cancelQueuedPattern();
+	QJsonObject out;
+	out["current"] = ps->currentPattern();
+	out["queued"] = song->queuedPattern();
+	return out;
 }
 
 } // namespace lmms

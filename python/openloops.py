@@ -11,6 +11,7 @@ Hides raw JSON-RPC details behind a FoxDot / Sonic Pi-style interface:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -868,6 +869,8 @@ class TrackProxy:
     def params(self, *, pattern: int | None = None) -> list[dict]:
         """List all automatable parameters on this track (native or CLAP)."""
         payload: dict = {"track": self.name}
+        if self._pattern is not None:
+            payload["pattern"] = int(self._pattern)
         pat_idx = self._pattern if pattern is None else pattern
         if pat_idx is not None:
             payload["pattern"] = int(pat_idx)
@@ -943,6 +946,8 @@ class TrackProxy:
         mixer_channel: int | None = None,
     ) -> dict:
         payload: dict = {"track": self.name}
+        if self._pattern is not None:
+            payload["pattern"] = int(self._pattern)
         if volume is not None:
             payload["volume"] = volume
         if pan is not None:
@@ -1021,6 +1026,61 @@ class TrackProxy:
             "track": self.name,
             "remove_file": bool(remove_file),
         })
+
+
+class PatternProxy:
+    """Ergonomic handle to a PatternStore pattern (for live coding & quantized switching)."""
+
+    def __init__(self, studio: "Studio", index: int, name: str):
+        self._studio = studio
+        self.index = int(index)
+        self.name = name
+
+    def track(self, name: str) -> TrackProxy:
+        """Target a Pattern Editor track inside this pattern."""
+        return TrackProxy(self._studio, name, pattern=self.index)
+
+    def ensure_track(self, name: str, instrument: str = "tripleoscillator") -> TrackProxy:
+        """Create or reuse an instrument track in Pattern Editor and bind it to this pattern."""
+        self._studio.call(
+            "add_track",
+            {"name": name, "instrument": instrument, "reuse": True, "target": "pattern"},
+        )
+        return TrackProxy(self._studio, name, pattern=self.index)
+
+    def set_steps(
+        self,
+        track: str,
+        steps: Union[str, Sequence[int]],
+        *,
+        notes: Union[int, str, Sequence[Union[int, str, Sequence[Union[int, str]]]]] = "C3",
+        bars: int = 1,
+        gate: float = 0.85,
+        volume: int = 100,
+    ) -> dict:
+        """Replace a track's pattern steps/notes cleanly (idempotent on re-run)."""
+        return self.track(track).loop(
+            notes, steps=steps, bars=bars, gate=gate, volume=volume, pattern=self.index
+        )
+
+    def set_notes(
+        self,
+        track: str,
+        notes: Union[int, str, Sequence[Union[int, str, Sequence[Union[int, str]]]]],
+        *,
+        steps: Union[str, Sequence[int]] = "x...x...x...x...",
+        bars: int = 1,
+        gate: float = 0.85,
+        volume: int = 100,
+    ) -> dict:
+        """Replace a track's melodic notes in this pattern cleanly (idempotent on re-run)."""
+        return self.track(track).loop(
+            notes, steps=steps, bars=bars, gate=gate, volume=volume, pattern=self.index
+        )
+
+    def queue(self, *, quantize: Union[str, int] = "1 bar", play: bool = False) -> dict:
+        """Queue this pattern to switch seamlessly on the next bar/beat/pattern boundary."""
+        return self._studio.queue_pattern(self.index, quantize=quantize, play=play)
 
 
 class Studio:
@@ -1527,4 +1587,118 @@ class Studio:
         if clear:
             payload["clear"] = True
         return self.call("undo_history", payload)
+
+    @contextmanager
+    def undo_macro(self, label: str = "Script", category: str = "Script"):
+        """Group all RPC mutations inside this block into a single Ctrl+Z undo step."""
+        self.call("begin_undo_macro", {"label": label, "category": category})
+        try:
+            yield self
+        finally:
+            self.call("end_undo_macro")
+
+    # ---- Live Pattern Queuing & Idempotent Upsert Helpers ----
+
+    def list_patterns(self) -> list[dict]:
+        """List all patterns in PatternStore with active/queued flags."""
+        return self.call("list_patterns").get("patterns", [])
+
+    def ensure_pattern(self, name: str) -> PatternProxy:
+        """Return an existing PatternStore pattern by name, or create it once (idempotent)."""
+        res = self.call("ensure_pattern", {"name": name})
+        return PatternProxy(self, res["index"], res.get("name", name))
+
+    def queue_pattern(
+        self,
+        pattern: Union[int, str],
+        *,
+        quantize: Union[str, int] = "1 bar",
+        play: bool = False,
+    ) -> dict:
+        """
+        Queue a pattern transition quantized to a musical boundary.
+
+        quantize: '1 beat', '1 bar', '2 bars', '4 bars', '8 bars', 'end', 'immediate', or ticks.
+        """
+        return self.call(
+            "queue_pattern",
+            {"pattern": pattern, "quantize": quantize, "play": bool(play)},
+        )
+
+    def cancel_queued_pattern(self) -> dict:
+        """Cancel any pending quantized pattern transition."""
+        return self.call("cancel_queued_pattern")
+
+    def ensure_track(
+        self,
+        name: str,
+        instrument: str = "tripleoscillator",
+        *,
+        target: str = "pattern",
+        pattern: int | None = None,
+    ) -> TrackProxy:
+        """
+        Create or reuse an instrument track by name without duplicating (idempotent).
+
+        Defaults to target='pattern' (Pattern Editor) for live-coding workflows;
+        pass target='song' to create in the Song Editor instead.
+        """
+        use_pattern = (target == "pattern") or (pattern is not None)
+        self.call(
+            "add_track",
+            {
+                "name": name,
+                "instrument": instrument,
+                "reuse": True,
+                "target": "pattern" if use_pattern else "song",
+            },
+        )
+        if use_pattern:
+            return TrackProxy(self, name, pattern=0 if pattern is None else int(pattern))
+        return TrackProxy(self, name)
+
+    def ensure_effect(
+        self,
+        effect: str,
+        *,
+        channel: Union[int, str, None] = None,
+        track: str | None = None,
+        pattern: int | None = None,
+    ) -> EffectProxy:
+        """Insert or reuse an existing matching effect on a mixer channel or track (idempotent)."""
+        return self.add_effect(
+            effect, channel=channel, track=track, pattern=pattern, reuse=True
+        )
+
+    def ensure_modulator(
+        self,
+        track: str,
+        mod_type: str = "lfo",
+        *,
+        name: str | None = None,
+        pattern: int | None = None,
+        **kwargs,
+    ) -> dict:
+        """Create or update an existing modulator on a track by name/type without duplicating."""
+        base: dict = {"track": track}
+        if pattern is not None:
+            base["pattern"] = int(pattern)
+        existing = self.call("list_modulators", base).get("modulators", [])
+        match_idx = None
+        for m in existing:
+            if name and str(m.get("name", "")).lower() == name.lower():
+                match_idx = m.get("index")
+                break
+            if not name and str(m.get("type", "")).lower() == mod_type.lower():
+                match_idx = m.get("index")
+                break
+        if match_idx is not None:
+            payload = dict(base, index=match_idx, **kwargs)
+            if name is not None:
+                payload["name"] = name
+            return self.call("set_modulator", payload)
+        payload = dict(base, type=mod_type, **kwargs)
+        if name is not None:
+            payload["name"] = name
+        return self.call("add_modulator", payload)
 

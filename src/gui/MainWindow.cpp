@@ -67,6 +67,7 @@
 #include "PluginView.h"
 #include "ProjectJournal.h"
 #include "ProjectNotes.h"
+#include "ScriptsPanel.h"
 #include "ProjectRenderer.h"
 #include "RecentProjectsMenu.h"
 #include "RemotePluginBase.h"
@@ -287,6 +288,7 @@ MainWindow::~MainWindow()
 		journal->disconnect(this);
 	}
 	delete getGUI()->getUndoHistoryView();
+	delete getGUI()->getScriptsPanel();
 	delete getGUI()->automationEditor();
 	delete getGUI()->pianoRoll();
 	delete getGUI()->songEditor();
@@ -546,6 +548,13 @@ void MainWindow::finalize()
 	contentBtn->setFixedHeight(26);
 	connect(contentBtn, &QPushButton::clicked, this, &MainWindow::showContentManager);
 
+	auto* scriptsBtn = new QPushButton(tr("Scripts"), m_toolBar);
+	scriptsBtn->setToolTip(tr("Show/hide Project Scripts & Live Macros (Ctrl+8)"));
+	scriptsBtn->setShortcut(keySequence(Qt::CTRL, Qt::Key_8));
+	scriptsBtn->setStyleSheet(quickBtnStyle);
+	scriptsBtn->setFixedHeight(26);
+	connect(scriptsBtn, &QPushButton::clicked, this, &MainWindow::toggleScriptsPanel);
+
 	auto* audioToolsBtn = new QPushButton(tr("Audio Rec"), m_toolBar);
 	audioToolsBtn->setToolTip(tr("Open Live Audio Recorder & Clip Editor (Ctrl+Shift+R)"));
 	audioToolsBtn->setStyleSheet(quickBtnStyle);
@@ -693,6 +702,7 @@ void MainWindow::finalize()
 	topRowHbox->addWidget(grooveBtn);
 	topRowHbox->addWidget(audioToolsBtn);
 	topRowHbox->addWidget(contentBtn);
+	topRowHbox->addWidget(scriptsBtn);
 	topRowHbox->addSpacing(4);
 	topRowHbox->addWidget(layoutBar);
 	updateUndoRedoButtons();
@@ -1379,6 +1389,11 @@ void MainWindow::toggleUndoHistoryWin()
 	toggleWindow(getGUI()->getUndoHistoryView());
 }
 
+void MainWindow::toggleScriptsPanel()
+{
+	toggleWindow(getGUI()->getScriptsPanel());
+}
+
 
 
 
@@ -1420,6 +1435,10 @@ void MainWindow::updateViewMenu()
 	m_viewMenu->addAction(embed::getIconPixmap("edit_undo"),
 			      tr("Undo History") + "\tCtrl+Shift+H",
 			      this, SLOT(toggleUndoHistoryWin())
+		);
+	m_viewMenu->addAction(embed::getIconPixmap("project_notes"),
+			      tr("Project Scripts") + "\tCtrl+8",
+			      this, SLOT(toggleScriptsPanel())
 		);
 
 	m_viewMenu->addSeparator();
@@ -2297,7 +2316,8 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 		{StudioDockWorkspace::PanelId::AutomationEditor, gui->automationEditor(), tr("Automation Editor"), QStringLiteral("dock_automation_editor"), "automation"},
 		{StudioDockWorkspace::PanelId::ControllerRack, gui->getControllerRackView(), tr("Controller Rack"), QStringLiteral("dock_controller_rack"), "controller"},
 		{StudioDockWorkspace::PanelId::ProjectNotes, gui->getProjectNotes(), tr("Project Notes"), QStringLiteral("dock_project_notes"), "project_notes"},
-		{StudioDockWorkspace::PanelId::UndoHistory, gui->getUndoHistoryView(), tr("Undo History"), QStringLiteral("dock_undo_history"), "edit_undo"}
+		{StudioDockWorkspace::PanelId::UndoHistory, gui->getUndoHistoryView(), tr("Undo History"), QStringLiteral("dock_undo_history"), "edit_undo"},
+		{StudioDockWorkspace::PanelId::Scripts, gui->getScriptsPanel(), tr("Scripts"), QStringLiteral("dock_scripts"), "project_notes"}
 	};
 
 	if (enabled)

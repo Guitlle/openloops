@@ -16,6 +16,7 @@ set(LMMS_TESTS
 	src/core/ContentManagerTest.cpp
 	src/core/DrumRackTest.cpp
 	src/core/GlobalUndoTest.cpp
+	src/core/ProjectScriptsTest.cpp
 	src/core/GrooveGeneratorTest.cpp
 	src/core/GrooveShaperTest.cpp
 	src/core/LoFiColorTest.cpp

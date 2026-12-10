@@ -38,6 +38,8 @@
 #include "PatternEditor.h"
 #include "PianoRoll.h"
 #include "ProjectNotes.h"
+#include "ScriptsPanel.h"
+#include "Song.h"
 #include "SongEditor.h"
 #include "SubWindow.h"
 #include "UndoHistoryView.h"
@@ -277,6 +279,13 @@ GuiApplication::GuiApplication()
 		undoSub->hide();
 	}
 
+	m_scriptsPanel = new ScriptsPanel(Engine::getSong() ? Engine::getSong()->scriptStore() : nullptr);
+	connect(m_scriptsPanel, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
+	if (auto* scriptsSub = m_mainWindow->addWindowedWidget(m_scriptsPanel))
+	{
+		scriptsSub->hide();
+	}
+
 	splashScreen.finish(m_mainWindow);
 	m_mainWindow->finalize();
 
@@ -342,6 +351,10 @@ void GuiApplication::childDestroyed(QObject *obj)
 	else if (obj == m_undoHistoryView)
 	{
 		m_undoHistoryView = nullptr;
+	}
+	else if (obj == m_scriptsPanel)
+	{
+		m_scriptsPanel = nullptr;
 	}
 }
 

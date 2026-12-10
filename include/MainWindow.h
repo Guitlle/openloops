@@ -210,6 +210,7 @@ public slots:
 	void togglePianoRollWin(bool forceShow = false);
 	void toggleControllerRack();
 	void toggleUndoHistoryWin();
+	void toggleScriptsPanel();
 	void toggleFullscreen();
 	void toggleMetronome();
 
