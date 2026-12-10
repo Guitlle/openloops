@@ -107,12 +107,141 @@ class RpcError(RuntimeError):
     pass
 
 
+class EffectProxy:
+    """Ergonomic handle to an Effect slot on a MixerChannel or InstrumentTrack."""
+
+    def __init__(
+        self,
+        studio: "Studio",
+        effect: Union[int, str],
+        *,
+        channel: Union[int, str, None] = None,
+        track: str | None = None,
+        pattern: int | None = None,
+        info: dict | None = None,
+    ):
+        self._studio = studio
+        self.effect = effect
+        self.channel = channel
+        self.track = track
+        self.pattern = pattern
+        self.info = info or {}
+        self.index: int | None = self.info.get("index")
+        self.name: str = str(self.info.get("name", effect))
+
+    def _target_payload(self) -> dict:
+        payload: dict = {}
+        if self.channel is not None:
+            payload["channel"] = self.channel
+        elif self.track is not None:
+            payload["track"] = self.track
+            if self.pattern is not None:
+                payload["pattern"] = self.pattern
+        return payload
+
+    def params(self) -> list[dict]:
+        """List automatable parameters on this effect slot."""
+        res = self._studio.effects(
+            channel=self.channel,
+            track=self.track,
+            pattern=self.pattern,
+            include_params=True,
+        )
+        for fx in res.get("effects", []):
+            if self.index is not None and fx.get("index") == self.index:
+                return fx.get("params", [])
+            if str(fx.get("name", "")).lower() == self.name.lower():
+                return fx.get("params", [])
+        return []
+
+    def set(
+        self,
+        *,
+        normalized: bool = False,
+        enabled: bool | None = None,
+        **kwargs: float,
+    ) -> list[dict]:
+        """
+        Fuzzy-set parameters on this effect slot (native plugin units by default; pass normalized=True for 0..1).
+
+        Example:
+            comp.set(threshold=-18.0, ratio=4.0, attack=5.0)
+            reverb.set(wet=0.35, enabled=True)
+        """
+        results = []
+        if enabled is not None and not kwargs:
+            results.append(
+                self._studio.set_effect_param(
+                    self.index if self.index is not None else self.effect,
+                    channel=self.channel,
+                    track=self.track,
+                    pattern=self.pattern,
+                    enabled=enabled,
+                )
+            )
+            return results
+
+        first = True
+        for pname, val in kwargs.items():
+            res = self._studio.set_effect_param(
+                self.index if self.index is not None else self.effect,
+                pname.replace("_", " "),
+                float(val),
+                channel=self.channel,
+                track=self.track,
+                pattern=self.pattern,
+                normalized=normalized,
+                enabled=enabled if first else None,
+            )
+            first = False
+            results.append(res)
+        return results
+
+    def remove(self) -> dict:
+        """Remove this effect from its FX chain."""
+        return self._studio.remove_effect(
+            self.index if self.index is not None else self.effect,
+            channel=self.channel,
+            track=self.track,
+            pattern=self.pattern,
+        )
+
+    def automate(
+        self,
+        param: Union[int, str],
+        points: Sequence[Union[tuple[float, float], dict]],
+        *,
+        bar: int = 0,
+        bars: int | None = None,
+        normalized: bool = False,
+        curve: str = "linear",
+        track_name: str | None = None,
+        clear: bool = True,
+    ) -> dict:
+        """Create or update an AutomationClip targeting a parameter on this effect."""
+        return self._studio.set_automation(
+            param,
+            points,
+            channel=self.channel,
+            track=self.track,
+            pattern=self.pattern,
+            effect=self.index if self.index is not None else self.effect,
+            bar=bar,
+            bars=bars,
+            normalized=normalized,
+            curve=curve,
+            track_name=track_name,
+            clear=clear,
+        )
+
+
 class TrackProxy:
     """Ergonomic handle to an OpenLoops InstrumentTrack (native or CLAP)."""
 
-    def __init__(self, studio: "Studio", name: str):
+    def __init__(self, studio: "Studio", name: str, *, pattern: int | None = None):
         self._studio = studio
         self.name = name
+        self._pattern = pattern
 
     def loop(
         self,
@@ -123,14 +252,16 @@ class TrackProxy:
         bars: int = 1,
         gate: float = 0.85,
         volume: int = 100,
+        pattern: int | None = None,
     ) -> dict:
         """
-        Write a rhythmic/melodic loop into a Piano Roll MidiClip.
+        Write a rhythmic/melodic loop into a Piano Roll MidiClip (Song Editor or Pattern Editor).
 
         Examples:
             kick.loop("C3", steps="x...x...x...x...")
             bass.loop(scale("F2", "minor")[:4], steps=euclid(7, 16))
             pad.loop([chord("F3", "min7"), chord("Ab3", "maj7")], steps="x.......x.......")
+            pat_bass.loop(scale("F2", "lydian"), steps=euclid(9, 16), bars=2, pattern=0)
         """
         if isinstance(notes, (int, str)):
             melody = [notes]
@@ -168,18 +299,26 @@ class TrackProxy:
                     "volume": vel,
                 })
 
-        return self._studio.call("set_pattern", {
+        payload: dict = {
             "track": self.name,
             "bar": bar,
             "bars": bars,
             "notes": note_objs,
-        })
+        }
+        pat_idx = self._pattern if pattern is None else pattern
+        if pat_idx is not None:
+            payload["pattern"] = int(pat_idx)
+        return self._studio.call("set_pattern", payload)
 
-    def params(self) -> list[dict]:
+    def params(self, *, pattern: int | None = None) -> list[dict]:
         """List all automatable parameters on this track (native or CLAP)."""
-        return self._studio.call("list_params", {"track": self.name})["params"]
+        payload: dict = {"track": self.name}
+        pat_idx = self._pattern if pattern is None else pattern
+        if pat_idx is not None:
+            payload["pattern"] = int(pat_idx)
+        return self._studio.call("list_params", payload)["params"]
 
-    def set(self, *, normalized: bool = True, **kwargs: float) -> list[dict]:
+    def set(self, *, normalized: bool = True, pattern: int | None = None, **kwargs: float) -> list[dict]:
         """
         Fuzzy-set parameters by name (normalized 0.0..1.0 by default for fast live coding).
 
@@ -188,15 +327,57 @@ class TrackProxy:
             synth.set(gain=0.3, normalized=False)
         """
         results = []
+        pat_idx = self._pattern if pattern is None else pattern
         for pname, val in kwargs.items():
-            res = self._studio.call("set_param", {
+            payload: dict = {
                 "track": self.name,
                 "param": pname.replace("_", " "),
                 "value": float(val),
                 "normalized": normalized,
-            })
+            }
+            if pat_idx is not None:
+                payload["pattern"] = int(pat_idx)
+            res = self._studio.call("set_param", payload)
             results.append(res)
         return results
+
+    def add_effect(self, effect: str, *, reuse: bool = True) -> EffectProxy:
+        """Add (or reuse) an effect on this track's FX chain."""
+        return self._studio.add_effect(
+            effect, track=self.name, pattern=self._pattern, reuse=reuse
+        )
+
+    def effects(self, *, include_params: bool = True) -> list[dict]:
+        """List effects on this track's FX chain."""
+        return self._studio.effects(
+            track=self.name, pattern=self._pattern, include_params=include_params
+        )["effects"]
+
+    def automate(
+        self,
+        param: Union[int, str],
+        points: Sequence[Union[tuple[float, float], dict]],
+        *,
+        bar: int = 0,
+        bars: int | None = None,
+        normalized: bool = False,
+        curve: str = "linear",
+        track_name: str | None = None,
+        clear: bool = True,
+    ) -> dict:
+        """Create or update an AutomationClip targeting a parameter on this track."""
+        return self._studio.set_automation(
+            param,
+            points,
+            track=self.name,
+            pattern=self._pattern,
+            bar=bar,
+            bars=bars,
+            normalized=normalized,
+            curve=curve,
+            track_name=track_name,
+            clear=clear,
+        )
 
     def mix(
         self,
@@ -354,6 +535,161 @@ class Studio:
         """Create or reuse an instrument track (supports native names OR CLAP plugin IDs/names)."""
         self.call("add_track", {"name": name, "instrument": instrument, "reuse": reuse})
         return TrackProxy(self, name)
+
+    def pattern_track(self, name: str, *, pattern: int = 0) -> TrackProxy:
+        """Return a TrackProxy targeting an existing Pattern Editor track."""
+        return TrackProxy(self, name, pattern=pattern)
+
+    def add_effect(
+        self,
+        effect: str,
+        *,
+        channel: Union[int, str, None] = None,
+        track: str | None = None,
+        pattern: int | None = None,
+        reuse: bool = True,
+    ) -> EffectProxy:
+        """Add (or reuse) a built-in or CLAP effect on a mixer channel or instrument track."""
+        payload: dict = {"effect": effect, "reuse": bool(reuse)}
+        if channel is not None:
+            payload["channel"] = channel
+        elif track is not None:
+            payload["track"] = track
+            if pattern is not None:
+                payload["pattern"] = int(pattern)
+        else:
+            raise ValueError("Specify either channel=... or track=...")
+        res = self.call("add_effect", payload)
+        return EffectProxy(
+            self,
+            res.get("index", effect),
+            channel=channel,
+            track=track,
+            pattern=pattern,
+            info=res,
+        )
+
+    def effects(
+        self,
+        *,
+        channel: Union[int, str, None] = None,
+        track: str | None = None,
+        pattern: int | None = None,
+        include_params: bool = True,
+    ) -> dict:
+        """List effects on a mixer channel or instrument track."""
+        payload: dict = {"include_params": bool(include_params)}
+        if channel is not None:
+            payload["channel"] = channel
+        elif track is not None:
+            payload["track"] = track
+            if pattern is not None:
+                payload["pattern"] = int(pattern)
+        else:
+            raise ValueError("Specify either channel=... or track=...")
+        return self.call("list_effects", payload)
+
+    def set_effect_param(
+        self,
+        effect: Union[int, str],
+        param: Union[int, str, None] = None,
+        value: float | None = None,
+        *,
+        channel: Union[int, str, None] = None,
+        track: str | None = None,
+        pattern: int | None = None,
+        normalized: bool = False,
+        enabled: bool | None = None,
+    ) -> dict:
+        """Set a parameter or enabled state on an effect slot."""
+        payload: dict = {"effect": effect}
+        if channel is not None:
+            payload["channel"] = channel
+        elif track is not None:
+            payload["track"] = track
+            if pattern is not None:
+                payload["pattern"] = int(pattern)
+        else:
+            raise ValueError("Specify either channel=... or track=...")
+        if param is not None:
+            payload["param"] = param
+            payload["value"] = float(0.0 if value is None else value)
+            payload["normalized"] = bool(normalized)
+        if enabled is not None:
+            payload["enabled"] = bool(enabled)
+        return self.call("set_effect_param", payload)
+
+    def remove_effect(
+        self,
+        effect: Union[int, str],
+        *,
+        channel: Union[int, str, None] = None,
+        track: str | None = None,
+        pattern: int | None = None,
+    ) -> dict:
+        """Remove an effect slot from a mixer channel or instrument track."""
+        payload: dict = {"effect": effect}
+        if channel is not None:
+            payload["channel"] = channel
+        elif track is not None:
+            payload["track"] = track
+            if pattern is not None:
+                payload["pattern"] = int(pattern)
+        else:
+            raise ValueError("Specify either channel=... or track=...")
+        return self.call("remove_effect", payload)
+
+    def set_automation(
+        self,
+        param: Union[int, str],
+        points: Sequence[Union[tuple[float, float], dict]],
+        *,
+        track: str | None = None,
+        channel: Union[int, str, None] = None,
+        effect: Union[int, str, None] = None,
+        pattern: int | None = None,
+        bar: int = 0,
+        bars: int | None = None,
+        normalized: bool = False,
+        curve: str = "linear",
+        track_name: str | None = None,
+        clear: bool = True,
+    ) -> dict:
+        """Create or update an AutomationClip targeting a track, effect, or mixer parameter."""
+        pts = []
+        for p in points:
+            if isinstance(p, dict):
+                pts.append(p)
+            else:
+                pts.append({"bar": float(p[0]), "value": float(p[1])})
+        payload: dict = {
+            "param": param,
+            "points": pts,
+            "bar": int(bar),
+            "normalized": bool(normalized),
+            "curve": str(curve),
+            "clear": bool(clear),
+        }
+        if track is not None:
+            payload["track"] = track
+            if pattern is not None:
+                payload["pattern"] = int(pattern)
+        if channel is not None:
+            payload["channel"] = channel
+        if effect is not None:
+            payload["effect"] = effect
+        if bars is not None:
+            payload["bars"] = int(bars)
+        if track_name is not None:
+            payload["track_name"] = track_name
+        return self.call("set_automation", payload)
+
+    def save(self, path: str, *, with_resources: bool = False) -> dict:
+        """Save the current project to an OpenLoops project file (.olp / .mpt)."""
+        return self.call("save_project", {
+            "path": path,
+            "with_resources": bool(with_resources),
+        })
 
     def mixer(self) -> list[dict]:
         """List all mixer channels, routes, sidechains, and per-channel PDC latencies."""

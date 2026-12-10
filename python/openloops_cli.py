@@ -172,6 +172,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pat.add_argument("--bars", type=int, default=1, help="Loop length in bars")
     p_pat.add_argument("--gate", type=float, default=0.85, help="Note gate ratio (0.1..1.0)")
     p_pat.add_argument("--volume", type=int, default=100, help="Base note velocity (0..200)")
+    p_pat.add_argument("--pattern", type=int, default=None, help="Target Pattern Editor pattern index (0-indexed)")
 
     # steps (Pattern Editor polymeter / polyrhythm / ASCII / Euclidean / Swing)
     p_steps = sub.add_parser("steps", help="Configure Pattern Editor step tracks (ASCII, polymeter, polyrhythm, Euclidean, swing)")
@@ -212,11 +213,64 @@ def build_parser() -> argparse.ArgumentParser:
     p_params = sub.add_parser("params", help="List automatable parameters on a track (native or CLAP)")
     p_params.add_argument("track", help="Track name")
     p_params.add_argument("--filter", default="", help="Filter parameter names by substring")
+    p_params.add_argument("--pattern", type=int, default=None, help="Target Pattern Editor track")
 
     p_set = sub.add_parser("set", help="Fuzzy-set track/plugin parameters (normalized 0..1 by default)")
     p_set.add_argument("track", help="Track name")
     p_set.add_argument("assignments", nargs="+", help="key=value pairs (e.g. gain=0.4 cutoff=0.6)")
     p_set.add_argument("--raw", action="store_true", help="Send raw plugin units instead of normalized 0..1")
+    p_set.add_argument("--pattern", type=int, default=None, help="Target Pattern Editor track")
+
+    # fx (Mixer Channel & Track FX Chains)
+    p_fx = sub.add_parser("fx", help="Manage FX chains on mixer channels or instrument tracks")
+    fx_sub = p_fx.add_subparsers(dest="fx_cmd", required=True)
+
+    def _add_fx_target_args(sp: argparse.ArgumentParser) -> None:
+        tgt = sp.add_mutually_exclusive_group(required=True)
+        tgt.add_argument("--channel", default=None, help="Mixer channel index or name (0=Master)")
+        tgt.add_argument("--track", default=None, help="Instrument track name")
+        sp.add_argument("--pattern", type=int, default=None, help="Target Pattern Editor track")
+
+    p_fx_list = fx_sub.add_parser("list", help="List effects and parameters on a channel or track")
+    _add_fx_target_args(p_fx_list)
+    p_fx_list.add_argument("--no-params", action="store_true", help="Omit parameter lists")
+
+    p_fx_add = fx_sub.add_parser("add", help="Add (or reuse) a built-in or CLAP effect")
+    _add_fx_target_args(p_fx_add)
+    p_fx_add.add_argument("effect", help="Built-in effect name (e.g. compressor, reverbsc, limiter) or CLAP ID/name")
+    p_fx_add.add_argument("--no-reuse", action="store_true", help="Always append a new effect slot")
+
+    p_fx_set = fx_sub.add_parser("set", help="Set parameters or enabled state on an effect slot")
+    _add_fx_target_args(p_fx_set)
+    p_fx_set.add_argument("effect", help="Effect slot index or name")
+    p_fx_set.add_argument("assignments", nargs="*", help="key=value pairs (native plugin units by default)")
+    p_fx_set.add_argument("--normalized", action="store_true", help="Interpret values as normalized 0..1")
+    p_fx_set.add_argument("--enable", dest="enabled", action="store_true", default=None)
+    p_fx_set.add_argument("--disable", dest="enabled", action="store_false")
+
+    p_fx_rm = fx_sub.add_parser("rm", help="Remove an effect slot from a chain")
+    _add_fx_target_args(p_fx_rm)
+    p_fx_rm.add_argument("effect", help="Effect slot index or name")
+
+    # auto (Automation Clips)
+    p_auto = sub.add_parser("auto", help="Create or update an AutomationClip for a track, effect, or mixer parameter")
+    p_auto.add_argument("--track", default=None, help="Target instrument track name")
+    p_auto.add_argument("--channel", default=None, help="Target mixer channel index or name")
+    p_auto.add_argument("--effect", default=None, help="Optional effect slot index or name on the target")
+    p_auto.add_argument("--pattern", type=int, default=None, help="Target Pattern Editor track")
+    p_auto.add_argument("--param", required=True, help="Target parameter name or index")
+    p_auto.add_argument("--points", required=True, help="Comma-separated bar:value pairs (e.g. '0:0.15,4:0.95')")
+    p_auto.add_argument("--bar", type=int, default=0, help="Clip start bar (0-indexed)")
+    p_auto.add_argument("--bars", type=int, default=None, help="Clip length in bars (auto from points if omitted)")
+    p_auto.add_argument("--normalized", action="store_true", help="Interpret point values as normalized 0..1")
+    p_auto.add_argument("--curve", choices=["linear", "discrete", "cubic"], default="linear")
+    p_auto.add_argument("--track-name", default=None, help="Optional AutomationTrack name")
+    p_auto.add_argument("--no-clear", action="store_true", help="Append points without clearing existing nodes")
+
+    # save (Project Save)
+    p_save = sub.add_parser("save", help="Save the current project to an OpenLoops project file (.olp)")
+    p_save.add_argument("path", help="Destination file path (.olp appended if omitted)")
+    p_save.add_argument("--with-resources", action="store_true", help="Bundle external resources if supported")
 
     # mixer
     p_mix = sub.add_parser("mixer", help="Inspect or configure mixer channels, sends, and sidechains")
@@ -432,6 +486,10 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"Built-in Instruments ({len(d['builtin_instruments'])}):")
                     for p in d["builtin_instruments"]:
                         print(f"  {p['name']:22s}  {p['display_name']}")
+                    if "builtin_effects" in d:
+                        print(f"\nBuilt-in Effects ({len(d['builtin_effects'])}):")
+                        for p in d["builtin_effects"]:
+                            print(f"  {p['name']:22s}  {p['display_name']}")
                     print(f"\nCLAP Instruments ({len(d['clap_instruments'])}):")
                     for p in d["clap_instruments"]:
                         print(f"  {p['id']:36s}  {p['name']} ({p['vendor']})")
@@ -486,7 +544,7 @@ def main(argv: list[str] | None = None) -> int:
                     steps_spec = euclid(pulses, steps_n, rot)
                 else:
                     steps_spec = args.steps or "x...x...x...x..."
-                res = TrackProxy(studio, args.track).loop(
+                res = TrackProxy(studio, args.track, pattern=args.pattern).loop(
                     notes_list,
                     steps=steps_spec,
                     bar=args.bar,
@@ -494,9 +552,10 @@ def main(argv: list[str] | None = None) -> int:
                     gate=args.gate,
                     volume=args.volume,
                 )
-                _emit(res, as_json=as_json, human_fn=lambda d: print(
-                    f"Wrote {d['note_count']} notes to '{d['track']}' (bars={args.bars})"
-                ))
+                def _show_pattern(d: dict) -> None:
+                    loc = f"pattern={d['pattern']}" if d.get("scope") == "pattern" else f"bar={d.get('bar', args.bar)}"
+                    print(f"Wrote {d['note_count']} notes to '{d['track']}' ({loc}, bars={d['bars']})")
+                _emit(res, as_json=as_json, human_fn=_show_pattern)
 
             elif args.cmd == "groove":
                 if args.groove_cmd == "styles":
@@ -528,7 +587,7 @@ def main(argv: list[str] | None = None) -> int:
                     ))
 
             elif args.cmd == "params":
-                plist = TrackProxy(studio, args.track).params()
+                plist = TrackProxy(studio, args.track, pattern=args.pattern).params()
                 flt = args.filter.lower()
                 if flt:
                     plist = [x for x in plist if flt in x["name"].lower()]
@@ -539,11 +598,124 @@ def main(argv: list[str] | None = None) -> int:
 
             elif args.cmd == "set":
                 kv = _parse_kv(args.assignments)
-                res = TrackProxy(studio, args.track).set(normalized=not args.raw, **kv)
+                res = TrackProxy(studio, args.track, pattern=args.pattern).set(normalized=not args.raw, **kv)
                 def _show_set(items: list[dict]) -> None:
                     for x in items:
                         print(f"  {x['track']}::{x['param']} = {x['value']:.4f}")
                 _emit(res, as_json=as_json, human_fn=_show_set)
+
+            elif args.cmd == "fx":
+                ch_ref = int(args.channel) if (args.channel is not None and args.channel.isdigit()) else args.channel
+                if args.fx_cmd == "list":
+                    res = studio.effects(
+                        channel=ch_ref,
+                        track=args.track,
+                        pattern=args.pattern,
+                        include_params=not args.no_params,
+                    )
+                    def _show_fx_list(d: dict) -> None:
+                        print(f"FX Chain [{d['target']}] (enabled={d['chain_enabled']}, pdc={d['latency_samples']}smp):")
+                        for fx in d.get("effects", []):
+                            st = "ON" if fx["enabled"] else "OFF"
+                            print(f"  [{fx['index']}] {fx['name']} ({fx['plugin']}) [{st}] wet={fx['wet']:.2f} pdc={fx['latency_samples']}smp")
+                            for p in fx.get("params", []):
+                                print(f"      {p['name']:28s} = {p['value']:8.3f}  [{p['min']} .. {p['max']}]")
+                    _emit(res, as_json=as_json, human_fn=_show_fx_list)
+                elif args.fx_cmd == "add":
+                    proxy = studio.add_effect(
+                        args.effect,
+                        channel=ch_ref,
+                        track=args.track,
+                        pattern=args.pattern,
+                        reuse=not args.no_reuse,
+                    )
+                    _emit(proxy.info, as_json=as_json, human_fn=lambda d: print(
+                        f"FX [{d['index']}] '{d['name']}' on {d['target']} "
+                        f"({'reused' if d.get('reused') else 'added'}, enabled={d['enabled']})"
+                    ))
+                elif args.fx_cmd == "set":
+                    fx_ref = int(args.effect) if args.effect.isdigit() else args.effect
+                    kv = _parse_kv(args.assignments) if args.assignments else {}
+                    if not kv and args.enabled is None:
+                        raise ValueError("Provide key=value assignments and/or --enable/--disable")
+                    results = []
+                    if not kv:
+                        results.append(studio.set_effect_param(
+                            fx_ref,
+                            channel=ch_ref,
+                            track=args.track,
+                            pattern=args.pattern,
+                            enabled=args.enabled,
+                        ))
+                    else:
+                        first = True
+                        for pname, val in kv.items():
+                            results.append(studio.set_effect_param(
+                                fx_ref,
+                                pname.replace("_", " "),
+                                val,
+                                channel=ch_ref,
+                                track=args.track,
+                                pattern=args.pattern,
+                                normalized=args.normalized,
+                                enabled=args.enabled if first else None,
+                            ))
+                            first = False
+                    def _show_fx_set(items: list[dict]) -> None:
+                        for x in items:
+                            if "param" in x:
+                                print(f"  {x['target']}::{x['effect']}::{x['param']} = {x['value']:.4f}")
+                            elif "enabled" in x:
+                                print(f"  {x['target']}::{x['effect']} enabled={x['enabled']}")
+                    _emit(results, as_json=as_json, human_fn=_show_fx_set)
+                elif args.fx_cmd == "rm":
+                    fx_ref = int(args.effect) if args.effect.isdigit() else args.effect
+                    res = studio.remove_effect(
+                        fx_ref,
+                        channel=ch_ref,
+                        track=args.track,
+                        pattern=args.pattern,
+                    )
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Removed '{d['removed']}' from {d['target']} ({d['remaining']} remaining)"
+                    ))
+
+            elif args.cmd == "auto":
+                ch_ref = int(args.channel) if (args.channel is not None and args.channel.isdigit()) else args.channel
+                fx_ref = int(args.effect) if (args.effect is not None and args.effect.isdigit()) else args.effect
+                pts = []
+                for tok in args.points.split(","):
+                    tok = tok.strip()
+                    if not tok:
+                        continue
+                    if ":" not in tok:
+                        raise ValueError(f"Expected bar:value point, got '{tok}'")
+                    b_str, v_str = tok.split(":", 1)
+                    pts.append((float(b_str.strip()), float(v_str.strip())))
+                res = studio.set_automation(
+                    args.param,
+                    pts,
+                    track=args.track,
+                    channel=ch_ref,
+                    effect=fx_ref,
+                    pattern=args.pattern,
+                    bar=args.bar,
+                    bars=args.bars,
+                    normalized=args.normalized,
+                    curve=args.curve,
+                    track_name=args.track_name,
+                    clear=not args.no_clear,
+                )
+                _emit(res, as_json=as_json, human_fn=lambda d: print(
+                    f"Automation '{d['track_name']}' ({d['point_count']} pts, {d['curve']}, "
+                    f"bar {d['bar']}..{d['bar'] + d['bars']}) -> {d['target']}::{d['param']}"
+                ))
+
+            elif args.cmd == "save":
+                res = studio.save(args.path, with_resources=args.with_resources)
+                _emit(res, as_json=as_json, human_fn=lambda d: print(
+                    f"Saved project -> {d['path']}"
+                ))
 
             elif args.cmd == "mixer":
                 if args.mixer_cmd == "list":

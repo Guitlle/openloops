@@ -55,8 +55,9 @@ Pass `--json` before any subcommand for machine-readable output.
 | `status` | Show transport state, BPM, tracks (`[MUTE]`, `[FROZEN]`), and total Master PDC |
 | `bpm [value]` | Get current BPM or set new project tempo |
 | `play` / `stop` | Start or stop Song playback |
-| `plugins` | List built-in instruments plus discovered CLAP instruments & effects |
+| `plugins` | List built-in instruments & effects plus discovered CLAP instruments & effects |
 | `pdc` | Print full-graph DAG PDC latency breakdown (Master, mixer channels, audio buses) |
+| `save <path> [--with-resources]` | Save the current project to an OpenLoops project file (`.olp` / `.mpt`) |
 
 ### Tracks, Patterns & Grooves
 | Command | Description |
@@ -65,14 +66,14 @@ Pass `--json` before any subcommand for machine-readable output.
 | `track mix <track> [--volume 0..200] [--pan -100..100] [--mute\|--unmute] [--channel N]` | Adjust track mix parameters and destination mixer channel |
 | `track freeze <track> [--tail 0.5] [--bars 0] [--pre-mixer] [--output-dir DIR]` | Non-destructively bounce an instrument track to a frozen companion WAV clip |
 | `track unfreeze <track> [--remove-file]` | Remove frozen companion track and unmute the live instrument track |
-| `pattern <track> --notes <expr> [--steps STR \| --euclid P,S[,R]] [--bar 0] [--bars 1] [--gate 0.85] [--volume 100]` | Write notes, chords (`chord:F3:min7`, `[F3+Ab3+C4]`), or scales (`scale:F2:minor`) into a `MidiClip` |
+| `pattern <track> --notes <expr> [--steps STR \| --euclid P,S[,R]] [--bar 0] [--bars 1] [--pattern N] [--gate 0.85] [--volume 100]` | Write notes, chords (`chord:F3:min7`, `[F3+Ab3+C4]`), or scales (`scale:F2:minor`) into a Song or Pattern Editor `MidiClip` |
 | `steps [track] [--pattern N] [--ascii STR] [--count 1..128] [--div DIV] [--euclid P,S[,R]] [--fill-every N] [--rotate N] [--humanize] [--swing 0..100] [--clear]` | Configure Pattern Editor step tracks: ASCII notation (`X/x/o/.`), polymetric step counts, polyrhythmic divisions (`1/8`, `1/8T`, `1/16`, `1/16T`, `1/32`, `5:4`, `7:4`), Euclidean rhythms, and global swing |
 | `groove styles` | List built-in rhythm styles (`house`, `hiphop`, `trap`, `rock`, `breakbeat`) |
 | `groove apply <track> <style> [--complexity 0..1] [--intensity 0..1] [--swing 0..0.6] [--humanize 0..1] [--fill 0..1] [--bars 2] [--bar 0] [--seed 1] [--no-kick\|--no-snare\|--no-hats\|--no-perc]` | Generate a multi-bar drum groove directly into `<track>` |
-| `params <track> [--filter SUBSTR]` | List automatable parameters on `<track>` (native or CLAP) |
-| `set <track> key=value [...] [--raw]` | Fuzzy-match and set parameters (normalized `0..1` by default, or native units with `--raw`) |
+| `params <track> [--filter SUBSTR] [--pattern N]` | List automatable parameters on `<track>` (native or CLAP; Song or Pattern Editor) |
+| `set <track> key=value [...] [--raw] [--pattern N]` | Fuzzy-match (hyphen/underscore-tolerant) and set parameters (normalized `0..1` by default, or native units with `--raw`) |
 
-### Mixer & Sidechain Routing
+### Mixer, FX Chains, Automation & Sidechain Routing
 | Command | Description |
 | :--- | :--- |
 | `mixer list` | List all mixer channels, pan, stereo separation, polarity/swap flags, sends, sidechains, and PDC latencies |
@@ -81,6 +82,11 @@ Pass `--json` before any subcommand for machine-readable output.
 | `mixer send <from> <to> [--amount 1.0] [--sidechain]` | Create or update a normal or sidechain mixer send |
 | `mixer sidechain <from> <to> [--amount 1.0]` | Shorthand to route `<from>` into `<to>`'s Aux 3/4 sidechain bus |
 | `mixer unsend <from> <to>` | Remove a mixer send |
+| `fx list (--channel CH \| --track NAME) [--no-params]` | List effects, enabled state, PDC latency, and parameters on a mixer channel or track FX chain |
+| `fx add (--channel CH \| --track NAME) <effect> [--no-reuse]` | Insert (or reuse) a built-in (`compressor`, `reverbsc`, `delay`, `limiter`, …) or CLAP effect |
+| `fx set (--channel CH \| --track NAME) <effect> [key=val ...] [--normalized] [--enable\|--disable]` | Set parameters (native units by default) or toggle bypass on an effect slot |
+| `fx rm (--channel CH \| --track NAME) <effect>` | Remove an effect slot from a chain |
+| `auto (--track NAME \| --channel CH) [--effect FX] --param P --points "0:0.1,4:0.9" [--bar 0] [--bars N] [--normalized] [--curve linear\|discrete\|cubic]` | Create or update an `AutomationClip` targeting a track, effect, or mixer parameter |
 
 ### Live Recording, Comping, Audio Clip Tools & Consolidation
 | Command | Description |
@@ -157,7 +163,7 @@ Newline-delimited JSON-RPC 2.0 over a Unix domain stream socket (`AF_UNIX`, `SOC
 ```
 
 ### Supported RPC Methods (`OpenLoopsRpcServer`)
-* **Session:** `ping`, `get_state`, `set_bpm`, `play`, `stop`, `list_plugins`, `get_pdc`
-* **Tracks & Patterns:** `add_track`, `set_pattern`, `pattern_steps`, `list_params`, `set_param`, `set_track_mix`, `list_groove_styles`, `generate_groove`, `freeze_track`, `unfreeze_track`
-* **Mixer:** `create_mixer_channel`, `list_mixer`, `set_mixer_channel`, `add_send`, `remove_send`
+* **Session:** `ping`, `get_state`, `set_bpm`, `play`, `stop`, `list_plugins`, `get_pdc`, `save_project`
+* **Tracks, Patterns & Automation:** `add_track`, `set_pattern`, `pattern_steps`, `list_params`, `set_param`, `set_track_mix`, `set_automation`, `list_groove_styles`, `generate_groove`, `freeze_track`, `unfreeze_track`
+* **Mixer & FX Chains:** `create_mixer_channel`, `list_mixer`, `set_mixer_channel`, `add_send`, `remove_send`, `add_effect`, `list_effects`, `set_effect_param`, `remove_effect`
 * **Recording, Comping & Audio:** `record_status`, `record_start`, `record_stop`, `record_split_take`, `record_dump_retro`, `track_arm`, `track_take_lanes`, `track_comp_take`, `clip_audio_tools`, `consolidate`
