@@ -285,25 +285,11 @@ void Song::processNextBuffer()
 		{
 			while (frameOffsetInPeriod < framesPerPeriod && m_countInPreRollTicks > 0)
 			{
-				if (m_countInPreRollFrameOffset >= framesPerTick)
-				{
-					const auto elapsedTicks = static_cast<int>(m_countInPreRollFrameOffset / framesPerTick);
-					m_countInPreRollFrameOffset -= elapsedTicks * framesPerTick;
-					m_countInPreRollElapsedTicks += elapsedTicks;
-					if (m_countInPreRollElapsedTicks >= m_countInPreRollTicks)
-					{
-						m_countInPreRollTicks = 0;
-						m_countInPreRollElapsedTicks = 0;
-						m_countInPreRollFrameOffset = 0.0f;
-						timeline.setFrameOffset(0.0f);
-						break;
-					}
-				}
-
-				if (static_cast<f_cnt_t>(m_countInPreRollFrameOffset) == 0)
+				// Fire beat 1 immediately on tick 0 before advancing frames
+				if (m_countInPreRollElapsedTicks == 0 && m_countInPreRollFrameOffset == 0.0f)
 				{
 					m_metronome.processTick(
-						m_countInPreRollElapsedTicks, ticksPerBar(),
+						0, ticksPerBar(),
 						m_timeSigModel.getNumerator(), frameOffsetInPeriod, true);
 				}
 
@@ -312,6 +298,23 @@ void Song::processNextBuffer()
 				const auto framesToAdvance = std::min(framesUntilNextPeriod, std::max<f_cnt_t>(1, framesUntilNextTick));
 				m_countInPreRollFrameOffset += framesToAdvance;
 				frameOffsetInPeriod += framesToAdvance;
+
+				while (m_countInPreRollFrameOffset >= framesPerTick && m_countInPreRollTicks > 0)
+				{
+					m_countInPreRollFrameOffset -= framesPerTick;
+					++m_countInPreRollElapsedTicks;
+					if (m_countInPreRollElapsedTicks >= m_countInPreRollTicks)
+					{
+						m_countInPreRollTicks = 0;
+						m_countInPreRollElapsedTicks = 0;
+						m_countInPreRollFrameOffset = 0.0f;
+						timeline.setFrameOffset(0.0f);
+						break;
+					}
+					m_metronome.processTick(
+						m_countInPreRollElapsedTicks, ticksPerBar(),
+						m_timeSigModel.getNumerator(), frameOffsetInPeriod, true);
+				}
 			}
 
 			if (m_countInPreRollTicks > 0)
@@ -614,6 +617,8 @@ void Song::playSong()
 		stop();
 	}
 
+	m_metronome.preloadSamples();
+
 	m_playMode = PlayMode::Song;
 	m_playing = true;
 	m_paused = false;
@@ -638,6 +643,13 @@ void Song::record()
 
 void Song::playAndRecord()
 {
+	if (!isStopped())
+	{
+		stop();
+	}
+
+	m_metronome.preloadSamples();
+
 	// Find an armed SampleTrack, or automatically create and arm one for seamless playlist audio recording.
 	SampleTrack* armedTrack = nullptr;
 	int sampleTrackCount = 0;
@@ -725,13 +737,9 @@ void Song::playAndRecord()
 		}
 	}
 
-	playSong();
-	m_recording = true;
-	m_countInPreRollTicks = preRollHoldTicks;
-	m_countInPreRollElapsedTicks = 0;
-	m_countInPreRollFrameOffset = 0.0f;
-	m_countInEndTick = countInEndTick;
-
+	// Start AudioRecorder BEFORE enabling Song playback so rec->isRecording() is already true
+	// on the very first RT audio period (preventing processNextBuffer() from wiping m_countInPreRollTicks).
+	bool recorderStarted = false;
 	if (rec && !rec->isRecording())
 	{
 		if (armPunch)
@@ -739,15 +747,37 @@ void Song::playAndRecord()
 			// Punch window itself gates capture at punchIn -> suppress timer count-in so audio starts sample-accurately on punchIn
 			const int savedCi = rec->countInBars();
 			rec->setCountInBars(0);
-			rec->startRecording(armedTrack, clipStartPos, Engine::audioEngine()->inputSampleRate());
+			recorderStarted = rec->startRecording(armedTrack, clipStartPos, Engine::audioEngine()->inputSampleRate());
 			rec->setCountInBars(savedCi);
-			rec->armPunchWindow(punchIn, punchOut, !loopOn, getPlayPos(PlayMode::Song).getTicks());
+			if (recorderStarted)
+			{
+				rec->armPunchWindow(punchIn, punchOut, !loopOn, getPlayPos(PlayMode::Song).getTicks());
+			}
 		}
 		else
 		{
-			rec->startRecording(armedTrack, clipStartPos, Engine::audioEngine()->inputSampleRate());
+			recorderStarted = rec->startRecording(armedTrack, clipStartPos, Engine::audioEngine()->inputSampleRate());
 		}
 	}
+	else if (rec && rec->isRecording())
+	{
+		recorderStarted = true;
+	}
+
+	// Atomically publish playback + count-in state with respect to the RT audio thread
+	Engine::audioEngine()->requestChangeInModel();
+	m_playMode = PlayMode::Song;
+	m_recording = recorderStarted;
+	m_countInPreRollTicks = recorderStarted ? preRollHoldTicks : 0;
+	m_countInPreRollElapsedTicks = 0;
+	m_countInPreRollFrameOffset = 0.0f;
+	m_countInEndTick = recorderStarted ? countInEndTick : -1;
+	m_paused = false;
+	m_playing = true;
+	Engine::audioEngine()->doneChangeInModel();
+
+	m_vstSyncController.setPlaybackState(true);
+	savePlayStartPosition();
 	emit playbackStateChanged();
 }
 

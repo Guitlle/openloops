@@ -25,18 +25,28 @@
 #ifndef LMMS_METRONOME_H
 #define LMMS_METRONOME_H
 
+#include <atomic>
 #include <cstddef>
+#include <memory>
 
 namespace lmms {
+class SampleBuffer;
+
 class Metronome
 {
 public:
-	bool active() const { return m_active; }
-	void setActive(bool active) { m_active = active; }
+	bool active() const { return m_active.load(std::memory_order_relaxed); }
+	void setActive(bool active) { m_active.store(active, std::memory_order_relaxed); }
+
+	//! Pre-load metronome click samples on the main thread so processTick() never does disk I/O on the RT thread.
+	void preloadSamples();
+
 	void processTick(int currentTick, int ticksPerBar, int beatsPerBar, size_t bufferOffset, bool forceActive = false);
 
 private:
-	bool m_active = false;
+	std::atomic<bool> m_active{false};
+	std::shared_ptr<const SampleBuffer> m_accentBuffer;
+	std::shared_ptr<const SampleBuffer> m_beatBuffer;
 };
 } // namespace lmms
 

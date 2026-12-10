@@ -32,6 +32,7 @@
 
 #include <QDomElement>
 
+#include "AudioRecorder.h"
 #include "AudioTools.h"
 #include "EffectChain.h"
 #include "Mixer.h"
@@ -142,6 +143,27 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 	}
 	else
 	{
+		// Auto-mute existing clips on this track while actively recording onto it
+		// (preserve playback during pre-roll before punch-in or count-in for lead-in phrasing).
+		if (AudioRecorder* rec = Engine::audioEngine()->audioRecorder();
+			rec && rec->isRecording() && rec->targetTrack() == this
+			&& !rec->isWaitingForPunchIn() && !rec->isInCountIn())
+		{
+			if (isPlaying())
+			{
+				Engine::audioEngine()->removePlayHandlesOfTypes(this, PlayHandle::Type::SamplePlayHandle);
+				for (int i = 0; i < numOfClips(); ++i)
+				{
+					if (auto* sc = dynamic_cast<SampleClip*>(getClip(i)))
+					{
+						sc->setIsPlaying(false);
+					}
+				}
+				setPlaying(false);
+			}
+			return false;
+		}
+
 		// Determine active lane when Take Lanes are present:
 		// - If a specific lane is soloed, audition only that lane.
 		// - Else if Lane 0 has comped clips, play Lane 0 (the active comp).
