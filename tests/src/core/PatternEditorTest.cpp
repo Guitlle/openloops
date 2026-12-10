@@ -362,6 +362,31 @@ private slots:
 		QCOMPARE(res3["swing"].toDouble(), 35.0);
 		QCOMPARE(res3["tracks"].toArray().size(), 1);
 	}
+
+	void melodyNotesExpandPatternClipLength()
+	{
+		auto* tr = addPatternTrack(QStringLiteral("PianoLead"));
+		auto* clip = static_cast<MidiClip*>(tr->getClip(0));
+		const tick_t barTicks = TimePos::ticksPerBar();
+
+		QCOMPARE(clip->type(), MidiClip::Type::BeatClip);
+		QCOMPARE(clip->length().getTicks(), barTicks);
+		QCOMPARE(Engine::patternStore()->lengthOfPattern(0), bar_t{1});
+
+		// Adding regular Piano Roll notes beyond bar 1 must expand the clip & pattern length
+		auto* n1 = clip->addNote(Note(TimePos(barTicks), TimePos(0), DefaultKey), false);
+		auto* n4 = clip->addNote(Note(TimePos(barTicks), TimePos(3 * barTicks), DefaultKey + 7), false);
+		QVERIFY(n1 != nullptr);
+		QVERIFY(n4 != nullptr);
+		QCOMPARE(clip->type(), MidiClip::Type::MelodyClip);
+		QCOMPARE(clip->length().getTicks(), 4 * barTicks);
+		QCOMPARE(Engine::patternStore()->lengthOfPattern(0), bar_t{4});
+
+		// Removing the bar-4 note shrinks the clip & pattern length back to 1 bar
+		clip->removeNote(n4);
+		QCOMPARE(clip->length().getTicks(), barTicks);
+		QCOMPARE(Engine::patternStore()->lengthOfPattern(0), bar_t{1});
+	}
 };
 
 QTEST_MAIN(PatternEditorTest)

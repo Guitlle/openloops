@@ -124,7 +124,7 @@ MainWindow::MainWindow() :
 		embed::getIconPixmap("star").transformed(QTransform().rotate(90)), splitter, false, "", ""));
 
 	sideBar->appendTab(new FileBrowser(FileBrowser::Type::Normal,
-		confMgr->userProjectsDir() + "*" + confMgr->factoryProjectsDir(), "*.mmp *.mmpz *.xml *.mid *.mpt",
+		confMgr->userProjectsDir() + "*" + confMgr->factoryProjectsDir(), "*.olp *.mmp *.mmpz *.xml *.mid *.mpt",
 		tr("My Projects"), embed::getIconPixmap("project_file").transformed(QTransform().rotate(90)), splitter, false,
 		confMgr->userProjectsDir(), confMgr->factoryProjectsDir()));
 
@@ -900,7 +900,8 @@ void MainWindow::openProject()
 {
 	if( mayChangeProject(false) )
 	{
-		FileDialog ofd( this, tr( "Open Project" ), "", tr( "OpenLoops / LMMS (*.mmp *.mmpz)" ) );
+		FileDialog ofd( this, tr( "Open Project" ), "",
+			tr( "OpenLoops Project (*.olp);;LMMS Project Import (*.mmpz *.mmp);;All Projects (*.olp *.mmpz *.mmp)" ) );
 
 		ofd.setDirectory( ConfigManager::inst()->userProjectsDir() );
 		ofd.setFileMode( FileDialog::ExistingFiles );
@@ -922,7 +923,8 @@ void MainWindow::openProject()
 
 bool MainWindow::saveProject()
 {
-	if( Engine::getSong()->projectFileName() == "" )
+	const QString curName = Engine::getSong()->projectFileName();
+	if( curName == "" || curName.endsWith(".mmp", Qt::CaseInsensitive) || curName.endsWith(".mmpz", Qt::CaseInsensitive) )
 	{
 		return( saveProjectAs() );
 	}
@@ -944,13 +946,25 @@ bool MainWindow::saveProjectAs()
 {
 	auto optionsWidget = new SaveOptionsWidget(Engine::getSong()->getSaveOptions());
 	VersionedSaveDialog sfd( this, optionsWidget, tr( "Save Project" ), "",
-			tr( "OpenLoops / LMMS Project" ) + " (*.mmpz *.mmp);;" +
-				tr( "OpenLoops / LMMS Project Template" ) + " (*.mpt)" );
+			tr( "OpenLoops Project" ) + " (*.olp);;" +
+				tr( "OpenLoops Project Template" ) + " (*.mpt)" );
 	QString f = Engine::getSong()->projectFileName();
 	if( f != "" )
 	{
-		sfd.setDirectory( QFileInfo( f ).absolutePath() );
-		sfd.selectFile( QFileInfo( f ).fileName() );
+		const QFileInfo fi( f );
+		sfd.setDirectory( fi.absolutePath() );
+		QString suggestedName = fi.fileName();
+		if (suggestedName.endsWith(".mmpz", Qt::CaseInsensitive))
+		{
+			suggestedName.chop(5);
+			suggestedName += QStringLiteral(".olp");
+		}
+		else if (suggestedName.endsWith(".mmp", Qt::CaseInsensitive))
+		{
+			suggestedName.chop(4);
+			suggestedName += QStringLiteral(".olp");
+		}
+		sfd.selectFile( suggestedName );
 	}
 	else
 	{
@@ -958,10 +972,7 @@ bool MainWindow::saveProjectAs()
 	}
 
 	// Don't write over file with suffix if no suffix is provided.
-	QString suffix = ConfigManager::inst()->value( "app",
-							"nommpz" ).toInt() == 0
-						? "mmpz"
-						: "mmp" ;
+	const QString suffix = QStringLiteral("olp");
 	sfd.setDefaultSuffix( suffix );
 
 	if( sfd.exec () == FileDialog::Accepted &&
@@ -1227,9 +1238,9 @@ void MainWindow::toggleProjectNotesWin()
 
 
 
-void MainWindow::togglePianoRollWin()
+void MainWindow::togglePianoRollWin( bool forceShow )
 {
-	toggleWindow( getGUI()->pianoRoll() );
+	toggleWindow( getGUI()->pianoRoll(), forceShow );
 }
 
 

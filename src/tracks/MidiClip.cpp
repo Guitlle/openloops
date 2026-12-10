@@ -144,19 +144,26 @@ void MidiClip::updateLength()
 	// If the clip hasn't already been manually resized, automatically resize it.
 	if (getAutoResize())
 	{
-		if (m_instrumentTrack->trackContainer()->type() == TrackContainer::Type::Pattern)
+		const bool isPattern = m_instrumentTrack->trackContainer()->type() == TrackContainer::Type::Pattern;
+		if (isPattern && m_clipType == Type::BeatClip)
 		{
 			changeLength(beatClipLength());
 			updatePatternTrack();
 			return;
 		}
-		tick_t max_length = TimePos::ticksPerBar();
+		tick_t max_length = isPattern
+			? static_cast<tick_t>(beatClipLength())
+			: TimePos::ticksPerBar();
 
 		for (const auto& note : m_notes)
 		{
 			if (note->length() > 0)
 			{
 				max_length = std::max<tick_t>(max_length, note->endPos());
+			}
+			else if (note->type() == Note::Type::Step)
+			{
+				max_length = std::max<tick_t>(max_length, note->pos() + 1);
 			}
 		}
 		changeLength( TimePos( max_length ).nextFullBar() *

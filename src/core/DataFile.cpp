@@ -202,7 +202,7 @@ bool DataFile::validate( QString extension )
 	switch( m_type )
 	{
 	case Type::SongProject:
-		if( extension == "mmp" || extension == "mmpz" )
+		if( extension == "olp" || extension == "mmp" || extension == "mmpz" )
 		{
 			return true;
 		}
@@ -226,7 +226,7 @@ bool DataFile::validate( QString extension )
 		}
 		break;
 	case Type::Unknown:
-		if (! ( extension == "mmp" || extension == "mpt" || extension == "mmpz" ||
+		if (! ( extension == "olp" || extension == "mmp" || extension == "mpt" || extension == "mmpz" ||
 				extension == "xpf" || extension == "xml" ||
 				( extension == "xiz" && ! getPluginFactory()->pluginSupportingExtension(extension).isNull()) ||
 				extension == "sf2" || extension == "sf3" || extension == "pat" || extension == "mid" ||
@@ -266,16 +266,9 @@ QString DataFile::nameWithExtension( const QString & _fn ) const
 	switch( type() )
 	{
 		case Type::SongProject:
-			if( extension != "mmp" &&
-					extension != "mpt" &&
-					extension != "mmpz" )
+			if( extension != "olp" && extension != "mpt" )
 			{
-				if( ConfigManager::inst()->value( "app",
-						"nommpz" ).toInt() == 0 )
-				{
-					return _fn + ".mmpz";
-				}
-				return _fn + ".mmp";
+				return _fn + ".olp";
 			}
 			break;
 		case Type::SongProjectTemplate:
@@ -402,7 +395,7 @@ bool DataFile::writeFile(const QString& filename, bool withResources)
 	}
 
 	const QString extension = fullName.section('.', -1);
-	if (extension == "mmpz" || extension == "xptz")
+	if (extension == "olp" || extension == "mmpz" || extension == "xptz")
 	{
 		QString xml;
 		QTextStream ts( &xml );

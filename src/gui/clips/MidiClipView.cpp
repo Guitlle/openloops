@@ -49,6 +49,7 @@
 #include "DeprecationHelper.h"
 #include "GuiApplication.h"
 #include "InstrumentTrackView.h"
+#include "MainWindow.h"
 #include "MidiClip.h"
 #include "PatternEditor.h"
 #include "PianoRoll.h"
@@ -147,12 +148,7 @@ void MidiClipView::openInPianoRoll()
 {
 	auto pRoll = getGUI()->pianoRoll();
 	pRoll->setCurrentMidiClip(m_clip);
-	if (auto* parent = pRoll->parentWidget())
-	{
-		parent->show();
-		parent->raise();
-	}
-	pRoll->show();
+	getGUI()->mainWindow()->togglePianoRollWin(true);
 	pRoll->setFocus();
 }
 
