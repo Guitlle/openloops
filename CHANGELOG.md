@@ -46,7 +46,8 @@ All notable changes in **OpenLoops Studio** (forked from LMMS `master` / post-`1
   * Animated emerald audition playhead sweeping across the waveform with glowing trail, pitch-ratio sync, and `▶ Playing...` / `■ Stop` active feedback.
   * **100-Step Waveform Undo/Redo** (512 MB RAM budget retaining at least 5 steps) with `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`, clickable History dropdown jump menu, and live `SampleClip::sampleChanged` synchronization.
   * Unified Song Editor Record toggle button bound to **`Ctrl+R`**; `SampleTrackWindow` recording strip (`[R] Arm`, `[M] Mon`, `● Recorder...`); double-clicking any `SampleClip` (even empty) opens the Audio Recorder & Clip Editor pre-targeted to that clip and track; `Load Audio...` multi-format label; and plain-English tooltips across all advanced controls.
-  * Offline & real-time DSP tools: Peak/RMS/pitch analysis, Normalize, Trim Silence, Remove DC, non-destructive clip Gain/Pitch/Fade-In/Fade-Out/Curve/De-click/Reverse/Invert/Swap/Mono-Sum, WSOLA pitch-preserving Time-Stretch, Fit-to-Tempo, Fit-to-Bars, Duration-preserving Pitch-Shift, Transient Detection, Transient Auto-Slice onto the track, and Consolidate Range to WAV.
+  * **Real-time non-destructive clip properties:** Clip Gain, tape-style resampling Pitch (`-24..+24 st`), Fade-In/Fade-Out & Curve, De-click, Reverse, Invert Polarity, Swap L↔R, and Mono Sum.
+  * **Offline (undoable) DSP tools:** Peak/RMS/pitch analysis, Normalize, Trim Silence, Remove DC, WSOLA pitch-preserving Time-Stretch, Fit-to-Tempo, Fit-to-Bars, Duration-preserving Pitch-Shift, Transient Detection, Transient Auto-Slice onto the track, and Consolidate Range to WAV.
 * **Mixer Strip Utilities:** Per-channel Pan (`-100..+100%`), Stereo Separation (`-100..+100%`), Polarity Invert (`Ø`), and L/R Channel Swap (`⇄`) directly on mixer strips and via RPC/CLI.
 
 ---
