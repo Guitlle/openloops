@@ -23,6 +23,11 @@
  */
 #include "InstrumentTrack.h"
 
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QSet>
+
 #include "AudioEngine.h"
 #include "AutomationClip.h"
 #include "ConfigManager.h"
@@ -1327,6 +1332,80 @@ void InstrumentTrack::replaceInstrument(DataFile dataFile)
 	
 	m_mixerChannelModel.setValue(mixerChannel);
 	Engine::getSong()->setModified();
+}
+
+QList<QPair<QString, QString>> InstrumentTrack::findPresetsForInstrument(const QString& pluginName)
+{
+	QList<QPair<QString, QString>> out;
+	const QString target = pluginName.trimmed().toLower();
+	if (target.isEmpty() || target == QLatin1String("clapinstrument") || target == QLatin1String("lv2instrument"))
+	{
+		return out;
+	}
+
+	QStringList searchRoots;
+	if (auto* cfg = ConfigManager::inst())
+	{
+		searchRoots << cfg->userPresetsDir();
+		searchRoots << cfg->factoryPresetsDir();
+	}
+	const QString appDir = QCoreApplication::applicationDirPath();
+	searchRoots << QDir(appDir).filePath(QStringLiteral("../data/presets"));
+	searchRoots << QDir::current().filePath(QStringLiteral("data/presets"));
+
+	QSet<QString> seenNames;
+	for (const QString& rootPath : searchRoots)
+	{
+		const QDir rootDir(rootPath);
+		if (!rootDir.exists()) { continue; }
+
+		// Match subdirectory case-insensitively (e.g. "tripleoscillator" -> "TripleOscillator", "lb302" -> "LB302")
+		const QStringList subDirs = rootDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+		for (const QString& sub : subDirs)
+		{
+			if (sub.toLower() != target) { continue; }
+			const QDir presetDir(rootDir.filePath(sub));
+			const QFileInfoList files = presetDir.entryInfoList(
+				{QStringLiteral("*.xpf")}, QDir::Files | QDir::Readable, QDir::Name | QDir::IgnoreCase);
+			for (const QFileInfo& fi : files)
+			{
+				const QString base = fi.completeBaseName();
+				const QString key = base.toLower();
+				if (seenNames.contains(key)) { continue; }
+				seenNames.insert(key);
+				out.append({base, fi.absoluteFilePath()});
+			}
+		}
+	}
+
+	std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+		return a.first.compare(b.first, Qt::CaseInsensitive) < 0;
+	});
+	return out;
+}
+
+bool InstrumentTrack::loadPresetFile(const QString& filePath, bool preserveTrackName)
+{
+	if (filePath.isEmpty() || !QFileInfo::exists(filePath))
+	{
+		return false;
+	}
+	DataFile dataFile(filePath);
+	if (dataFile.type() != DataFile::Type::InstrumentTrackSettings)
+	{
+		return false;
+	}
+
+	const QString prevName = name();
+	const QString presetName = QFileInfo(filePath).completeBaseName();
+	addJournalCheckPoint(QStringLiteral("Load Preset: %1").arg(presetName), QStringLiteral("Instrument"));
+
+	replaceInstrument(dataFile);
+	if (preserveTrackName && !prevName.isEmpty())
+	{
+		setName(prevName);
+	}
+	return true;
 }
 
 

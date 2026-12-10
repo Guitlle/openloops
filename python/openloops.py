@@ -1634,6 +1634,7 @@ class Studio:
         name: str,
         instrument: str = "tripleoscillator",
         *,
+        preset: str | None = None,
         target: str = "pattern",
         pattern: int | None = None,
     ) -> TrackProxy:
@@ -1642,17 +1643,18 @@ class Studio:
 
         Defaults to target='pattern' (Pattern Editor) for live-coding workflows;
         pass target='song' to create in the Song Editor instead.
+        Optionally pass preset='DirtyReece' to load a factory/user .xpf preset on creation.
         """
         use_pattern = (target == "pattern") or (pattern is not None)
-        self.call(
-            "add_track",
-            {
-                "name": name,
-                "instrument": instrument,
-                "reuse": True,
-                "target": "pattern" if use_pattern else "song",
-            },
-        )
+        payload: dict = {
+            "name": name,
+            "instrument": instrument,
+            "reuse": True,
+            "target": "pattern" if use_pattern else "song",
+        }
+        if preset:
+            payload["preset"] = preset
+        self.call("add_track", payload)
         if use_pattern:
             return TrackProxy(self, name, pattern=0 if pattern is None else int(pattern))
         return TrackProxy(self, name)

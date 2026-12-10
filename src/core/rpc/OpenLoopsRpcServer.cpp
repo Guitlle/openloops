@@ -660,13 +660,45 @@ QJsonObject OpenLoopsRpcServer::handleAddTrack(const QJsonObject& params)
 
 	track->setName(name);
 
+	// Optional native .xpf preset loading (exact or fuzzy match in factory/user presets)
+	QString loadedPresetName;
+	const QString presetQuery = params.value("preset").toString().trimmed();
+	if (!presetQuery.isEmpty() && loaded && matchedClapId.isEmpty())
+	{
+		const auto presets = InstrumentTrack::findPresetsForInstrument(loaded->nodeName());
+		const QString needle = presetQuery.toLower();
+		QString bestPath;
+		for (const auto& [pName, pPath] : presets)
+		{
+			if (pName.compare(presetQuery, Qt::CaseInsensitive) == 0)
+			{
+				bestPath = pPath;
+				loadedPresetName = pName;
+				break;
+			}
+			if (bestPath.isEmpty() && pName.toLower().contains(needle))
+			{
+				bestPath = pPath;
+				loadedPresetName = pName;
+			}
+		}
+		if (!bestPath.isEmpty())
+		{
+			if (!track->loadPresetFile(bestPath, /*preserveTrackName=*/true))
+			{
+				loadedPresetName.clear();
+			}
+		}
+	}
+
 	QJsonObject res;
 	res["name"] = track->name();
 	res["reused"] = false;
 	res["scope"] = inPatternStore ? QStringLiteral("pattern") : QStringLiteral("song");
 	res["loaded"] = loaded != nullptr;
-	res["instrument"] = loaded ? loaded->nodeName() : QString();
+	res["instrument"] = track->instrument() ? track->instrument()->nodeName() : QString();
 	if (!matchedClapId.isEmpty()) { res["clap_id"] = matchedClapId; }
+	if (!loadedPresetName.isEmpty()) { res["preset"] = loadedPresetName; }
 	return res;
 }
 

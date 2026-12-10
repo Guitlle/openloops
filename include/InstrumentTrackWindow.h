@@ -31,6 +31,7 @@
 #include "ModelView.h"
 #include "SerializingObject.h"
 
+class QComboBox;
 class QLabel;
 class QLineEdit;
 class QMdiSubWindow;
@@ -136,6 +137,8 @@ private:
 	QMdiSubWindow* findSubWindowInParents();
 	void updateSubWindow();
 	void updateModToggleBadge();
+	void refreshPresetBar();
+	void loadPresetAtIndex(int comboIndex);
 
 	InstrumentTrack * m_track;
 	InstrumentTrackView * m_itv;
@@ -154,6 +157,14 @@ private:
 	QLabel * m_pitchRangeLabel;
 	MixerChannelLcdSpinBox * m_mixerChannelNumber;
 	QPushButton* m_modToggleBtn = nullptr;
+
+	// Native .xpf preset switcher bar (hidden for CLAP instruments which have ClapPresetBar)
+	QWidget* m_presetBar = nullptr;
+	QPushButton* m_presetPrevBtn = nullptr;
+	QComboBox* m_presetCombo = nullptr;
+	QPushButton* m_presetNextBtn = nullptr;
+	QString m_currentPresetPath;
+	bool m_loadingPresetBar = false;
 
 
 

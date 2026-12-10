@@ -24,6 +24,7 @@
 
 #include "InstrumentTrackWindow.h"
 
+#include <QComboBox>
 #include <QDir>
 #include <QDropEvent>
 #include <QHBoxLayout>
@@ -31,6 +32,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 #include "AutomatableButton.h"
@@ -295,10 +297,57 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	generalSettingsWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 	m_tabWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
+	// Compact native .xpf Preset Bar (shown for TripleOscillator, Kicker, LB302, Monstro, AFP)
+	m_presetBar = new QWidget(this);
+	m_presetBar->setObjectName(QStringLiteral("nativePresetBar"));
+	m_presetBar->setFixedHeight(26);
+	m_presetBar->setStyleSheet(QStringLiteral(
+		"#nativePresetBar { background: #141923; border-top: 1px solid #222B3A; border-bottom: 1px solid #222B3A; }"
+		"#nativePresetBar QPushButton { background: #1E2532; color: #CBD5E1; border: 1px solid #2E3A4E;"
+		"  border-radius: 3px; font-size: 10px; font-weight: 700; padding: 0px 4px; }"
+		"#nativePresetBar QPushButton:hover { background: #283347; border-color: #38BDF8; color: #FFFFFF; }"
+		"#nativePresetBar QComboBox { background: #10141B; color: #E2E8F0; border: 1px solid #253042;"
+		"  border-radius: 3px; padding: 1px 6px; font-size: 10px; }"));
+	auto* presetLayout = new QHBoxLayout(m_presetBar);
+	presetLayout->setContentsMargins(6, 2, 6, 2);
+	presetLayout->setSpacing(4);
+
+	m_presetPrevBtn = new QPushButton(QStringLiteral("◀"), m_presetBar);
+	m_presetPrevBtn->setFixedSize(20, 20);
+	m_presetPrevBtn->setToolTip(tr("Previous factory/user preset"));
+	m_presetCombo = new QComboBox(m_presetBar);
+	m_presetCombo->setFixedHeight(20);
+	m_presetCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	m_presetNextBtn = new QPushButton(QStringLiteral("▶"), m_presetBar);
+	m_presetNextBtn->setFixedSize(20, 20);
+	m_presetNextBtn->setToolTip(tr("Next factory/user preset"));
+
+	connect(m_presetPrevBtn, &QPushButton::clicked, this, [this]() {
+		if (!m_presetCombo || m_presetCombo->count() <= 1) { return; }
+		const int cur = m_presetCombo->currentIndex();
+		const int next = (cur <= 1) ? (m_presetCombo->count() - 1) : (cur - 1);
+		m_presetCombo->setCurrentIndex(next);
+		loadPresetAtIndex(next);
+	});
+	connect(m_presetNextBtn, &QPushButton::clicked, this, [this]() {
+		if (!m_presetCombo || m_presetCombo->count() <= 1) { return; }
+		const int cur = m_presetCombo->currentIndex();
+		const int next = (cur <= 0 || cur + 1 >= m_presetCombo->count()) ? 1 : (cur + 1);
+		m_presetCombo->setCurrentIndex(next);
+		loadPresetAtIndex(next);
+	});
+	connect(m_presetCombo, QOverload<int>::of(&QComboBox::activated), this, &InstrumentTrackWindow::loadPresetAtIndex);
+
+	presetLayout->addWidget(m_presetPrevBtn);
+	presetLayout->addWidget(m_presetCombo, 1);
+	presetLayout->addWidget(m_presetNextBtn);
+	m_presetBar->hide();
+
 	vlayout->addWidget( generalSettingsWidget );
+	vlayout->addWidget( m_presetBar );
 	// Use QWidgetItem explicitly to make the size hint change on instrument changes
 	// QLayout::addWidget() uses QWidgetItemV2 with size hint caching
-	vlayout->insertItem(1, new QWidgetItem(m_tabWidget));
+	vlayout->insertItem(2, new QWidgetItem(m_tabWidget));
 	vlayout->addWidget(m_modulatorRackView);
 	vlayout->addWidget( m_pianoView );
 	setModel( _itv->model() );
@@ -536,6 +585,7 @@ void InstrumentTrackWindow::updateInstrumentView()
 		modelChanged(); 		// Get the instrument window to refresh
 		m_track->dataChanged(); // Get the text on the trackButton to change
 
+		refreshPresetBar();
 		m_pianoView->setVisible(m_track->m_instrument->hasNoteInput());
 		// adjust window size
 		layout()->invalidate();
@@ -553,6 +603,52 @@ void InstrumentTrackWindow::updateInstrumentView()
 		update();
 		m_instrumentView->update();
 	}
+	else
+	{
+		refreshPresetBar();
+	}
+}
+
+void InstrumentTrackWindow::refreshPresetBar()
+{
+	if (!m_presetBar || !m_presetCombo) { return; }
+	m_loadingPresetBar = true;
+	const QSignalBlocker blocker(m_presetCombo);
+	m_presetCombo->clear();
+
+	const QString pluginName = (m_track && m_track->m_instrument)
+		? m_track->m_instrument->nodeName()
+		: QString();
+	const auto presets = InstrumentTrack::findPresetsForInstrument(pluginName);
+	if (presets.isEmpty())
+	{
+		m_presetBar->hide();
+		m_loadingPresetBar = false;
+		return;
+	}
+
+	m_presetCombo->addItem(tr("Presets (%1)...").arg(presets.size()), QString());
+	int activeIdx = 0;
+	for (int i = 0; i < presets.size(); ++i)
+	{
+		m_presetCombo->addItem(presets[i].first, presets[i].second);
+		if (!m_currentPresetPath.isEmpty() && presets[i].second == m_currentPresetPath)
+		{
+			activeIdx = i + 1;
+		}
+	}
+	m_presetCombo->setCurrentIndex(activeIdx);
+	m_presetBar->show();
+	m_loadingPresetBar = false;
+}
+
+void InstrumentTrackWindow::loadPresetAtIndex(int comboIndex)
+{
+	if (m_loadingPresetBar || !m_presetCombo || !m_track || comboIndex <= 0) { return; }
+	const QString path = m_presetCombo->itemData(comboIndex).toString();
+	if (path.isEmpty()) { return; }
+	m_currentPresetPath = path;
+	m_track->loadPresetFile(path, /*preserveTrackName=*/true);
 }
 
 

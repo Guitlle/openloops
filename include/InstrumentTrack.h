@@ -261,6 +261,13 @@ public:
 	// simple helper for removing midiport-XML-node when loading presets
 	static void removeMidiPortNode( DataFile& dataFile );
 
+	//! Discover factory and user .xpf presets for a native instrument plugin name.
+	//! Returns sorted (displayName, fullFilePath) pairs.
+	static QList<QPair<QString, QString>> findPresetsForInstrument(const QString& pluginName);
+
+	//! Load an .xpf preset file into this track (single Undo checkpoint).
+	bool loadPresetFile(const QString& filePath, bool preserveTrackName = false);
+
 	FloatModel * pitchModel()
 	{
 		return &m_pitchModel;
