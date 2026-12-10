@@ -838,7 +838,6 @@ bool AudioEngine::isMidiDevNameValid(QString name)
 AudioDevice * AudioEngine::tryAudioDevices()
 {
 	bool success_ful = false;
-	AudioDevice * dev = nullptr;
 	QString dev_name = ConfigManager::inst()->value( "audioengine", "audiodev" );
 	if( !isAudioDevNameValid( dev_name ) )
 	{
@@ -847,106 +846,104 @@ AudioDevice * AudioEngine::tryAudioDevices()
 
 	m_audioDevStartFailed = false;
 
+	if (dev_name == AudioDummy::name())
+	{
+		m_audioDevName = AudioDummy::name();
+		return new AudioDummy(success_ful, this);
+	}
+
+	auto tryByName = [&](const QString& target) -> AudioDevice* {
+		AudioDevice* dev = nullptr;
 #ifdef LMMS_HAVE_SDL
-	if( dev_name == AudioSdl::name() || dev_name == "" )
-	{
-		dev = new AudioSdl( success_ful, this );
-		if( success_ful )
+		if (target == AudioSdl::name())
 		{
-			m_audioDevName = AudioSdl::name();
-			return dev;
+			dev = new AudioSdl(success_ful, this);
+			if (success_ful) { m_audioDevName = AudioSdl::name(); return dev; }
+			delete dev;
 		}
-		delete dev;
-	}
 #endif
-
-
 #ifdef LMMS_HAVE_ALSA
-	if( dev_name == AudioAlsa::name() || dev_name == "" )
-	{
-		dev = new AudioAlsa( success_ful, this );
-		if( success_ful )
+		if (target == AudioAlsa::name())
 		{
-			m_audioDevName = AudioAlsa::name();
-			return dev;
+			dev = new AudioAlsa(success_ful, this);
+			if (success_ful) { m_audioDevName = AudioAlsa::name(); return dev; }
+			delete dev;
 		}
-		delete dev;
-	}
 #endif
-
-
 #ifdef LMMS_HAVE_PULSEAUDIO
-	if( dev_name == AudioPulseAudio::name() || dev_name == "" )
-	{
-		dev = new AudioPulseAudio( success_ful, this );
-		if( success_ful )
+		if (target == AudioPulseAudio::name())
 		{
-			m_audioDevName = AudioPulseAudio::name();
-			return dev;
+			dev = new AudioPulseAudio(success_ful, this);
+			if (success_ful) { m_audioDevName = AudioPulseAudio::name(); return dev; }
+			delete dev;
 		}
-		delete dev;
-	}
 #endif
-
 #ifdef LMMS_HAVE_SNDIO
-	if( dev_name == AudioSndio::name() || dev_name == "" )
-	{
-		dev = new AudioSndio( success_ful, this );
-		if( success_ful )
+		if (target == AudioSndio::name())
 		{
-			m_audioDevName = AudioSndio::name();
-			return dev;
+			dev = new AudioSndio(success_ful, this);
+			if (success_ful) { m_audioDevName = AudioSndio::name(); return dev; }
+			delete dev;
 		}
-		delete dev;
-	}
 #endif
-
-
 #ifdef LMMS_HAVE_JACK
-	if( dev_name == AudioJack::name() || dev_name == "" )
-	{
-		dev = new AudioJack( success_ful, this );
-		if( success_ful )
+		if (target == AudioJack::name())
 		{
-			m_audioDevName = AudioJack::name();
-			return dev;
+			dev = new AudioJack(success_ful, this);
+			if (success_ful) { m_audioDevName = AudioJack::name(); return dev; }
+			delete dev;
 		}
-		delete dev;
-	}
 #endif
-
-
 #ifdef LMMS_HAVE_PORTAUDIO
-	if (dev_name == AudioPortAudio::name() || dev_name.isEmpty())
-	{
-		dev = new AudioPortAudio( success_ful, this );
-		if( success_ful )
+		if (target == AudioPortAudio::name())
 		{
-			m_audioDevName = AudioPortAudio::name();
-			return dev;
+			dev = new AudioPortAudio(success_ful, this);
+			if (success_ful) { m_audioDevName = AudioPortAudio::name(); return dev; }
+			delete dev;
 		}
-		delete dev;
-	}
 #endif
+		return nullptr;
+	};
 
-
-	// add more device-classes here...
-	//dev = new audioXXXX( SAMPLE_RATES[m_qualityLevel], success_ful, this );
-	//if( sucess_ful )
-	//{
-	//	return dev;
-	//}
-	//delete dev
-
-	if( dev_name != AudioDummy::name() )
+	// Try the user's configured backend first; if it fails, fall back through other real
+	// audio backends before resorting to AudioDummy.
+	if (!dev_name.isEmpty())
 	{
-		printf( "No audio-driver working - falling back to dummy-audio-"
-			"driver\nYou can render your songs and listen to the output "
-			"files...\n" );
-
-		m_audioDevStartFailed = true;
+		if (AudioDevice* dev = tryByName(dev_name)) { return dev; }
 	}
 
+	const QStringList fallbackOrder = {
+#ifdef LMMS_HAVE_SDL
+		AudioSdl::name(),
+#endif
+#ifdef LMMS_HAVE_ALSA
+		AudioAlsa::name(),
+#endif
+#ifdef LMMS_HAVE_PULSEAUDIO
+		AudioPulseAudio::name(),
+#endif
+#ifdef LMMS_HAVE_SNDIO
+		AudioSndio::name(),
+#endif
+#ifdef LMMS_HAVE_JACK
+		AudioJack::name(),
+#endif
+#ifdef LMMS_HAVE_PORTAUDIO
+		AudioPortAudio::name(),
+#endif
+	};
+
+	for (const QString& candidate : fallbackOrder)
+	{
+		if (candidate == dev_name) { continue; }
+		if (AudioDevice* dev = tryByName(candidate)) { return dev; }
+	}
+
+	printf( "No audio-driver working - falling back to dummy-audio-"
+		"driver\nYou can render your songs and listen to the output "
+		"files...\n" );
+
+	m_audioDevStartFailed = true;
 	m_audioDevName = AudioDummy::name();
 
 	return new AudioDummy( success_ful, this );

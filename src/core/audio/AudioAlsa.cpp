@@ -54,25 +54,51 @@ AudioAlsa::AudioAlsa( bool & _success_ful, AudioEngine*  _audioEngine ) :
 {
 	_success_ful = false;
 
-	if (int err = snd_pcm_open(&m_handle, probeDevice().toLatin1().constData(), SND_PCM_STREAM_PLAYBACK, 0); err < 0)
-	{
-		printf( "Playback open error: %s\n", snd_strerror( err ) );
-		return;
-	}
-
 	snd_pcm_hw_params_malloc( &m_hwParams );
 	snd_pcm_sw_params_malloc( &m_swParams );
 
-	if (int err = setHWParams(channels(), SND_PCM_ACCESS_RW_INTERLEAVED); err < 0)
+	QStringList candidates;
+	const QString configured = probeDevice();
+	if (!configured.isEmpty() && configured != QLatin1String("null"))
 	{
-		printf( "Setting of hwparams failed: %s\n",
-							snd_strerror( err ) );
-		return;
+		candidates << configured;
 	}
-	if (int err = setSWParams(); err < 0)
+	for (const char* fallback : {"default", "pipewire", "pulse"})
 	{
-		printf( "Setting of swparams failed: %s\n",
-							snd_strerror( err ) );
+		const QString fb = QLatin1String(fallback);
+		if (!candidates.contains(fb)) { candidates << fb; }
+	}
+
+	bool opened = false;
+	for (const QString& dev : candidates)
+	{
+		int err = snd_pcm_open(&m_handle, dev.toLatin1().constData(), SND_PCM_STREAM_PLAYBACK, 0);
+		if (err < 0)
+		{
+			printf("Playback open error (%s): %s\n", dev.toUtf8().constData(), snd_strerror(err));
+			m_handle = nullptr;
+			continue;
+		}
+		if (int hwErr = setHWParams(channels(), SND_PCM_ACCESS_RW_INTERLEAVED); hwErr < 0)
+		{
+			printf("Setting of hwparams failed (%s): %s\n", dev.toUtf8().constData(), snd_strerror(hwErr));
+			snd_pcm_close(m_handle);
+			m_handle = nullptr;
+			continue;
+		}
+		if (int swErr = setSWParams(); swErr < 0)
+		{
+			printf("Setting of swparams failed (%s): %s\n", dev.toUtf8().constData(), snd_strerror(swErr));
+			snd_pcm_close(m_handle);
+			m_handle = nullptr;
+			continue;
+		}
+		opened = true;
+		break;
+	}
+
+	if (!opened)
+	{
 		return;
 	}
 
@@ -437,13 +463,14 @@ void AudioAlsa::captureThreadLoop()
 QString AudioAlsa::probeDevice()
 {
 	QString dev = ConfigManager::inst()->value( "audioalsa", "device" );
-	if( dev == "" )
+	if( dev.isEmpty() || dev == QLatin1String("null") )
 	{
-		if( getenv( "AUDIODEV" ) != nullptr )
+		if (const char* envDev = getenv("AUDIODEV");
+			envDev != nullptr && envDev[0] != '\0' && QLatin1String(envDev) != QLatin1String("null"))
 		{
-			return getenv( "AUDIODEV" );
+			return QString::fromLocal8Bit(envDev);
 		}
-		return "default";
+		return QStringLiteral("default");
 	}
 	return dev;
 }
@@ -453,15 +480,16 @@ QString AudioAlsa::probeDevice()
 
 AudioAlsa::DeviceInfoCollection AudioAlsa::getAvailableDevices()
 {
-	DeviceInfoCollection deviceInfos;
+	DeviceInfoCollection preferred;
+	DeviceInfoCollection others;
 
 	char** hints = nullptr;
 
 	/* Enumerate sound devices */
 	int err = snd_device_name_hint(-1, "pcm", (void***)&hints);
-	if (err != 0)
+	if (err != 0 || !hints)
 	{
-		return deviceInfos;
+		return preferred;
 	}
 
 	char** n = hints;
@@ -469,14 +497,31 @@ AudioAlsa::DeviceInfoCollection AudioAlsa::getAvailableDevices()
 	{
 		char *name = snd_device_name_get_hint(*n, "NAME");
 		char *description = snd_device_name_get_hint(*n, "DESC");
+		char *ioid = snd_device_name_get_hint(*n, "IOID");
 
-		if (name != 0 && description != 0)
+		if (name != nullptr && description != nullptr)
 		{
-			deviceInfos.push_back(DeviceInfo(QString(name), QString(description)));
+			const QString devName = QString::fromUtf8(name);
+			const bool isInputOnly = (ioid != nullptr && QString::fromUtf8(ioid) == QLatin1String("Input"));
+			if (!isInputOnly && devName != QLatin1String("null"))
+			{
+				DeviceInfo info(devName, QString::fromUtf8(description));
+				if (devName == QLatin1String("default")
+					|| devName == QLatin1String("pipewire")
+					|| devName == QLatin1String("pulse"))
+				{
+					preferred.push_back(std::move(info));
+				}
+				else
+				{
+					others.push_back(std::move(info));
+				}
+			}
 		}
 
 		free(name);
 		free(description);
+		free(ioid);
 
 		n++;
 	}
@@ -484,7 +529,10 @@ AudioAlsa::DeviceInfoCollection AudioAlsa::getAvailableDevices()
 	//Free the hint buffer
 	snd_device_name_free_hint((void**)hints);
 
-	return deviceInfos;
+	preferred.insert(preferred.end(),
+		std::make_move_iterator(others.begin()),
+		std::make_move_iterator(others.end()));
+	return preferred;
 }
 
 

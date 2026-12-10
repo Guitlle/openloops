@@ -44,7 +44,7 @@ AudioAlsaSetupWidget::AudioAlsaSetupWidget( QWidget * _parent ) :
 
 	m_deviceInfos = AudioAlsa::getAvailableDevices();
 
-	QString deviceText = ConfigManager::inst()->value( "audioalsa", "device" );
+	QString deviceText = AudioAlsa::probeDevice();
 
 	m_deviceComboBox = new QComboBox(this);
 	for (size_t i = 0; i < m_deviceInfos.size(); ++i)

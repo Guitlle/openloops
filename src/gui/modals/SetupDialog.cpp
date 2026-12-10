@@ -555,12 +555,15 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 		m_audioInterfaces->addItem(it.key());
 	}
 
-	// If no preferred audio device is saved, save the current one.
+	// If no preferred audio device is saved, save the current one (unless it's the Dummy fallback).
 	QString audioDevName = ConfigManager::inst()->value("audioengine", "audiodev");
 	if (!m_audioIfaceSetupWidgets.contains(audioDevName))
 	{
 		audioDevName = Engine::audioEngine()->audioDevName();
-		ConfigManager::inst()->setValue("audioengine", "audiodev", audioDevName);
+		if (audioDevName != AudioDummy::name())
+		{
+			ConfigManager::inst()->setValue("audioengine", "audiodev", audioDevName);
+		}
 	}
 	const QString translatedAudioDev = AudioDeviceSetupWidget::tr(audioDevName.toUtf8());
 	const int audioIdx = m_audioInterfaces->findText(translatedAudioDev);
