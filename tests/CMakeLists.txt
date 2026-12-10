@@ -19,6 +19,7 @@ set(LMMS_TESTS
 	src/core/GrooveShaperTest.cpp
 	src/core/LoFiColorTest.cpp
 	src/core/MathTest.cpp
+	src/core/MidiFxTest.cpp
 	src/core/MixerPdcTest.cpp
 	src/core/ParametricEqTest.cpp
 	src/core/PatternEditorTest.cpp
@@ -83,6 +84,8 @@ add_dependencies(GrooveShaperTest grooveshaper)
 set_target_properties(GrooveShaperTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(LoFiColorTest loficolor)
 set_target_properties(LoFiColorTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(MidiFxTest tripleoscillator)
+set_target_properties(MidiFxTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(MixerPdcTest openloops_test_clap clapeffect clapinstrument)
 set_target_properties(MixerPdcTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(ParametricEqTest parametriceq)

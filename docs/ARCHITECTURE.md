@@ -23,7 +23,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ```
 
-### Running the Headless CTest Suite (29 Suites)
+### Running the Headless CTest Suite (30 Suites)
 Every core subsystem and modern built-in plugin has automated offline DSP, XML round-trip, and headless Qt `offscreen` GUI verification:
 
 ```bash
@@ -86,6 +86,7 @@ Audio callbacks (`Effect::processImpl`, `Effect::processAudioBufferImpl`, `Instr
 | :--- | :--- | :--- |
 | **Full-Graph DAG PDC** | `src/core/Mixer.cpp`, `src/core/AudioBusHandle.cpp`, `include/Effect.h`, `include/Instrument.h` | Traverses Instruments, Track FX, Mixer DAG, and Aux 3/4 sidechain sends; inserts automatic delay compensation based on `latencySamples()`. |
 | **Multi-Bus Aux 3/4 Sidechain** | `include/AudioBuffer.h`, `src/core/Effect.cpp` | `AudioBuffer` supports stereo channel groups (`groupBuffers(0)` = Main 1/2, `groupBuffers(1)` = Aux 3/4). Effects override `processAudioBufferImpl(AudioBuffer&)` to read group 1 cleanly while `Effect::processAudioBuffer` handles planar sync and silence tracking. |
+| **Stackable MIDI FX Chain** | `include/MidiFx.h`, `src/core/MidiFx.cpp`, `src/gui/instrument/MidiFxChainView.cpp` | Zero-latency RT-safe MIDI FX chain (`ScaleLock`, `ChordStrum`, `Arpeggiator`, `ProbabilityHumanize`, `NoteEcho`) processed inside `AudioEngine::renderStageNoteSetup()` with deterministic offline Bake-to-MIDI and `<midifxchain>` XML persistence. |
 | **CLAP Hosting & Presets** | `src/core/clap/`, `src/gui/widgets/ClapPresetBar.cpp`, `plugins/ClapInstrument/`, `plugins/ClapEffect/` | Native CLAP 1.x host with lock-free RT queues, sample-accurate automation, polyphonic note expressions, multi-bus sidechain, XWayland/X11 GUI lifecycle, timer/POSIX-FD extensions, `CLAP_PRESET_DISCOVERY` + `CLAP_EXT_PRESET_LOAD`, universal `.clapstate` user presets, and sidebar hot-reload. |
 | **Content & Plugin Manager** | `src/core/ContentManager.cpp`, `src/gui/modals/ContentManagerDialog.cpp`, `data/content/catalog.json` | Manifest-driven streaming downloader with per-platform `platform_sha256` verification, automatic `.deb`/`.zip`/`.tar.*` archive extraction (including `usr/share/` companion factory data), and multi-file uninstall tracking. |
 | **Offline DSP & Track Freeze** | `src/core/AsyncJob.cpp`, `src/core/TrackFreezer.cpp`, `src/core/AudioTools.cpp` | `AsyncAudioJob` seam for off-RT bouncing, non-destructive `TrackFreezer`, WSOLA time-stretch/pitch-shift, transient detection/slicing, and Song range consolidation. |

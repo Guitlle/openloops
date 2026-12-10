@@ -26,12 +26,15 @@
 #ifndef LMMS_INSTRUMENT_TRACK_H
 #define LMMS_INSTRUMENT_TRACK_H
 
+#include <array>
+#include <atomic>
+
 #include "AudioBusHandle.h"
-#include "InstrumentFunctions.h"
 #include "InstrumentSoundShaping.h"
 #include "Microtuner.h"
 #include "Midi.h"
 #include "MidiEventProcessor.h"
+#include "MidiFx.h"
 #include "MidiPort.h"
 #include "MixerChannelLcdModel.h"
 #include "NotePlayHandle.h"
@@ -45,6 +48,8 @@ namespace lmms
 
 class Instrument;
 class DataFile;
+class MidiClip;
+class PatternTrack;
 
 namespace gui
 {
@@ -205,8 +210,27 @@ public:
 
 	bool isArpeggioEnabled() const
 	{
-		return m_arpeggio.m_arpEnabledModel.value();
+		return false;
 	}
+
+	MidiFxChain* midiFxChain()
+	{
+		return &m_midiFxChain;
+	}
+
+	const MidiFxChain* midiFxChain() const
+	{
+		return &m_midiFxChain;
+	}
+
+	bool hasPendingMidiFxWork() const
+	{
+		return m_midiFxChain.hasEnabledDevices() || m_hasActiveFxNotes.load(std::memory_order_acquire);
+	}
+
+	void processMidiFxBlock(f_cnt_t frames);
+	int bakeMidiFxToClip(MidiClip* clip, bool bypassChainAfter = true);
+	void clearActiveFxNoteHandle(NotePlayHandle* nph);
 
 	// simple helper for removing midiport-XML-node when loading presets
 	static void removeMidiPortNode( DataFile& dataFile );
@@ -318,8 +342,18 @@ private:
 
 	Instrument * m_instrument;
 	InstrumentSoundShaping m_soundShaping;
-	InstrumentFunctionArpeggio m_arpeggio;
-	InstrumentFunctionNoteStacking m_noteStacking;
+	MidiFxChain m_midiFxChain;
+
+	struct ActiveFxNote
+	{
+		bool active = false;
+		uint64_t tag = 0;
+		int key = 0;
+		NotePlayHandle* handle = nullptr;
+	};
+	std::array<ActiveFxNote, 128> m_activeFxNotes{};
+	std::atomic<bool> m_hasActiveFxNotes{false};
+	PatternTrack* m_midiFxPatternTrack = nullptr;
 
 	Piano m_piano;
 

@@ -46,8 +46,6 @@
 #include "MixerChannelLcdSpinBox.h"
 #include "GuiApplication.h"
 #include "Instrument.h"
-#include "InstrumentFunctions.h"
-#include "InstrumentFunctionViews.h"
 #include "InstrumentMidiIOView.h"
 #include "InstrumentTuningView.h"
 #include "InstrumentSoundShapingView.h"
@@ -58,6 +56,7 @@
 #include "LedCheckBox.h"
 #include "LeftRightNav.h"
 #include "MainWindow.h"
+#include "MidiFxChainView.h"
 #include "PianoView.h"
 #include "PluginFactory.h"
 #include "PluginView.h"
@@ -241,16 +240,8 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	// create tab-widgets
 	m_ssView = new InstrumentSoundShapingView( m_tabWidget );
 
-	// FUNC tab
-	m_instrumentFunctionsView = new QWidget(m_tabWidget);
-	auto instrumentFunctionsLayout = new QVBoxLayout(m_instrumentFunctionsView);
-	instrumentFunctionsLayout->setContentsMargins(5, 5, 5, 5);
-	m_noteStackingView = new InstrumentFunctionNoteStackingView( &m_track->m_noteStacking );
-	m_arpeggioView = new InstrumentFunctionArpeggioView( &m_track->m_arpeggio );
-
-	instrumentFunctionsLayout->addWidget( m_noteStackingView );
-	instrumentFunctionsLayout->addWidget( m_arpeggioView );
-	instrumentFunctionsLayout->addStretch();
+	// MIDI FX tab (replaces legacy FUNC chord/arpeggio tab)
+	m_midiFxView = new MidiFxChainView(m_track, m_tabWidget);
 
 	// MIDI tab
 	m_midiView = new InstrumentMidiIOView(m_tabWidget);
@@ -263,7 +254,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 
 
 	m_tabWidget->addTab(m_ssView, tr("Envelope, filter & LFO"), "env_lfo_tab", 1);
-	m_tabWidget->addTab(m_instrumentFunctionsView, tr("Chord stacking & arpeggio"), "func_tab", 2);
+	m_tabWidget->addTab(m_midiFxView, tr("MIDI FX"), "func_tab", 2);
 	m_tabWidget->addTab(m_effectView, tr("Effects"), "fx_tab", 3);
 	m_tabWidget->addTab(m_midiView, tr("MIDI"), "midi_tab", 4);
 	m_tabWidget->addTab(m_tuningView, tr("Tuning and transposition"), "tuning_tab", 5);
@@ -299,7 +290,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 void InstrumentTrackWindow::resizeEvent(QResizeEvent * event) {
 	/* m_instrumentView->resize(QSize(size().width()-1, maxHeight)); */
 	adjustTabSize(m_instrumentView);
-	adjustTabSize(m_instrumentFunctionsView);
+	adjustTabSize(m_midiFxView);
 	adjustTabSize(m_ssView);
 	adjustTabSize(m_effectView);
 	adjustTabSize(m_midiView);
@@ -391,8 +382,7 @@ void InstrumentTrackWindow::modelChanged()
 	}
 
 	m_ssView->setModel(&m_track->m_soundShaping);
-	m_noteStackingView->setModel(&m_track->m_noteStacking);
-	m_arpeggioView->setModel(&m_track->m_arpeggio);
+	m_midiFxView->setTrack(m_track);
 	m_midiView->setModel(&m_track->m_midiPort);
 	m_effectView->setModel(m_track->m_audioBusHandle.effects());
 	m_tuningView->pitchGroupBox()->setModel(&m_track->m_useMasterPitchModel);
@@ -487,7 +477,7 @@ void InstrumentTrackWindow::updateInstrumentView()
 		// otherwise they will remain wide, and their overflowing contents
 		// will get clipped.
 		m_ssView->setMaximumSize(maxSize);
-		m_instrumentFunctionsView->setMaximumSize(maxSize);
+		m_midiFxView->setMaximumSize(maxSize);
 		m_effectView->setMaximumSize(maxSize);
 		m_midiView->setMaximumSize(maxSize);
 		m_tuningView->setMaximumSize(maxSize);

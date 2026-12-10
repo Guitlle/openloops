@@ -67,8 +67,7 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_useMasterPitchModel(true, this, tr("Master pitch")),
 	m_instrument(nullptr),
 	m_soundShaping(this),
-	m_arpeggio(this),
-	m_noteStacking(this),
+	m_midiFxChain(this),
 	m_piano(this),
 	m_microtuner()
 {
@@ -327,6 +326,21 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 		case MidiNoteOn:
 			if( event.velocity() > 0 )
 			{
+				if (m_midiFxChain.hasEnabledDevices())
+				{
+					if (event.key() >= firstKey() && event.key() <= lastKey())
+					{
+						m_midiFxChain.pushLiveMidiEvent(
+							MidiFxEvent::Type::NoteOn,
+							event.key(),
+							event.volume(midiPort()->baseVelocity()),
+							DefaultPanning,
+							offset);
+					}
+					eventHandled = true;
+					break;
+				}
+
 				// play a note only if it is not already playing and if it is within configured bounds
 				if (m_notes[event.key()] == nullptr && event.key() >= firstKey() && event.key() <= lastKey())
 				{
@@ -363,6 +377,15 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 				}
 				m_notes[event.key()] = nullptr;
 				Engine::audioEngine()->doneChangeInModel();
+			}
+			if (hasPendingMidiFxWork())
+			{
+				m_midiFxChain.pushLiveMidiEvent(
+					MidiFxEvent::Type::NoteOff,
+					event.key(),
+					DefaultVolume,
+					DefaultPanning,
+					offset);
 			}
 			eventHandled = true;
 			break;
@@ -526,17 +549,208 @@ void InstrumentTrack::silenceAllNotes( bool removeIPH )
 	}
 	m_midiNotesMutex.unlock();
 
-	Engine::audioEngine()->requestChangeInModel();
+	auto* ae = Engine::audioEngine();
+	if (ae) { ae->requestChangeInModel(); }
 	// invalidate all NotePlayHandles and PresetPreviewHandles linked to this track
 	m_processHandles.clear();
-
-	auto flags = PlayHandle::Type::NotePlayHandle | PlayHandle::Type::PresetPreviewHandle;
-	if( removeIPH )
+	for (auto& slot : m_activeFxNotes)
 	{
-		flags |= PlayHandle::Type::InstrumentPlayHandle;
+		slot.active = false;
+		slot.tag = 0;
+		slot.handle = nullptr;
 	}
-	Engine::audioEngine()->removePlayHandlesOfTypes( this, flags );
+	m_hasActiveFxNotes.store(false, std::memory_order_release);
+	m_midiFxPatternTrack = nullptr;
+	m_midiFxChain.reset();
+
+	if (ae)
+	{
+		auto flags = PlayHandle::Type::NotePlayHandle | PlayHandle::Type::PresetPreviewHandle;
+		if( removeIPH )
+		{
+			flags |= PlayHandle::Type::InstrumentPlayHandle;
+		}
+		ae->removePlayHandlesOfTypes( this, flags );
+		ae->doneChangeInModel();
+	}
+}
+
+void InstrumentTrack::clearActiveFxNoteHandle(NotePlayHandle* nph)
+{
+	if (!nph) { return; }
+	bool anyActive = false;
+	for (auto& slot : m_activeFxNotes)
+	{
+		if (slot.active)
+		{
+			if (slot.handle == nph)
+			{
+				slot.active = false;
+				slot.tag = 0;
+				slot.handle = nullptr;
+			}
+			else
+			{
+				anyActive = true;
+			}
+		}
+	}
+	m_hasActiveFxNotes.store(anyActive, std::memory_order_release);
+}
+
+void InstrumentTrack::processMidiFxBlock(f_cnt_t frames)
+{
+	if (frames <= 0) { return; }
+
+	if (!m_instrument)
+	{
+		for (auto& slot : m_activeFxNotes)
+		{
+			slot.active = false;
+			slot.tag = 0;
+			slot.handle = nullptr;
+		}
+		m_hasActiveFxNotes.store(false, std::memory_order_release);
+		return;
+	}
+
+	if (!m_midiFxChain.hasEnabledDevices())
+	{
+		for (auto& slot : m_activeFxNotes)
+		{
+			if (slot.active && slot.handle != nullptr)
+			{
+				slot.handle->noteOff(0);
+			}
+			slot.active = false;
+			slot.tag = 0;
+			slot.handle = nullptr;
+		}
+		m_hasActiveFxNotes.store(false, std::memory_order_release);
+		m_midiFxChain.reset();
+		return;
+	}
+
+	std::array<MidiFxEvent, MidiFxChain::kMaxEventsPerBlock> events{};
+	const double bpm = static_cast<double>(Engine::getSong()->getTempo());
+	const double sampleRate = static_cast<double>(Engine::audioEngine()->outputSampleRate());
+	const size_t count = m_midiFxChain.processBlock(frames, bpm, sampleRate, events.data(), events.size());
+
+	// Track events whose NoteOn and NoteOff both fall inside this same block so we
+	// pass exact short lengthFrames to NotePlayHandle (avoids premature m_released before play()).
+	std::array<bool, MidiFxChain::kMaxEventsPerBlock> handledOff{};
+
+	for (size_t i = 0; i < count; ++i)
+	{
+		const MidiFxEvent& ev = events[i];
+		const f_cnt_t offset = std::clamp<f_cnt_t>(ev.frameOffset, 0, frames - 1);
+
+		if (ev.type == MidiFxEvent::Type::NoteOn)
+		{
+			if (ev.key < firstKey() || ev.key > lastKey())
+			{
+				continue;
+			}
+
+			// Look ahead in this same block for a matching NoteOff for this tag
+			f_cnt_t handleFrames = std::numeric_limits<f_cnt_t>::max() / 2;
+			bool closesThisBlock = false;
+			if (ev.tag != 0)
+			{
+				for (size_t j = i + 1; j < count; ++j)
+				{
+					if (!handledOff[j] && events[j].type == MidiFxEvent::Type::NoteOff && events[j].tag == ev.tag)
+					{
+						const f_cnt_t offOffset = std::clamp<f_cnt_t>(events[j].frameOffset, offset, frames - 1);
+						handleFrames = std::max<f_cnt_t>(1, offOffset - offset);
+						handledOff[j] = true;
+						closesThisBlock = true;
+						break;
+					}
+				}
+			}
+
+			Note note(
+				TimePos(DefaultTicksPerBar / 16),
+				TimePos(0),
+				ev.key,
+				static_cast<volume_t>(ev.volume),
+				static_cast<panning_t>(ev.panning));
+			NotePlayHandle* nph = NotePlayHandleManager::acquire(this, offset, handleFrames, note);
+			if (m_midiFxPatternTrack)
+			{
+				nph->setPatternTrack(m_midiFxPatternTrack);
+			}
+			if (Engine::audioEngine()->addPlayHandle(nph))
+			{
+				if (!closesThisBlock)
+				{
+					for (auto& slot : m_activeFxNotes)
+					{
+						if (!slot.active)
+						{
+							slot.active = true;
+							slot.tag = ev.tag;
+							slot.key = ev.key;
+							slot.handle = nph;
+							break;
+						}
+					}
+				}
+			}
+		}
+		else
+		{
+			if (handledOff[i]) { continue; }
+			for (auto& slot : m_activeFxNotes)
+			{
+				if (!slot.active) { continue; }
+				if ((ev.tag != 0 && slot.tag == ev.tag) || (ev.tag == 0 && slot.key == ev.key))
+				{
+					if (slot.handle != nullptr)
+					{
+						slot.handle->noteOff(offset);
+					}
+					slot.active = false;
+					slot.tag = 0;
+					slot.handle = nullptr;
+					break;
+				}
+			}
+		}
+	}
+
+	bool anyActive = false;
+	for (const auto& slot : m_activeFxNotes)
+	{
+		if (slot.active) { anyActive = true; break; }
+	}
+	m_hasActiveFxNotes.store(anyActive, std::memory_order_release);
+}
+
+int InstrumentTrack::bakeMidiFxToClip(MidiClip* clip, bool bypassChainAfter)
+{
+	if (!clip) { return 0; }
+
+	const double bpm = static_cast<double>(Engine::getSong()->getTempo());
+	const double sampleRate = static_cast<double>(Engine::audioEngine()->outputSampleRate());
+	const std::vector<Note> baked = m_midiFxChain.bakeClip(*clip, bpm, sampleRate);
+
+	Engine::audioEngine()->requestChangeInModel();
+	clip->clearNotes();
+	for (const Note& n : baked)
+	{
+		clip->addNote(n, false);
+	}
+	clip->updateLength();
 	Engine::audioEngine()->doneChangeInModel();
+
+	if (bypassChainAfter)
+	{
+		m_midiFxChain.setAllEnabled(false);
+	}
+
+	return static_cast<int>(baked.size());
 }
 
 
@@ -563,11 +777,6 @@ void InstrumentTrack::playNote( NotePlayHandle* n, SampleFrame* workingBuffer )
 	// Note: under certain circumstances the working buffer is a nullptr.
 	// These cases are triggered in PlayHandle::doProcessing when the play method is called with a nullptr.
 	// TODO: Find out if we can skip processing at a higher level if the buffer is nullptr.
-
-	// arpeggio- and chord-widget has to do its work -> adding sub-notes
-	// for chords/arpeggios
-	m_noteStacking.processNote( n );
-	m_arpeggio.processNote( n );
 
 	if( n->isMasterNote() == false && m_instrument != nullptr )
 	{
@@ -817,6 +1026,21 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 				? 0
 				: remainingTicks * frames_per_tick;
 
+			if (m_midiFxChain.hasEnabledDevices())
+			{
+				m_midiFxPatternTrack = pattern_track;
+				m_midiFxChain.pushSequencedNote(
+					currentNote->key(),
+					currentNote->getVolume(),
+					currentNote->getPanning(),
+					_offset,
+					static_cast<f_cnt_t>(noteFrames),
+					currentNote->type() == Note::Type::Step);
+				played_a_note = true;
+				++nit;
+				continue;
+			}
+
 			NotePlayHandle* notePlayHandle = NotePlayHandleManager::acquire(this, _offset, noteFrames, *currentNote);
 			notePlayHandle->setPatternTrack(pattern_track);
 			// are we playing global song?
@@ -902,8 +1126,7 @@ void InstrumentTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& 
 		thisElement.appendChild( i );
 	}
 	m_soundShaping.saveState( doc, thisElement );
-	m_noteStacking.saveState( doc, thisElement );
-	m_arpeggio.saveState( doc, thisElement );
+	m_midiFxChain.saveSettings(doc, thisElement);
 
 	// Save the midi port info if we are not in song saving mode, e.g. in
 	// track cloning mode or if we are in song saving mode and the user
@@ -955,8 +1178,9 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 	m_useMasterPitchModel.loadSettings( thisElement, "usemasterpitch");
 	m_microtuner.loadSettings(thisElement);
 
-	// clear effect-chain just in case we load an old preset without FX-data
+	// clear effect-chain and MIDI FX chain just in case we load an old preset without FX-data
 	m_audioBusHandle.effects()->clear();
+	m_midiFxChain.clear();
 
 	// We set MIDI CC enable to false so the knobs don't trigger MIDI CC events while
 	// they are being loaded. After all knobs are loaded we load the right value of m_midiCCEnable.
@@ -971,13 +1195,9 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 			{
 				m_soundShaping.restoreState( node.toElement() );
 			}
-			else if( m_noteStacking.nodeName() == node.nodeName() )
+			else if (node.nodeName() == QLatin1String("midifxchain"))
 			{
-				m_noteStacking.restoreState( node.toElement() );
-			}
-			else if( m_arpeggio.nodeName() == node.nodeName() )
-			{
-				m_arpeggio.restoreState( node.toElement() );
+				m_midiFxChain.loadSettings(node.toElement());
 			}
 			else if( m_midiPort.nodeName() == node.nodeName() )
 			{

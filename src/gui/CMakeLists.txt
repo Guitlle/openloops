@@ -71,6 +71,7 @@ SET(LMMS_SRCS
 	gui/instrument/InstrumentTrackWindow.cpp
 	gui/instrument/InstrumentView.cpp
 	gui/instrument/LfoGraph.cpp
+	gui/instrument/MidiFxChainView.cpp
 	gui/instrument/PianoView.cpp
 
 	gui/menus/MidiPortMenu.cpp

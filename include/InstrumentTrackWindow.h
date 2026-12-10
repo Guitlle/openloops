@@ -44,8 +44,6 @@ namespace gui
 class AutomatableButton;
 class EffectRackView;
 class MixerChannelLcdSpinBox;
-class InstrumentFunctionArpeggioView;
-class InstrumentFunctionNoteStackingView;
 class InstrumentMidiIOView;
 class InstrumentTuningView;
 class InstrumentSoundShapingView;
@@ -53,6 +51,7 @@ class InstrumentTrackView;
 class Knob;
 class LcdSpinBox;
 class LeftRightNav;
+class MidiFxChainView;
 class PianoView;
 class PluginView;
 class TabWidget;
@@ -157,9 +156,7 @@ private:
 	TabWidget * m_tabWidget;
 	PluginView * m_instrumentView;
 	InstrumentSoundShapingView * m_ssView;
-	InstrumentFunctionNoteStackingView* m_noteStackingView;
-	InstrumentFunctionArpeggioView* m_arpeggioView;
-	QWidget* m_instrumentFunctionsView; // container of note stacking and arpeggio
+	MidiFxChainView* m_midiFxView;
 	InstrumentMidiIOView * m_midiView;
 	EffectRackView * m_effectView;
 	InstrumentTuningView *m_tuningView;

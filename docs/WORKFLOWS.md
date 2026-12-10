@@ -98,6 +98,16 @@ Open via **`Tools → Rhythm & Groove Designer...`** (or directly inside the Pat
 * Adjust **Swing**, **Humanize**, **Bar-End Fills**, **Bars (1–8)**, variation **Seed**, and per-lane toggles (`Kick`, `Snare`, `Hats`, `Perc`).
 * Load matching style drum kits or apply directly to `DrumRack` / `Sf2Player` / CLAP drum instruments to write fully editable MIDI clips.
 
+### Stackable MIDI FX Rack & Bake-to-MIDI
+Open the **`MIDI FX`** tab inside any Instrument Track window (replacing LMMS's legacy fixed chord/arpeggio tab) to build a reorderable, zero-latency MIDI processing stack that works uniformly across every built-in and CLAP instrument:
+* **5 Stackable MIDI FX Devices:**
+  * **`Scale Lock`:** Snap or filter notes to 12 musical scales (Major, Minor, Harmonic Minor, Dorian, Phrygian, Phrygian Dominant, Lydian, Mixolydian, Pentatonic Minor/Major, Blues, Whole Tone) in Snap Nearest, Snap Up, Snap Down, or Filter Out mode.
+  * **`Chord & Strum`:** Expand single notes into 14 chord types with inversions (`0..3`), octave spread (`1..3`), timed strum (`0..120 ms` Up/Down/Alternate), and velocity ramp (`-50..+50%`).
+  * **`Arpeggiator`:** Tempo-synced rates (`1/4..1/32` including triplets), 7 patterns (`Up`, `Down`, `Up/Down`, `Down/Up`, `Converge`, `Random`, `As Played`), octaves (`1..4`), gate (`10..150%`), swing (`0..75%`), per-step ratchets (`1..4x`), and step-0 accent.
+  * **`Probability & Humanize`:** Deterministic seeded per-note probability (`0..100%`), velocity jitter, micro-timing delay (`0..40 ms`), and pitch randomization (stack before `Scale Lock` for always-in-key generative melodies).
+  * **`Note Echo`:** Tempo-synced MIDI delay (`1/16..3/8`) with `1..8` repeats, velocity decay, cumulative semitone pitch shift, and alternating stereo pan spread.
+* **1-Click Bake to MIDI:** Click **`Bake to MIDI`** to render the MIDI FX chain deterministically into editable Piano Roll notes across the track's clips and automatically bypass the chain to prevent double processing.
+
 ### Song Editor
 * **Clip Editing:** Copy, cut, paste, and duplicate clips; drag clip edges for free non-destructive trimming with hover handles.
 * **Track Freeze / Bounce-in-Place:** Open a track's gear menu → **Freeze Track** to render heavy instrument + FX chains offline via `TrackFreezer` into a companion `[FROZEN]` `SampleTrack` WAV clip and mute the live instrument. Click **Unfreeze Track** at any time to restore live editing (with optional WAV cleanup).

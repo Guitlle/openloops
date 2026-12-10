@@ -32,7 +32,9 @@
 #include "AudioBusHandle.h"
 #include "AudioRecorder.h"
 #include "Hardware.h"
+#include "InstrumentTrack.h"
 #include "Mixer.h"
+#include "PatternStore.h"
 #include "Song.h"
 #include "EnvelopeAndLfoParameters.h"
 #include "NotePlayHandle.h"
@@ -248,6 +250,24 @@ void AudioEngine::renderStageNoteSetup()
 
 	// create play-handles for new notes, samples etc.
 	Engine::getSong()->processNextBuffer();
+
+	// process RT-safe MIDI FX chains before draining m_newPlayHandles (zero latency)
+	auto processTrackContainerMidiFx = [this](TrackContainer* container) {
+		if (!container) { return; }
+		for (Track* track : container->tracks())
+		{
+			if (track && track->type() == Track::Type::Instrument)
+			{
+				auto* it = static_cast<InstrumentTrack*>(track);
+				if (it->hasPendingMidiFxWork())
+				{
+					it->processMidiFxBlock(framesPerPeriod());
+				}
+			}
+		}
+	};
+	processTrackContainerMidiFx(Engine::getSong());
+	processTrackContainerMidiFx(Engine::patternStore());
 
 	// add all play-handles that have to be added
 	for( LocklessListElement * e = m_newPlayHandles.popList(); e; )

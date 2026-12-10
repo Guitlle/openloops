@@ -1,0 +1,599 @@
+/*
+ * MidiFxChainView.cpp - Compact inline stackable MIDI FX rack widget
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include "MidiFxChainView.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QFrame>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMenu>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSpinBox>
+#include <QVBoxLayout>
+
+#include "InstrumentTrack.h"
+#include "MidiClip.h"
+
+namespace lmms::gui
+{
+
+namespace
+{
+
+constexpr const char* kCardProperty = "midiFxCard";
+
+QLabel* makeParamLabel(const QString& text, QWidget* parent)
+{
+	auto* lbl = new QLabel(text, parent);
+	lbl->setStyleSheet(QStringLiteral("color: #9ba5b4; font-size: 10px;"));
+	return lbl;
+}
+
+QComboBox* makeCombo(const QStringList& items, int currentIndex, QWidget* parent)
+{
+	auto* cb = new QComboBox(parent);
+	cb->addItems(items);
+	if (currentIndex >= 0 && currentIndex < items.size())
+	{
+		cb->setCurrentIndex(currentIndex);
+	}
+	cb->setMinimumWidth(72);
+	cb->setMaximumHeight(22);
+	return cb;
+}
+
+QSpinBox* makeSpin(int minVal, int maxVal, int val, const QString& suffix, QWidget* parent)
+{
+	auto* sb = new QSpinBox(parent);
+	sb->setRange(minVal, maxVal);
+	sb->setValue(val);
+	if (!suffix.isEmpty()) { sb->setSuffix(suffix); }
+	sb->setMaximumHeight(22);
+	return sb;
+}
+
+QDoubleSpinBox* makeDoubleSpin(
+	double minVal, double maxVal, double step, int decimals, double val, const QString& suffix, QWidget* parent)
+{
+	auto* sb = new QDoubleSpinBox(parent);
+	sb->setRange(minVal, maxVal);
+	sb->setSingleStep(step);
+	sb->setDecimals(decimals);
+	sb->setValue(val);
+	if (!suffix.isEmpty()) { sb->setSuffix(suffix); }
+	sb->setMaximumHeight(22);
+	return sb;
+}
+
+QString accentHexForType(MidiFxType type)
+{
+	switch (type)
+	{
+		case MidiFxType::ScaleLock: return QStringLiteral("#4fd1c5");           // teal
+		case MidiFxType::ChordStrum: return QStringLiteral("#f6ad55");          // amber
+		case MidiFxType::Arpeggiator: return QStringLiteral("#63b3ed");         // sky blue
+		case MidiFxType::ProbabilityHumanize: return QStringLiteral("#b794f4"); // violet
+		case MidiFxType::NoteEcho: return QStringLiteral("#68d391");            // emerald
+		default: return QStringLiteral("#a0aec0");
+	}
+}
+
+} // namespace
+
+MidiFxChainView::MidiFxChainView(InstrumentTrack* track, QWidget* parent)
+	: QWidget(parent)
+{
+	setObjectName(QStringLiteral("MidiFxChainView"));
+
+	setStyleSheet(QStringLiteral(
+		"#MidiFxChainView { background: #181c22; }"
+		"#MidiFxChainView QPushButton {"
+		"  background: #252b35; color: #e2e8f0; border: 1px solid #353f4e;"
+		"  border-radius: 4px; padding: 3px 8px; font-size: 11px; font-weight: 600;"
+		"}"
+		"#MidiFxChainView QPushButton:hover { background: #2f3744; border-color: #4d5b70; }"
+		"#MidiFxChainView QPushButton:disabled { color: #647082; background: #1e232b; border-color: #282f3a; }"
+		"#MidiFxChainView QComboBox, #MidiFxChainView QSpinBox, #MidiFxChainView QDoubleSpinBox {"
+		"  background: #14181e; color: #e6edf5; border: 1px solid #303947;"
+		"  border-radius: 3px; padding: 1px 4px; font-size: 10px;"
+		"}"
+		"#MidiFxChainView QScrollArea { border: none; background: transparent; }"
+	));
+
+	auto* rootLayout = new QVBoxLayout(this);
+	rootLayout->setContentsMargins(6, 6, 6, 6);
+	rootLayout->setSpacing(5);
+
+	// Top toolbar
+	auto* toolbar = new QHBoxLayout();
+	toolbar->setContentsMargins(0, 0, 0, 0);
+	toolbar->setSpacing(4);
+
+	m_addBtn = new QPushButton(tr("+ Add MIDI FX"), this);
+	auto* addMenu = new QMenu(m_addBtn);
+	for (int i = 0; i < static_cast<int>(MidiFxType::Count); ++i)
+	{
+		const auto type = static_cast<MidiFxType>(i);
+		QAction* act = addMenu->addAction(MidiFxChain::typeName(type));
+		connect(act, &QAction::triggered, this, [this, type]() {
+			if (!m_chain) { return; }
+			m_chain->addDevice(type);
+			if (m_statusLabel) { m_statusLabel->clear(); }
+		});
+	}
+	m_addBtn->setMenu(addMenu);
+
+	m_bakeBtn = new QPushButton(tr("Bake to MIDI"), this);
+	m_bakeBtn->setToolTip(tr("Render MIDI FX output directly into this track's MIDI clips and bypass the chain"));
+	connect(m_bakeBtn, &QPushButton::clicked, this, &MidiFxChainView::bakeTrackClips);
+
+	m_clearBtn = new QPushButton(tr("Clear"), this);
+	m_clearBtn->setToolTip(tr("Remove all MIDI FX devices from this track"));
+	connect(m_clearBtn, &QPushButton::clicked, this, [this]() {
+		if (!m_chain) { return; }
+		m_chain->clear();
+		if (m_statusLabel) { m_statusLabel->clear(); }
+	});
+
+	toolbar->addWidget(m_addBtn);
+	toolbar->addWidget(m_bakeBtn);
+	toolbar->addStretch();
+	toolbar->addWidget(m_clearBtn);
+	rootLayout->addLayout(toolbar);
+
+	m_statusLabel = new QLabel(this);
+	m_statusLabel->setStyleSheet(QStringLiteral("color: #71c89d; font-size: 10px;"));
+	m_statusLabel->setWordWrap(true);
+	m_statusLabel->hide();
+	rootLayout->addWidget(m_statusLabel);
+
+	// Scrollable device stack
+	m_scrollArea = new QScrollArea(this);
+	m_scrollArea->setWidgetResizable(true);
+	m_scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+	m_cardsContainer = new QWidget(m_scrollArea);
+	m_cardsContainer->setStyleSheet(QStringLiteral("background: transparent;"));
+	m_cardsLayout = new QVBoxLayout(m_cardsContainer);
+	m_cardsLayout->setContentsMargins(0, 0, 2, 0);
+	m_cardsLayout->setSpacing(6);
+	m_cardsLayout->addStretch();
+
+	m_scrollArea->setWidget(m_cardsContainer);
+	rootLayout->addWidget(m_scrollArea, 1);
+
+	setTrack(track);
+}
+
+void MidiFxChainView::setTrack(InstrumentTrack* track)
+{
+	if (m_chain)
+	{
+		disconnect(m_chain, nullptr, this, nullptr);
+	}
+
+	m_track = track;
+	m_chain = m_track ? m_track->midiFxChain() : nullptr;
+
+	if (m_chain)
+	{
+		connect(m_chain, &MidiFxChain::chainChanged, this, [this]() {
+			if (!m_updatingFromUi)
+			{
+				rebuildCards();
+			}
+			else
+			{
+				updateToolbarState();
+			}
+		});
+	}
+
+	if (m_statusLabel)
+	{
+		m_statusLabel->clear();
+		m_statusLabel->hide();
+	}
+
+	rebuildCards();
+}
+
+int MidiFxChainView::deviceCardCount() const
+{
+	if (!m_cardsLayout) { return 0; }
+	int count = 0;
+	for (int i = 0; i < m_cardsLayout->count(); ++i)
+	{
+		if (QLayoutItem* item = m_cardsLayout->itemAt(i))
+		{
+			if (QWidget* w = item->widget(); w && w->property(kCardProperty).toBool())
+			{
+				++count;
+			}
+		}
+	}
+	return count;
+}
+
+void MidiFxChainView::updateToolbarState()
+{
+	const bool hasChain = (m_chain != nullptr);
+	const bool hasDevices = hasChain && !m_chain->isEmpty();
+	const bool hasEnabled = hasChain && m_chain->hasEnabledDevices();
+	const bool canAdd = hasChain && m_chain->deviceCount() < MidiFxChain::kMaxDevices;
+
+	if (m_addBtn) { m_addBtn->setEnabled(canAdd); }
+	if (m_bakeBtn) { m_bakeBtn->setEnabled(hasEnabled && m_track != nullptr); }
+	if (m_clearBtn) { m_clearBtn->setEnabled(hasDevices); }
+}
+
+void MidiFxChainView::rebuildCards()
+{
+	if (!m_cardsLayout) { return; }
+
+	while (QLayoutItem* item = m_cardsLayout->takeAt(0))
+	{
+		if (QWidget* w = item->widget())
+		{
+			w->hide();
+			w->setParent(nullptr);
+			w->deleteLater();
+		}
+		delete item;
+	}
+
+	if (!m_chain || m_chain->isEmpty())
+	{
+		auto* emptyCard = new QFrame(m_cardsContainer);
+		emptyCard->setStyleSheet(QStringLiteral(
+			"QFrame { background: #1e232b; border: 1px dashed #343d4c; border-radius: 6px; padding: 10px; }"));
+		auto* emptyLayout = new QVBoxLayout(emptyCard);
+		emptyLayout->setContentsMargins(10, 10, 10, 10);
+		auto* title = new QLabel(tr("Stackable MIDI FX Rack"), emptyCard);
+		title->setStyleSheet(QStringLiteral("color: #cbd5e1; font-size: 11px; font-weight: 700; border: none;"));
+		auto* desc = new QLabel(
+			tr("Click \"+ Add MIDI FX\" to stack Scale Lock, Chord & Strum, Arpeggiator, "
+			   "Probability & Humanize, or Note Echo.\n\n"
+			   "Devices process live keyboard input and sequenced clips in top-to-bottom order, "
+			   "and can be baked directly into editable Piano Roll notes."),
+			emptyCard);
+		desc->setWordWrap(true);
+		desc->setStyleSheet(QStringLiteral("color: #8b95a5; font-size: 10px; border: none;"));
+		emptyLayout->addWidget(title);
+		emptyLayout->addWidget(desc);
+		m_cardsLayout->addWidget(emptyCard);
+		m_cardsLayout->addStretch();
+		updateToolbarState();
+		return;
+	}
+
+	const auto& devices = m_chain->devices();
+	for (size_t i = 0; i < devices.size(); ++i)
+	{
+		m_cardsLayout->addWidget(createDeviceCard(i, devices[i]));
+	}
+	m_cardsLayout->addStretch();
+	updateToolbarState();
+}
+
+QWidget* MidiFxChainView::createDeviceCard(size_t index, const MidiFxDeviceConfig& cfg)
+{
+	auto* card = new QFrame(m_cardsContainer);
+	card->setProperty(kCardProperty, true);
+	const QString accent = accentHexForType(cfg.type);
+	card->setStyleSheet(QStringLiteral(
+		"QFrame { background: #202630; border: 1px solid #323b49; border-left: 3px solid %1; border-radius: 5px; }")
+		.arg(cfg.enabled ? accent : QStringLiteral("#4a5568")));
+
+	auto* cardLayout = new QVBoxLayout(card);
+	cardLayout->setContentsMargins(6, 5, 6, 6);
+	cardLayout->setSpacing(4);
+
+	// Header row
+	auto* header = new QHBoxLayout();
+	header->setContentsMargins(0, 0, 0, 0);
+	header->setSpacing(4);
+
+	auto* enableCb = new QCheckBox(card);
+	enableCb->setChecked(cfg.enabled);
+	enableCb->setToolTip(tr("Enable / bypass this MIDI FX device"));
+
+	auto* titleLbl = new QLabel(
+		QStringLiteral("%1. %2").arg(index + 1).arg(MidiFxChain::typeName(cfg.type)), card);
+	titleLbl->setStyleSheet(QStringLiteral("color: %1; font-size: 11px; font-weight: 700; border: none;")
+		.arg(cfg.enabled ? QStringLiteral("#edf2f7") : QStringLiteral("#7b8798")));
+
+	auto* upBtn = new QPushButton(QStringLiteral("▲"), card);
+	upBtn->setFixedSize(20, 20);
+	upBtn->setStyleSheet(QStringLiteral("padding: 0px; font-size: 9px;"));
+	upBtn->setToolTip(tr("Move device up"));
+	upBtn->setEnabled(index > 0);
+
+	auto* downBtn = new QPushButton(QStringLiteral("▼"), card);
+	downBtn->setFixedSize(20, 20);
+	downBtn->setStyleSheet(QStringLiteral("padding: 0px; font-size: 9px;"));
+	downBtn->setToolTip(tr("Move device down"));
+	downBtn->setEnabled(m_chain && (index + 1 < m_chain->deviceCount()));
+
+	auto* removeBtn = new QPushButton(QStringLiteral("×"), card);
+	removeBtn->setFixedSize(20, 20);
+	removeBtn->setStyleSheet(QStringLiteral("padding: 0px; font-size: 11px; color: #f56565;"));
+	removeBtn->setToolTip(tr("Remove device"));
+
+	header->addWidget(enableCb);
+	header->addWidget(titleLbl, 1);
+	header->addWidget(upBtn);
+	header->addWidget(downBtn);
+	header->addWidget(removeBtn);
+	cardLayout->addLayout(header);
+
+	connect(enableCb, &QCheckBox::toggled, this, [this, index, card, titleLbl, accent](bool checked) {
+		if (!m_chain || index >= m_chain->deviceCount()) { return; }
+		m_updatingFromUi = true;
+		m_chain->setDeviceEnabled(index, checked);
+		m_updatingFromUi = false;
+		card->setStyleSheet(QStringLiteral(
+			"QFrame { background: #202630; border: 1px solid #323b49; border-left: 3px solid %1; border-radius: 5px; }")
+			.arg(checked ? accent : QStringLiteral("#4a5568")));
+		titleLbl->setStyleSheet(QStringLiteral("color: %1; font-size: 11px; font-weight: 700; border: none;")
+			.arg(checked ? QStringLiteral("#edf2f7") : QStringLiteral("#7b8798")));
+		updateToolbarState();
+	});
+
+	connect(upBtn, &QPushButton::clicked, this, [this, index]() {
+		if (m_chain && index > 0) { m_chain->moveDevice(index, index - 1); }
+	});
+	connect(downBtn, &QPushButton::clicked, this, [this, index]() {
+		if (m_chain && index + 1 < m_chain->deviceCount()) { m_chain->moveDevice(index, index + 1); }
+	});
+	connect(removeBtn, &QPushButton::clicked, this, [this, index]() {
+		if (m_chain) { m_chain->removeDevice(index); }
+	});
+
+	// Parameter grid (2 label+control pairs per row)
+	auto* grid = new QGridLayout();
+	grid->setContentsMargins(2, 2, 2, 0);
+	grid->setHorizontalSpacing(6);
+	grid->setVerticalSpacing(4);
+	grid->setColumnStretch(1, 1);
+	grid->setColumnStretch(3, 1);
+
+	auto updateCfg = [this, index](auto mutator) {
+		if (!m_chain || index >= m_chain->deviceCount()) { return; }
+		MidiFxDeviceConfig next = m_chain->devices()[index];
+		mutator(next);
+		m_updatingFromUi = true;
+		m_chain->setDeviceConfig(index, next);
+		m_updatingFromUi = false;
+	};
+
+	switch (cfg.type)
+	{
+		case MidiFxType::ScaleLock:
+		{
+			auto* rootCb = makeCombo(MidiFxChain::noteRootNames(), cfg.scaleRoot, card);
+			auto* scaleCb = makeCombo(MidiFxChain::scaleNames(), cfg.scaleType, card);
+			auto* modeCb = makeCombo(
+				{tr("Snap Nearest"), tr("Snap Up"), tr("Snap Down"), tr("Filter Out")}, cfg.scaleMode, card);
+
+			grid->addWidget(makeParamLabel(tr("Root"), card), 0, 0);
+			grid->addWidget(rootCb, 0, 1);
+			grid->addWidget(makeParamLabel(tr("Mode"), card), 0, 2);
+			grid->addWidget(modeCb, 0, 3);
+			grid->addWidget(makeParamLabel(tr("Scale"), card), 1, 0);
+			grid->addWidget(scaleCb, 1, 1, 1, 3);
+
+			connect(rootCb, qOverload<int>(&QComboBox::currentIndexChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.scaleRoot = v; }); });
+			connect(scaleCb, qOverload<int>(&QComboBox::currentIndexChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.scaleType = v; }); });
+			connect(modeCb, qOverload<int>(&QComboBox::currentIndexChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.scaleMode = v; }); });
+			break;
+		}
+		case MidiFxType::ChordStrum:
+		{
+			auto* chordCb = makeCombo(MidiFxChain::chordNames(), cfg.chordType, card);
+			auto* invSb = makeSpin(0, 3, cfg.chordInversion, QString(), card);
+			auto* octSb = makeSpin(1, 3, cfg.chordOctaves, QString(), card);
+			auto* strumSb = makeDoubleSpin(0.0, 120.0, 2.5, 1, cfg.strumMs, QStringLiteral(" ms"), card);
+			auto* dirCb = makeCombo({tr("Up"), tr("Down"), tr("Alternate")}, cfg.strumDirection, card);
+			auto* rampSb = makeDoubleSpin(-50.0, 50.0, 5.0, 0, cfg.velocityRamp, QStringLiteral("%"), card);
+
+			grid->addWidget(makeParamLabel(tr("Chord"), card), 0, 0);
+			grid->addWidget(chordCb, 0, 1, 1, 3);
+			grid->addWidget(makeParamLabel(tr("Inv"), card), 1, 0);
+			grid->addWidget(invSb, 1, 1);
+			grid->addWidget(makeParamLabel(tr("Octaves"), card), 1, 2);
+			grid->addWidget(octSb, 1, 3);
+			grid->addWidget(makeParamLabel(tr("Strum"), card), 2, 0);
+			grid->addWidget(strumSb, 2, 1);
+			grid->addWidget(makeParamLabel(tr("Dir"), card), 2, 2);
+			grid->addWidget(dirCb, 2, 3);
+			grid->addWidget(makeParamLabel(tr("Vel Ramp"), card), 3, 0);
+			grid->addWidget(rampSb, 3, 1);
+
+			connect(chordCb, qOverload<int>(&QComboBox::currentIndexChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.chordType = v; }); });
+			connect(invSb, qOverload<int>(&QSpinBox::valueChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.chordInversion = v; }); });
+			connect(octSb, qOverload<int>(&QSpinBox::valueChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.chordOctaves = v; }); });
+			connect(strumSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+				[updateCfg](double v) { updateCfg([v](MidiFxDeviceConfig& c) { c.strumMs = static_cast<float>(v); }); });
+			connect(dirCb, qOverload<int>(&QComboBox::currentIndexChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.strumDirection = v; }); });
+			connect(rampSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+				[updateCfg](double v) { updateCfg([v](MidiFxDeviceConfig& c) { c.velocityRamp = static_cast<float>(v); }); });
+			break;
+		}
+		case MidiFxType::Arpeggiator:
+		{
+			auto* rateCb = makeCombo(MidiFxChain::arpRateNames(), cfg.arpRate, card);
+			auto* dirCb = makeCombo(MidiFxChain::arpDirectionNames(), cfg.arpDirection, card);
+			auto* octSb = makeSpin(1, 4, cfg.arpOctaves, QString(), card);
+			auto* gateSb = makeDoubleSpin(10.0, 150.0, 5.0, 0, cfg.arpGate, QStringLiteral("%"), card);
+			auto* swingSb = makeDoubleSpin(0.0, 75.0, 5.0, 0, cfg.arpSwing, QStringLiteral("%"), card);
+			auto* ratchetSb = makeSpin(1, 4, cfg.arpRatchet, QStringLiteral("x"), card);
+			auto* accentSb = makeDoubleSpin(0.0, 100.0, 5.0, 0, cfg.arpAccent, QStringLiteral("%"), card);
+
+			grid->addWidget(makeParamLabel(tr("Rate"), card), 0, 0);
+			grid->addWidget(rateCb, 0, 1);
+			grid->addWidget(makeParamLabel(tr("Dir"), card), 0, 2);
+			grid->addWidget(dirCb, 0, 3);
+			grid->addWidget(makeParamLabel(tr("Octaves"), card), 1, 0);
+			grid->addWidget(octSb, 1, 1);
+			grid->addWidget(makeParamLabel(tr("Gate"), card), 1, 2);
+			grid->addWidget(gateSb, 1, 3);
+			grid->addWidget(makeParamLabel(tr("Swing"), card), 2, 0);
+			grid->addWidget(swingSb, 2, 1);
+			grid->addWidget(makeParamLabel(tr("Ratchet"), card), 2, 2);
+			grid->addWidget(ratchetSb, 2, 3);
+			grid->addWidget(makeParamLabel(tr("Accent"), card), 3, 0);
+			grid->addWidget(accentSb, 3, 1);
+
+			connect(rateCb, qOverload<int>(&QComboBox::currentIndexChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.arpRate = v; }); });
+			connect(dirCb, qOverload<int>(&QComboBox::currentIndexChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.arpDirection = v; }); });
+			connect(octSb, qOverload<int>(&QSpinBox::valueChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.arpOctaves = v; }); });
+			connect(gateSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+				[updateCfg](double v) { updateCfg([v](MidiFxDeviceConfig& c) { c.arpGate = static_cast<float>(v); }); });
+			connect(swingSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+				[updateCfg](double v) { updateCfg([v](MidiFxDeviceConfig& c) { c.arpSwing = static_cast<float>(v); }); });
+			connect(ratchetSb, qOverload<int>(&QSpinBox::valueChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.arpRatchet = v; }); });
+			connect(accentSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+				[updateCfg](double v) { updateCfg([v](MidiFxDeviceConfig& c) { c.arpAccent = static_cast<float>(v); }); });
+			break;
+		}
+		case MidiFxType::ProbabilityHumanize:
+		{
+			auto* probSb = makeDoubleSpin(0.0, 100.0, 5.0, 0, cfg.probChance, QStringLiteral("%"), card);
+			auto* velSb = makeDoubleSpin(0.0, 60.0, 5.0, 0, cfg.humanizeVelPct, QStringLiteral("%"), card);
+			auto* timingSb = makeDoubleSpin(0.0, 40.0, 1.0, 1, cfg.humanizeTimingMs, QStringLiteral(" ms"), card);
+			auto* pitchRangeSb = makeSpin(0, 12, cfg.pitchRandRange, QStringLiteral(" st"), card);
+			auto* pitchProbSb = makeDoubleSpin(0.0, 100.0, 5.0, 0, cfg.pitchRandChance, QStringLiteral("%"), card);
+			auto* seedSb = makeSpin(1, 999999, static_cast<int>(cfg.randomSeed), QString(), card);
+
+			grid->addWidget(makeParamLabel(tr("Chance"), card), 0, 0);
+			grid->addWidget(probSb, 0, 1);
+			grid->addWidget(makeParamLabel(tr("Vel Jitter"), card), 0, 2);
+			grid->addWidget(velSb, 0, 3);
+			grid->addWidget(makeParamLabel(tr("Timing"), card), 1, 0);
+			grid->addWidget(timingSb, 1, 1);
+			grid->addWidget(makeParamLabel(tr("Seed"), card), 1, 2);
+			grid->addWidget(seedSb, 1, 3);
+			grid->addWidget(makeParamLabel(tr("Pitch +/-"), card), 2, 0);
+			grid->addWidget(pitchRangeSb, 2, 1);
+			grid->addWidget(makeParamLabel(tr("Pitch %"), card), 2, 2);
+			grid->addWidget(pitchProbSb, 2, 3);
+
+			connect(probSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+				[updateCfg](double v) { updateCfg([v](MidiFxDeviceConfig& c) { c.probChance = static_cast<float>(v); }); });
+			connect(velSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+				[updateCfg](double v) { updateCfg([v](MidiFxDeviceConfig& c) { c.humanizeVelPct = static_cast<float>(v); }); });
+			connect(timingSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+				[updateCfg](double v) { updateCfg([v](MidiFxDeviceConfig& c) { c.humanizeTimingMs = static_cast<float>(v); }); });
+			connect(pitchRangeSb, qOverload<int>(&QSpinBox::valueChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.pitchRandRange = v; }); });
+			connect(pitchProbSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+				[updateCfg](double v) { updateCfg([v](MidiFxDeviceConfig& c) { c.pitchRandChance = static_cast<float>(v); }); });
+			connect(seedSb, qOverload<int>(&QSpinBox::valueChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.randomSeed = static_cast<uint32_t>(v); }); });
+			break;
+		}
+		case MidiFxType::NoteEcho:
+		{
+			auto* divCb = makeCombo(MidiFxChain::echoDivisionNames(), cfg.echoDivision, card);
+			auto* repSb = makeSpin(1, 8, cfg.echoRepeats, QString(), card);
+			auto* decaySb = makeDoubleSpin(20.0, 95.0, 5.0, 0, cfg.echoDecayPct, QStringLiteral("%"), card);
+			auto* shiftSb = makeSpin(-12, 12, cfg.echoPitchShift, QStringLiteral(" st"), card);
+			auto* panSb = makeSpin(-100, 100, cfg.echoPanSpread, QString(), card);
+
+			grid->addWidget(makeParamLabel(tr("Time"), card), 0, 0);
+			grid->addWidget(divCb, 0, 1);
+			grid->addWidget(makeParamLabel(tr("Repeats"), card), 0, 2);
+			grid->addWidget(repSb, 0, 3);
+			grid->addWidget(makeParamLabel(tr("Decay"), card), 1, 0);
+			grid->addWidget(decaySb, 1, 1);
+			grid->addWidget(makeParamLabel(tr("Pitch"), card), 1, 2);
+			grid->addWidget(shiftSb, 1, 3);
+			grid->addWidget(makeParamLabel(tr("Pan"), card), 2, 0);
+			grid->addWidget(panSb, 2, 1);
+
+			connect(divCb, qOverload<int>(&QComboBox::currentIndexChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.echoDivision = v; }); });
+			connect(repSb, qOverload<int>(&QSpinBox::valueChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.echoRepeats = v; }); });
+			connect(decaySb, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+				[updateCfg](double v) { updateCfg([v](MidiFxDeviceConfig& c) { c.echoDecayPct = static_cast<float>(v); }); });
+			connect(shiftSb, qOverload<int>(&QSpinBox::valueChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.echoPitchShift = v; }); });
+			connect(panSb, qOverload<int>(&QSpinBox::valueChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.echoPanSpread = v; }); });
+			break;
+		}
+		default:
+			break;
+	}
+
+	cardLayout->addLayout(grid);
+	return card;
+}
+
+void MidiFxChainView::bakeTrackClips()
+{
+	if (!m_track || !m_chain || !m_chain->hasEnabledDevices())
+	{
+		return;
+	}
+
+	int totalNotes = 0;
+	int bakedClips = 0;
+
+	const auto& clips = m_track->getClips();
+	for (Clip* clip : clips)
+	{
+		auto* midiClip = dynamic_cast<MidiClip*>(clip);
+		if (midiClip && !midiClip->notes().empty())
+		{
+			totalNotes += m_track->bakeMidiFxToClip(midiClip, false);
+			++bakedClips;
+		}
+	}
+
+	if (bakedClips > 0)
+	{
+		m_chain->setAllEnabled(false);
+		if (m_statusLabel)
+		{
+			m_statusLabel->setText(tr("Baked %1 notes across %2 clip(s) — MIDI FX bypassed.")
+				.arg(totalNotes).arg(bakedClips));
+			m_statusLabel->show();
+		}
+	}
+	else if (m_statusLabel)
+	{
+		m_statusLabel->setText(tr("No MIDI notes found in this track's clips to bake."));
+		m_statusLabel->show();
+	}
+}
+
+} // namespace lmms::gui

@@ -60,6 +60,7 @@
 #include "embed.h"
 #include "GuiApplication.h"
 #include "FontHelper.h"
+#include "InstrumentFunctions.h"
 #include "InstrumentTrack.h"
 #include "KeyboardShortcuts.h"
 #include "lmms_math.h"
