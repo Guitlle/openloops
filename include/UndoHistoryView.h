@@ -45,8 +45,11 @@ public slots:
 	void refresh();
 
 private:
+	void scheduleRefresh();
+
 	QPointer<ProjectJournal> m_journal;
 	bool m_rebuilding = false;
+	bool m_refreshPending = false;
 
 	QLabel* m_countLabel = nullptr;
 	QPushButton* m_undoBtn = nullptr;

@@ -18,6 +18,7 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include "Engine.h"
@@ -115,19 +116,31 @@ void UndoHistoryView::setJournal(ProjectJournal* journal)
 	m_journal = journal;
 	if (m_journal)
 	{
-		connect(m_journal, &ProjectJournal::historyChanged, this, &UndoHistoryView::refresh);
+		connect(m_journal, &ProjectJournal::historyChanged, this, &UndoHistoryView::scheduleRefresh);
 		connect(m_journal, &QObject::destroyed, this, &UndoHistoryView::refresh);
 	}
 	refresh();
 }
 
+void UndoHistoryView::scheduleRefresh()
+{
+	if (m_refreshPending) { return; }
+	m_refreshPending = true;
+	QTimer::singleShot(0, this, &UndoHistoryView::refresh);
+}
+
 int UndoHistoryView::rowCount() const
 {
+	if (m_refreshPending)
+	{
+		return (m_journal ? m_journal->count() : 0) + 1;
+	}
 	return m_list ? m_list->count() : 0;
 }
 
 void UndoHistoryView::refresh()
 {
+	m_refreshPending = false;
 	if (!m_list) { return; }
 
 	m_rebuilding = true;

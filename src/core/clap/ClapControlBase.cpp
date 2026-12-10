@@ -25,6 +25,7 @@
 #include "AudioEngine.h"
 #include "ClapManager.h"
 #include "Engine.h"
+#include "JournallingObject.h"
 #include "ModulatorRack.h"
 #include "Song.h"
 
@@ -207,7 +208,9 @@ void ClapControlBase::buildParamModels()
 		{
 			m_updatingFromPlugin = true;
 			binding.lastSentValue = fv;
-			if (binding.model) { binding.model->setValue(fv); }
+			// Pass isAutomated=true so plugin-originated parameter bursts (e.g. preset changes
+			// in native GUIs with 500+ params) do not flood ProjectJournal with individual checkpoints.
+			if (binding.model) { binding.model->setValue(fv, true); }
 			m_updatingFromPlugin = false;
 			recordLastTweaked(idx);
 		}
@@ -250,6 +253,14 @@ std::vector<ClapPresetInfo> ClapControlBase::availablePresets(bool forceRescan) 
 bool ClapControlBase::loadPreset(const ClapPresetInfo& preset)
 {
 	if (!m_instance || !m_instance->isValid()) { return false; }
+
+	// Record a single undo checkpoint of the full plugin state before switching presets.
+	if (auto* jo = dynamic_cast<JournallingObject*>(m_ownerModel))
+	{
+		jo->addJournalCheckPoint(
+			QStringLiteral("Load Preset: %1").arg(QString::fromStdString(preset.name)),
+			QStringLiteral("Plugin"));
+	}
 
 	bool ok = false;
 	if (preset.source == ClapPresetInfo::Source::ClapNative)
@@ -383,7 +394,7 @@ void ClapControlBase::syncClapToModels()
 			if (std::fabs(fv - p.lastSentValue) > 1e-6f)
 			{
 				p.lastSentValue = fv;
-				p.model->setValue(fv);
+				p.model->setValue(fv, true);
 			}
 		}
 	}
@@ -501,7 +512,7 @@ void ClapControlBase::loadClapSettings(const QDomElement& parent)
 			{
 				const float fv = static_cast<float>(curVal);
 				p.lastSentValue = fv;
-				p.model->setValue(fv);
+				p.model->setValue(fv, true);
 			}
 			else
 			{

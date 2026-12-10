@@ -439,6 +439,24 @@ void ClapPluginInstance::queryExtensions()
 		m_plugin->get_extension(m_plugin, CLAP_EXT_POSIX_FD_SUPPORT));
 	m_extPresetLoad = static_cast<const clap_plugin_preset_load_t*>(
 		m_plugin->get_extension(m_plugin, CLAP_EXT_PRESET_LOAD));
+
+	// Respect the plugin's declared note port dialect (e.g. JUCE / Odin 2 CLAP builds
+	// often prefer or only support CLAP_NOTE_DIALECT_MIDI rather than CLAP_EVENT_NOTE_ON).
+	m_prefersMidiNotes = false;
+	if (m_extNotePorts && m_extNotePorts->count && m_extNotePorts->get
+		&& m_extNotePorts->count(m_plugin, true) > 0)
+	{
+		clap_note_port_info_t info{};
+		if (m_extNotePorts->get(m_plugin, 0, true, &info))
+		{
+			const bool supportsClap = (info.supported_dialects & CLAP_NOTE_DIALECT_CLAP) != 0;
+			const bool supportsMidi = (info.supported_dialects & CLAP_NOTE_DIALECT_MIDI) != 0;
+			if (supportsMidi && (!supportsClap || info.preferred_dialect == CLAP_NOTE_DIALECT_MIDI))
+			{
+				m_prefersMidiNotes = true;
+			}
+		}
+	}
 	if (!m_extPresetLoad)
 	{
 		m_extPresetLoad = static_cast<const clap_plugin_preset_load_t*>(
@@ -882,6 +900,16 @@ void ClapPluginInstance::drainOutputParamCallbacks()
 void ClapPluginInstance::pushNoteOn(
 	int16_t channel, int16_t key, double velocity, int32_t noteId, uint32_t sampleOffset)
 {
+	if (m_prefersMidiNotes)
+	{
+		const uint8_t ch = static_cast<uint8_t>(std::clamp<int>(channel, 0, 15));
+		const uint8_t k = static_cast<uint8_t>(std::clamp<int>(key, 0, 127));
+		const uint8_t vel7 = static_cast<uint8_t>(std::clamp<int>(
+			static_cast<int>(std::lround(std::clamp(velocity, 0.0, 1.0) * 127.0)), 1, 127));
+		pushMidi(static_cast<uint8_t>(0x90u | ch), k, vel7, sampleOffset);
+		return;
+	}
+
 	QueuedEvent ev{};
 	ev.note.header.size = sizeof(clap_event_note_t);
 	ev.note.header.time = sampleOffset;
@@ -900,6 +928,16 @@ void ClapPluginInstance::pushNoteOn(
 void ClapPluginInstance::pushNoteOff(
 	int16_t channel, int16_t key, double velocity, int32_t noteId, uint32_t sampleOffset)
 {
+	if (m_prefersMidiNotes)
+	{
+		const uint8_t ch = static_cast<uint8_t>(std::clamp<int>(channel, 0, 15));
+		const uint8_t k = static_cast<uint8_t>(std::clamp<int>(key, 0, 127));
+		const uint8_t vel7 = static_cast<uint8_t>(std::clamp<int>(
+			static_cast<int>(std::lround(std::clamp(velocity, 0.0, 1.0) * 127.0)), 0, 127));
+		pushMidi(static_cast<uint8_t>(0x80u | ch), k, vel7, sampleOffset);
+		return;
+	}
+
 	QueuedEvent ev{};
 	ev.note.header.size = sizeof(clap_event_note_t);
 	ev.note.header.time = sampleOffset;

@@ -297,6 +297,7 @@ private:
 	// Plugin extensions
 	const clap_plugin_audio_ports_t* m_extAudioPorts = nullptr;
 	const clap_plugin_note_ports_t* m_extNotePorts = nullptr;
+	bool m_prefersMidiNotes = false;
 	const clap_plugin_params_t* m_extParams = nullptr;
 	const clap_plugin_state_t* m_extState = nullptr;
 	const clap_plugin_latency_t* m_extLatency = nullptr;
