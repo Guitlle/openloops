@@ -164,8 +164,7 @@ f_cnt_t AudioRecorder::effectiveLatencyCompFrames(sample_rate_t sampleRate) cons
 	{
 		if (ae->audioDev() && ae->audioDev()->supportsCapture())
 		{
-			// Standard full-duplex double-buffered round-trip latency
-			hwFrames = static_cast<long long>(ae->framesPerPeriod()) * 2LL;
+			hwFrames = static_cast<long long>(ae->audioDev()->estimatedRoundTripLatencyFrames());
 		}
 	}
 	const long long userFrames = std::llround(

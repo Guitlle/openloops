@@ -99,6 +99,11 @@ bool AudioDevice::setCaptureDevice(const QString&, QString* errorOut)
 	return false;
 }
 
+f_cnt_t AudioDevice::estimatedRoundTripLatencyFrames() const
+{
+	return m_audioEngine ? (m_audioEngine->framesPerPeriod() * 2) : 0;
+}
+
 void AudioDevice::toInt16leInterleaved(std::span<const SampleFrame> src, std::span<int_sample_t> dst)
 {
 	// FIXME: SampleFrame is hardcoded stereo (DEFAULT_CHANNELS) so this function cannot fully respect

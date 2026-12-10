@@ -138,6 +138,8 @@ private:
 	bool m_takeLanesExpanded = false;
 	int m_soloTakeLane = -1;
 	bool m_updatingCrossfades = false;
+	tick_t m_lastPatternTick = -1;
+	int m_lastPatternClipNum = -1;
 
 
 

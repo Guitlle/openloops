@@ -62,6 +62,9 @@ public:
 		return m_supportsCapture;
 	}
 
+	//! Estimated hardware + driver round-trip latency in frames (playback + capture buffers).
+	virtual f_cnt_t estimatedRoundTripLatencyFrames() const;
+
 	//! Enumerate live audio capture devices/sources exposed by this backend.
 	virtual QStringList availableCaptureDevices() const { return {}; }
 

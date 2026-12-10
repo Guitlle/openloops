@@ -31,6 +31,8 @@
 #include "PatternStore.h"
 #include "PatternTrackView.h"
 #include "PlayHandle.h"
+#include "SampleClip.h"
+#include "SampleTrack.h"
 
 
 namespace lmms
@@ -85,12 +87,44 @@ PatternTrack::~PatternTrack()
 
 
 
+void PatternTrack::stopPatternSampleHandles()
+{
+	if (!m_wasPlayingInSong) { return; }
+	m_wasPlayingInSong = false;
+
+	if (AudioEngine* ae = Engine::audioEngine())
+	{
+		ae->removePlayHandlesOfTypes(this, PlayHandle::Type::SamplePlayHandle);
+	}
+	if (PatternStore* ps = Engine::patternStore())
+	{
+		const int patIdx = s_infoMap[this];
+		for (Track* t : ps->tracks())
+		{
+			if (auto* st = dynamic_cast<SampleTrack*>(t))
+			{
+				if (patIdx >= 0 && patIdx < st->numOfClips())
+				{
+					if (auto* sc = dynamic_cast<SampleClip*>(st->getClip(patIdx)))
+					{
+						sc->setIsPlaying(false);
+					}
+				}
+			}
+		}
+	}
+}
+
+
+
+
 // play _frames frames of given Clip within starting with _start
 bool PatternTrack::play( const TimePos & _start, const f_cnt_t _frames,
 					const f_cnt_t _offset, int _clip_num )
 {
 	if( isMuted() )
 	{
+		stopPatternSampleHandles();
 		return false;
 	}
 
@@ -104,16 +138,19 @@ bool PatternTrack::play( const TimePos & _start, const f_cnt_t _frames,
 
 	if( clips.size() == 0 )
 	{
+		stopPatternSampleHandles();
 		return false;
 	}
 
 	TimePos lastPosition;
 	TimePos lastLength;
 	tick_t lastOffset = 0;
+	bool hasActiveClip = false;
 	for (const auto& clip : clips)
 	{
-		if (!clip->isMuted() && clip->startPosition() >= lastPosition)
+		if (!clip->isMuted() && (!hasActiveClip || clip->startPosition() >= lastPosition))
 		{
+			hasActiveClip = true;
 			lastPosition = clip->startPosition();
 			lastLength = clip->length();
 			tick_t patternLength = Engine::patternStore()->lengthOfPattern(static_cast<PatternClip*>(clip)->patternIndex())
@@ -126,10 +163,12 @@ bool PatternTrack::play( const TimePos & _start, const f_cnt_t _frames,
 		}
 	}
 
-	if( _start - lastPosition < lastLength )
+	if( hasActiveClip && (_start - lastPosition < lastLength) )
 	{
+		m_wasPlayingInSong = true;
 		return Engine::patternStore()->play(_start - lastPosition + lastOffset, _frames, _offset, s_infoMap[this]);
 	}
+	stopPatternSampleHandles();
 	return false;
 }
 

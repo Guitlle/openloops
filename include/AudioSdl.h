@@ -54,6 +54,11 @@ public:
 	QStringList availableCaptureDevices() const override;
 	QString currentCaptureDevice() const override;
 	bool setCaptureDevice(const QString& deviceName, QString* errorOut = nullptr) override;
+	f_cnt_t estimatedRoundTripLatencyFrames() const override
+	{
+		// SDL2 double-buffered playback + capture + AudioEngine input ring
+		return AudioDevice::estimatedRoundTripLatencyFrames() * 2;
+	}
 
 
 	class setupWidget : public gui::AudioDeviceSetupWidget

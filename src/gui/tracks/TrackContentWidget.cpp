@@ -39,6 +39,8 @@
 #include "GuiApplication.h"
 #include "PatternEditor.h"
 #include "PatternStore.h"
+#include "SampleClip.h"
+#include "SampleTrack.h"
 #include "Song.h"
 #include "SongEditor.h"
 #include "StringPairDrag.h"
@@ -208,8 +210,26 @@ void TrackContentWidget::removeClipView( ClipView * clipv )
 
 void TrackContentWidget::update()
 {
+	auto* st = dynamic_cast<SampleTrack*>(getTrack());
+	const int takeCount = st ? st->numTakeLanes() : 0;
+	const bool takeLanesActive = (takeCount > 0);
+	const bool expanded = st && st->takeLanesExpanded() && takeLanesActive;
+	constexpr int kLaneHeight = 32;
+
 	for (const auto& clipView : m_clipViews)
 	{
+		if (takeLanesActive)
+		{
+			if (auto* sc = dynamic_cast<SampleClip*>(clipView->getClip()))
+			{
+				const int lane = sc->takeLane();
+				clipView->setFixedHeight(kLaneHeight - 2);
+				clipView->move(clipView->x(), lane * kLaneHeight + 1);
+				clipView->setVisible(lane == 0 || expanded);
+				clipView->update();
+				continue;
+			}
+		}
 		clipView->setFixedHeight(height() - 1);
 		clipView->update();
 	}
@@ -248,6 +268,11 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 
 	const TimePos begin = newPos < 0 ? m_trackView->trackContainerView()->currentPosition() : newPos;
 	const float ppb = m_trackView->trackContainerView()->pixelsPerBar();
+	auto* st = dynamic_cast<SampleTrack*>(getTrack());
+	const int takeCount = st ? st->numTakeLanes() : 0;
+	const bool takeLanesActive = (takeCount > 0);
+	const bool expanded = st && st->takeLanesExpanded() && takeLanesActive;
+	constexpr int kLaneHeight = 32;
 
 	setUpdatesEnabled(false);
 	for (ClipView* clipView : m_clipViews)
@@ -255,6 +280,16 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 		Clip* clip = clipView->getClip();
 
 		const auto xPos = static_cast<int>((clip->startPosition() - begin) * ppb / TimePos::ticksPerBar());
+		if (takeLanesActive)
+		{
+			if (auto* sc = dynamic_cast<SampleClip*>(clip))
+			{
+				const int lane = sc->takeLane();
+				clipView->move(xPos, lane * kLaneHeight + 1);
+				clipView->setVisible(lane == 0 || expanded);
+				continue;
+			}
+		}
 		clipView->move(xPos, clipView->y());
 		if (!clipView->isVisible())
 		{
@@ -578,6 +613,20 @@ void TrackContentWidget::paintEvent( QPaintEvent * pe )
 	{
 		p.drawTiledPixmap(rect(), m_background, QPoint(
 				tcv->currentPosition().getTicks() * ppb / TimePos::ticksPerBar(), 0));
+
+		if (auto* st = dynamic_cast<SampleTrack*>(getTrack());
+			st && st->takeLanesExpanded() && st->numTakeLanes() > 0)
+		{
+			constexpr int kLaneHeight = 32;
+			const int takeCount = st->numTakeLanes();
+			p.fillRect(0, kLaneHeight, width(), height() - kLaneHeight, QColor(0, 0, 0, 36));
+			p.setPen(QColor(255, 255, 255, 34));
+			for (int lane = 1; lane <= takeCount; ++lane)
+			{
+				const int y = lane * kLaneHeight;
+				p.drawLine(0, y, width(), y);
+			}
+		}
 	}
 }
 

@@ -88,7 +88,10 @@ protected:
 
 
 private:
+	void stopPatternSampleHandles();
+
 	QList<Track *> m_disabledTracks;
+	bool m_wasPlayingInSong = false;
 
 	using infoMap = QMap<PatternTrack*, int>;
 	static infoMap s_infoMap;

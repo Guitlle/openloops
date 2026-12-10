@@ -93,25 +93,51 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 	if( _clip_num >= 0 )
 	{
 		auto sClip = dynamic_cast<SampleClip*>(getClip(_clip_num));
+		if (!sClip) { return false; }
 
-		if (_start > sClip->length())
+		const tick_t curTick = _start.getTicks();
+		const bool patternWrapped = (_clip_num != m_lastPatternClipNum)
+			|| (m_lastPatternTick >= 0 && curTick < m_lastPatternTick)
+			|| (curTick == 0 && m_lastPatternTick != 0);
+		m_lastPatternTick = curTick;
+		m_lastPatternClipNum = _clip_num;
+
+		if (patternWrapped && sClip->isPlaying())
 		{
+			Engine::audioEngine()->removePlayHandlesOfTypes(this, PlayHandle::Type::SamplePlayHandle);
+			sClip->setIsPlaying(false);
+			setPlaying(false);
+		}
+		else if (_start > sClip->length())
+		{
+			sClip->setIsPlaying(false);
 			setPlaying(false);
 		}
 		if (sClip->isPlaying())
 		{
 			return false;
 		}
-		clips.push_back(sClip);
 		if (trackContainer() == Engine::patternStore())
 		{
-			auto bufferFramesPerTick = Engine::framesPerTick(sClip->sample().sampleRate());
-			f_cnt_t sampleStart = bufferFramesPerTick * _start;
+			const f_cnt_t sampleBufferLength = sClip->sample().sampleSize();
+			if (sampleBufferLength <= 0) { return false; }
+
+			const auto bufferFramesPerTick = Engine::framesPerTick(sClip->sample().sampleRate());
+			const f_cnt_t sampleStart = static_cast<f_cnt_t>(bufferFramesPerTick * curTick);
+			if (sampleStart >= sampleBufferLength) { return false; }
+
+			const bar_t patBars = Engine::patternStore()->lengthOfPattern(_clip_num);
+			const tick_t patTicks = std::max<tick_t>(TimePos::ticksPerBar(), patBars * TimePos::ticksPerBar());
+			const f_cnt_t patFrames = static_cast<f_cnt_t>(bufferFramesPerTick * patTicks);
+			const f_cnt_t playLength = std::min(sampleBufferLength, patFrames);
+
 			pattern_track = PatternTrack::findPatternTrack(_clip_num);
 			sClip->setSampleStartFrame(sampleStart);
+			sClip->setSamplePlayLength(playLength);
 			sClip->setIsPlaying(true);
 			setPlaying(true);
 		}
+		clips.push_back(sClip);
 	}
 	else
 	{
@@ -288,6 +314,11 @@ void SampleTrack::updateClips()
 
 void SampleTrack::setPlayingClips( bool isPlaying )
 {
+	if (!isPlaying)
+	{
+		m_lastPatternTick = -1;
+		m_lastPatternClipNum = -1;
+	}
 	for( int i = 0; i < numOfClips(); ++i )
 	{
 		Clip * clip = getClip( i );

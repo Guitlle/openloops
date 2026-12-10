@@ -83,6 +83,11 @@ public:
 	QStringList availableCaptureDevices() const override;
 	QString currentCaptureDevice() const override;
 	bool setCaptureDevice(const QString& deviceName, QString* errorOut = nullptr) override;
+	f_cnt_t estimatedRoundTripLatencyFrames() const override
+	{
+		return static_cast<f_cnt_t>(m_bufferSize + m_capturePeriodSize * 2)
+			+ AudioDevice::estimatedRoundTripLatencyFrames();
+	}
 
 	static QString probeDevice();
 

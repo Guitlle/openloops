@@ -353,21 +353,33 @@ std::span<const SampleFrame> AudioEngine::renderNextPeriod()
 void AudioEngine::swapBuffers()
 {
 	// Drain one period of captured audio from the lock-free input ringbuffer
-	const size_t r = m_inputRingRead.load(std::memory_order_relaxed);
+	const size_t origRead = m_inputRingRead.load(std::memory_order_relaxed);
+	size_t r = origRead;
 	const size_t w = m_inputRingWrite.load(std::memory_order_acquire);
-	const size_t avail = w - r;
-	const size_t toRead = std::min<size_t>(avail, static_cast<size_t>(m_framesPerPeriod));
+	size_t avail = w - r;
+
+	// Cap stale capture backlog (e.g., from startup stalls or clock drift) to at most 3 periods
+	// so live monitoring and recording never lag seconds behind playback.
+	const size_t period = static_cast<size_t>(m_framesPerPeriod);
+	const size_t maxBacklog = period * 3;
+	if (avail > maxBacklog)
+	{
+		r = w - period;
+		avail = period;
+	}
+
+	const size_t toRead = std::min<size_t>(avail, period);
 
 	for (size_t i = 0; i < toRead; ++i)
 	{
 		m_currentInputPeriod[i] = m_inputRing[(r + i) & kInputRingMask];
 	}
-	if (toRead < static_cast<size_t>(m_framesPerPeriod))
+	if (toRead < period)
 	{
 		zeroSampleFrames(m_currentInputPeriod.data() + toRead,
-			static_cast<f_cnt_t>(static_cast<size_t>(m_framesPerPeriod) - toRead));
+			static_cast<f_cnt_t>(period - toRead));
 	}
-	if (toRead > 0)
+	if (r + toRead != origRead)
 	{
 		m_inputRingRead.store(r + toRead, std::memory_order_release);
 	}
