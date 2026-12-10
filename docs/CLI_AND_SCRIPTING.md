@@ -70,7 +70,7 @@ Pass `--json` before any subcommand for machine-readable output.
 | `track unfreeze <track> [--remove-file]` | Remove frozen companion track and unmute the live instrument track |
 | `pattern <track> --notes <expr> [--steps STR \| --euclid P,S[,R]] [--bar 0] [--bars 1] [--pattern N] [--gate 0.85] [--volume 100]` | Write notes, chords (`chord:F3:min7`, `[F3+Ab3+C4]`), or scales (`scale:F2:minor`) into a Song or Pattern Editor `MidiClip` |
 | `steps [track] [--pattern N] [--ascii STR] [--count 1..128] [--div DIV] [--euclid P,S[,R]] [--fill-every N] [--rotate N] [--humanize] [--swing 0..100] [--clear]` | Configure Pattern Editor step tracks: ASCII notation (`X/x/o/.`), polymetric step counts, polyrhythmic divisions (`1/8`, `1/8T`, `1/16`, `1/16T`, `1/32`, `5:4`, `7:4`), Euclidean rhythms, and global swing |
-| `groove styles` | List built-in rhythm styles (`house`, `hiphop`, `trap`, `rock`, `breakbeat`) |
+| `groove styles` | List built-in rhythm styles (`house`, `hiphop`, `trap`, `rock`, `breakbeat`, `blues`, `funk`, `reggaeton`) |
 | `groove apply <track> <style> [--complexity 0..1] [--intensity 0..1] [--swing 0..0.6] [--humanize 0..1] [--fill 0..1] [--bars 2] [--bar 0] [--seed 1] [--no-kick\|--no-snare\|--no-hats\|--no-perc]` | Generate a multi-bar drum groove directly into `<track>` |
 | `params <track> [--filter SUBSTR] [--pattern N]` | List automatable parameters on `<track>` (native or CLAP; Song or Pattern Editor) |
 | `set <track> key=value [...] [--raw] [--pattern N]` | Fuzzy-match (hyphen/underscore-tolerant) and set parameters (normalized `0..1` by default, or native units with `--raw`) |
@@ -179,6 +179,10 @@ with Studio() as s:
 * `track.mod` — fluent Bitwig-style inline modulator rack proxy (`.lfo()`, `.macro()`, `.env_follower()`, `.step()`, `.random()`, `.map(param, depth)`, `.unmap()`, `.set()`, `.remove()`, `.clear()`)
 * `chord(root, quality="min7")` — `maj`, `min`, `dim`, `aug`, `sus2`, `sus4`, `maj7`, `min7`, `dom7`, `min9`, `maj9`
 * `euclid(pulses, steps, rotation=0)` — Bjorklund Euclidean step string (uppercase `X`, `!`, `*` in step strings apply 1.25× velocity accents)
+
+### Runnable Live-Coding Examples (`python/examples/`)
+* **`python/examples/acid_jam.py`** — Compact multi-track acid jam starter (`python3 python/examples/acid_jam.py`).
+* **`python/examples/psytrance.py`** — Full 32-bar, 142 BPM Full-On Psytrance arrangement demonstrating Pattern Editor grooves, multi-channel mixing, FX chains, automation clips, and `.olp` project saving (`python3 python/examples/psytrance.py`).
 
 ---
 

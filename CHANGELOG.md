@@ -4,6 +4,38 @@ All notable changes in **OpenLoops Studio** (forked from LMMS `master` / post-`1
 
 ---
 
+## [Unreleased]
+
+### Bitwig-Style Inline Modulator System
+* **RT-Safe Per-Track Modulator Engine (`ModulatorRack`, `ModulationRouter`, `AutomatableModel`):**
+  * Additive, non-destructive multi-source modulation on `AutomatableModel` (linear and logarithmic scales, untouched `baseValue()`, automatic zipper-free `valueBuffer()` interpolation, and lock-free fast-path teardown with zero audio-thread allocations).
+  * **5 Stackable Modulator Devices (up to 8 per track, 64 bipolar routes):** **LFO** (`1/32..8 Bars` tempo-sync or `0.05..30 Hz` free, 6 waveforms, bipolar/unipolar, smoothing, phase, note retrigger — including MIDI FX–generated notes), **Macro** knob, **Env Follower** (self track or any Mixer Channel sidechain with Attack/Release/Gain and **Invert/Duck** polarity), **Step Seq** (2–16 interactive tempo-synced bars), and **Random** (seeded S&H / smooth cosine drift).
+  * **Bitwig-Style UI/UX (`ModulatorRackView`, `InstrumentTrackWindow`, `Knob`, `Fader`, `FloatModelEditorBase`):** Collapsible inline `MOD` drawer visible across all track tabs, 30 fps live mini-scopes, glowing **`⊕`** Mod Mapping Mode (click+drag vertically on any knob, slider, or Mixer Fader to set bipolar depth, scroll wheel for ±5%/±1% fine depth, double-click to unmap, `Esc` to exit, `Clear Modulations` context menu), live cyan/amber knob arcs and vertical fader modulation bars with moving live dot, and non-destructive base-value editing while modulated.
+  * **Native `CLAP_EVENT_PARAM_MOD` & CLAP Auto-Mapping (`ClapControlBase`):** Forwards genuine non-destructive `CLAP_EVENT_PARAM_MOD` to `isModulatable()` CLAP parameters (while preserving sample-exact controller automation) and auto-maps knobs tweaked inside native CLAP GUIs during Mapping Mode.
+  * **Persistence, Global Undo & Scripting:** Full `.olp` XML ID preservation & 3-way target resolution (linear, logarithmic, and CLAP params), Global 100-Step Undo/Redo, JSON-RPC (`list_modulators`, `add_modulator`, `set_modulator`, `remove_modulator`, `map_modulator`, `unmap_modulator`, `clear_modulators`), `openloops-cli mod`, Python SDK `track.mod`, and `ModulatorTest` (11/11).
+
+### Global 100-Step Undo/Redo & Dockable Undo History
+* **Hybrid `ProjectJournal` Engine (`ProjectJournal`, `UndoHistoryView`, `MainWindow`):** Unified 100-step session undo/redo combining auto-labeled XML checkpoints, reversible structural commands (MIDI FX, Modulators, Audio FX, Track deletion, Audio Clip destructive edits & recording takes, non-destructive clip properties), atomic `ScopedMacro` transactions, single-pass `jumpTo()`, and preset-burst coalescing.
+* **UI & Scripting:** Top-toolbar `[↩ | ↪ | ▾]` pill with live action labels and 20-step quick jump dropdown, dockable **`Undo History`** panel (`Ctrl+Shift+H`) with category badges & timestamps, unified `AudioToolsDialog` + `AudioRecorder` visual/waveform synchronization, JSON-RPC (`undo`, `redo`, `undo_history`), `openloops-cli undo|redo|history`, Python SDK `Studio.undo()`/`redo()`/`undo_history()`, and `GlobalUndoTest`.
+
+### Stackable MIDI FX Rack (FoxDot-Inspired) & Bake-to-MIDI
+* **7 Stackable RT-Safe MIDI FX Devices (`MidiFx`, `MidiFxChainView`):** Inline **`MIDI FX`** tab on every instrument track with **`Scale Lock`** (12 scales + downstream diatonic context), **`Chord & Strum`** (14 chromatic + 4 diatonic chords, inversions, timed strum), **`Arpeggiator`** (7 patterns, swing, ratchets, accents), **`Probability & Humanize`** (seeded deterministic), **`Note Echo`** (chromatic & diatonic `.offadd`), **`Stutter`** (FoxDot-style ping-pong rolls), and **`Follow Track`** (lock-free cross-track `MidiLivePitchBus`: `Follow Root`, `Follow Chord`, `Follow Scale`).
+* **Universal `When` Cycle Gates & Bake-to-MIDI:** `Always`, `Every N Notes`, or `On Bar X of Y` per device, plus 1-click deterministic **`Bake to MIDI`** into editable Piano Roll notes.
+* **FoxDot-Inspired Scripting:** Added `P[...]` composable scale-degree pattern helper, `track.midifx` fluent Python SDK builder, `openloops-cli midifx`, 7 JSON-RPC methods, and `MidiFxTest`.
+
+### Plugin, Workflow & Engine Upgrades
+* **CLAP Preset Browser & 1-Click Starter Catalog (`ClapPresetBar`, `ContentManager`):** Native `CLAP_PRESET_DISCOVERY` + `CLAP_EXT_PRESET_LOAD`, universal `.clapstate` user presets, 1-click upstream archive installs (`.deb`/`.zip`/`.tar.*` with companion `usr/share/` factory data), CLAP MIDI note dialect fallback, and RT state/param hardening.
+* **`LOMM (OTT)` Factory Presets:** Added 9 factory OTT presets, bottom Preset bar, and `OTT` searchability (`lomm` / `ott`).
+* **`DrumRack` Per-Pad Mixer Routing & Piano Keyboard Octave Selector:** Independent per-pad Mixer FX channel outputs on `DrumRack`, starter kit fixes, default `DrumRack` template, and an octave selector on `PianoView`.
+* **Groove Designer Overhaul (`GrooveGenerator`, `GrooveDesignerDialog`):** Expanded from 5 to **8 styles** (added `Blues`, `Funk`, `Reggaeton`) with Pattern `DrumRack` integration, variations, sections, and transitions.
+* **Automation 60 fps Polish (`AutomationEditor`, `AutomationClipView`):** Optimized 60 fps rendering, direct segment drag, live HUD value pill, and double-click to open Automation Editor.
+* **`.olp` Project Format & In-App Floating Plugin Overlays:** Default `.olp` project format with one-way LMMS `.mmp`/`.mmpz` import (ignoring legacy `chordcreator`/`arpeggiator` tags cleanly) and in-app floating Instrument/FX overlays inside `StudioDockWorkspace`.
+* **Linux Audio Backend & Recording Hardening:** Filtered unpaced ALSA null sinks, automatic fallback across real backends without persisting `Dummy`, auto-reopen playback device, count-in race fix, off-RT metronome preload, and automatic mute of armed track while recording.
+* **Live-Coding Examples & Expanded RPC/CLI:** Added `python/examples/psytrance.py` (32-bar 142 BPM Full-On Psytrance track) alongside `python/examples/acid_jam.py`; exposed Pattern Editor targeting, FX chains, automation clips, and project save over RPC/CLI/SDK.
+* **Verification:** **32/32** headless CTest suites passing (100%) with **0 compiler warnings** under Qt 6 / C++20.
+
+---
+
 ## [0.1.0-alpha.2] — 2026-12-09
 
 ### Built-in Instruments & Effects (37 Curated Plugins)

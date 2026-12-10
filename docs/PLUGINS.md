@@ -29,6 +29,7 @@ OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments
   * **Hip-Hop / Lo-Fi** (`kick_hiphop01`, `nasty_rim01`, `snare_hiphop01`, `snare_muffled01`, shakers, hats)
 * **Per-Pad Controls:**
   * **Vol** (`-48..+12 dB`), **Pan** (`-1..+1`, constant-power), **Pitch** (`-24..+24 st`), **Decay** (`20–5000 ms`, logarithmic; `5000 ms` plays full one-shot; lower values hold 5 ms for transient punch then decay smoothly).
+  * **Per-Pad Mixer FX Channel Routing:** Route any individual pad directly to its own Mixer Channel (`0 = Track`, `1..N = Mixer Channel`) so Kick, Snare, and Hats can use independent EQ, compression, and sidechain sends from a single `DrumRack`.
   * **Choke Group** (`Off`, `Group 1–4`): Triggering any pad in a choke group fades out active voices in the same group over 3 ms (zero clicks). Starter kits pre-assign Closed Hat (07), Pedal Hat (09), and Open Hat (11) to `Group 1`.
   * **Mute** toggle, **Load...** / **Clear** / **Hit** buttons, plus drag-and-drop audio files directly onto any pad (from OS file manager or OpenLoops File Browser).
   * **Velocity audition:** Clicking higher on a pad auditions louder; double-clicking opens the file picker.
@@ -42,7 +43,7 @@ OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments
 * **`Sf2Player`** — SoundFont2 (`.sf2` / `.sf3`) player powered by FluidSynth.
 * **`Lb302`** — Monophonic acid bassline synthesizer with slide, accent, and 2-pole/3-pole resonant filter.
 * **`Monstro`** — 3-oscillator modular synthesizer with modulation matrix.
-* **`ClapInstrument`** — Native CLAP instrument host with sample-accurate automation, polyphonic note expressions, and a built-in searchable preset selector (`CLAP_PRESET_DISCOVERY` + `CLAP_EXT_PRESET_LOAD` + universal `.clapstate` user presets).
+* **`ClapInstrument`** — Native CLAP instrument host with sample-accurate automation, polyphonic note expressions, automatic CLAP/MIDI note dialect handling, non-destructive **`CLAP_EVENT_PARAM_MOD`** modulation forwarding (+ auto-map from native plugin GUIs in Mod Mapping Mode), and a built-in searchable preset selector (`CLAP_PRESET_DISCOVERY` + `CLAP_EXT_PRESET_LOAD` + universal `.clapstate` user presets).
 
 ---
 

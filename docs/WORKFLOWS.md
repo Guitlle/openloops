@@ -18,7 +18,7 @@ OpenLoops Studio uses a lock-free ring buffer (`AudioRecorder`) to stream audio 
    * **Count-In:** `0–4` bars of automatic **audible metronome clicks** before capture begins (including clean parked Bar 1 Count-In so clips land right on Bar 1).
    * **On-Input Auto-Threshold:** Arm recording to wait automatically until input exceeds your chosen threshold (e.g. `-36 dBFS`), then start capturing seamlessly.
    * **Auto Punch-In/Out & Latency Compensation:** Punch in/out cleanly over a loop/selection range with automatic round-trip latency compensation.
-4. Click **Record** (`Ctrl+R`) to start and **Stop** to finalize the WAV and place a `SampleClip` automatically on the armed track.
+4. Click **Record** (`Ctrl+R`) to start (the armed track automatically mutes existing clips while capturing to prevent bleed, restoring automatically when stopped) and **Stop** to finalize the WAV and place a `SampleClip` on the armed track.
 
 ### Multi-Take Comping, Take Lanes & Retrospective Capture
 * **Split Take & Loop Auto-Take Lanes:** While recording (or looping a bar range), OpenLoops can automatically file each pass into numbered **Take Lanes** with zero dropout, and apply **Automatic Crossfades** on overlapping clips.
@@ -66,9 +66,9 @@ Built-in Waveform Similarity Overlap-Add (WSOLA) engine lets you warp audio clip
 ## 3. Automation Workflows (Tier 1 & Tier 2)
 
 ### Tier 1 — Fast Creation & Inline Editing
-* **1-Click Automation Clip:** Right-click any automatable knob, fader, or switch → **Create Automation Clip** to spawn a linked `AutomationClip` directly in the Song Editor.
+* **1-Click Automation Clip:** Right-click any automatable knob, fader, or switch → **Create Automation Clip** to spawn a linked `AutomationClip` directly in the Song Editor. Double-click any `AutomationClip` block to open it directly in the **Automation Editor**.
 * **CLAP Last-Tweaked Capture:** Move any parameter inside a CLAP plugin UI, then create an automation clip for the last-tweaked CLAP parameter without digging through parameter lists.
-* **Per-Segment Curve Bending:** Drag the tension handle between any two automation nodes to bend individual segments smoothly (exponential, logarithmic, S-curve, or linear) instead of using one global curve mode.
+* **Per-Segment Curve Bending & Segment Drag:** Drag any segment vertically to shift both endpoints together, or drag the tension handle between two nodes to bend curves smoothly (exponential, logarithmic, S-curve, or linear) with 60 fps rendering and a live HUD value pill readout.
 * **Inline Song Editor Editing:** Edit nodes and segment curves directly inside `AutomationClip` blocks in the Song Editor timeline without switching windows.
 
 ### Tier 2 — Power Tools (`AutomationEditor` & Clip Context Menu)
@@ -87,16 +87,17 @@ Built-in Waveform Similarity Overlap-Add (WSOLA) engine lets you warp audio clip
 * **Global Swing & Groove Tools:** Dial global Pattern Swing (`0..100%`) directly in the Pattern Editor toolbar, or apply **Euclidean**, **Fill Every N**, **Rotate**, **Humanize**, and **ASCII Step Input** (`X` accent, `x` hit, `o` ghost, `.` rest).
 * **Inline Step Graph Editor:** Toggle **Graph** in the Pattern Editor toolbar to paint per-step **Velocity**, **Pan**, **Pitch**, and **Micro-Shift** directly underneath the active track's step pads.
 
-### Piano Roll
+### Piano Roll & Keyboard Preview
 * **1-Click Portamento / Slide Notes:** Toggle the Slide flag on any note to glide pitch smoothly from overlapping notes (supported by native instruments and CLAP synths with note expressions).
 * **Slice / Knife Tool:** Split notes cleanly at grid or free positions with visual snap feedback.
+* **Instrument Keyboard Octave Selector:** Shift the `PianoView` computer-keyboard octave range directly inside any instrument track window.
 
 ### Rhythm & Groove Designer
 Open via **`Tools → Rhythm & Groove Designer...`** (or directly inside the Pattern Editor):
 * Drag across the **2D X/Y Feel Pad** (`Complexity` × `Intensity`) with live audition preview.
-* Choose from 5 built-in styles: `house`, `hiphop`, `trap`, `rock`, `breakbeat`.
+* Choose from **8 built-in styles:** `house`, `hiphop`, `trap`, `rock`, `breakbeat`, `blues`, `funk`, `reggaeton` — complete with **Variations**, **Sections** (Intro/Verse/Chorus/Bridge/Outro), and bar-end **Transitions/Fills**.
 * Adjust **Swing**, **Humanize**, **Bar-End Fills**, **Bars (1–8)**, variation **Seed**, and per-lane toggles (`Kick`, `Snare`, `Hats`, `Perc`).
-* Load matching style drum kits or apply directly to `DrumRack` / `Sf2Player` / CLAP drum instruments to write fully editable MIDI clips.
+* Load matching style drum kits or apply directly to Pattern **`DrumRack`** / `Sf2Player` / CLAP drum instruments to write fully editable MIDI clips.
 
 ### Stackable MIDI FX Rack (FoxDot-Inspired) & Bake-to-MIDI
 Open the **`MIDI FX`** tab inside any Instrument Track window (or program it live from Python via `track.midifx` / `./openloops-cli midifx`) to build a reorderable, zero-latency MIDI processing stack that works uniformly across every built-in and CLAP instrument:
@@ -111,18 +112,21 @@ Open the **`MIDI FX`** tab inside any Instrument Track window (or program it liv
 * **Universal `When` Cycle Conditions (FoxDot `.every()` / Elektron Trig Conditions):** Every device supports `Always`, `Every N Notes`, or `On Bar X of Y` (e.g. `Stutter` on `Bar 4 of 4` for automatic bar-4 fills).
 * **1-Click Bake to MIDI:** Click **`Bake to MIDI`** (or call `track.midifx.bake()`) to render the entire MIDI FX stack deterministically into editable Piano Roll notes and automatically bypass the chain.
 
-### Bitwig-Style Inline Modulators (`MOD` Strip & Live Knob Rings)
+### Bitwig-Style Inline Modulators (`MOD` Strip & Live Knob/Fader Rings)
 Click the **`MOD`** pill in the top bar of any Instrument Track window (or program it via `track.mod` / `./openloops-cli mod`) to expand an inline collapsible Modulator Rack right beneath the instrument/FX tabs — staying visible across every tab (`Plugin`, `ENV/LFO`, `FX`, `MIDI FX`, `MIDI`):
 * **5 Stackable Modulator Devices (up to 8 per track):**
-  * **`LFO`:** Tempo-synced (`1/32..8 Bars`) or free-running (`0.05..30 Hz`), 6 waveforms (`Sine`, `Triangle`, `Saw Up`, `Saw Down`, `Square`, `S&H`), bipolar/unipolar toggle, smoothing, phase offset, note retrigger, and live 30 fps mini-oscilloscope.
-  * **`Macro`:** Single high-resolution macro dial (`0..1` or bipolar `-1..+1`) to sweep multiple synth and FX parameters together at different bipolar depths.
-  * **`Env Follower`:** Real-time audio envelope follower reading either the track's own output (`Self`) or any Mixer Channel (`ch 0..N`) with Attack, Release, Gain, and **Invert / Duck** mode for instant sidechain filter pumping.
-  * **`Step Seq`:** Interactive 2–16 step tempo-synced bar sequencer (click/drag bars directly) with smoothing and note retrigger.
+  * **`LFO`:** Tempo-synced (`1/32..8 Bars`) or free-running (`0.05..30 Hz`), 6 waveforms (`Sine`, `Triangle`, `Saw Up`, `Saw Down`, `Square`, `S&H`), bipolar/unipolar toggle, smoothing, phase offset, note retrigger (including MIDI FX–generated notes), and live 30 fps mini-oscilloscope.
+  * **`Macro`:** Single high-resolution macro dial (`0..1` or bipolar `-1..+1`) to sweep multiple synth, FX, and mixer parameters together at different bipolar depths.
+  * **`Env Follower`:** Real-time audio envelope follower reading either the track's own output (`Self`) or any Mixer Channel (`ch 0..N`) with Attack, Release, Gain, and **Invert / Duck** mode for instant sidechain filter or fader pumping.
+  * **`Step Seq`:** Interactive 2–16 step tempo-synced bar sequencer (click/drag bars directly with 1-step undo) with smoothing and note retrigger.
   * **`Random`:** Deterministic seeded Sample & Hold / smooth organic drift modulator.
-* **Bitwig-Style `⊕` Mod Mapping Mode:** Click any modulator's glowing **`⊕`** button (or press `Esc` to exit) and **click-drag vertically on any knob, slider, or fader** anywhere in the DAW to assign bipolar modulation depth (`-100%..+100%`) directly with a live readout (`LFO 1 → Cutoff: +42%`) and 1-step Global Undo. Right-click any modulated control → **Clear Modulations** to detach routes cleanly.
-* **Live Knob Modulation Arcs & Native `CLAP_EVENT_PARAM_MOD`:** Base knob needles stay anchored to your base/automated value while glowing **cyan** (positive) and **amber** (negative) arcs plus a bright live white dot show stacked modulation in real time. For CLAP plugins declaring `CLAP_PARAM_IS_MODULATABLE` (such as Surge XT, Vital, or Odin 2), OpenLoops forwards non-destructive **`CLAP_EVENT_PARAM_MOD`** directly so native plugin UIs render modulation rings natively — and tweaking a knob inside a native CLAP GUI during Mapping Mode auto-maps it immediately.
+* **Bitwig-Style `⊕` Mod Mapping Mode:** Click any modulator's glowing **`⊕`** button (press `Esc` to exit):
+  * **Click-drag vertically** on any knob, slider, or **Mixer Fader** anywhere in the DAW to assign bipolar modulation depth (`-100%..+100%`) with a live readout (`LFO 1 → Cutoff: +42%`) and 1-step Global Undo.
+  * **Scroll wheel** over a control in Mapping Mode for ±5% (±1% with `Ctrl`) depth nudges, or **double-click** to unmap that modulator immediately. Right-click any modulated knob or fader → **Clear Modulations** to detach all routes cleanly.
+* **Live Modulation Overlays & Native `CLAP_EVENT_PARAM_MOD`:** Base knob needles and fader caps stay anchored to your editable base/automated value while glowing **cyan** (positive) and **amber** (negative) arcs/bars plus a bright live white dot show stacked modulation in real time. For CLAP plugins declaring `CLAP_PARAM_IS_MODULATABLE` (such as Surge XT, Vital, or Odin 2), OpenLoops forwards non-destructive **`CLAP_EVENT_PARAM_MOD`** directly so native plugin UIs render modulation rings natively — and tweaking a knob inside a native CLAP GUI during Mapping Mode auto-maps it immediately.
 
-### Song Editor
+### Song Editor & `.olp` Projects
+* **Default `.olp` Project Format:** OpenLoops Studio saves projects as `.olp` (storing modulators, MIDI FX chains, CLAP presets, Take Lanes, and per-pad DrumRack routing cleanly) while supporting one-way import of upstream LMMS `.mmp` / `.mmpz` projects.
 * **Clip Editing:** Copy, cut, paste, and duplicate clips; drag clip edges for free non-destructive trimming with hover handles.
 * **Track Freeze / Bounce-in-Place:** Open a track's gear menu → **Freeze Track** to render heavy instrument + FX chains offline via `TrackFreezer` into a companion `[FROZEN]` `SampleTrack` WAV clip and mute the live instrument. Click **Unfreeze Track** at any time to restore live editing (with optional WAV cleanup).
 
@@ -168,11 +172,11 @@ Open via **`Tools → Content & Plugin Manager...`**:
 
 ## 7. Dockable & Tabbed Workspace, Layouts, Command Palette (`Ctrl+K`) & Live Telemetry
 
-* **Dockable & Tabbed Studio Panels:** All 7 core studio editors (`Song Editor`, `Mixer`, `Piano Roll`, `Pattern Editor`, `Automation Editor`, `Controller Rack`, `Project Notes`) run inside a native split-pane & tabbed workspace by default:
+* **Dockable & Tabbed Studio Panels:** All core studio editors (`Song Editor`, `Mixer`, `Piano Roll`, `Pattern Editor`, `Automation Editor`, `Undo History`, `Controller Rack`, `Project Notes`) run inside a native split-pane & tabbed workspace by default:
   * **Drag to Split:** Drag any panel's slim title bar to the top, bottom, left, or right edge of another panel to split the workspace with a draggable divider.
   * **Drag to Tab:** Drop a panel onto the center of another panel to stack them with a clean top tab bar (for example, `Piano Roll | Automation Editor`).
   * **Float / Multi-Monitor:** Drag a panel outside the workspace, click its title-bar float button (`⧉`), or double-click its title bar to undock it onto another monitor; double-click or drag it back to re-dock.
-  * **Floating Plugin & Instrument UIs:** Opening any instrument or effect window floats cleanly above your docked workspace and hides on close without disturbing your split layout.
+  * **In-App Floating Instrument & FX Overlays:** Opening any instrument or effect UI floats cleanly as an in-app overlay above your docked workspace and hides on close without disturbing your split layout or spawning stray OS windows.
   * **Persistence & Reset:** Your custom dock layout saves automatically when exiting OpenLoops Studio and restores on next launch. Use **`View → Workspace Layout → Reset Workspace Layout`** (or `Ctrl+K → Reset Workspace Layout`) to restore the default `Arrange` layout, or uncheck **`Docked & Tabbed Panels`** anytime to switch back to classic MDI windows.
 * **Workspace Layout Presets:** Use the segmented toolbar switcher or **`View → Workspace Layout`** to apply a clean split/tab layout in one click:
   * **`Arrange` (`Alt+1`):** Song Editor (top, 62%) + Mixer (bottom, 38%)
