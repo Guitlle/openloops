@@ -68,6 +68,7 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_instrument(nullptr),
 	m_soundShaping(this),
 	m_midiFxChain(this),
+	m_livePitchUid(MidiLivePitchBus::allocateTrackUid()),
 	m_piano(this),
 	m_microtuner()
 {
@@ -199,6 +200,7 @@ InstrumentTrack::~InstrumentTrack()
 
 	// kill all running notes and the iph
 	silenceAllNotes( true );
+	MidiLivePitchBus::unregisterTrack(m_livePitchUid);
 
 	// now we're save deleting the instrument
 	m_audioBusHandle.setInstrument(nullptr);
@@ -500,6 +502,7 @@ void InstrumentTrack::processOutEvent( const MidiEvent& event, const TimePos& ti
 		case MidiNoteOn:
 			m_midiNotesMutex.lock();
 			m_piano.setKeyState( event.key(), true );	// event.key() = original key
+			MidiLivePitchBus::publishNoteOn(m_livePitchUid, event.key());
 
 			if( key >= 0 && key < NumKeys )
 			{
@@ -518,6 +521,7 @@ void InstrumentTrack::processOutEvent( const MidiEvent& event, const TimePos& ti
 		case MidiNoteOff:
 			m_midiNotesMutex.lock();
 			m_piano.setKeyState( event.key(), false );	// event.key() = original key
+			MidiLivePitchBus::publishNoteOff(m_livePitchUid, event.key());
 
 			if( key >= 0 && key < NumKeys && --m_runningMidiNotes[key] <= 0 )
 			{
@@ -548,6 +552,7 @@ void InstrumentTrack::silenceAllNotes( bool removeIPH )
 		m_runningMidiNotes[i] = 0;
 	}
 	m_midiNotesMutex.unlock();
+	MidiLivePitchBus::clearTrack(m_livePitchUid);
 
 	auto* ae = Engine::audioEngine();
 	if (ae) { ae->requestChangeInModel(); }
@@ -632,9 +637,11 @@ void InstrumentTrack::processMidiFxBlock(f_cnt_t frames)
 	}
 
 	std::array<MidiFxEvent, MidiFxChain::kMaxEventsPerBlock> events{};
-	const double bpm = static_cast<double>(Engine::getSong()->getTempo());
+	auto* song = Engine::getSong();
+	const double bpm = static_cast<double>(song->getTempo());
 	const double sampleRate = static_cast<double>(Engine::audioEngine()->outputSampleRate());
-	const size_t count = m_midiFxChain.processBlock(frames, bpm, sampleRate, events.data(), events.size());
+	const int currentBar = std::max(0, static_cast<int>(song->getPlayPos(song->playMode()).getBar()));
+	const size_t count = m_midiFxChain.processBlock(frames, bpm, sampleRate, events.data(), events.size(), currentBar);
 
 	// Track events whose NoteOn and NoteOff both fall inside this same block so we
 	// pass exact short lengthFrames to NotePlayHandle (avoids premature m_released before play()).

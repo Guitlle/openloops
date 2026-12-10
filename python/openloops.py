@@ -35,12 +35,15 @@ _SCALES = {
     "minor": [0, 2, 3, 5, 7, 8, 10],
     "dorian": [0, 2, 3, 5, 7, 9, 10],
     "phrygian": [0, 1, 3, 5, 7, 8, 10],
+    "phrygian_dom": [0, 1, 4, 5, 7, 8, 10],
+    "phrygian_dominant": [0, 1, 4, 5, 7, 8, 10],
     "lydian": [0, 2, 4, 6, 7, 9, 11],
     "mixolydian": [0, 2, 4, 5, 7, 9, 10],
     "pentatonic_minor": [0, 3, 5, 7, 10],
     "pentatonic_major": [0, 2, 4, 7, 9],
     "harmonic_minor": [0, 2, 3, 5, 7, 8, 11],
     "blues": [0, 3, 5, 6, 7, 10],
+    "whole_tone": [0, 2, 4, 6, 8, 10],
 }
 
 _CHORDS = {
@@ -75,6 +78,76 @@ def scale(root: Union[int, str], kind: str = "minor", octaves: int = 1) -> list[
     r = note(root)
     intervals = _SCALES[kind.lower()]
     return [r + 12 * o + iv for o in range(octaves) for iv in intervals]
+
+
+def scale_degree(root: Union[int, str], kind: str, degree: int) -> int:
+    """Resolve a 0-based (possibly negative or multi-octave) scale degree to a MIDI key."""
+    r = note(root)
+    intervals = _SCALES[kind.lower()]
+    n = len(intervals)
+    oct_shift, idx = divmod(int(degree), n)
+    return max(0, min(127, r + oct_shift * 12 + intervals[idx]))
+
+
+class _PatternMeta(type):
+    """Allow FoxDot-style P[0, 2, 4] slicing syntax in addition to P([0, 2, 4])."""
+
+    def __getitem__(cls, items) -> "P":
+        if isinstance(items, tuple):
+            return cls(list(items))
+        return cls([items])
+
+
+class P(list, metaclass=_PatternMeta):
+    """
+    FoxDot-style composable scale-degree / note pattern helper.
+
+    Examples:
+        mel = (P[0, 2, 4, 7] + (0, 2)).in_scale("D3", "phrygian_dom")
+        bass_line = P[0, 0, 3, 2].stutter(2).in_scale("D2", "minor")
+    """
+
+    def __add__(self, other) -> "P":
+        if isinstance(other, int):
+            return P([
+                tuple(x + other for x in item) if isinstance(item, tuple) else item + other
+                for item in self
+            ])
+        if isinstance(other, tuple):
+            # FoxDot lace/chord addition: P[0, 3] + (0, 2, 4) -> [(0, 2, 4), (3, 5, 7)]
+            return P([
+                tuple((item if isinstance(item, int) else item[0]) + off for off in other)
+                for item in self
+            ])
+        if isinstance(other, list):
+            n = max(len(self), len(other))
+            return P([self[i % len(self)] + other[i % len(other)] for i in range(n)])
+        return NotImplemented
+
+    def reverse(self) -> "P":
+        return P(list(reversed(self)))
+
+    def rotate(self, n: int = 1) -> "P":
+        if not self:
+            return P()
+        k = n % len(self)
+        return P(list(self[k:]) + list(self[:k]))
+
+    def stutter(self, n: int = 2) -> "P":
+        out = []
+        for item in self:
+            out.extend([item] * max(1, int(n)))
+        return P(out)
+
+    def in_scale(self, root: Union[int, str], kind: str = "minor") -> list:
+        """Convert scale-degree pattern items (ints or chord tuples) into MIDI keys."""
+        out = []
+        for item in self:
+            if isinstance(item, (list, tuple)):
+                out.append([scale_degree(root, kind, d) for d in item])
+            else:
+                out.append(scale_degree(root, kind, item))
+        return out
 
 
 def chord(root: Union[int, str], quality: str = "min7") -> list[int]:
@@ -235,6 +308,246 @@ class EffectProxy:
         )
 
 
+class MidiFxChainProxy:
+    """
+    FoxDot-style fluent builder for an InstrumentTrack's live RT-safe MIDI FX rack.
+
+    Every method directly creates/updates the corresponding device card in the
+    track's MIDI FX tab inside OpenLoops Studio.
+
+    Example:
+        (lead.midifx.clear()
+            .scale("D", "phrygian_dom")
+            .chord("diatonic_triad", strum_ms=12)
+            .arp("1/16", direction="up_down", octaves=2)
+            .every(4, "stutter", count=4, division="1/32", pan=80)
+            .every(8, "echo", division="3/16", repeats=3, diatonic_shift=2, pan=70))
+    """
+
+    def __init__(self, studio: "Studio", track: str, *, pattern: int | None = None):
+        self._studio = studio
+        self.track = track
+        self._pattern = pattern
+
+    def _base_payload(self) -> dict:
+        payload: dict = {"track": self.track}
+        if self._pattern is not None:
+            payload["pattern"] = int(self._pattern)
+        return payload
+
+    def list(self) -> list[dict]:
+        """Return all MIDI FX devices currently loaded on this track."""
+        return self._studio.call("list_midifx", self._base_payload())["devices"]
+
+    def clear(self) -> "MidiFxChainProxy":
+        """Remove all MIDI FX devices from this track."""
+        self._studio.call("clear_midifx", self._base_payload())
+        return self
+
+    def add(self, fx_type: str, **kwargs) -> "MidiFxChainProxy":
+        """Append a MIDI FX device of `fx_type` with inline parameters."""
+        payload = self._base_payload()
+        payload["type"] = fx_type
+        payload.update(kwargs)
+        self._studio.call("add_midifx", payload)
+        return self
+
+    def set(self, index: int, **kwargs) -> "MidiFxChainProxy":
+        """Update parameters or enabled state on device at `index`."""
+        payload = self._base_payload()
+        payload["index"] = int(index)
+        payload.update(kwargs)
+        self._studio.call("set_midifx", payload)
+        return self
+
+    def remove(self, index: int) -> "MidiFxChainProxy":
+        """Remove the MIDI FX device at `index`."""
+        payload = self._base_payload()
+        payload["index"] = int(index)
+        self._studio.call("remove_midifx", payload)
+        return self
+
+    def move(self, from_index: int, to_index: int) -> "MidiFxChainProxy":
+        """Reorder a MIDI FX device from `from_index` to `to_index`."""
+        payload = self._base_payload()
+        payload["from"] = int(from_index)
+        payload["to"] = int(to_index)
+        self._studio.call("move_midifx", payload)
+        return self
+
+    def scale(
+        self,
+        root: Union[str, int] = "C",
+        scale: str = "minor",
+        *,
+        mode: str = "snap_nearest",
+        **kwargs,
+    ) -> "MidiFxChainProxy":
+        """Add a Scale Lock device (also sets diatonic ScaleContext for downstream FX)."""
+        return self.add("scale_lock", root=root, scale=scale, mode=mode, **kwargs)
+
+    def chord(
+        self,
+        chord: str = "minor",
+        *,
+        inversion: int = 0,
+        octaves: int = 1,
+        strum_ms: float = 0.0,
+        direction: str = "up",
+        vel_ramp: float = 0.0,
+        **kwargs,
+    ) -> "MidiFxChainProxy":
+        """Add a Chord & Strum device (supports chromatic & diatonic chords)."""
+        return self.add(
+            "chord_strum",
+            chord=chord,
+            inversion=inversion,
+            octaves=octaves,
+            strum_ms=strum_ms,
+            direction=direction,
+            vel_ramp=vel_ramp,
+            **kwargs,
+        )
+
+    def arp(
+        self,
+        rate: str = "1/16",
+        *,
+        direction: str = "up",
+        octaves: int = 1,
+        gate: float = 80.0,
+        swing: float = 0.0,
+        ratchet: int = 1,
+        accent: float = 15.0,
+        **kwargs,
+    ) -> "MidiFxChainProxy":
+        """Add a tempo-synced Arpeggiator device."""
+        return self.add(
+            "arpeggiator",
+            rate=rate,
+            direction=direction,
+            octaves=octaves,
+            gate=gate,
+            swing=swing,
+            ratchet=ratchet,
+            accent=accent,
+            **kwargs,
+        )
+
+    def humanize(
+        self,
+        *,
+        chance: float = 100.0,
+        vel: float = 15.0,
+        timing_ms: float = 0.0,
+        pitch_range: int = 0,
+        pitch_chance: float = 25.0,
+        seed: int = 1337,
+        **kwargs,
+    ) -> "MidiFxChainProxy":
+        """Add a deterministic seeded Probability & Humanize device."""
+        return self.add(
+            "probability_humanize",
+            chance=chance,
+            vel=vel,
+            timing_ms=timing_ms,
+            pitch_range=pitch_range,
+            pitch_chance=pitch_chance,
+            seed=seed,
+            **kwargs,
+        )
+
+    def echo(
+        self,
+        division: str = "3/16",
+        *,
+        repeats: int = 3,
+        decay: float = 68.0,
+        pitch_shift: int = 0,
+        diatonic: bool = False,
+        pan: int = 50,
+        **kwargs,
+    ) -> "MidiFxChainProxy":
+        """Add a tempo-synced Note Echo (FoxDot .offadd when diatonic=True)."""
+        return self.add(
+            "note_echo",
+            division=division,
+            repeats=repeats,
+            decay=decay,
+            pitch_shift=pitch_shift,
+            diatonic=diatonic,
+            pan=pan,
+            **kwargs,
+        )
+
+    def stutter(
+        self,
+        count: int = 4,
+        *,
+        division: str = "1/16T",
+        gate: float = 70.0,
+        pitch_step: int = 0,
+        diatonic: bool = False,
+        pan: int = 70,
+        vel_ramp: float = -15.0,
+        **kwargs,
+    ) -> "MidiFxChainProxy":
+        """Add a FoxDot-style Stutter device (retriggers note with stereo ping-pong pan)."""
+        return self.add(
+            "stutter",
+            count=count,
+            division=division,
+            gate=gate,
+            pitch_step=pitch_step,
+            diatonic=diatonic,
+            pan=pan,
+            vel_ramp=vel_ramp,
+            **kwargs,
+        )
+
+    def follow(
+        self,
+        source: Union[str, "TrackProxy"],
+        *,
+        mode: str = "root",
+        transpose: int = 0,
+        **kwargs,
+    ) -> "MidiFxChainProxy":
+        """Add a FoxDot-style Follow Track device (`mode`: 'root', 'chord', or 'scale')."""
+        src_name = source.name if isinstance(source, TrackProxy) else str(source)
+        return self.add("follow", source=src_name, mode=mode, transpose=transpose, **kwargs)
+
+    def every(
+        self,
+        interval: int,
+        fx_type: str,
+        *,
+        on: int | None = None,
+        when: str = "bar",
+        **kwargs,
+    ) -> "MidiFxChainProxy":
+        """
+        FoxDot-style cycle-scheduled MIDI FX device.
+
+        Examples:
+            lead.midifx.every(4, "stutter", count=4, division="1/32", pan=80)
+            lead.midifx.every(4, "echo", when="notes", on=4, repeats=2, diatonic_shift=2)
+        """
+        return self.add(
+            fx_type,
+            when=when,
+            every=int(interval),
+            on=int(interval if on is None else on),
+            **kwargs,
+        )
+
+    def bake(self, *, bypass: bool = True) -> dict:
+        """Deterministically bake this track's MIDI FX chain into editable Piano Roll clips."""
+        payload = self._base_payload()
+        payload["bypass"] = bool(bypass)
+        return self._studio.call("bake_midifx", payload)
+
+
 class TrackProxy:
     """Ergonomic handle to an OpenLoops InstrumentTrack (native or CLAP)."""
 
@@ -242,6 +555,11 @@ class TrackProxy:
         self._studio = studio
         self.name = name
         self._pattern = pattern
+
+    @property
+    def midifx(self) -> MidiFxChainProxy:
+        """FoxDot-style fluent proxy to this track's stackable MIDI FX rack."""
+        return MidiFxChainProxy(self._studio, self.name, pattern=self._pattern)
 
     def loop(
         self,

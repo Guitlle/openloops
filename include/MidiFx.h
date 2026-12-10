@@ -1,6 +1,9 @@
 /*
- * MidiFx.h - Stackable RT-safe MIDI FX chain (Scale Lock, Chord & Strum,
- *            Arpeggiator, Probability & Humanize, Note Echo) + Bake-to-MIDI
+ * MidiFx.h - Stackable RT-safe MIDI FX chain with FoxDot-inspired grammar:
+ *            Scale Lock, Chord & Strum (chromatic + diatonic), Arpeggiator,
+ *            Probability & Humanize, Note Echo, Stutter, Follow Track,
+ *            per-device cycle conditions (Always / Every N Notes / On Bar X of Y),
+ *            and deterministic Bake-to-MIDI.
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -44,7 +47,40 @@ enum class MidiFxType : int
 	Arpeggiator = 2,
 	ProbabilityHumanize = 3,
 	NoteEcho = 4,
+	Stutter = 5,
+	Follow = 6,
 	Count
+};
+
+enum class MidiFxConditionMode : int
+{
+	Always = 0,
+	EveryNNotes = 1, //!< Trigger on every N-th incoming NoteOn (1-based offset 1..N)
+	OnBarOfCycle = 2 //!< Trigger on bar `condOffset` (1-based) of every `condInterval`-bar cycle
+};
+
+/**
+ * Lock-free cross-track pitch bus enabling FoxDot-style `p2.follow(p1)` without
+ * dangling pointers or audio-thread locks.
+ */
+struct LMMS_EXPORT MidiLivePitchSnapshot
+{
+	int lastRootKey = -1;
+	uint64_t activeMaskLo = 0; //!< MIDI keys 0..63
+	uint64_t activeMaskHi = 0; //!< MIDI keys 64..127
+};
+
+class LMMS_EXPORT MidiLivePitchBus
+{
+public:
+	static constexpr size_t kSlots = 256;
+
+	static uint32_t allocateTrackUid();
+	static void unregisterTrack(uint32_t uid);
+	static void publishNoteOn(uint32_t uid, int key);
+	static void publishNoteOff(uint32_t uid, int key);
+	static void clearTrack(uint32_t uid);
+	static MidiLivePitchSnapshot readSnapshot(uint32_t uid);
 };
 
 struct LMMS_EXPORT MidiFxDeviceConfig
@@ -53,13 +89,18 @@ struct LMMS_EXPORT MidiFxDeviceConfig
 	MidiFxType type = MidiFxType::ScaleLock;
 	bool enabled = true;
 
+	// Universal FoxDot-style cycle condition ("When")
+	int condMode = 0;          //!< 0=Always, 1=EveryNNotes, 2=OnBarOfCycle
+	int condInterval = 4;      //!< 2..16 (every N notes or Y-bar cycle)
+	int condOffset = 4;        //!< 1..condInterval (1-based position in cycle)
+
 	// ScaleLock params
 	int scaleRoot = 0;         //!< 0=C .. 11=B
 	int scaleType = 1;         //!< 0=Major, 1=Minor, 2=HarmonicMinor, 3=Dorian, 4=Phrygian, 5=PhrygianDom, 6=Lydian, 7=Mixolydian, 8=PentMin, 9=PentMaj, 10=Blues, 11=WholeTone
 	int scaleMode = 0;         //!< 0=SnapNearest, 1=SnapUp, 2=SnapDown, 3=FilterOut
 
 	// ChordStrum params
-	int chordType = 2;         //!< 0=Power5, 1=Major, 2=Minor, 3=Sus2, 4=Sus4, 5=Dim, 6=Aug, 7=Maj7, 8=Min7, 9=Dom7, 10=Min9, 11=Maj9, 12=Octave, 13=Oct5th
+	int chordType = 2;         //!< 0..13 chromatic chords, 14=DiatonicTriad, 15=Diatonic7th, 16=DiatonicPower, 17=DiatonicSus4
 	int chordInversion = 0;    //!< 0..3
 	int chordOctaves = 1;      //!< 1..3
 	float strumMs = 0.0f;      //!< 0..120 ms between chord voices
@@ -87,8 +128,24 @@ struct LMMS_EXPORT MidiFxDeviceConfig
 	int echoDivision = 3;      //!< 0=1/16, 1=1/8T, 2=1/8, 3=3/16 (1/8D), 4=1/4, 5=3/8 (1/4D)
 	int echoRepeats = 3;       //!< 1..8
 	float echoDecayPct = 68.0f;//!< 20..95%
-	int echoPitchShift = 0;    //!< -12..+12 semitones per echo
+	int echoPitchShift = 0;    //!< -12..+12 semitones (or scale steps if echoDiatonic)
+	bool echoDiatonic = false; //!< Step pitch shift in scale degrees (FoxDot .offadd)
 	int echoPanSpread = 50;    //!< -100..+100 alternating stereo spread
+
+	// Stutter params (FoxDot .stutter(n, dur, pan))
+	int stutterDivision = 2;   //!< 0=1/8, 1=1/16, 2=1/16T, 3=1/32, 4=1/64
+	int stutterCount = 4;      //!< 2..8 hits
+	float stutterGate = 70.0f; //!< 10..100%
+	int stutterPitchStep = 0;  //!< -12..+12 semitones (or scale steps if stutterDiatonic)
+	bool stutterDiatonic = false;
+	int stutterPanSpread = 70; //!< -100..+100 alternating stereo pan
+	float stutterVelRamp = -15.0f; //!< -60..+60% across stutter hits
+
+	// Follow params (FoxDot p2.follow(p1))
+	QString followTrackName;   //!< Source InstrumentTrack name to follow
+	uint32_t followTrackUid = 0; //!< Resolved runtime UID in MidiLivePitchBus
+	int followMode = 0;        //!< 0=FollowRoot (transpose by pitch class), 1=FollowChord (replace with held chord), 2=FollowScale (snap to held pitch classes)
+	int followTranspose = 0;   //!< -24..+24 semitones
 };
 
 struct MidiFxEvent
@@ -140,7 +197,7 @@ public:
 	MidiFxChain(const MidiFxChain&) = delete;
 	MidiFxChain& operator=(const MidiFxChain&) = delete;
 
-	// Metadata helpers for UI
+	// Metadata helpers for UI & RPC/CLI
 	static QString typeName(MidiFxType type);
 	static QString typeKey(MidiFxType type);
 	static MidiFxType typeFromKey(const QString& key);
@@ -149,6 +206,9 @@ public:
 	static QStringList arpRateNames();
 	static QStringList arpDirectionNames();
 	static QStringList echoDivisionNames();
+	static QStringList stutterDivisionNames();
+	static QStringList followModeNames();
+	static QStringList conditionModeNames();
 	static QStringList noteRootNames();
 
 	// Main-thread chain management
@@ -166,21 +226,24 @@ public:
 	void setAllEnabled(bool enabled);
 	void clear();
 
+	//! Resolve followTrackName -> followTrackUid on all Follow devices (main thread).
+	void resolveFollowTargets();
+
 	// Audio-thread & live MIDI input API (RT-safe)
 	//! Push a timed sequenced note (with known lengthFrames; schedules NoteOff automatically).
 	void pushSequencedNote(
 		int key, int volume, int panning, f_cnt_t frameOffset, f_cnt_t lengthFrames, bool isStep = false);
 	//! Push live keyboard / PianoView NoteOn or NoteOff from any thread (lock-free).
 	void pushLiveMidiEvent(MidiFxEvent::Type type, int key, int volume, int panning, f_cnt_t frameOffset = 0);
-	//! Reset all RT state (held arp notes, pending strum/echo schedules) on stop/silence.
+	//! Reset all RT state (held arp notes, pending strum/echo schedules, cycle counters) on stop/silence.
 	void reset();
 
 	//! Process one audio block of `frames` samples through the entire MIDI FX chain.
-	//! Appends resulting NoteOn/NoteOff events into `outEvents` (up to `outCapacity`).
-	//! Returns the number of events written.
+	//! `currentBar` is the 0-based musical bar index used by OnBarOfCycle conditions.
 	size_t processBlock(
 		f_cnt_t frames, double bpm, double sampleRate,
-		MidiFxEvent* outEvents, size_t outCapacity);
+		MidiFxEvent* outEvents, size_t outCapacity,
+		int currentBar = 0);
 
 	// Offline deterministic Bake-to-MIDI (uses an isolated copy of the current chain config)
 	std::vector<Note> bakeNotes(const NoteVector& sourceNotes, const MidiFxBakeOptions& opts) const;
@@ -194,6 +257,13 @@ signals:
 	void chainChanged();
 
 private:
+	struct ScaleContext
+	{
+		bool active = false;
+		int root = 0;
+		int scaleType = 1; // Default C Minor if diatonic used without upstream ScaleLock
+	};
+
 	struct ScheduledEvent
 	{
 		bool active = false;
@@ -226,12 +296,13 @@ private:
 		MidiFxDeviceConfig config;
 		uint64_t rngState = 1337u;
 		uint64_t nextOutTag = 1u;
+		uint64_t noteCounter = 0u;
 		bool strumFlip = false;
 
-		// ScaleLock / Probability / ChordStrum note-off tracking
+		// ScaleLock / Probability / ChordStrum / Echo / Stutter / Follow note-off tracking
 		std::array<TrackedMapping, kMaxTrackedNotes> mappings{};
 
-		// Delayed output scheduler (used by ChordStrum, ProbabilityHumanize, NoteEcho, Arpeggiator)
+		// Delayed output scheduler
 		std::array<ScheduledEvent, kMaxScheduledEvents> scheduled{};
 
 		// Arpeggiator runtime state
@@ -243,6 +314,7 @@ private:
 		uint64_t arpCurrentTag = 0;
 
 		void resetState();
+		bool shouldTriggerOnNote(int currentBar);
 		bool scheduleEvent(int64_t dueFrame, const MidiFxEvent& ev);
 		void cancelScheduledByTag(uint64_t tag);
 		int64_t findScheduledFrameByTag(uint64_t tag) const;
@@ -258,22 +330,35 @@ private:
 		DeviceRuntime& dev,
 		const MidiFxEvent* inBuf, size_t inCount,
 		MidiFxEvent* outBuf, size_t& outCount, size_t outCap,
-		int64_t blockStartFrame, f_cnt_t frames, double bpm, double sampleRate);
+		int64_t blockStartFrame, f_cnt_t frames, double bpm, double sampleRate,
+		int currentBar, ScaleContext& scaleCtx);
 
 	void processScaleLock(DeviceRuntime& dev, const MidiFxEvent* inBuf, size_t inCount,
-		MidiFxEvent* outBuf, size_t& outCount, size_t outCap);
+		MidiFxEvent* outBuf, size_t& outCount, size_t outCap,
+		int currentBar, ScaleContext& scaleCtx);
 	void processChordStrum(DeviceRuntime& dev, const MidiFxEvent* inBuf, size_t inCount,
 		MidiFxEvent* outBuf, size_t& outCount, size_t outCap,
-		int64_t blockStartFrame, f_cnt_t frames, double sampleRate);
+		int64_t blockStartFrame, f_cnt_t frames, double sampleRate,
+		int currentBar, const ScaleContext& scaleCtx);
 	void processArpeggiator(DeviceRuntime& dev, const MidiFxEvent* inBuf, size_t inCount,
 		MidiFxEvent* outBuf, size_t& outCount, size_t outCap,
-		int64_t blockStartFrame, f_cnt_t frames, double bpm, double sampleRate);
+		int64_t blockStartFrame, f_cnt_t frames, double bpm, double sampleRate,
+		int currentBar);
 	void processProbabilityHumanize(DeviceRuntime& dev, const MidiFxEvent* inBuf, size_t inCount,
 		MidiFxEvent* outBuf, size_t& outCount, size_t outCap,
-		int64_t blockStartFrame, f_cnt_t frames, double sampleRate);
+		int64_t blockStartFrame, f_cnt_t frames, double sampleRate,
+		int currentBar);
 	void processNoteEcho(DeviceRuntime& dev, const MidiFxEvent* inBuf, size_t inCount,
 		MidiFxEvent* outBuf, size_t& outCount, size_t outCap,
-		int64_t blockStartFrame, f_cnt_t frames, double bpm, double sampleRate);
+		int64_t blockStartFrame, f_cnt_t frames, double bpm, double sampleRate,
+		int currentBar, const ScaleContext& scaleCtx);
+	void processStutter(DeviceRuntime& dev, const MidiFxEvent* inBuf, size_t inCount,
+		MidiFxEvent* outBuf, size_t& outCount, size_t outCap,
+		int64_t blockStartFrame, f_cnt_t frames, double bpm, double sampleRate,
+		int currentBar, const ScaleContext& scaleCtx);
+	void processFollow(DeviceRuntime& dev, const MidiFxEvent* inBuf, size_t inCount,
+		MidiFxEvent* outBuf, size_t& outCount, size_t outCap,
+		int currentBar);
 
 	// Main-thread authoritative device list
 	std::vector<MidiFxDeviceConfig> m_devices;

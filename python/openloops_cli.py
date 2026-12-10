@@ -90,6 +90,32 @@ def _parse_kv(pairs: list[str]) -> dict[str, float]:
     return out
 
 
+def _parse_mixed_kv(pairs: list[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for item in pairs:
+        if "=" not in item:
+            raise ValueError(f"Expected key=value pair, got: {item!r}")
+        k, v = item.split("=", 1)
+        k = k.strip()
+        val = v.strip()
+        if not k:
+            raise ValueError(f"Empty parameter name in: {item!r}")
+        low = val.lower()
+        if low in ("true", "yes", "on"):
+            out[k] = True
+        elif low in ("false", "no", "off"):
+            out[k] = False
+        else:
+            try:
+                out[k] = int(val)
+            except ValueError:
+                try:
+                    out[k] = float(val)
+                except ValueError:
+                    out[k] = val
+    return out
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="openloops-cli",
@@ -420,6 +446,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_cons.add_argument("--name", default="Consolidated", help="Output SampleTrack name")
     p_cons.add_argument("--mute-sources", action="store_true", help="Mute existing tracks after consolidating")
     p_cons.add_argument("--output-dir", default="", help="Optional WAV directory")
+
+    # midifx (stackable FoxDot-inspired MIDI FX rack)
+    p_mfx = sub.add_parser("midifx", help="Manage stackable MIDI FX rack (scale, chord, arp, humanize, echo, stutter, follow, bake)")
+    mfx_sub = p_mfx.add_subparsers(dest="mfx_cmd", required=True)
+
+    p_mfx_list = mfx_sub.add_parser("list", help="List MIDI FX devices on a track")
+    p_mfx_list.add_argument("track", help="Instrument track name")
+
+    p_mfx_add = mfx_sub.add_parser("add", help="Add a MIDI FX device (scale, chord, arp, humanize, echo, stutter, follow)")
+    p_mfx_add.add_argument("track", help="Instrument track name")
+    p_mfx_add.add_argument("type", help="Device type (scale, chord, arp, humanize, echo, stutter, follow)")
+    p_mfx_add.add_argument("params", nargs="*", help="Inline key=value parameters (e.g. root=D scale=phrygian_dom when=bar every=4)")
+
+    p_mfx_set = mfx_sub.add_parser("set", help="Modify parameters on a MIDI FX device")
+    p_mfx_set.add_argument("track", help="Instrument track name")
+    p_mfx_set.add_argument("index", type=int, help="0-based device index")
+    p_mfx_set.add_argument("params", nargs="+", help="key=value parameters (e.g. enabled=false ratchet=2)")
+
+    p_mfx_rm = mfx_sub.add_parser("remove", help="Remove a MIDI FX device by index")
+    p_mfx_rm.add_argument("track", help="Instrument track name")
+    p_mfx_rm.add_argument("index", type=int, help="0-based device index")
+
+    p_mfx_mv = mfx_sub.add_parser("move", help="Reorder a MIDI FX device")
+    p_mfx_mv.add_argument("track", help="Instrument track name")
+    p_mfx_mv.add_argument("from_index", type=int, help="Source index")
+    p_mfx_mv.add_argument("to_index", type=int, help="Target index")
+
+    p_mfx_clr = mfx_sub.add_parser("clear", help="Remove all MIDI FX devices from a track")
+    p_mfx_clr.add_argument("track", help="Instrument track name")
+
+    p_mfx_bake = mfx_sub.add_parser("bake", help="Bake MIDI FX chain into editable Piano Roll clips")
+    p_mfx_bake.add_argument("track", help="Instrument track name")
+    p_mfx_bake.add_argument("--no-bypass", action="store_true", help="Keep MIDI FX enabled after baking")
 
     # rpc (raw escape hatch)
     p_rpc = sub.add_parser("rpc", help="Send a raw JSON-RPC method call")
@@ -986,6 +1045,40 @@ def main(argv: list[str] | None = None) -> int:
                             f"loop={d['loop_ticks']}t · swing={d['swing']:.0f}%): {d['ascii']}"
                         )
                 _emit(res, as_json=as_json, human_fn=_show_steps)
+
+            elif args.cmd == "midifx":
+                def _show_midifx(d: dict) -> None:
+                    devs = d.get("devices", [])
+                    header = f"MIDI FX '{d['track']}' ({len(devs)} device(s))"
+                    if "baked_notes" in d:
+                        header += f" — baked {d['baked_notes']} notes across {d['baked_clips']} clip(s)"
+                    print(header + ":")
+                    for dev in devs:
+                        mark = "ON " if dev.get("enabled", True) else "OFF"
+                        cond = ""
+                        if dev.get("when", "always") != "always":
+                            cond = f"  [when={dev['when']} {dev['on']}/{dev['every']}]"
+                        print(f"  [{dev['index']}] ({mark}) {dev['name']} ({dev['type']}){cond}")
+
+                if args.mfx_cmd == "list":
+                    res = studio.call("list_midifx", {"track": args.track})
+                elif args.mfx_cmd == "add":
+                    payload = {"track": args.track, "type": args.type, **_parse_mixed_kv(args.params)}
+                    res = studio.call("add_midifx", payload)
+                elif args.mfx_cmd == "set":
+                    payload = {"track": args.track, "index": args.index, **_parse_mixed_kv(args.params)}
+                    res = studio.call("set_midifx", payload)
+                elif args.mfx_cmd == "remove":
+                    res = studio.call("remove_midifx", {"track": args.track, "index": args.index})
+                elif args.mfx_cmd == "move":
+                    res = studio.call("move_midifx", {"track": args.track, "from": args.from_index, "to": args.to_index})
+                elif args.mfx_cmd == "clear":
+                    res = studio.call("clear_midifx", {"track": args.track})
+                elif args.mfx_cmd == "bake":
+                    res = studio.call("bake_midifx", {"track": args.track, "bypass": not args.no_bypass})
+                else:
+                    raise ValueError(f"Unknown midifx subcommand: {args.mfx_cmd}")
+                _emit(res, as_json=as_json, human_fn=_show_midifx)
 
             elif args.cmd == "rpc":
                 payload = json.loads(args.params_json)

@@ -39,6 +39,7 @@
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
+#include "MidiFx.h"
 #include "Mixer.h"
 #include "Note.h"
 #include "PatternStore.h"
@@ -387,6 +388,48 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "save_project")
 	{
 		const QJsonObject res = handleSaveProject(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "list_midifx")
+	{
+		const QJsonObject res = handleListMidiFx(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "add_midifx")
+	{
+		const QJsonObject res = handleAddMidiFx(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "set_midifx")
+	{
+		const QJsonObject res = handleSetMidiFx(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "remove_midifx")
+	{
+		const QJsonObject res = handleRemoveMidiFx(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "move_midifx")
+	{
+		const QJsonObject res = handleMoveMidiFx(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "clear_midifx")
+	{
+		const QJsonObject res = handleClearMidiFx(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "bake_midifx")
+	{
+		const QJsonObject res = handleBakeMidiFx(params);
 		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
 		return makeResult(id, res);
 	}
@@ -2542,6 +2585,447 @@ AutomatableModel* OpenLoopsRpcServer::matchParam(const QList<AutomatableModel*>&
 		}
 	}
 	return nullptr;
+}
+
+namespace
+{
+
+int parseNoteRoot(const QJsonValue& v, int fallback)
+{
+	if (v.isDouble()) { return ((v.toInt(fallback) % 12) + 12) % 12; }
+	if (!v.isString()) { return fallback; }
+	const QString s = v.toString().trimmed().toUpper();
+	if (s == "C") { return 0; }
+	if (s == "C#" || s == "DB") { return 1; }
+	if (s == "D") { return 2; }
+	if (s == "D#" || s == "EB") { return 3; }
+	if (s == "E") { return 4; }
+	if (s == "F") { return 5; }
+	if (s == "F#" || s == "GB") { return 6; }
+	if (s == "G") { return 7; }
+	if (s == "G#" || s == "AB") { return 8; }
+	if (s == "A") { return 9; }
+	if (s == "A#" || s == "BB") { return 10; }
+	if (s == "B") { return 11; }
+	return fallback;
+}
+
+int parseEnumValue(const QJsonValue& v, const QStringList& keys, int fallback)
+{
+	if (v.isDouble()) { return v.toInt(fallback); }
+	if (!v.isString()) { return fallback; }
+	const QString needle = normalizeParamName(v.toString());
+	for (int i = 0; i < keys.size(); ++i)
+	{
+		if (normalizeParamName(keys[i]) == needle) { return i; }
+	}
+	for (int i = 0; i < keys.size(); ++i)
+	{
+		if (normalizeParamName(keys[i]).contains(needle)) { return i; }
+	}
+	return fallback;
+}
+
+void applyMidiFxParams(MidiFxDeviceConfig& cfg, const QJsonObject& obj)
+{
+	if (obj.contains("enabled")) { cfg.enabled = obj["enabled"].toBool(cfg.enabled); }
+
+	// Cycle condition ("when", "every", "on")
+	if (obj.contains("when") || obj.contains("cond_mode"))
+	{
+		const QJsonValue v = obj.contains("when") ? obj["when"] : obj["cond_mode"];
+		if (v.isDouble()) { cfg.condMode = v.toInt(cfg.condMode); }
+		else if (v.isString())
+		{
+			const QString s = normalizeParamName(v.toString());
+			if (s == "always" || s == "0") { cfg.condMode = 0; }
+			else if (s.contains("note")) { cfg.condMode = 1; }
+			else if (s.contains("bar") || s.contains("cycle")) { cfg.condMode = 2; }
+		}
+	}
+	if (obj.contains("every") || obj.contains("cond_interval"))
+	{
+		const QJsonValue v = obj.contains("every") ? obj["every"] : obj["cond_interval"];
+		cfg.condInterval = v.toInt(cfg.condInterval);
+		if (cfg.condMode == 0 && !obj.contains("when") && !obj.contains("cond_mode"))
+		{
+			cfg.condMode = 2; // default `every=4` -> Bar 4 of 4 (FoxDot bar cycle)
+		}
+		if (!obj.contains("on") && !obj.contains("cond_offset"))
+		{
+			cfg.condOffset = cfg.condInterval;
+		}
+	}
+	if (obj.contains("on") || obj.contains("cond_offset"))
+	{
+		const QJsonValue v = obj.contains("on") ? obj["on"] : obj["cond_offset"];
+		cfg.condOffset = v.toInt(cfg.condOffset);
+	}
+
+	switch (cfg.type)
+	{
+		case MidiFxType::ScaleLock:
+			if (obj.contains("root")) { cfg.scaleRoot = parseNoteRoot(obj["root"], cfg.scaleRoot); }
+			if (obj.contains("scale"))
+			{
+				const QString s = normalizeParamName(obj["scale"].toString());
+				if (s == "phrygian dom") { cfg.scaleType = 5; }
+				else if (s == "pent min") { cfg.scaleType = 8; }
+				else if (s == "pent maj") { cfg.scaleType = 9; }
+				else { cfg.scaleType = parseEnumValue(obj["scale"], MidiFxChain::scaleNames(), cfg.scaleType); }
+			}
+			if (obj.contains("mode") || obj.contains("scale_mode"))
+			{
+				const QJsonValue v = obj.contains("mode") ? obj["mode"] : obj["scale_mode"];
+				cfg.scaleMode = parseEnumValue(v, {"snap nearest", "snap up", "snap down", "filter out"}, cfg.scaleMode);
+			}
+			break;
+		case MidiFxType::ChordStrum:
+			if (obj.contains("chord"))
+			{
+				const QString s = normalizeParamName(obj["chord"].toString());
+				if (s == "maj") { cfg.chordType = 1; }
+				else if (s == "min") { cfg.chordType = 2; }
+				else if (s == "dim") { cfg.chordType = 5; }
+				else if (s == "aug") { cfg.chordType = 6; }
+				else if (s == "maj7") { cfg.chordType = 7; }
+				else if (s == "min7") { cfg.chordType = 8; }
+				else if (s == "dom7") { cfg.chordType = 9; }
+				else if (s == "min9") { cfg.chordType = 10; }
+				else if (s == "maj9") { cfg.chordType = 11; }
+				else if (s == "power" || s == "power5") { cfg.chordType = 0; }
+				else { cfg.chordType = parseEnumValue(obj["chord"], MidiFxChain::chordNames(), cfg.chordType); }
+			}
+			if (obj.contains("inversion")) { cfg.chordInversion = obj["inversion"].toInt(cfg.chordInversion); }
+			if (obj.contains("octaves")) { cfg.chordOctaves = obj["octaves"].toInt(cfg.chordOctaves); }
+			if (obj.contains("strum_ms")) { cfg.strumMs = static_cast<float>(obj["strum_ms"].toDouble(cfg.strumMs)); }
+			if (obj.contains("direction") || obj.contains("strum_dir"))
+			{
+				const QJsonValue v = obj.contains("direction") ? obj["direction"] : obj["strum_dir"];
+				cfg.strumDirection = parseEnumValue(v, {"up", "down", "alternate"}, cfg.strumDirection);
+			}
+			if (obj.contains("vel_ramp") || obj.contains("velocity_ramp"))
+			{
+				const QJsonValue v = obj.contains("vel_ramp") ? obj["vel_ramp"] : obj["velocity_ramp"];
+				cfg.velocityRamp = static_cast<float>(v.toDouble(cfg.velocityRamp));
+			}
+			break;
+		case MidiFxType::Arpeggiator:
+			if (obj.contains("rate")) { cfg.arpRate = parseEnumValue(obj["rate"], MidiFxChain::arpRateNames(), cfg.arpRate); }
+			if (obj.contains("direction") || obj.contains("dir"))
+			{
+				const QJsonValue v = obj.contains("direction") ? obj["direction"] : obj["dir"];
+				cfg.arpDirection = parseEnumValue(v, MidiFxChain::arpDirectionNames(), cfg.arpDirection);
+			}
+			if (obj.contains("octaves")) { cfg.arpOctaves = obj["octaves"].toInt(cfg.arpOctaves); }
+			if (obj.contains("gate")) { cfg.arpGate = static_cast<float>(obj["gate"].toDouble(cfg.arpGate)); }
+			if (obj.contains("swing")) { cfg.arpSwing = static_cast<float>(obj["swing"].toDouble(cfg.arpSwing)); }
+			if (obj.contains("ratchet")) { cfg.arpRatchet = obj["ratchet"].toInt(cfg.arpRatchet); }
+			if (obj.contains("accent")) { cfg.arpAccent = static_cast<float>(obj["accent"].toDouble(cfg.arpAccent)); }
+			break;
+		case MidiFxType::ProbabilityHumanize:
+			if (obj.contains("chance")) { cfg.probChance = static_cast<float>(obj["chance"].toDouble(cfg.probChance)); }
+			if (obj.contains("vel") || obj.contains("vel_jitter"))
+			{
+				const QJsonValue v = obj.contains("vel") ? obj["vel"] : obj["vel_jitter"];
+				cfg.humanizeVelPct = static_cast<float>(v.toDouble(cfg.humanizeVelPct));
+			}
+			if (obj.contains("timing_ms")) { cfg.humanizeTimingMs = static_cast<float>(obj["timing_ms"].toDouble(cfg.humanizeTimingMs)); }
+			if (obj.contains("pitch_range")) { cfg.pitchRandRange = obj["pitch_range"].toInt(cfg.pitchRandRange); }
+			if (obj.contains("pitch_chance")) { cfg.pitchRandChance = static_cast<float>(obj["pitch_chance"].toDouble(cfg.pitchRandChance)); }
+			if (obj.contains("seed")) { cfg.randomSeed = static_cast<uint32_t>(obj["seed"].toInt(static_cast<int>(cfg.randomSeed))); }
+			break;
+		case MidiFxType::NoteEcho:
+			if (obj.contains("division") || obj.contains("div"))
+			{
+				const QJsonValue v = obj.contains("division") ? obj["division"] : obj["div"];
+				cfg.echoDivision = parseEnumValue(v, {"1/16", "1/8T", "1/8", "3/16", "1/4", "3/8"}, cfg.echoDivision);
+			}
+			if (obj.contains("repeats")) { cfg.echoRepeats = obj["repeats"].toInt(cfg.echoRepeats); }
+			if (obj.contains("decay")) { cfg.echoDecayPct = static_cast<float>(obj["decay"].toDouble(cfg.echoDecayPct)); }
+			if (obj.contains("pitch_shift") || obj.contains("diatonic_shift"))
+			{
+				if (obj.contains("diatonic_shift"))
+				{
+					cfg.echoPitchShift = obj["diatonic_shift"].toInt(cfg.echoPitchShift);
+					cfg.echoDiatonic = true;
+				}
+				else
+				{
+					cfg.echoPitchShift = obj["pitch_shift"].toInt(cfg.echoPitchShift);
+				}
+			}
+			if (obj.contains("diatonic")) { cfg.echoDiatonic = obj["diatonic"].toBool(cfg.echoDiatonic); }
+			if (obj.contains("pan") || obj.contains("pan_spread"))
+			{
+				const QJsonValue v = obj.contains("pan") ? obj["pan"] : obj["pan_spread"];
+				cfg.echoPanSpread = v.toInt(cfg.echoPanSpread);
+			}
+			break;
+		case MidiFxType::Stutter:
+			if (obj.contains("division") || obj.contains("div") || obj.contains("rate"))
+			{
+				const QJsonValue v = obj.contains("division") ? obj["division"]
+					: (obj.contains("div") ? obj["div"] : obj["rate"]);
+				cfg.stutterDivision = parseEnumValue(v, MidiFxChain::stutterDivisionNames(), cfg.stutterDivision);
+			}
+			if (obj.contains("count") || obj.contains("hits"))
+			{
+				const QJsonValue v = obj.contains("count") ? obj["count"] : obj["hits"];
+				cfg.stutterCount = v.toInt(cfg.stutterCount);
+			}
+			if (obj.contains("gate")) { cfg.stutterGate = static_cast<float>(obj["gate"].toDouble(cfg.stutterGate)); }
+			if (obj.contains("pitch_step") || obj.contains("diatonic_step"))
+			{
+				if (obj.contains("diatonic_step"))
+				{
+					cfg.stutterPitchStep = obj["diatonic_step"].toInt(cfg.stutterPitchStep);
+					cfg.stutterDiatonic = true;
+				}
+				else
+				{
+					cfg.stutterPitchStep = obj["pitch_step"].toInt(cfg.stutterPitchStep);
+				}
+			}
+			if (obj.contains("diatonic")) { cfg.stutterDiatonic = obj["diatonic"].toBool(cfg.stutterDiatonic); }
+			if (obj.contains("pan") || obj.contains("pan_spread"))
+			{
+				const QJsonValue v = obj.contains("pan") ? obj["pan"] : obj["pan_spread"];
+				cfg.stutterPanSpread = v.toInt(cfg.stutterPanSpread);
+			}
+			if (obj.contains("vel_ramp")) { cfg.stutterVelRamp = static_cast<float>(obj["vel_ramp"].toDouble(cfg.stutterVelRamp)); }
+			break;
+		case MidiFxType::Follow:
+			if (obj.contains("source"))
+			{
+				cfg.followTrackName = obj["source"].toString();
+				cfg.followTrackUid = 0;
+			}
+			if (obj.contains("mode"))
+			{
+				cfg.followMode = parseEnumValue(obj["mode"], {"root", "chord", "scale"}, cfg.followMode);
+			}
+			if (obj.contains("transpose")) { cfg.followTranspose = obj["transpose"].toInt(cfg.followTranspose); }
+			break;
+		default:
+			break;
+	}
+}
+
+QJsonObject serializeMidiFxDevice(size_t index, const MidiFxDeviceConfig& cfg)
+{
+	QJsonObject d;
+	d["index"] = static_cast<int>(index);
+	d["id"] = static_cast<int>(cfg.id);
+	d["type"] = MidiFxChain::typeKey(cfg.type);
+	d["name"] = MidiFxChain::typeName(cfg.type);
+	d["enabled"] = cfg.enabled;
+	d["when"] = (cfg.condMode == 0) ? QStringLiteral("always")
+		: (cfg.condMode == 1 ? QStringLiteral("notes") : QStringLiteral("bar"));
+	d["every"] = cfg.condInterval;
+	d["on"] = cfg.condOffset;
+
+	switch (cfg.type)
+	{
+		case MidiFxType::ScaleLock:
+			d["root"] = MidiFxChain::noteRootNames().value(cfg.scaleRoot);
+			d["scale"] = MidiFxChain::scaleNames().value(cfg.scaleType);
+			d["mode"] = cfg.scaleMode;
+			break;
+		case MidiFxType::ChordStrum:
+			d["chord"] = MidiFxChain::chordNames().value(cfg.chordType);
+			d["inversion"] = cfg.chordInversion;
+			d["octaves"] = cfg.chordOctaves;
+			d["strum_ms"] = static_cast<double>(cfg.strumMs);
+			d["direction"] = cfg.strumDirection;
+			d["vel_ramp"] = static_cast<double>(cfg.velocityRamp);
+			break;
+		case MidiFxType::Arpeggiator:
+			d["rate"] = MidiFxChain::arpRateNames().value(cfg.arpRate);
+			d["direction"] = MidiFxChain::arpDirectionNames().value(cfg.arpDirection);
+			d["octaves"] = cfg.arpOctaves;
+			d["gate"] = static_cast<double>(cfg.arpGate);
+			d["swing"] = static_cast<double>(cfg.arpSwing);
+			d["ratchet"] = cfg.arpRatchet;
+			d["accent"] = static_cast<double>(cfg.arpAccent);
+			break;
+		case MidiFxType::ProbabilityHumanize:
+			d["chance"] = static_cast<double>(cfg.probChance);
+			d["vel_jitter"] = static_cast<double>(cfg.humanizeVelPct);
+			d["timing_ms"] = static_cast<double>(cfg.humanizeTimingMs);
+			d["pitch_range"] = cfg.pitchRandRange;
+			d["pitch_chance"] = static_cast<double>(cfg.pitchRandChance);
+			d["seed"] = static_cast<int>(cfg.randomSeed);
+			break;
+		case MidiFxType::NoteEcho:
+			d["division"] = MidiFxChain::echoDivisionNames().value(cfg.echoDivision);
+			d["repeats"] = cfg.echoRepeats;
+			d["decay"] = static_cast<double>(cfg.echoDecayPct);
+			d["pitch_shift"] = cfg.echoPitchShift;
+			d["diatonic"] = cfg.echoDiatonic;
+			d["pan_spread"] = cfg.echoPanSpread;
+			break;
+		case MidiFxType::Stutter:
+			d["division"] = MidiFxChain::stutterDivisionNames().value(cfg.stutterDivision);
+			d["count"] = cfg.stutterCount;
+			d["gate"] = static_cast<double>(cfg.stutterGate);
+			d["pitch_step"] = cfg.stutterPitchStep;
+			d["diatonic"] = cfg.stutterDiatonic;
+			d["pan_spread"] = cfg.stutterPanSpread;
+			d["vel_ramp"] = static_cast<double>(cfg.stutterVelRamp);
+			break;
+		case MidiFxType::Follow:
+			d["source"] = cfg.followTrackName;
+			d["mode"] = MidiFxChain::followModeNames().value(cfg.followMode);
+			d["transpose"] = cfg.followTranspose;
+			break;
+		default:
+			break;
+	}
+	return d;
+}
+
+QJsonObject serializeMidiFxChain(InstrumentTrack* track)
+{
+	QJsonObject res;
+	res["track"] = track->name();
+	QJsonArray arr;
+	const auto& devices = track->midiFxChain()->devices();
+	for (size_t i = 0; i < devices.size(); ++i)
+	{
+		arr.append(serializeMidiFxDevice(i, devices[i]));
+	}
+	res["devices"] = arr;
+	res["count"] = static_cast<int>(devices.size());
+	res["has_enabled"] = track->midiFxChain()->hasEnabledDevices();
+	return res;
+}
+
+} // namespace
+
+QJsonObject OpenLoopsRpcServer::handleListMidiFx(const QJsonObject& params)
+{
+	const bool preferPat = params.contains("pattern");
+	auto* track = findInstrumentTrack(params.value("track"), preferPat);
+	if (!track) { return QJsonObject{{"_error", QStringLiteral("Track not found")}}; }
+	return serializeMidiFxChain(track);
+}
+
+QJsonObject OpenLoopsRpcServer::handleAddMidiFx(const QJsonObject& params)
+{
+	const bool preferPat = params.contains("pattern");
+	auto* track = findInstrumentTrack(params.value("track"), preferPat);
+	if (!track) { return QJsonObject{{"_error", QStringLiteral("Track not found")}}; }
+
+	const QString typeStr = params.value("type").toString();
+	if (typeStr.trimmed().isEmpty())
+	{
+		return QJsonObject{{"_error", QStringLiteral("Missing required 'type' parameter")}};
+	}
+
+	MidiFxDeviceConfig cfg;
+	cfg.type = MidiFxChain::typeFromKey(typeStr);
+	applyMidiFxParams(cfg, params);
+
+	const uint32_t id = track->midiFxChain()->addDevice(cfg);
+	if (id == 0)
+	{
+		return QJsonObject{{"_error", QStringLiteral("MIDI FX chain is full (max %1 devices)").arg(MidiFxChain::kMaxDevices)}};
+	}
+	track->midiFxChain()->resolveFollowTargets();
+
+	QJsonObject res = serializeMidiFxChain(track);
+	res["added_index"] = static_cast<int>(track->midiFxChain()->deviceCount() - 1);
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleSetMidiFx(const QJsonObject& params)
+{
+	const bool preferPat = params.contains("pattern");
+	auto* track = findInstrumentTrack(params.value("track"), preferPat);
+	if (!track) { return QJsonObject{{"_error", QStringLiteral("Track not found")}}; }
+
+	const int idx = params.value("index").toInt(-1);
+	if (idx < 0 || static_cast<size_t>(idx) >= track->midiFxChain()->deviceCount())
+	{
+		return QJsonObject{{"_error", QStringLiteral("Invalid MIDI FX device index: %1").arg(idx)}};
+	}
+
+	MidiFxDeviceConfig cfg = track->midiFxChain()->devices()[static_cast<size_t>(idx)];
+	applyMidiFxParams(cfg, params);
+	track->midiFxChain()->setDeviceConfig(static_cast<size_t>(idx), cfg);
+	track->midiFxChain()->resolveFollowTargets();
+	return serializeMidiFxChain(track);
+}
+
+QJsonObject OpenLoopsRpcServer::handleRemoveMidiFx(const QJsonObject& params)
+{
+	const bool preferPat = params.contains("pattern");
+	auto* track = findInstrumentTrack(params.value("track"), preferPat);
+	if (!track) { return QJsonObject{{"_error", QStringLiteral("Track not found")}}; }
+
+	const int idx = params.value("index").toInt(-1);
+	if (idx < 0 || !track->midiFxChain()->removeDevice(static_cast<size_t>(idx)))
+	{
+		return QJsonObject{{"_error", QStringLiteral("Invalid MIDI FX device index: %1").arg(idx)}};
+	}
+	return serializeMidiFxChain(track);
+}
+
+QJsonObject OpenLoopsRpcServer::handleMoveMidiFx(const QJsonObject& params)
+{
+	const bool preferPat = params.contains("pattern");
+	auto* track = findInstrumentTrack(params.value("track"), preferPat);
+	if (!track) { return QJsonObject{{"_error", QStringLiteral("Track not found")}}; }
+
+	const int fromIdx = params.value("from").toInt(-1);
+	const int toIdx = params.value("to").toInt(-1);
+	if (fromIdx < 0 || toIdx < 0
+		|| !track->midiFxChain()->moveDevice(static_cast<size_t>(fromIdx), static_cast<size_t>(toIdx)))
+	{
+		return QJsonObject{{"_error", QStringLiteral("Invalid move indices: %1 -> %2").arg(fromIdx).arg(toIdx)}};
+	}
+	return serializeMidiFxChain(track);
+}
+
+QJsonObject OpenLoopsRpcServer::handleClearMidiFx(const QJsonObject& params)
+{
+	const bool preferPat = params.contains("pattern");
+	auto* track = findInstrumentTrack(params.value("track"), preferPat);
+	if (!track) { return QJsonObject{{"_error", QStringLiteral("Track not found")}}; }
+
+	track->midiFxChain()->clear();
+	return serializeMidiFxChain(track);
+}
+
+QJsonObject OpenLoopsRpcServer::handleBakeMidiFx(const QJsonObject& params)
+{
+	const bool preferPat = params.contains("pattern");
+	auto* track = findInstrumentTrack(params.value("track"), preferPat);
+	if (!track) { return QJsonObject{{"_error", QStringLiteral("Track not found")}}; }
+
+	const bool bypass = params.value("bypass").toBool(true);
+	int totalNotes = 0;
+	int bakedClips = 0;
+	for (Clip* clip : track->getClips())
+	{
+		auto* mc = dynamic_cast<MidiClip*>(clip);
+		if (mc && !mc->notes().empty())
+		{
+			totalNotes += track->bakeMidiFxToClip(mc, false);
+			++bakedClips;
+		}
+	}
+	if (bypass && bakedClips > 0)
+	{
+		track->midiFxChain()->setAllEnabled(false);
+	}
+
+	QJsonObject res = serializeMidiFxChain(track);
+	res["baked_clips"] = bakedClips;
+	res["baked_notes"] = totalNotes;
+	res["bypassed"] = (bypass && bakedClips > 0);
+	return res;
 }
 
 } // namespace lmms

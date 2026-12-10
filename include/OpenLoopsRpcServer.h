@@ -101,6 +101,13 @@ private:
 	QJsonObject handleRemoveEffect(const QJsonObject& params);
 	QJsonObject handleSetAutomation(const QJsonObject& params);
 	QJsonObject handleSaveProject(const QJsonObject& params);
+	QJsonObject handleListMidiFx(const QJsonObject& params);
+	QJsonObject handleAddMidiFx(const QJsonObject& params);
+	QJsonObject handleSetMidiFx(const QJsonObject& params);
+	QJsonObject handleRemoveMidiFx(const QJsonObject& params);
+	QJsonObject handleMoveMidiFx(const QJsonObject& params);
+	QJsonObject handleClearMidiFx(const QJsonObject& params);
+	QJsonObject handleBakeMidiFx(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef,
 		bool preferPatternStore = false,

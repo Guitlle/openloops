@@ -228,6 +228,11 @@ public:
 		return m_midiFxChain.hasEnabledDevices() || m_hasActiveFxNotes.load(std::memory_order_acquire);
 	}
 
+	uint32_t livePitchUid() const
+	{
+		return m_livePitchUid;
+	}
+
 	void processMidiFxBlock(f_cnt_t frames);
 	int bakeMidiFxToClip(MidiClip* clip, bool bypassChainAfter = true);
 	void clearActiveFxNoteHandle(NotePlayHandle* nph);
@@ -354,6 +359,7 @@ private:
 	std::array<ActiveFxNote, 128> m_activeFxNotes{};
 	std::atomic<bool> m_hasActiveFxNotes{false};
 	PatternTrack* m_midiFxPatternTrack = nullptr;
+	uint32_t m_livePitchUid = 0;
 
 	Piano m_piano;
 

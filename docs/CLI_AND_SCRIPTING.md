@@ -86,6 +86,11 @@ Pass `--json` before any subcommand for machine-readable output.
 | `fx add (--channel CH \| --track NAME) <effect> [--no-reuse]` | Insert (or reuse) a built-in (`compressor`, `reverbsc`, `delay`, `limiter`, …) or CLAP effect |
 | `fx set (--channel CH \| --track NAME) <effect> [key=val ...] [--normalized] [--enable\|--disable]` | Set parameters (native units by default) or toggle bypass on an effect slot |
 | `fx rm (--channel CH \| --track NAME) <effect>` | Remove an effect slot from a chain |
+| `midifx list <track>` | List all stackable MIDI FX devices & cycle conditions on `<track>` |
+| `midifx add <track> <type> [k=v ...]` | Add a live MIDI FX device (`scale`, `chord`, `arp`, `humanize`, `echo`, `stutter`, `follow`) with inline params (e.g. `when=bar every=4 count=4`) |
+| `midifx set <track> <idx> <k=v ...>` | Update parameters or `enabled=true\|false` on MIDI FX device `<idx>` |
+| `midifx remove <track> <idx>` / `move <track> <from> <to>` / `clear <track>` | Remove, reorder, or clear MIDI FX devices on `<track>` |
+| `midifx bake <track> [--no-bypass]` | Render `<track>`'s MIDI FX stack deterministically into editable Piano Roll clips |
 | `auto (--track NAME \| --channel CH) [--effect FX] --param P --points "0:0.1,4:0.9" [--bar 0] [--bars N] [--normalized] [--curve linear\|discrete\|cubic]` | Create or update an `AutomationClip` targeting a track, effect, or mixer parameter |
 
 ### Live Recording, Comping, Audio Clip Tools & Consolidation
@@ -121,34 +126,39 @@ Pass `--json` before any subcommand for machine-readable output.
 import sys
 sys.path.insert(0, "python")
 
-from openloops import Studio, chord, euclid, scale
+from openloops import Studio, P, chord, euclid, scale
 
 with Studio() as s:
-    s.bpm = 124
+    s.bpm = 128
 
     drums = s.track("Drums", "drumrack")
     drums.groove("house", complexity=0.6, intensity=0.85, fill=0.6, bars=4)
 
     bass = s.track("Bass", "lb302")
-    bass.loop(scale("F2", "minor")[:4], steps=euclid(7, 16), bars=2, gate=0.7)
+    bass.loop(P[0, 0, 3, 2].in_scale("D2", "phrygian_dom"), steps=euclid(7, 16), bars=2, gate=0.7)
     bass.set(cutoff=0.4, res=0.65)
 
-    pad = s.track("Pad", "tripleoscillator")
-    pad.loop([chord("F3", "min7"), chord("Ab3", "maj7")], steps="x.......x.......", bars=4)
+    # FoxDot-style live MIDI FX rack — populates the track's MIDI FX tab in real time
+    lead = s.track("Lead", "tripleoscillator")
+    lead.loop(P[0, 2, 4, 7].in_scale("D4", "phrygian_dom"), steps="x...x...x...x...", bars=4)
+    (lead.midifx.clear()
+        .scale("D", "phrygian_dom")
+        .chord("diatonic_triad", strum_ms=12)
+        .arp("1/16", direction="up_down", octaves=2)
+        .every(4, "stutter", count=4, division="1/32", pan=80)
+        .every(8, "echo", division="3/16", repeats=3, diatonic_shift=2, pan=70))
 
-    # Set up mixer channels and Aux 3/4 sidechain from Drums -> Bass
-    ch_drums = s.add_channel("Drums")["index"]
-    ch_bass = s.add_channel("Bass")["index"]
-    drums.mix(mixer_channel=ch_drums)
-    bass.mix(mixer_channel=ch_bass)
-    s.sidechain(ch_drums, ch_bass, amount=1.0)
+    # Optional: freeze the generative chain straight into editable Piano Roll notes
+    # lead.midifx.bake(bypass=True)
 
     s.play()
 ```
 
-### Music Theory Helpers
+### Music Theory & FoxDot-Style Helpers
 * `note("F#3")` → MIDI key (`C4 = 60`)
-* `scale(root, kind="minor", octaves=1)` — `major`, `minor`, `dorian`, `phrygian`, `lydian`, `mixolydian`, `pentatonic_minor`, `pentatonic_major`, `harmonic_minor`, `blues`
+* `scale(root, kind="minor", octaves=1)` & `scale_degree(root, kind, degree)` — `major`, `minor`, `dorian`, `phrygian`, `phrygian_dom`, `lydian`, `mixolydian`, `pentatonic_minor`, `pentatonic_major`, `harmonic_minor`, `blues`, `whole_tone`
+* `P[0, 2, 4]` — composable scale-degree pattern with `+ int`, `+ (0, 2, 4)` chord lacing, `.reverse()`, `.rotate()`, `.stutter()`, and `.in_scale(root, kind)`
+* `track.midifx` — fluent live MIDI FX rack proxy (`.scale()`, `.chord()`, `.arp()`, `.humanize()`, `.echo()`, `.stutter()`, `.follow()`, `.every(N, fx_type, ...)`, `.bake()`)
 * `chord(root, quality="min7")` — `maj`, `min`, `dim`, `aug`, `sus2`, `sus4`, `maj7`, `min7`, `dom7`, `min9`, `maj9`
 * `euclid(pulses, steps, rotation=0)` — Bjorklund Euclidean step string (uppercase `X`, `!`, `*` in step strings apply 1.25× velocity accents)
 

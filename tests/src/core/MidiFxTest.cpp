@@ -16,6 +16,7 @@
 #include <QCoreApplication>
 #include <QDomDocument>
 #include <QPixmap>
+#include <QProcess>
 #include <QtTest>
 
 #include <array>
@@ -32,6 +33,7 @@
 #include "MidiFx.h"
 #include "MidiFxChainView.h"
 #include "Note.h"
+#include "OpenLoopsRpcServer.h"
 #include "PluginFactory.h"
 #include "Song.h"
 
@@ -504,6 +506,266 @@ private slots:
 		view.setTrack(nullptr);
 		song->removeTrack(track);
 		delete track;
+	}
+
+	void testDiatonicChordAndEchoPropagation()
+	{
+		// ScaleLock(C Major) -> ChordStrum(Diatonic Triad: 0, +2, +4 scale steps)
+		MidiFxChain chain;
+		MidiFxDeviceConfig scale;
+		scale.type = MidiFxType::ScaleLock;
+		scale.scaleRoot = 0; // C
+		scale.scaleType = 0; // Major
+		chain.addDevice(scale);
+
+		MidiFxDeviceConfig chord;
+		chord.type = MidiFxType::ChordStrum;
+		chord.chordType = 14; // Diatonic Triad
+		chain.addDevice(chord);
+
+		// C4 (60) -> C Major triad {60, 64, 67}
+		chain.pushSequencedNote(60, 100, 0, 0, 2000);
+		auto cTriad = runBlocks(chain, 12, 256, 120.0, 48000.0);
+		std::vector<int> cKeys;
+		for (const auto& t : cTriad)
+		{
+			if (t.ev.type == MidiFxEvent::Type::NoteOn) { cKeys.push_back(t.ev.key); }
+		}
+		QCOMPARE(cKeys, (std::vector<int>{60, 64, 67}));
+
+		// D4 (62) -> D Minor triad {62, 65, 69} automatically!
+		chain.reset();
+		chain.pushSequencedNote(62, 100, 0, 0, 2000);
+		auto dTriad = runBlocks(chain, 12, 256, 120.0, 48000.0);
+		std::vector<int> dKeys;
+		for (const auto& t : dTriad)
+		{
+			if (t.ev.type == MidiFxEvent::Type::NoteOn) { dKeys.push_back(t.ev.key); }
+		}
+		QCOMPARE(dKeys, (std::vector<int>{62, 65, 69}));
+
+		// Diatonic NoteEcho (.offadd(+2)) in C Major: C4 (60) -> E4 (64) -> G4 (67)
+		chain.removeDevice(1);
+		MidiFxDeviceConfig echo;
+		echo.type = MidiFxType::NoteEcho;
+		echo.echoDivision = 0; // 1/16 = 6000 frames @ 120 BPM / 48 kHz
+		echo.echoRepeats = 2;
+		echo.echoPitchShift = 2;
+		echo.echoDiatonic = true;
+		chain.addDevice(echo);
+		chain.reset();
+
+		chain.pushSequencedNote(60, 100, 0, 0, 2000);
+		auto echoEvs = runBlocks(chain, 80, 256, 120.0, 48000.0);
+		std::vector<int> echoKeys;
+		for (const auto& t : echoEvs)
+		{
+			if (t.ev.type == MidiFxEvent::Type::NoteOn) { echoKeys.push_back(t.ev.key); }
+		}
+		QCOMPARE(echoKeys, (std::vector<int>{60, 64, 67}));
+	}
+
+	void testStutterAndWhenCycleConditions()
+	{
+		// FoxDot .every(4, "stutter", count=4, division="1/16", pan=80)
+		MidiFxChain chain;
+		MidiFxDeviceConfig st;
+		st.type = MidiFxType::Stutter;
+		st.stutterDivision = 1; // 1/16
+		st.stutterCount = 4;
+		st.stutterGate = 70.0f;
+		st.stutterPanSpread = 80;
+		st.condMode = 2; // OnBarOfCycle
+		st.condInterval = 4;
+		st.condOffset = 4; // Bar 4 of 4 (0-indexed bar 3)
+		chain.addDevice(st);
+
+		// 4 bars, 1 half-note on beat 1 of each bar
+		NoteVector src;
+		for (int bar = 0; bar < 4; ++bar)
+		{
+			src.push_back(new Note(TimePos(DefaultTicksPerBar / 2), TimePos(bar * DefaultTicksPerBar), 60, 100, 0));
+		}
+
+		MidiFxBakeOptions opts;
+		opts.bpm = 120.0;
+		opts.sampleRate = 48000.0;
+		opts.clipLengthTicks = DefaultTicksPerBar * 4;
+		opts.maxTailTicks = DefaultTicksPerBar;
+
+		const auto baked = chain.bakeNotes(src, opts);
+		for (Note* n : src) { delete n; }
+
+		// Bars 0,1,2 -> 1 dry note each (3); Bar 3 -> 4 stuttered hits = 7 notes total!
+		QCOMPARE(static_cast<int>(baked.size()), 7);
+		// Verify stereo ping-pong pan on the 4 bar-4 stutter hits
+		QCOMPARE(baked[3].getPanning(), -80);
+		QCOMPARE(baked[4].getPanning(), 80);
+		QCOMPARE(baked[5].getPanning(), -80);
+		QCOMPARE(baked[6].getPanning(), 80);
+
+		// Also verify EveryNNotes (every 2nd note): note 1 passes dry, note 2 stutters
+		st.condMode = 1; // EveryNNotes
+		st.condInterval = 2;
+		st.condOffset = 2;
+		chain.setDeviceConfig(0, st);
+		chain.reset();
+
+		NoteVector twoNotes;
+		twoNotes.push_back(new Note(TimePos(96), TimePos(0), 60, 100, 0));
+		twoNotes.push_back(new Note(TimePos(96), TimePos(192), 62, 100, 0));
+		opts.clipLengthTicks = DefaultTicksPerBar * 2;
+		const auto baked2 = chain.bakeNotes(twoNotes, opts);
+		for (Note* n : twoNotes) { delete n; }
+
+		// Note 1 dry (1) + Note 2 stuttered (4) = 5 notes
+		QCOMPARE(static_cast<int>(baked2.size()), 5);
+		QCOMPARE(baked2[0].key(), 60);
+		QCOMPARE(baked2[1].key(), 62);
+		QCOMPARE(baked2[4].key(), 62);
+	}
+
+	void testFollowTrackModes()
+	{
+		auto* song = Engine::getSong();
+		auto* bass = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		auto* lead = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(bass != nullptr && lead != nullptr);
+		bass->setName(QStringLiteral("FollowBass"));
+		lead->setName(QStringLiteral("FollowLead"));
+
+		// Publish F2 (41, pitch class 5 = F) on Bass
+		MidiLivePitchBus::publishNoteOn(bass->livePitchUid(), 41);
+
+		MidiFxDeviceConfig flw;
+		flw.type = MidiFxType::Follow;
+		flw.followTrackName = QStringLiteral("FollowBass");
+		flw.followMode = 0; // FollowRoot
+		flw.followTranspose = 0;
+		lead->midiFxChain()->addDevice(flw);
+
+		// Input C4 (60) -> transposed by F pitch class (+5) -> F4 (65)
+		lead->midiFxChain()->pushSequencedNote(60, 100, 0, 0, 2000);
+		auto rootEvs = runBlocks(*lead->midiFxChain(), 12, 256, 120.0, 48000.0);
+		std::vector<int> rootKeys;
+		for (const auto& t : rootEvs)
+		{
+			if (t.ev.type == MidiFxEvent::Type::NoteOn) { rootKeys.push_back(t.ev.key); }
+		}
+		QCOMPARE(rootKeys, (std::vector<int>{65}));
+
+		// Now publish a C Major triad {60, 64, 67} on Bass and switch to FollowChord (+12 transpose)
+		MidiLivePitchBus::clearTrack(bass->livePitchUid());
+		MidiLivePitchBus::publishNoteOn(bass->livePitchUid(), 60);
+		MidiLivePitchBus::publishNoteOn(bass->livePitchUid(), 64);
+		MidiLivePitchBus::publishNoteOn(bass->livePitchUid(), 67);
+
+		flw.followMode = 1; // FollowChord
+		flw.followTranspose = 12;
+		lead->midiFxChain()->setDeviceConfig(0, flw);
+		lead->midiFxChain()->reset();
+
+		lead->midiFxChain()->pushSequencedNote(60, 100, 0, 0, 2000);
+		auto chordEvs = runBlocks(*lead->midiFxChain(), 12, 256, 120.0, 48000.0);
+		std::vector<int> chordKeys;
+		for (const auto& t : chordEvs)
+		{
+			if (t.ev.type == MidiFxEvent::Type::NoteOn) { chordKeys.push_back(t.ev.key); }
+		}
+		QCOMPARE(chordKeys, (std::vector<int>{72, 76, 79}));
+
+		// Switch to FollowScale (snaps C#4=61 to nearest pitch class in {C, E, G} -> C4=60)
+		flw.followMode = 2; // FollowScale
+		flw.followTranspose = 0;
+		lead->midiFxChain()->setDeviceConfig(0, flw);
+		lead->midiFxChain()->reset();
+
+		lead->midiFxChain()->pushSequencedNote(61, 100, 0, 0, 2000);
+		auto scaleEvs = runBlocks(*lead->midiFxChain(), 12, 256, 120.0, 48000.0);
+		std::vector<int> scaleKeys;
+		for (const auto& t : scaleEvs)
+		{
+			if (t.ev.type == MidiFxEvent::Type::NoteOn) { scaleKeys.push_back(t.ev.key); }
+		}
+		QCOMPARE(scaleKeys, (std::vector<int>{60}));
+
+		song->removeTrack(lead);
+		delete lead;
+		song->removeTrack(bass);
+		delete bass;
+	}
+
+	void testFoxDotPythonSdkAndCliOverRpc()
+	{
+		OpenLoopsRpcServer server;
+		const QString sockName = QStringLiteral("openloops-midifx-test-%1")
+			.arg(QCoreApplication::applicationPid());
+		QVERIFY(server.start(sockName));
+
+		const QString pyCode = QStringLiteral(
+			"import sys\n"
+			"sys.path.insert(0, r'%1')\n"
+			"from openloops import Studio, P\n"
+			"s = Studio(socket_name=r'%2')\n"
+			"bass = s.track('RpcBass', 'tripleoscillator')\n"
+			"lead = s.track('RpcLead', 'tripleoscillator')\n"
+			"mel = (P[0, 2, 4, 7] + 0).in_scale('D4', 'phrygian_dom')\n"
+			"assert len(mel) == 4 and mel[0] == 62\n"
+			"lead.loop(['D4'], steps='x...............', bar=0, bars=4)\n"
+			"(lead.midifx.clear()\n"
+			"    .scale('D', 'phrygian_dom')\n"
+			"    .chord('diatonic_triad', strum_ms=10)\n"
+			"    .every(4, 'stutter', count=4, division='1/16', pan=75)\n"
+			"    .follow(bass, mode='root', transpose=12))\n"
+			"devs = lead.midifx.list()\n"
+			"assert len(devs) == 4, devs\n"
+			"assert devs[0]['type'] == 'scale_lock' and devs[0]['root'] == 'D'\n"
+			"assert devs[1]['type'] == 'chord_strum' and devs[1]['chord'] == 'Diatonic Triad'\n"
+			"assert devs[2]['type'] == 'stutter' and devs[2]['when'] == 'bar' and devs[2]['every'] == 4\n"
+			"assert devs[3]['type'] == 'follow' and devs[3]['source'] == 'RpcBass'\n"
+			"lead.midifx.remove(3)\n"
+			"baked = lead.midifx.bake(bypass=True)\n"
+			"assert baked['baked_notes'] >= 3, baked\n"
+			"assert baked['has_enabled'] is False\n"
+			"print('FOXDOT_SDK_OK')\n"
+		).arg(QStringLiteral(OPENLOOPS_PYTHON_DIR), sockName);
+
+		QProcess proc;
+		proc.start(QStringLiteral("python3"), {QStringLiteral("-c"), pyCode});
+		QVERIFY(proc.waitForStarted(5000));
+		QElapsedTimer timer;
+		timer.start();
+		while (proc.state() == QProcess::Running && timer.elapsed() < 10000)
+		{
+			QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+		}
+		QVERIFY2(proc.state() == QProcess::NotRunning, "Python FoxDot SDK test timed out");
+		const QByteArray stdoutBytes = proc.readAllStandardOutput();
+		const QByteArray stderrBytes = proc.readAllStandardError();
+		QVERIFY2(proc.exitCode() == 0, qPrintable(QStringLiteral("Python failed:\n%1\n%2")
+			.arg(QString::fromUtf8(stdoutBytes), QString::fromUtf8(stderrBytes))));
+		QVERIFY(stdoutBytes.contains("FOXDOT_SDK_OK"));
+
+		// Verify openloops-cli midifx subcommand end-to-end
+		QProcess cli;
+		cli.start(QStringLiteral("python3"), {
+			QStringLiteral(OPENLOOPS_PYTHON_DIR "/openloops_cli.py"),
+			QStringLiteral("--socket"), sockName,
+			QStringLiteral("--json"),
+			QStringLiteral("midifx"), QStringLiteral("list"), QStringLiteral("RpcLead")
+		});
+		QVERIFY(cli.waitForStarted(5000));
+		timer.restart();
+		while (cli.state() == QProcess::Running && timer.elapsed() < 10000)
+		{
+			QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+		}
+		QCOMPARE(cli.exitCode(), 0);
+		const QByteArray cliOut = cli.readAllStandardOutput();
+		QVERIFY(cliOut.contains("\"scale_lock\""));
+		QVERIFY(cliOut.contains("\"stutter\""));
+
+		server.stop();
 	}
 };
 

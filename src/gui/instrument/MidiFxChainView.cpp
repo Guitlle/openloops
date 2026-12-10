@@ -26,8 +26,11 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#include "Engine.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
+#include "PatternStore.h"
+#include "Song.h"
 
 namespace lmms::gui
 {
@@ -89,8 +92,29 @@ QString accentHexForType(MidiFxType type)
 		case MidiFxType::Arpeggiator: return QStringLiteral("#63b3ed");         // sky blue
 		case MidiFxType::ProbabilityHumanize: return QStringLiteral("#b794f4"); // violet
 		case MidiFxType::NoteEcho: return QStringLiteral("#68d391");            // emerald
+		case MidiFxType::Stutter: return QStringLiteral("#fc8181");             // coral
+		case MidiFxType::Follow: return QStringLiteral("#38bdf8");              // cyan
 		default: return QStringLiteral("#a0aec0");
 	}
+}
+
+QStringList availableFollowTracks(const InstrumentTrack* self)
+{
+	QStringList names;
+	auto collect = [&](TrackContainer* tc) {
+		if (!tc) { return; }
+		for (Track* t : tc->tracks())
+		{
+			if (t && t->type() == Track::Type::Instrument && t != self)
+			{
+				const QString n = t->name();
+				if (!n.isEmpty() && !names.contains(n)) { names.append(n); }
+			}
+		}
+	};
+	collect(Engine::getSong());
+	collect(Engine::patternStore());
+	return names;
 }
 
 } // namespace
@@ -524,8 +548,12 @@ QWidget* MidiFxChainView::createDeviceCard(size_t index, const MidiFxDeviceConfi
 			auto* divCb = makeCombo(MidiFxChain::echoDivisionNames(), cfg.echoDivision, card);
 			auto* repSb = makeSpin(1, 8, cfg.echoRepeats, QString(), card);
 			auto* decaySb = makeDoubleSpin(20.0, 95.0, 5.0, 0, cfg.echoDecayPct, QStringLiteral("%"), card);
-			auto* shiftSb = makeSpin(-12, 12, cfg.echoPitchShift, QStringLiteral(" st"), card);
+			auto* shiftSb = makeSpin(-12, 12, cfg.echoPitchShift, cfg.echoDiatonic ? QStringLiteral(" deg") : QStringLiteral(" st"), card);
 			auto* panSb = makeSpin(-100, 100, cfg.echoPanSpread, QString(), card);
+			auto* diaCb = new QCheckBox(tr("Diatonic"), card);
+			diaCb->setChecked(cfg.echoDiatonic);
+			diaCb->setStyleSheet(QStringLiteral("color: #cbd5e1; font-size: 10px;"));
+			diaCb->setToolTip(tr("Step pitch shift in scale degrees (FoxDot .offadd) using upstream Scale Lock"));
 
 			grid->addWidget(makeParamLabel(tr("Time"), card), 0, 0);
 			grid->addWidget(divCb, 0, 1);
@@ -537,6 +565,7 @@ QWidget* MidiFxChainView::createDeviceCard(size_t index, const MidiFxDeviceConfi
 			grid->addWidget(shiftSb, 1, 3);
 			grid->addWidget(makeParamLabel(tr("Pan"), card), 2, 0);
 			grid->addWidget(panSb, 2, 1);
+			grid->addWidget(diaCb, 2, 2, 1, 2);
 
 			connect(divCb, qOverload<int>(&QComboBox::currentIndexChanged), this,
 				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.echoDivision = v; }); });
@@ -548,6 +577,90 @@ QWidget* MidiFxChainView::createDeviceCard(size_t index, const MidiFxDeviceConfi
 				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.echoPitchShift = v; }); });
 			connect(panSb, qOverload<int>(&QSpinBox::valueChanged), this,
 				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.echoPanSpread = v; }); });
+			connect(diaCb, &QCheckBox::toggled, this,
+				[updateCfg, shiftSb](bool v) {
+					shiftSb->setSuffix(v ? QStringLiteral(" deg") : QStringLiteral(" st"));
+					updateCfg([v](MidiFxDeviceConfig& c) { c.echoDiatonic = v; });
+				});
+			break;
+		}
+		case MidiFxType::Stutter:
+		{
+			auto* divCb = makeCombo(MidiFxChain::stutterDivisionNames(), cfg.stutterDivision, card);
+			auto* countSb = makeSpin(2, 8, cfg.stutterCount, QStringLiteral("x"), card);
+			auto* gateSb = makeDoubleSpin(10.0, 100.0, 5.0, 0, cfg.stutterGate, QStringLiteral("%"), card);
+			auto* pitchSb = makeSpin(-12, 12, cfg.stutterPitchStep, cfg.stutterDiatonic ? QStringLiteral(" deg") : QStringLiteral(" st"), card);
+			auto* panSb = makeSpin(-100, 100, cfg.stutterPanSpread, QString(), card);
+			auto* rampSb = makeDoubleSpin(-60.0, 60.0, 5.0, 0, cfg.stutterVelRamp, QStringLiteral("%"), card);
+			auto* diaCb = new QCheckBox(tr("Diatonic"), card);
+			diaCb->setChecked(cfg.stutterDiatonic);
+			diaCb->setStyleSheet(QStringLiteral("color: #cbd5e1; font-size: 10px;"));
+
+			grid->addWidget(makeParamLabel(tr("Rate"), card), 0, 0);
+			grid->addWidget(divCb, 0, 1);
+			grid->addWidget(makeParamLabel(tr("Hits"), card), 0, 2);
+			grid->addWidget(countSb, 0, 3);
+			grid->addWidget(makeParamLabel(tr("Gate"), card), 1, 0);
+			grid->addWidget(gateSb, 1, 1);
+			grid->addWidget(makeParamLabel(tr("Pitch"), card), 1, 2);
+			grid->addWidget(pitchSb, 1, 3);
+			grid->addWidget(makeParamLabel(tr("Pan"), card), 2, 0);
+			grid->addWidget(panSb, 2, 1);
+			grid->addWidget(makeParamLabel(tr("Vel Ramp"), card), 2, 2);
+			grid->addWidget(rampSb, 2, 3);
+			grid->addWidget(diaCb, 3, 0, 1, 2);
+
+			connect(divCb, qOverload<int>(&QComboBox::currentIndexChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.stutterDivision = v; }); });
+			connect(countSb, qOverload<int>(&QSpinBox::valueChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.stutterCount = v; }); });
+			connect(gateSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+				[updateCfg](double v) { updateCfg([v](MidiFxDeviceConfig& c) { c.stutterGate = static_cast<float>(v); }); });
+			connect(pitchSb, qOverload<int>(&QSpinBox::valueChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.stutterPitchStep = v; }); });
+			connect(panSb, qOverload<int>(&QSpinBox::valueChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.stutterPanSpread = v; }); });
+			connect(rampSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+				[updateCfg](double v) { updateCfg([v](MidiFxDeviceConfig& c) { c.stutterVelRamp = static_cast<float>(v); }); });
+			connect(diaCb, &QCheckBox::toggled, this,
+				[updateCfg, pitchSb](bool v) {
+					pitchSb->setSuffix(v ? QStringLiteral(" deg") : QStringLiteral(" st"));
+					updateCfg([v](MidiFxDeviceConfig& c) { c.stutterDiatonic = v; });
+				});
+			break;
+		}
+		case MidiFxType::Follow:
+		{
+			QStringList tracks = availableFollowTracks(m_track);
+			tracks.prepend(tr("(None)"));
+			if (!cfg.followTrackName.isEmpty() && !tracks.contains(cfg.followTrackName))
+			{
+				tracks.append(cfg.followTrackName);
+			}
+			const int selIdx = cfg.followTrackName.isEmpty() ? 0 : std::max(0, static_cast<int>(tracks.indexOf(cfg.followTrackName)));
+			auto* srcCb = makeCombo(tracks, selIdx, card);
+			auto* modeCb = makeCombo(MidiFxChain::followModeNames(), cfg.followMode, card);
+			auto* transSb = makeSpin(-24, 24, cfg.followTranspose, QStringLiteral(" st"), card);
+
+			grid->addWidget(makeParamLabel(tr("Source"), card), 0, 0);
+			grid->addWidget(srcCb, 0, 1, 1, 3);
+			grid->addWidget(makeParamLabel(tr("Mode"), card), 1, 0);
+			grid->addWidget(modeCb, 1, 1);
+			grid->addWidget(makeParamLabel(tr("Transpose"), card), 1, 2);
+			grid->addWidget(transSb, 1, 3);
+
+			connect(srcCb, qOverload<int>(&QComboBox::currentIndexChanged), this,
+				[updateCfg, srcCb](int idx) {
+					const QString name = idx <= 0 ? QString() : srcCb->itemText(idx);
+					updateCfg([name](MidiFxDeviceConfig& c) {
+						c.followTrackName = name;
+						c.followTrackUid = 0;
+					});
+				});
+			connect(modeCb, qOverload<int>(&QComboBox::currentIndexChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.followMode = v; }); });
+			connect(transSb, qOverload<int>(&QSpinBox::valueChanged), this,
+				[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.followTranspose = v; }); });
 			break;
 		}
 		default:
@@ -555,6 +668,53 @@ QWidget* MidiFxChainView::createDeviceCard(size_t index, const MidiFxDeviceConfi
 	}
 
 	cardLayout->addLayout(grid);
+
+	// Universal FoxDot-style cycle condition ("When") footer
+	auto* condRow = new QHBoxLayout();
+	condRow->setContentsMargins(2, 3, 2, 0);
+	condRow->setSpacing(4);
+
+	auto* whenLbl = makeParamLabel(tr("When"), card);
+	auto* condModeCb = makeCombo(MidiFxChain::conditionModeNames(), cfg.condMode, card);
+	auto* onLbl = makeParamLabel(tr("On"), card);
+	auto* offsetSb = makeSpin(1, cfg.condInterval, cfg.condOffset, QString(), card);
+	auto* ofLbl = makeParamLabel(tr("of"), card);
+	auto* intervalSb = makeSpin(2, 16, cfg.condInterval, QString(), card);
+
+	const bool showCycleControls = (cfg.condMode != 0);
+	onLbl->setVisible(showCycleControls);
+	offsetSb->setVisible(showCycleControls);
+	ofLbl->setVisible(showCycleControls);
+	intervalSb->setVisible(showCycleControls);
+
+	condRow->addWidget(whenLbl);
+	condRow->addWidget(condModeCb, 1);
+	condRow->addWidget(onLbl);
+	condRow->addWidget(offsetSb);
+	condRow->addWidget(ofLbl);
+	condRow->addWidget(intervalSb);
+	cardLayout->addLayout(condRow);
+
+	connect(condModeCb, qOverload<int>(&QComboBox::currentIndexChanged), this,
+		[updateCfg, onLbl, offsetSb, ofLbl, intervalSb](int mode) {
+			const bool show = (mode != 0);
+			onLbl->setVisible(show);
+			offsetSb->setVisible(show);
+			ofLbl->setVisible(show);
+			intervalSb->setVisible(show);
+			updateCfg([mode](MidiFxDeviceConfig& c) { c.condMode = mode; });
+		});
+	connect(intervalSb, qOverload<int>(&QSpinBox::valueChanged), this,
+		[updateCfg, offsetSb](int v) {
+			offsetSb->setMaximum(v);
+			updateCfg([v](MidiFxDeviceConfig& c) {
+				c.condInterval = v;
+				c.condOffset = std::clamp(c.condOffset, 1, v);
+			});
+		});
+	connect(offsetSb, qOverload<int>(&QSpinBox::valueChanged), this,
+		[updateCfg](int v) { updateCfg([v](MidiFxDeviceConfig& c) { c.condOffset = v; }); });
+
 	return card;
 }
 

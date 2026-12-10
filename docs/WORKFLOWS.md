@@ -98,15 +98,18 @@ Open via **`Tools → Rhythm & Groove Designer...`** (or directly inside the Pat
 * Adjust **Swing**, **Humanize**, **Bar-End Fills**, **Bars (1–8)**, variation **Seed**, and per-lane toggles (`Kick`, `Snare`, `Hats`, `Perc`).
 * Load matching style drum kits or apply directly to `DrumRack` / `Sf2Player` / CLAP drum instruments to write fully editable MIDI clips.
 
-### Stackable MIDI FX Rack & Bake-to-MIDI
-Open the **`MIDI FX`** tab inside any Instrument Track window (replacing LMMS's legacy fixed chord/arpeggio tab) to build a reorderable, zero-latency MIDI processing stack that works uniformly across every built-in and CLAP instrument:
-* **5 Stackable MIDI FX Devices:**
-  * **`Scale Lock`:** Snap or filter notes to 12 musical scales (Major, Minor, Harmonic Minor, Dorian, Phrygian, Phrygian Dominant, Lydian, Mixolydian, Pentatonic Minor/Major, Blues, Whole Tone) in Snap Nearest, Snap Up, Snap Down, or Filter Out mode.
-  * **`Chord & Strum`:** Expand single notes into 14 chord types with inversions (`0..3`), octave spread (`1..3`), timed strum (`0..120 ms` Up/Down/Alternate), and velocity ramp (`-50..+50%`).
+### Stackable MIDI FX Rack (FoxDot-Inspired) & Bake-to-MIDI
+Open the **`MIDI FX`** tab inside any Instrument Track window (or program it live from Python via `track.midifx` / `./openloops-cli midifx`) to build a reorderable, zero-latency MIDI processing stack that works uniformly across every built-in and CLAP instrument:
+* **7 Stackable MIDI FX Devices:**
+  * **`Scale Lock`:** Snap or filter notes to 12 musical scales (Major, Minor, Harmonic Minor, Dorian, Phrygian, Phrygian Dominant, Lydian, Mixolydian, Pentatonic Minor/Major, Blues, Whole Tone) in Snap Nearest, Snap Up, Snap Down, or Filter Out mode — and automatically propagates its scale context to downstream diatonic devices.
+  * **`Chord & Strum`:** Expand single notes into 14 chromatic chords **or 4 diatonic scale-degree chords** (`Diatonic Triad`, `Diatonic 7th`, `Diatonic Power`, `Diatonic Sus4`) with inversions (`0..3`), octave spread (`1..3`), timed strum (`0..120 ms` Up/Down/Alternate), and velocity ramp (`-50..+50%`).
   * **`Arpeggiator`:** Tempo-synced rates (`1/4..1/32` including triplets), 7 patterns (`Up`, `Down`, `Up/Down`, `Down/Up`, `Converge`, `Random`, `As Played`), octaves (`1..4`), gate (`10..150%`), swing (`0..75%`), per-step ratchets (`1..4x`), and step-0 accent.
   * **`Probability & Humanize`:** Deterministic seeded per-note probability (`0..100%`), velocity jitter, micro-timing delay (`0..40 ms`), and pitch randomization (stack before `Scale Lock` for always-in-key generative melodies).
-  * **`Note Echo`:** Tempo-synced MIDI delay (`1/16..3/8`) with `1..8` repeats, velocity decay, cumulative semitone pitch shift, and alternating stereo pan spread.
-* **1-Click Bake to MIDI:** Click **`Bake to MIDI`** to render the MIDI FX chain deterministically into editable Piano Roll notes across the track's clips and automatically bypass the chain to prevent double processing.
+  * **`Note Echo`:** Tempo-synced MIDI delay (`1/16..3/8`) with `1..8` repeats, velocity decay, chromatic or **Diatonic** scale-degree pitch shift (FoxDot `.offadd`), and alternating stereo pan spread.
+  * **`Stutter`:** FoxDot-style `.stutter(n, dur, pan)` glitch/roll generator — slices an incoming note into `2..8` rapid hits (`1/8..1/64`) with ping-pong stereo pan, velocity ramp, and optional chromatic/diatonic pitch climb.
+  * **`Follow Track`:** Cross-track reactivity (FoxDot `p2.follow(p1)`) reading a lock-free pitch bus from any other track in **`Follow Root`** (pitch-class transpose), **`Follow Chord`** (expand trigger into source track's held chord), or **`Follow Scale`** mode.
+* **Universal `When` Cycle Conditions (FoxDot `.every()` / Elektron Trig Conditions):** Every device supports `Always`, `Every N Notes`, or `On Bar X of Y` (e.g. `Stutter` on `Bar 4 of 4` for automatic bar-4 fills).
+* **1-Click Bake to MIDI:** Click **`Bake to MIDI`** (or call `track.midifx.bake()`) to render the entire MIDI FX stack deterministically into editable Piano Roll notes and automatically bypass the chain.
 
 ### Song Editor
 * **Clip Editing:** Copy, cut, paste, and duplicate clips; drag clip edges for free non-destructive trimming with hover handles.
