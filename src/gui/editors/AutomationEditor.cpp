@@ -61,6 +61,7 @@
 #include "SampleClip.h"
 #include "SampleThumbnailRenderer.h"
 #include "StringPairDrag.h"
+#include "StudioDockWorkspace.h"
 #include "TextFloat.h"
 #include "TimeLineWidget.h"
 #include "embed.h"
@@ -563,6 +564,9 @@ void AutomationEditor::keyPressEvent(QKeyEvent * ke )
 void AutomationEditor::leaveEvent(QEvent * e )
 {
 	m_hoveredBendPos = -1;
+	m_hoveredNodePos = -1;
+	m_hoveredSegmentPos = -1;
+	unsetCursor();
 	while (QApplication::overrideCursor() != nullptr)
 	{
 		QApplication::restoreOverrideCursor();
@@ -742,9 +746,9 @@ void AutomationEditor::mousePressEvent( QMouseEvent* mouseEvent )
 						// Changes the action to drawing a line of nodes
 						m_action = Action::DrawLine;
 					}
-					else // No shift, we are just creating/moving nodes or bending curves
+					else // No shift, we are creating/moving nodes, bending curves, or dragging segments
 					{
-						// Check for a per-segment midpoint bend handle first when not directly clicking a node
+						// 1. Check for a per-segment midpoint bend handle first when not directly clicking a node
 						if (clickedNode == tm.end())
 						{
 							const int bendPos = getBendHandleAt(pos.x(), pos.y());
@@ -759,50 +763,108 @@ void AutomationEditor::mousePressEvent( QMouseEvent* mouseEvent )
 									m_bendDragStartVal = bit.value().getCurveBend();
 									m_bendSegmentRising = (INVAL(bnit) >= OUTVAL(bit));
 									m_action = Action::EditCurveBend;
+									m_dragDirty = true;
+									m_hudActive = true;
+									m_hudPos = pos;
+									m_hudTick = bendPos;
+									m_hudValue = m_bendDragStartVal;
+									m_hudExtraText = tr("Bend %1%").arg(static_cast<int>(std::lround(m_bendDragStartVal * 100.0f)));
 									QApplication::setOverrideCursor(QCursor(Qt::SizeVerCursor));
-									Engine::getSong()->setModified();
+									update();
+									return;
+								}
+							}
+
+							// 2. Check for clicking directly on a curve segment line (Ableton-style)
+							const int segPos = getSegmentAt(pos.x(), pos.y());
+							if (segPos >= 0)
+							{
+								auto sit = tm.find(segPos);
+								auto snit = (sit != tm.end()) ? std::next(sit) : tm.end();
+								if (sit != tm.end() && snit != tm.end())
+								{
+									// Alt+drag on a segment bends its curve directly
+									if ((mouseEvent->modifiers() & Qt::AltModifier)
+										&& m_clip->progressionType() == AutomationClip::ProgressionType::Linear)
+									{
+										m_bendNodePos = segPos;
+										m_bendDragStartY = pos.y();
+										m_bendDragStartVal = sit.value().getCurveBend();
+										m_bendSegmentRising = (INVAL(snit) >= OUTVAL(sit));
+										m_action = Action::EditCurveBend;
+										m_dragDirty = true;
+										m_hudActive = true;
+										m_hudPos = pos;
+										m_hudTick = segPos;
+										m_hudValue = m_bendDragStartVal;
+										m_hudExtraText = tr("Bend %1%").arg(static_cast<int>(std::lround(m_bendDragStartVal * 100.0f)));
+										QApplication::setOverrideCursor(QCursor(Qt::SizeVerCursor));
+										update();
+										return;
+									}
+
+									// Plain drag on a segment moves both endpoints vertically together
+									m_segDragLeftTick = POS(sit);
+									m_segDragRightTick = POS(snit);
+									m_segDragLeftStartVal = OUTVAL(sit);
+									m_segDragRightStartVal = INVAL(snit);
+									m_segDragStartY = pos.y();
+									m_action = Action::MoveSegment;
+									m_dragDirty = false;
+									m_hudActive = true;
+									m_hudPos = pos;
+									m_hudTick = posTicks;
+									m_hudValue = m_segDragLeftStartVal;
+									m_hudExtraText.clear();
+									QApplication::setOverrideCursor(QCursor(Qt::SizeVerCursor));
 									update();
 									return;
 								}
 							}
 						}
 
-						// Starts actually moving/dragging the node
+						// 3. Start moving an existing node or creating & dragging a new node
+						const bool creatingNew = (clickedNode == tm.end());
+						const bool bypassQuant = (mouseEvent->modifiers() & Qt::ControlModifier) != 0;
+						const float initLevel = creatingNew ? level : INVAL(clickedNode);
 						TimePos newTime = m_clip->setDragValue(
-							// The TimePos of either the clicked node or a new one
-							TimePos(
-								clickedNode == tm.end()
-								? posTicks
-								: POS(clickedNode)
-							),
-							level,
-							clickedNode == tm.end(),
-							mouseEvent->modifiers() & Qt::ControlModifier
+							TimePos(creatingNew ? posTicks : POS(clickedNode)),
+							initLevel,
+							creatingNew && !bypassQuant,
+							true
 						);
 
-						// We need to update our iterator because we are either creating a new node
-						// or dragging an existing one. In the latter, setDragValue removes the node that
-						// is being dragged, so if we don't update it we have a bogus iterator
 						clickedNode = tm.find(newTime);
-
-						// Set the action to Action::MoveValue so moveMouseEvent() knows we are moving a node
 						m_action = Action::MoveValue;
+						m_dragDirty = creatingNew;
 
-						// Calculate the offset from the place the mouse click happened in comparison
-						// to the center of the node
-						int alignedX = (POS(clickedNode) - m_currentPosition) * m_ppb / TimePos::ticksPerBar();
-						m_moveXOffset = x - alignedX - 1;
+						if (clickedNode != tm.end())
+						{
+							int alignedX = (POS(clickedNode) - m_currentPosition) * m_ppb / TimePos::ticksPerBar();
+							m_moveXOffset = x - alignedX - 1;
+							m_lastDragTick = POS(clickedNode);
+							m_lastDragLevel = INVAL(clickedNode);
+						}
+						else
+						{
+							m_moveXOffset = 0;
+							m_lastDragTick = posTicks;
+							m_lastDragLevel = initLevel;
+						}
+						m_dragFineLastY = pos.y();
+						m_dragFineLevel = m_lastDragLevel;
 
-						// Set move-cursor
-						QCursor c(Qt::SizeAllCursor);
-						QApplication::setOverrideCursor(c);
+						m_hudActive = true;
+						m_hudPos = pos;
+						m_hudTick = m_lastDragTick;
+						m_hudValue = m_lastDragLevel;
+						m_hudExtraText.clear();
 
-						// Update the last clicked position so it can be used if we draw a line later
-						m_drawLastTick = posTicks;
-						m_drawLastLevel = level;
+						QApplication::setOverrideCursor(QCursor(Qt::SizeAllCursor));
+
+						m_drawLastTick = m_lastDragTick;
+						m_drawLastLevel = m_lastDragLevel;
 					}
-
-					Engine::getSong()->setModified();
 				}
 				else if (m_mouseDownRight) // Right click on EditMode::Draw mode erases values
 				{
@@ -1056,6 +1118,11 @@ void AutomationEditor::mouseReleaseEvent(QMouseEvent * mouseEvent )
 			// Actually apply the value of the node being dragged
 			m_clip->applyDragValue();
 		}
+		if (m_dragDirty)
+		{
+			Engine::getSong()->setModified();
+			m_dragDirty = false;
+		}
 
 		QApplication::restoreOverrideCursor();
 	}
@@ -1065,14 +1132,23 @@ void AutomationEditor::mouseReleaseEvent(QMouseEvent * mouseEvent )
 		{
 			m_moveSelBaseTimeMap.clear();
 			m_moveSelOrigTicks.clear();
+			if (m_dragDirty)
+			{
+				Engine::getSong()->setModified();
+				m_dragDirty = false;
+			}
 			QApplication::restoreOverrideCursor();
 		}
 	}
 
 	m_bendNodePos = -1;
+	m_segDragLeftTick = -1;
+	m_segDragRightTick = -1;
+	m_hudActive = false;
+	m_hudExtraText.clear();
 	m_action = Action::None;
 
-	if (mustRepaint) { repaint(); }
+	if (mustRepaint) { update(); }
 }
 
 
@@ -1102,66 +1178,135 @@ void AutomationEditor::mouseMoveEvent(QMouseEvent * mouseEvent )
 		{
 			case EditMode::Draw:
 			{
-				// We are dragging a node or bending a curve segment
+				// We are dragging a node, dragging a segment, or bending a curve
 				if (m_mouseDownLeft)
 				{
 					if (m_action == Action::EditCurveBend && m_bendNodePos >= 0)
 					{
-						const float sensitivity = (mouseEvent->modifiers() & Qt::ControlModifier) ? 240.0f : 80.0f;
+						const float sensitivity = (mouseEvent->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) ? 240.0f : 80.0f;
 						const float deltaY = static_cast<float>(pos.y() - m_bendDragStartY);
 						const float signedDelta = m_bendSegmentRising ? (deltaY / sensitivity) : (-deltaY / sensitivity);
 						const float newBend = std::clamp(m_bendDragStartVal + signedDelta, -1.0f, 1.0f);
 						m_clip->setCurveBend(TimePos(m_bendNodePos), newBend);
-						Engine::getSong()->setModified();
+						m_dragDirty = true;
+						m_hudActive = true;
+						m_hudPos = pos;
+						m_hudTick = m_bendNodePos;
+						m_hudValue = newBend;
+						m_hudExtraText = tr("Bend %1%").arg(static_cast<int>(std::lround(newBend * 100.0f)));
+					}
+					else if (m_action == Action::MoveSegment && m_segDragLeftTick >= 0 && m_segDragRightTick >= 0)
+					{
+						const float gridHeight = std::max(1.0f, static_cast<float>(height() - TOP_MARGIN - SCROLLBAR_SIZE - 1));
+						const float visibleRange = m_y_auto
+							? (m_maxLevel - m_minLevel)
+							: (m_topLevel - m_bottomLevel);
+						const float fineScale = (mouseEvent->modifiers() & Qt::ShiftModifier) ? 0.2f : 1.0f;
+						const float deltaVal = -(static_cast<float>(pos.y() - m_segDragStartY) / gridHeight) * visibleRange * fineScale;
+
+						const float newLeft = std::clamp(m_segDragLeftStartVal + deltaVal, m_minLevel, m_maxLevel);
+						const float newRight = std::clamp(m_segDragRightStartVal + deltaVal, m_minLevel, m_maxLevel);
+
+						auto& tm = m_clip->getTimeMap();
+						auto lit = tm.find(m_segDragLeftTick);
+						auto rit = tm.find(m_segDragRightTick);
+						if (lit != tm.end() && rit != tm.end())
+						{
+							if (OFFSET(lit) == 0) { lit.value().setInValue(newLeft); }
+							lit.value().setOutValue(newLeft);
+							if (OFFSET(rit) == 0) { rit.value().setOutValue(newRight); }
+							rit.value().setInValue(newRight);
+							m_clip->generateTangents(lit, 3);
+							m_dragDirty = true;
+							m_hudActive = true;
+							m_hudPos = pos;
+							m_hudTick = m_segDragLeftTick;
+							m_hudValue = newLeft;
+							m_hudExtraText = QStringLiteral("%1 -> %2")
+								.arg(m_clip->firstObject()->displayValue(newLeft),
+									m_clip->firstObject()->displayValue(newRight));
+						}
 					}
 					else if (m_action == Action::MoveValue)
 					{
-						// When we clicked the node, we might have clicked slightly off
-						// so we account for that offset for a smooth drag
 						x -= m_moveXOffset;
 						posTicks = (x * TimePos::ticksPerBar() / m_ppb) + m_currentPosition;
-
-						// If we moved the mouse past the beginning correct the position in ticks
 						posTicks = qMax(posTicks, 0);
 
-						m_drawLastTick = posTicks;
-						m_drawLastLevel = level;
+						const bool bypassQuant = (mouseEvent->modifiers() & Qt::ControlModifier) != 0;
+						const bool fineY = (mouseEvent->modifiers() & Qt::ShiftModifier) != 0;
+						float targetLevel = level;
+						if (fineY)
+						{
+							const float gridHeight = std::max(1.0f, static_cast<float>(height() - TOP_MARGIN - SCROLLBAR_SIZE - 1));
+							const float visibleRange = m_y_auto ? (m_maxLevel - m_minLevel) : (m_topLevel - m_bottomLevel);
+							const float dy = static_cast<float>(pos.y() - m_dragFineLastY);
+							m_dragFineLevel = std::clamp(m_dragFineLevel - (dy / gridHeight) * visibleRange * 0.2f, m_minLevel, m_maxLevel);
+							targetLevel = m_dragFineLevel;
+						}
+						else
+						{
+							m_dragFineLevel = level;
+						}
+						m_dragFineLastY = pos.y();
 
-						// Updates the drag value of the moved node
-						m_clip->setDragValue(
-							TimePos(posTicks),
-							level,
-							true,
-							mouseEvent->modifiers() & Qt::ControlModifier
-						);
+						const int snappedTick = bypassQuant
+							? posTicks
+							: static_cast<int>(Note::quantized(TimePos(posTicks), AutomationClip::quantization()).getTicks());
 
-						Engine::getSong()->setModified();
+						if (snappedTick != m_lastDragTick || std::fabs(targetLevel - m_lastDragLevel) > 1e-6f)
+						{
+							m_drawLastTick = snappedTick;
+							m_drawLastLevel = targetLevel;
+							m_lastDragTick = snappedTick;
+							m_lastDragLevel = targetLevel;
+
+							m_clip->setDragValue(
+								TimePos(snappedTick),
+								targetLevel,
+								!bypassQuant,
+								true
+							);
+							m_dragDirty = true;
+						}
+
+						m_hudActive = true;
+						m_hudPos = pos;
+						m_hudTick = m_lastDragTick;
+						m_hudValue = m_lastDragLevel;
+						m_hudExtraText.clear();
 					}
-					/* else if (m_action == Action::DrawLine)
-					{
-						// We are drawing a line. For now do nothing (as before), but later logic
-						// could be added here so the line is updated according to the new mouse position
-						// until the button is released
-					}*/
 				}
 				else if (m_mouseDownRight) // We are removing nodes
 				{
 					if (m_action == Action::EraseValues)
 					{
-						// If we moved the mouse past the beginning correct the position in ticks
 						posTicks = qMax(posTicks, 0);
-
-						// Removing automation nodes
-
-						// Removes all values from the last clicked tick up to the current position tick
 						m_clip->removeNodes(m_drawLastTick, posTicks);
-
-						Engine::getSong()->setModified();
+						m_dragDirty = true;
 					}
 				}
 				else
 				{
-					m_hoveredBendPos = getBendHandleAt(pos.x(), pos.y());
+					auto hovNode = getNodeAt(pos.x(), pos.y(), false);
+					m_hoveredNodePos = (hovNode != m_clip->getTimeMap().end()) ? POS(hovNode) : -1;
+					m_hoveredBendPos = (m_hoveredNodePos < 0) ? getBendHandleAt(pos.x(), pos.y()) : -1;
+					m_hoveredSegmentPos = (m_hoveredNodePos < 0 && m_hoveredBendPos < 0)
+						? getSegmentAt(pos.x(), pos.y())
+						: -1;
+
+					if (m_hoveredNodePos >= 0)
+					{
+						setCursor(Qt::PointingHandCursor);
+					}
+					else if (m_hoveredBendPos >= 0 || m_hoveredSegmentPos >= 0)
+					{
+						setCursor(Qt::SizeVerCursor);
+					}
+					else
+					{
+						unsetCursor();
+					}
 				}
 			break;
 			}
@@ -1342,34 +1487,6 @@ inline void AutomationEditor::drawCross( QPainter & p )
 	p.setPen(m_crossColor);
 	p.drawLine( VALUES_WIDTH, (int) cross_y, width(), (int) cross_y );
 	p.drawLine( mouse_pos.x(), TOP_MARGIN, mouse_pos.x(), height() - SCROLLBAR_SIZE );
-
-
-	QPoint tt_pos =  QCursor::pos();
-	tt_pos.ry() -= 51;
-	tt_pos.rx() += 26;
-
-	float scaledLevel = m_clip->firstObject()->scaledValue( level );
-
-	// Limit the scaled-level tooltip to the grid
-	if( mouse_pos.x() >= 0 &&
-		mouse_pos.x() <= width() - SCROLLBAR_SIZE &&
-		mouse_pos.y() >= 0 &&
-		mouse_pos.y() <= height() - SCROLLBAR_SIZE )
-	{
-		if (m_action == Action::EditCurveBend && m_bendNodePos >= 0)
-		{
-			const float bend = m_clip->curveBend(TimePos(m_bendNodePos));
-			const int pct = static_cast<int>(std::lround(bend * 100.0f));
-			const QString tip = (pct == 0)
-				? tr("Curve: Linear")
-				: tr("Curve: %1%2%").arg(pct > 0 ? "+" : "").arg(pct);
-			QToolTip::showText(tt_pos, tip, this);
-		}
-		else
-		{
-			QToolTip::showText( tt_pos, QString::number( scaledLevel ), this );
-		}
-	}
 }
 
 
@@ -1378,35 +1495,38 @@ inline void AutomationEditor::drawCross( QPainter & p )
 inline void AutomationEditor::drawAutomationPoint(QPainter & p, timeMap::iterator it)
 {
 	int x = xCoordOfTick(POS(it));
-	// Below (m_ppb * AutomationClip::quantization() / 576) is used because:
-	// 1 bar equals to 192/quantization() notes. Hence, to calculate the number of pixels
-	// per note we would have (m_ppb * 1 bar / (192/quantization()) notes per bar), or
-	// (m_ppb * quantization / 192). If we want 1/3 of the number of pixels per note we
-	// get (m_ppb * quantization() / 192*3) or (m_ppb * quantization() / 576)
-	const int outerRadius = qBound(3, (m_ppb * AutomationClip::quantization()) / 576, 5);
+	const int outerRadius = qBound(4, (m_ppb * AutomationClip::quantization()) / 576, 5);
 	const bool isSelected = (m_selectedNodes.count(POS(it)) > 0);
+	const bool isHovered = (m_hoveredNodePos == POS(it))
+		|| (m_action == Action::MoveValue && m_lastDragTick == POS(it));
 
-	// Draw a circle for the outValue
-	int y = yCoordOfLevel(OUTVAL(it));
-	p.setPen(QPen(m_nodeOutValueColor.lighter(200)));
-	p.setBrush(QBrush(m_nodeOutValueColor));
-	p.drawEllipse(x - outerRadius, y - outerRadius, outerRadius * 2, outerRadius * 2);
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing, true);
+
+	// Draw a circle for the outValue if distinct from inValue
+	if (OFFSET(it) != 0)
+	{
+		const float oy = yCoordOfLevel(OUTVAL(it));
+		p.setPen(QPen(m_nodeOutValueColor.lighter(200), 1.2));
+		p.setBrush(QBrush(m_nodeOutValueColor));
+		p.drawEllipse(QPointF(x, oy), outerRadius, outerRadius);
+	}
 
 	// Draw a circle for the inValue
-	y = yCoordOfLevel(INVAL(it));
-	if (isSelected)
+	const float y = yCoordOfLevel(INVAL(it));
+	if (isSelected || isHovered)
 	{
-		p.save();
-		p.setRenderHint(QPainter::Antialiasing, true);
-		const int haloR = outerRadius + 3;
-		p.setPen(QPen(QColor(255, 209, 102), 2.0));
-		p.setBrush(QColor(255, 209, 102, 55));
-		p.drawEllipse(x - haloR, y - haloR, haloR * 2, haloR * 2);
-		p.restore();
+		const float haloR = static_cast<float>(outerRadius) + (isSelected ? 4.0f : 3.5f);
+		const QColor haloCol = isSelected ? QColor(255, 209, 102) : QColor(125, 211, 252);
+		p.setPen(QPen(haloCol, isSelected ? 2.0 : 1.5));
+		p.setBrush(QColor(haloCol.red(), haloCol.green(), haloCol.blue(), isSelected ? 55 : 42));
+		p.drawEllipse(QPointF(x, y), haloR, haloR);
 	}
-	p.setPen(QPen(isSelected ? QColor(255, 240, 175) : m_nodeInValueColor.lighter(200)));
-	p.setBrush(QBrush(isSelected ? QColor(255, 209, 102) : m_nodeInValueColor));
-	p.drawEllipse(x - outerRadius, y - outerRadius, outerRadius * 2, outerRadius * 2);
+	const float r = isHovered ? static_cast<float>(outerRadius) + 1.0f : static_cast<float>(outerRadius);
+	p.setPen(QPen(isSelected ? QColor(255, 240, 175) : (isHovered ? QColor(224, 242, 254) : m_nodeInValueColor.lighter(200)), 1.4));
+	p.setBrush(QBrush(isSelected ? QColor(255, 209, 102) : (isHovered ? QColor(56, 189, 248) : m_nodeInValueColor)));
+	p.drawEllipse(QPointF(x, y), r, r);
+	p.restore();
 }
 
 
@@ -1515,6 +1635,125 @@ void AutomationEditor::drawCurveBendHandle(QPainter& p, timeMap::iterator it, ti
 	p.setPen(QPen(ringColor, (active || hovered) ? 1.8 : 1.3));
 	p.setBrush(fillColor);
 	p.drawEllipse(QPointF(midX, midY), radius, radius);
+	p.restore();
+}
+
+int AutomationEditor::getSegmentAt(int x, int y, int tolerancePx)
+{
+	if (!validClip() || x < VALUES_WIDTH || y <= TOP_MARGIN) { return -1; }
+	timeMap& tm = m_clip->getTimeMap();
+	if (tm.size() < 2) { return -1; }
+
+	const float fx = static_cast<float>(x);
+	const float fy = static_cast<float>(y);
+	const auto prog = m_clip->progressionType();
+
+	for (auto it = tm.begin(); it != tm.end(); ++it)
+	{
+		const auto nit = std::next(it);
+		if (nit == tm.end()) { break; }
+
+		const float x0 = static_cast<float>(xCoordOfTick(POS(it)));
+		const float x1 = static_cast<float>(xCoordOfTick(POS(nit)));
+		if (fx < x0 + 6.0f || fx > x1 - 6.0f || x1 - x0 < 12.0f) { continue; }
+
+		const float t = std::clamp((fx - x0) / (x1 - x0), 0.0f, 1.0f);
+		float segVal = OUTVAL(it);
+		if (prog == AutomationClip::ProgressionType::Linear)
+		{
+			const float bend = it.value().getCurveBend();
+			const float curvedT = (std::fabs(bend) > 1e-4f) ? std::pow(t, std::pow(4.0f, bend)) : t;
+			segVal = OUTVAL(it) + (INVAL(nit) - OUTVAL(it)) * curvedT;
+		}
+		else if (prog == AutomationClip::ProgressionType::CubicHermite)
+		{
+			const int tick = POS(it) + static_cast<int>(std::lround(t * static_cast<float>(POS(nit) - POS(it))));
+			segVal = m_clip->valueAt(TimePos(tick));
+		}
+
+		const float segY = yCoordOfLevel(segVal);
+		if (std::fabs(fy - segY) <= static_cast<float>(tolerancePx))
+		{
+			return POS(it);
+		}
+	}
+	return -1;
+}
+
+void AutomationEditor::drawValueHud(QPainter& p)
+{
+	if (!m_hudActive || !validClip()) { return; }
+
+	const int ticksPerBar = std::max(1, TimePos::ticksPerBar());
+	const int ticksPerBeat = std::max(1, ticksPerBar / std::max(1, Engine::getSong()->getTimeSigModel().getNumerator()));
+	const int bar = (m_hudTick / ticksPerBar) + 1;
+	const int beat = ((m_hudTick % ticksPerBar) / ticksPerBeat) + 1;
+
+	const QString valText = m_hudExtraText.isEmpty()
+		? m_clip->firstObject()->displayValue(m_hudValue)
+		: m_hudExtraText;
+	const QString hudText = QStringLiteral("%1  (%2.%3)").arg(valText).arg(bar).arg(beat);
+
+	p.save();
+	p.setClipping(false);
+	p.setRenderHint(QPainter::Antialiasing, true);
+
+	// Subtle horizontal guide line to the Y-axis while dragging a value
+	if (m_action == Action::MoveValue)
+	{
+		const float gy = yCoordOfLevel(m_hudValue);
+		p.setPen(QPen(QColor(56, 189, 248, 120), 1.0, Qt::DashLine));
+		p.drawLine(QPointF(VALUES_WIDTH, gy), QPointF(width(), gy));
+	}
+
+	QFont f = p.font();
+	f.setPixelSize(11);
+	f.setBold(true);
+	p.setFont(f);
+	const QFontMetrics fm(f);
+	const int padX = 8;
+	const int padY = 4;
+	const int boxW = fm.horizontalAdvance(hudText) + padX * 2;
+	const int boxH = fm.height() + padY * 2;
+
+	int bx = m_hudPos.x() + 14;
+	int by = m_hudPos.y() - boxH - 10;
+	if (bx + boxW > width() - 6) { bx = m_hudPos.x() - boxW - 14; }
+	if (by < TOP_MARGIN + 4) { by = m_hudPos.y() + 16; }
+	bx = std::max(VALUES_WIDTH + 4, bx);
+
+	const QRect rect(bx, by, boxW, boxH);
+	p.setPen(QPen(QColor(56, 189, 248, 210), 1.2));
+	p.setBrush(QColor(15, 23, 34, 230));
+	p.drawRoundedRect(rect, 5, 5);
+	p.setPen(QColor(226, 232, 240));
+	p.drawText(rect, Qt::AlignCenter, hudText);
+	p.restore();
+}
+
+void AutomationEditor::drawPlayheadValueDot(QPainter& p)
+{
+	if (!validClip() || !Engine::getSong() || !Engine::getSong()->isPlaying()) { return; }
+	if (m_clip->getTimeMap().isEmpty()) { return; }
+
+	const int relTick = static_cast<int>(Engine::getSong()->getPlayPos().getTicks())
+		- static_cast<int>(m_clip->startPosition().getTicks());
+	if (relTick < 0 || relTick > static_cast<int>(m_clip->length().getTicks())) { return; }
+
+	const int px = xCoordOfTick(relTick);
+	if (px < VALUES_WIDTH || px > width()) { return; }
+
+	const float val = m_clip->valueAt(TimePos(relTick));
+	const float py = yCoordOfLevel(val);
+
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing, true);
+	p.setPen(Qt::NoPen);
+	p.setBrush(QColor(56, 189, 248, 70));
+	p.drawEllipse(QPointF(px, py), 8.5, 8.5);
+	p.setPen(QPen(QColor(240, 249, 255), 1.5));
+	p.setBrush(QColor(56, 189, 248));
+	p.drawEllipse(QPointF(px, py), 4.2, 4.2);
 	p.restore();
 }
 
@@ -1661,14 +1900,33 @@ void AutomationEditor::paintEvent(QPaintEvent * pe )
 		}
 		else
 		{
-			for( int level = (int)m_bottomLevel; level <= m_topLevel; level++)
+			// Step horizontal grid lines by at least ~12px so wide-range parameters (e.g. 20..20000 Hz)
+			// never draw tens of thousands of lines per paint.
+			const int levelStep = std::max(1, static_cast<int>(std::ceil(12.0f / std::max(0.001f, m_y_delta))));
+			int startLevel = static_cast<int>(std::floor(m_bottomLevel));
+			const int rem = startLevel % levelStep;
+			if (rem != 0) { startLevel += (rem > 0 ? (levelStep - rem) : -rem); }
+			for (int level = startLevel; level <= m_topLevel; level += levelStep)
 			{
-				float y = yCoordOfLevel(static_cast<float>(level));
+				const int y = static_cast<int>(yCoordOfLevel(static_cast<float>(level)));
+				p.setPen(level % (levelStep * 5) == 0 ? m_beatLineColor : m_lineColor);
+				p.drawLine(VALUES_WIDTH, y, width(), y);
+			}
+		}
 
-				p.setPen(level % 10 == 0 ? m_beatLineColor : m_lineColor);
-
-				// draw level line
-				p.drawLine( VALUES_WIDTH, (int) y, width(), (int) y );
+		// Subtle dashed baseline at the parameter's default/center value (e.g. 0 dB or center pan)
+		if (const auto* obj = m_clip->firstObject())
+		{
+			const float initVal = obj->initValue<float>();
+			if (initVal >= m_minLevel && initVal <= m_maxLevel)
+			{
+				const int iy = static_cast<int>(std::lround(yCoordOfLevel(initVal)));
+				if (iy >= TOP_MARGIN && iy <= grid_bottom)
+				{
+					QPen basePen(QColor(148, 163, 184, 110), 1.0, Qt::DashLine);
+					p.setPen(basePen);
+					p.drawLine(VALUES_WIDTH, iy, width(), iy);
+				}
 			}
 		}
 
@@ -1803,84 +2061,128 @@ void AutomationEditor::paintEvent(QPaintEvent * pe )
 
 
 
-	// following code draws all visible values
-	// NEEDS Change in CSS
-	// int len_ticks = 4;
+	// Screen-space curve rendering (zero per-tick heap allocations, 60+ FPS dragging)
 	timeMap& time_map = m_clip->getTimeMap();
 
-	// Don't bother doing/rendering anything if there is no automation points
 	if (time_map.size() > 0)
 	{
+		const auto prog = m_clip->progressionType();
+		const float baselineY = yCoordOfLevel(std::clamp(0.0f, m_minLevel, m_maxLevel));
+		const QColor baseStroke = m_graphColor.color().lighter(145);
+		const QColor hoverStroke = QColor(125, 211, 252);
+
 		timeMap::iterator it = time_map.begin();
 		while (std::next(it) != time_map.end())
 		{
-			// skip this section if it occurs completely before the
-			// visible area
 			const auto nit = std::next(it);
-
-			int next_x = xCoordOfTick(POS(nit));
-			if (next_x < 0)
+			const int next_x = xCoordOfTick(POS(nit));
+			if (next_x < VALUES_WIDTH)
 			{
 				++it;
 				continue;
 			}
 
-			int x = xCoordOfTick(POS(it));
-			if (x > width()) { break; }
+			const int x0 = xCoordOfTick(POS(it));
+			if (x0 > width()) { break; }
 
-			float* values = m_clip->valuesAfter(POS(it));
+			const float v0 = OUTVAL(it);
+			const float v1 = (prog == AutomationClip::ProgressionType::Discrete) ? v0 : INVAL(nit);
+			const float y0 = yCoordOfLevel(v0);
+			const float y1 = yCoordOfLevel(v1);
 
-			// We are creating a path to draw a polygon representing the values between two
-			// nodes. When we have two nodes with discrete progression, we will basically have
-			// a rectangle with the outValue of the first node (that's why nextValue will match
-			// the outValue of the current node). When we have nodes with linear or cubic progression
-			// the value of the end of the shape between the two nodes will be the inValue of
-			// the next node.
-			float nextValue
-				= m_clip->progressionType() == AutomationClip::ProgressionType::Discrete ? OUTVAL(it) : INVAL(nit);
+			const bool segHovered = (m_hoveredSegmentPos == POS(it))
+				|| (m_action == Action::MoveSegment && m_segDragLeftTick == POS(it));
 
 			p.setRenderHints(QPainter::Antialiasing, true);
 			QPainterPath path;
 			QPainterPath strokePath;
-			path.moveTo(QPointF(xCoordOfTick(POS(it)), yCoordOfLevel(0)));
-			strokePath.moveTo(QPointF(xCoordOfTick(POS(it)), yCoordOfLevel(values[0])));
-			for (int i = 0; i < POS(nit) - POS(it); ++i)
+			path.moveTo(QPointF(x0, baselineY));
+			path.lineTo(QPointF(x0, y0));
+			strokePath.moveTo(QPointF(x0, y0));
+
+			if (prog == AutomationClip::ProgressionType::Discrete)
 			{
-				const QPointF pt(xCoordOfTick(POS(it) + i), yCoordOfLevel(values[i]));
-				path.lineTo(pt);
-				if (i > 0) { strokePath.lineTo(pt); }
+				path.lineTo(QPointF(next_x, y0));
+				strokePath.lineTo(QPointF(next_x, y0));
 			}
-			const QPointF endPt(xCoordOfTick(POS(nit)), yCoordOfLevel(nextValue));
-			path.lineTo(endPt);
-			strokePath.lineTo(endPt);
-			path.lineTo(QPointF(xCoordOfTick(POS(nit)), yCoordOfLevel(0)));
-			path.lineTo(QPointF(xCoordOfTick(POS(it)), yCoordOfLevel(0)));
+			else if (prog == AutomationClip::ProgressionType::Linear)
+			{
+				const float bend = it.value().getCurveBend();
+				if (std::fabs(bend) < 1e-4f || next_x <= x0 + 2)
+				{
+					path.lineTo(QPointF(next_x, y1));
+					strokePath.lineTo(QPointF(next_x, y1));
+				}
+				else
+				{
+					const float pExp = std::pow(4.0f, bend);
+					const int visX0 = std::max(x0, VALUES_WIDTH);
+					const int visX1 = std::min(next_x, width());
+					const float spanX = std::max(1.0f, static_cast<float>(next_x - x0));
+					for (int sx = visX0; sx < visX1; sx += 3)
+					{
+						const float t = std::clamp(static_cast<float>(sx - x0) / spanX, 0.0f, 1.0f);
+						const float vy = yCoordOfLevel(v0 + (v1 - v0) * std::pow(t, pExp));
+						path.lineTo(QPointF(sx, vy));
+						strokePath.lineTo(QPointF(sx, vy));
+					}
+					path.lineTo(QPointF(next_x, y1));
+					strokePath.lineTo(QPointF(next_x, y1));
+				}
+			}
+			else // CubicHermite: sample in screen space (~3px per step)
+			{
+				const int visX0 = std::max(x0, VALUES_WIDTH);
+				const int visX1 = std::min(next_x, width());
+				const float spanX = std::max(1.0f, static_cast<float>(next_x - x0));
+				const float tickSpan = static_cast<float>(POS(nit) - POS(it));
+				for (int sx = visX0; sx < visX1; sx += 3)
+				{
+					const float t = std::clamp(static_cast<float>(sx - x0) / spanX, 0.0f, 1.0f);
+					const int tick = POS(it) + static_cast<int>(std::lround(t * tickSpan));
+					const float vy = yCoordOfLevel(m_clip->valueAt(TimePos(tick)));
+					path.lineTo(QPointF(sx, vy));
+					strokePath.lineTo(QPointF(sx, vy));
+				}
+				path.lineTo(QPointF(next_x, y1));
+				strokePath.lineTo(QPointF(next_x, y1));
+			}
+
+			path.lineTo(QPointF(next_x, baselineY));
+			path.closeSubpath();
 			p.fillPath(path, m_graphColor);
-			p.setPen(QPen(m_graphColor.color().lighter(145), 1.5));
+			p.setPen(QPen(segHovered ? hoverStroke : baseStroke, segHovered ? 2.4 : 1.6));
 			p.drawPath(strokePath);
 			p.setRenderHints(QPainter::Antialiasing, false);
-			delete[] values;
 
-			// Draw circle
 			drawAutomationPoint(p, it);
-			// Draw midpoint bend handle for Linear progression segments
 			drawCurveBendHandle(p, it, nit);
-			// Draw tangents if necessary (only for manually edited tangents)
 			if (m_clip->canEditTangents() && LOCKEDTAN(it)) { drawAutomationTangents(p, it); }
 
 			++it;
 		}
 
-		for (int i = POS(it), x = xCoordOfTick(i); x <= width(); i++, x = xCoordOfTick(i))
+		// Single-rect tail fill + top stroke after the last node (instead of per-tick fillRect loop)
+		const int lastX = xCoordOfTick(POS(it));
+		if (lastX <= width())
 		{
-			// Draws the rectangle representing the value after the last node (for
-			// that reason we use outValue).
-			drawLevelTick(p, i, OUTVAL(it));
+			const float lastY = yCoordOfLevel(OUTVAL(it));
+			const int tailX = std::max(VALUES_WIDTH, lastX);
+			const int tailW = width() - tailX;
+			if (tailW > 0)
+			{
+				const float topY = std::min(lastY, baselineY);
+				const float h = std::fabs(baselineY - lastY);
+				p.fillRect(QRectF(tailX, topY, tailW, h), m_graphColor);
+				p.setPen(QPen(baseStroke, 1.5));
+				p.drawLine(QPointF(tailX, lastY), QPointF(width(), lastY));
+			}
 		}
-		// Draw circle(the last one)
+
 		drawAutomationPoint(p, it);
-		// Draw tangents if necessary (only for manually edited tangents)
 		if (m_clip->canEditTangents() && LOCKEDTAN(it)) { drawAutomationTangents(p, it); }
+
+		drawPlayheadValueDot(p);
 	}
 
 	// draw clip bounds overlay
@@ -1916,8 +2218,10 @@ void AutomationEditor::paintEvent(QPaintEvent * pe )
 	{
 	case EditMode::Draw: {
 		if (m_action == Action::EraseValues) { cursor = &m_toolErase; }
-		else if (m_action == Action::MoveValue) { cursor = &m_toolMove; }
-		else if (m_action == Action::EditCurveBend) { cursor = nullptr; }
+		else if (m_action == Action::MoveValue || m_action == Action::MoveSegment || m_action == Action::EditCurveBend)
+		{
+			cursor = nullptr;
+		}
 		else
 		{
 			cursor = &m_toolDraw;
@@ -1951,6 +2255,8 @@ void AutomationEditor::paintEvent(QPaintEvent * pe )
 	{
 		p.drawPixmap(mousePosition + QPoint(8, 8), *cursor);
 	}
+
+	drawValueHud(p);
 }
 
 
@@ -2444,45 +2750,28 @@ void AutomationEditor::updateTopBottomLevels()
 
 
 
-AutomationEditor::timeMap::iterator AutomationEditor::getNodeAt(int x, int y, bool outValue /* = false */, int r /* = 5 */)
+AutomationEditor::timeMap::iterator AutomationEditor::getNodeAt(int x, int y, bool outValue /* = false */, int r /* = 9 */)
 {
-	// Remove the VALUES_WIDTH from the x position, so we have the actual viewport x
-	x -= VALUES_WIDTH;
-	// Convert the x position to the position in ticks
-	int posTicks = (x * TimePos::ticksPerBar() / m_ppb) + m_currentPosition;
+	timeMap& tm = m_clip->getTimeMap();
+	timeMap::iterator best = tm.end();
+	float bestDist = static_cast<float>(r) + 0.01f;
 
-	// Get our clip timeMap and create a iterator so we can check the nodes
-	timeMap & tm = m_clip->getTimeMap();
-	timeMap::iterator it = tm.begin();
-
-	// ticksOffset is the number of ticks that match "r" pixels
-	int ticksOffset = TimePos::ticksPerBar() * r / m_ppb;
-
-	while (it != tm.end())
+	for (auto it = tm.begin(); it != tm.end(); ++it)
 	{
-		// The node we are checking is past the coordinates already, so the others will be too
-		if (posTicks < POS(it) - ticksOffset) { break; }
+		const float nx = static_cast<float>(xCoordOfTick(POS(it)));
+		if (nx > static_cast<float>(x + r + 2)) { break; }
+		if (nx < static_cast<float>(x - r - 2)) { continue; }
 
-		// If the x coordinate is within "r" pixels of the node's position
-		// POS(it) - ticksOffset <= posTicks <= POS(it) + ticksOffset
-		if (posTicks <= POS(it) + ticksOffset)
+		const float ny = yCoordOfLevel(outValue ? OUTVAL(it) : INVAL(it));
+		const float dist = std::hypot(static_cast<float>(x) - nx, static_cast<float>(y) - ny);
+		if (dist < bestDist)
 		{
-			// The y position of the node
-			float valueY = yCoordOfLevel(
-				outValue
-				? OUTVAL(it)
-				: INVAL(it)
-			);
-			// If the y coordinate is within "r" pixels of the node's value
-			if (y >= (valueY - r) && y <= (valueY + r))
-			{
-				return it;
-			}
+			bestDist = dist;
+			best = it;
 		}
-		++it;
 	}
 
-	return tm.end();
+	return best;
 }
 
 AutomationEditor::timeMap::iterator AutomationEditor::getClosestNode(int x)
@@ -2835,12 +3124,21 @@ void AutomationEditorWindow::dragEnterEvent( QDragEnterEvent *_dee )
 void AutomationEditorWindow::open(AutomationClip* clip)
 {
 	setCurrentClip(clip);
-	if (auto* parent = parentWidget())
+	if (auto* gui = getGUI(); gui && gui->mainWindow()
+		&& gui->mainWindow()->isDockedWorkspace()
+		&& gui->mainWindow()->dockWorkspace())
 	{
-		parent->show();
-		parent->raise();
+		gui->mainWindow()->dockWorkspace()->showPanel(StudioDockWorkspace::PanelId::AutomationEditor);
 	}
-	show();
+	else
+	{
+		if (auto* parent = parentWidget())
+		{
+			parent->show();
+			parent->raise();
+		}
+		show();
+	}
 	setFocus();
 }
 

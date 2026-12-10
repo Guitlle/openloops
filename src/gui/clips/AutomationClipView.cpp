@@ -696,8 +696,9 @@ void AutomationClipView::mouseDoubleClickEvent( QMouseEvent * me )
 			}
 		}
 
-		// 3. Double-clicking inside the curve body (below header) inserts a new node inline
-		if (pos.y() >= kHeaderHeight)
+		// 3. Alt/Shift + double-click inside the curve body inserts a new node inline;
+		// plain double-click on the block opens the full Automation Editor.
+		if (pos.y() >= kHeaderHeight && (me->modifiers() & (Qt::AltModifier | Qt::ShiftModifier)))
 		{
 			int rawTick = xToTick(static_cast<float>(pos.x()));
 			const int minTick = std::max(0, -static_cast<int>(m_clip->startTimeOffset()));
@@ -719,7 +720,7 @@ void AutomationClipView::mouseDoubleClickEvent( QMouseEvent * me )
 		}
 	}
 
-	// Double-clicking the clip header (or fixed clips) opens the full Automation Editor
+	// Double-clicking the clip block opens the full Automation Editor
 	openInAutomationEditor();
 }
 

@@ -500,20 +500,21 @@ TimePos AutomationClip::setDragValue(
 		m_dragging = true;
 	}
 
-	//Restore to the state before it the point were being dragged
+	// Restore to the state before the point was dragged
 	m_timeMap = m_oldTimeMap;
 
-	generateTangents();
-
+	// Never delete neighboring nodes while dragging; putValue/putValues already
+	// updates local tangents around the moved node.
+	const bool ignoreNeighbors = true;
 	TimePos returnedPos;
 
 	if (m_dragKeepOutValue)
 	{
-		returnedPos = this->putValues(time, value, m_dragOutValue, quantPos, controlKey);
+		returnedPos = this->putValues(time, value, m_dragOutValue, quantPos, ignoreNeighbors);
 	}
 	else
 	{
-		returnedPos = this->putValue(time, value, quantPos, controlKey);
+		returnedPos = this->putValue(time, value, quantPos, ignoreNeighbors);
 	}
 
 	if (auto it = m_timeMap.find(returnedPos); it != m_timeMap.end())

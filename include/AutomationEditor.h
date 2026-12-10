@@ -145,7 +145,7 @@ protected:
 	//! @param outValue True to check if the outValue of the node was clicked instead (defaults to false)
 	//! @param r R distance in pixels
 	//! @return `timeMap::iterator` with the clicked node, or `timeMap.end()` if none was clicked.
-	timeMap::iterator getNodeAt(int x, int y, bool outValue = false, int r = 5);
+	timeMap::iterator getNodeAt(int x, int y, bool outValue = false, int r = 9);
 
 	//! @brief Given a mouse X coordinate, returns a `timeMap::iterator` that points to the closest node.
 	//! @param x The X coordinate
@@ -198,6 +198,7 @@ private:
 	{
 		None,
 		MoveValue,
+		MoveSegment,
 		EraseValues,
 		MoveOutValue,
 		ResetOutValues,
@@ -297,12 +298,32 @@ private:
 	//! Whether the tangent being dragged is the InTangent or OutTangent
 	bool m_draggedOutTangent;
 
-	//! Per-segment curve bend drag & hover state (Linear progression)
+	//! Per-segment curve bend, segment vertical drag, hover & live value HUD state
 	int m_bendNodePos = -1;
 	int m_bendDragStartY = 0;
 	float m_bendDragStartVal = 0.0f;
 	bool m_bendSegmentRising = true;
 	int m_hoveredBendPos = -1;
+	int m_hoveredNodePos = -1;
+	int m_hoveredSegmentPos = -1;
+
+	int m_segDragLeftTick = -1;
+	int m_segDragRightTick = -1;
+	float m_segDragLeftStartVal = 0.0f;
+	float m_segDragRightStartVal = 0.0f;
+	int m_segDragStartY = 0;
+
+	int m_lastDragTick = -1;
+	float m_lastDragLevel = 0.0f;
+	int m_dragFineLastY = 0;
+	float m_dragFineLevel = 0.0f;
+	bool m_dragDirty = false;
+
+	bool m_hudActive = false;
+	QPoint m_hudPos;
+	int m_hudTick = 0;
+	float m_hudValue = 0.0f;
+	QString m_hudExtraText;
 
 	//! Multi-node selection, marquee & batch move/clipboard state
 	std::set<int> m_selectedNodes;
@@ -328,7 +349,10 @@ private:
 	void drawAutomationPoint( QPainter & p, timeMap::iterator it );
 	void drawAutomationTangents(QPainter& p, timeMap::iterator it);
 	void drawCurveBendHandle(QPainter& p, timeMap::iterator it, timeMap::iterator nit);
-	int getBendHandleAt(int x, int y, int r = 7);
+	void drawValueHud(QPainter& p);
+	void drawPlayheadValueDot(QPainter& p);
+	int getBendHandleAt(int x, int y, int r = 8);
+	int getSegmentAt(int x, int y, int tolerancePx = 7);
 	bool inPatternEditor();
 
 	QColor m_barLineColor;
