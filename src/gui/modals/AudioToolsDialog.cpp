@@ -39,6 +39,7 @@
 #include "AudioRecorder.h"
 #include "Engine.h"
 #include "FileDialog.h"
+#include "ProjectJournal.h"
 #include "Sample.h"
 #include "SampleBuffer.h"
 #include "SampleClip.h"
@@ -48,6 +49,31 @@
 
 namespace lmms::gui
 {
+
+namespace
+{
+
+bool buffersNearlyEqual(
+	const std::shared_ptr<const SampleBuffer>& a,
+	const std::shared_ptr<const SampleBuffer>& b)
+{
+	if (a == b) { return true; }
+	if (!a || !b) { return false; }
+	if (a->size() != b->size() || a->sampleRate() != b->sampleRate()) { return false; }
+	const SampleFrame* da = a->data();
+	const SampleFrame* db = b->data();
+	const size_t n = a->size();
+	for (size_t i = 0; i < n; ++i)
+	{
+		if (std::abs(da[i][0] - db[i][0]) > 1e-6f || std::abs(da[i][1] - db[i][1]) > 1e-6f)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+} // namespace
 
 // ============================================================================
 // StereoInputMeterWidget - Real-time stereo peak dBFS meter
@@ -509,6 +535,14 @@ AudioToolsDialog::AudioToolsDialog(QWidget* parent)
 	m_meterTimer.setInterval(33); // ~30 fps metering, live recording overview & audition playhead
 	connect(&m_meterTimer, &QTimer::timeout, this, &AudioToolsDialog::onMeterTimer);
 
+	m_journal = Engine::projectJournal();
+	if (m_journal)
+	{
+		connect(m_journal, &ProjectJournal::historyChanged, this, &AudioToolsDialog::updateUndoRedoUi);
+		connect(m_journal, &QObject::destroyed, this, &AudioToolsDialog::updateUndoRedoUi);
+	}
+	updateUndoRedoUi();
+
 	if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
 	{
 		connect(ae->audioRecorder(), &AudioRecorder::recordingStopped, this,
@@ -531,7 +565,6 @@ AudioToolsDialog::AudioToolsDialog(QWidget* parent)
 						}
 					}
 					m_standaloneBuffer = SampleBuffer::fromFile(wavPath);
-					resetHistoryWithBuffer(m_standaloneBuffer, tr("Recorded Audio"));
 					m_waveformWidget->setBuffer(m_standaloneBuffer);
 					updateAnalysisLabel();
 				}
@@ -543,13 +576,15 @@ AudioToolsDialog::~AudioToolsDialog()
 {
 	m_meterTimer.stop();
 	onStopAuditionClicked();
+	if (m_journal)
+	{
+		disconnect(m_journal, nullptr, this, nullptr);
+	}
 	if (m_targetClip)
 	{
-		disconnect(m_targetClip, &SampleClip::sampleChanged, this, &AudioToolsDialog::onExternalClipSampleChanged);
+		disconnect(m_targetClip, nullptr, this, nullptr);
 		m_targetClip = nullptr;
 	}
-	m_history.clear();
-	m_historyIndex = -1;
 	m_standaloneBuffer.reset();
 }
 
@@ -1122,7 +1157,7 @@ void AudioToolsDialog::setTargetClip(SampleClip* clip)
 
 	if (m_targetClip && clipChanged)
 	{
-		disconnect(m_targetClip, &SampleClip::sampleChanged, this, &AudioToolsDialog::onExternalClipSampleChanged);
+		disconnect(m_targetClip, nullptr, this, nullptr);
 	}
 
 	m_targetClip = clip;
@@ -1135,22 +1170,15 @@ void AudioToolsDialog::setTargetClip(SampleClip* clip)
 		if (clipChanged)
 		{
 			connect(clip, &SampleClip::sampleChanged, this, &AudioToolsDialog::onExternalClipSampleChanged);
+			connect(clip, &QObject::destroyed, this, &AudioToolsDialog::onTargetClipDestroyed);
 		}
 		m_standaloneBuffer = clip->sample().shareBuffer();
-		if (clipChanged || m_history.empty())
-		{
-			const QString baseLabel = !clip->getName().isEmpty() ? clip->getName() : tr("Original Clip");
-			resetHistoryWithBuffer(m_standaloneBuffer, baseLabel);
-		}
-	}
-	else if (clipChanged)
-	{
-		resetHistoryWithBuffer(m_standaloneBuffer, tr("Initial Audio"));
 	}
 
 	refreshTrackList();
 	syncControlsFromClip();
 	updateAnalysisLabel();
+	updateUndoRedoUi();
 }
 
 SampleClip* AudioToolsDialog::targetClip() const
@@ -1324,6 +1352,42 @@ SampleTrack* AudioToolsDialog::selectedAudioTrack() const
 	return nullptr;
 }
 
+AudioToolsDialog::ClipPropsSnapshot AudioToolsDialog::captureClipProps(SampleClip* clip)
+{
+	ClipPropsSnapshot snap;
+	if (!clip) { return snap; }
+	snap.gainDb = clip->gainDb();
+	snap.pitchSemitones = clip->pitchSemitones();
+	snap.fadeInMs = clip->fadeInMs();
+	snap.fadeOutMs = clip->fadeOutMs();
+	snap.fadeCurve = clip->fadeCurve();
+	snap.declickMode = clip->declickMode();
+	snap.reversed = clip->sample().reversed();
+	snap.invertPhase = clip->invertPhase();
+	snap.swapStereo = clip->swapStereo();
+	snap.monoSum = clip->monoSum();
+	return snap;
+}
+
+void AudioToolsDialog::applyClipProps(SampleClip* clip, const ClipPropsSnapshot& props)
+{
+	if (!clip) { return; }
+	clip->setGainDb(props.gainDb);
+	clip->setPitchSemitones(props.pitchSemitones);
+	clip->setFadeInMs(props.fadeInMs);
+	clip->setFadeOutMs(props.fadeOutMs);
+	clip->setFadeCurve(props.fadeCurve);
+	clip->setDeclickMode(props.declickMode);
+	if (clip->sample().reversed() != props.reversed)
+	{
+		clip->sample().setReversed(props.reversed);
+		emit clip->sampleChanged();
+	}
+	clip->setInvertPhase(props.invertPhase);
+	clip->setSwapStereo(props.swapStereo);
+	clip->setMonoSum(props.monoSum);
+}
+
 void AudioToolsDialog::syncControlsFromClip()
 {
 	m_updatingControls = true;
@@ -1341,27 +1405,29 @@ void AudioToolsDialog::syncControlsFromClip()
 
 	if (hasClip)
 	{
-		m_clipGainSpin->setValue(m_targetClip->gainDb());
-		m_clipPitchSpin->setValue(m_targetClip->pitchSemitones());
-		m_fadeInSpin->setValue(m_targetClip->fadeInMs());
-		m_fadeOutSpin->setValue(m_targetClip->fadeOutMs());
-		m_fadeCurveCombo->setCurrentIndex(static_cast<int>(m_targetClip->fadeCurve()));
-		m_declickCombo->setCurrentIndex(static_cast<int>(m_targetClip->declickMode()));
-		m_reverseCheck->setChecked(m_targetClip->sample().reversed());
-		m_phaseCheck->setChecked(m_targetClip->invertPhase());
-		m_swapCheck->setChecked(m_targetClip->swapStereo());
-		m_monoCheck->setChecked(m_targetClip->monoSum());
+		m_lastClipProps = captureClipProps(m_targetClip);
+		m_clipGainSpin->setValue(m_lastClipProps.gainDb);
+		m_clipPitchSpin->setValue(m_lastClipProps.pitchSemitones);
+		m_fadeInSpin->setValue(m_lastClipProps.fadeInMs);
+		m_fadeOutSpin->setValue(m_lastClipProps.fadeOutMs);
+		m_fadeCurveCombo->setCurrentIndex(static_cast<int>(m_lastClipProps.fadeCurve));
+		m_declickCombo->setCurrentIndex(static_cast<int>(m_lastClipProps.declickMode));
+		m_reverseCheck->setChecked(m_lastClipProps.reversed);
+		m_phaseCheck->setChecked(m_lastClipProps.invertPhase);
+		m_swapCheck->setChecked(m_lastClipProps.swapStereo);
+		m_monoCheck->setChecked(m_lastClipProps.monoSum);
 
 		m_waveformWidget->setBuffer(m_targetClip->sample().shareBuffer());
 		m_waveformWidget->setVisualOverlay(
-			AudioTools::dbToLinear(m_targetClip->gainDb()),
-			m_targetClip->fadeInMs(),
-			m_targetClip->fadeOutMs(),
-			m_targetClip->fadeCurve(),
-			m_targetClip->sample().reversed());
+			AudioTools::dbToLinear(m_lastClipProps.gainDb),
+			m_lastClipProps.fadeInMs,
+			m_lastClipProps.fadeOutMs,
+			m_lastClipProps.fadeCurve,
+			m_lastClipProps.reversed);
 	}
 	else
 	{
+		m_lastClipProps = ClipPropsSnapshot{};
 		m_waveformWidget->setBuffer(m_standaloneBuffer);
 		m_waveformWidget->setVisualOverlay(1.0f, 0.0f, 0.0f, FadeCurve::Smooth, false);
 	}
@@ -1385,109 +1451,25 @@ std::pair<f_cnt_t, f_cnt_t> AudioToolsDialog::effectiveSelectionFrames() const
 	return {0, static_cast<f_cnt_t>(buf->size())};
 }
 
-size_t AudioToolsDialog::totalHistoryBytes() const
-{
-	size_t sum = 0;
-	for (const auto& snap : m_history)
-	{
-		sum += snap.approxBytes;
-	}
-	return sum;
-}
-
-void AudioToolsDialog::resetHistoryWithBuffer(std::shared_ptr<const SampleBuffer> buf, const QString& label)
-{
-	m_history.clear();
-	m_historyIndex = -1;
-	if (buf && !buf->empty())
-	{
-		const size_t bytes = buf->size() * sizeof(SampleFrame);
-		m_history.push_back(UndoSnapshot{std::move(buf), label.isEmpty() ? tr("Original") : label, bytes});
-		m_historyIndex = 0;
-	}
-	updateUndoRedoUi();
-}
-
-void AudioToolsDialog::pushHistorySnapshot(std::shared_ptr<const SampleBuffer> buf, const QString& label)
-{
-	if (!buf || buf->empty()) { return; }
-
-	// Discard any redo tail beyond the current index
-	if (m_historyIndex + 1 < static_cast<int>(m_history.size()))
-	{
-		m_history.erase(m_history.begin() + (m_historyIndex + 1), m_history.end());
-	}
-
-	// Ensure there is a baseline snapshot before the first edit if audio was already loaded
-	if (m_history.empty())
-	{
-		if (auto prev = activeBuffer(); prev && !prev->empty() && prev != buf)
-		{
-			m_history.push_back(UndoSnapshot{prev, tr("Original"), prev->size() * sizeof(SampleFrame)});
-			m_historyIndex = 0;
-		}
-	}
-
-	const size_t bytes = buf->size() * sizeof(SampleFrame);
-	m_history.push_back(UndoSnapshot{std::move(buf), label.isEmpty() ? tr("Edit") : label, bytes});
-	m_historyIndex = static_cast<int>(m_history.size()) - 1;
-
-	// Enforce 100-step max and 512 MB RAM cap while always retaining at least the last 5 undo steps
-	while (static_cast<int>(m_history.size()) > kMaxUndoSteps + 1)
-	{
-		m_history.erase(m_history.begin());
-		--m_historyIndex;
-	}
-	while (totalHistoryBytes() > kMaxUndoBytes && static_cast<int>(m_history.size()) > kMinUndoSteps + 1)
-	{
-		m_history.erase(m_history.begin());
-		--m_historyIndex;
-	}
-
-	updateUndoRedoUi();
-}
-
-void AudioToolsDialog::jumpToHistoryIndex(int targetIndex)
-{
-	if (targetIndex < 0 || targetIndex >= static_cast<int>(m_history.size()) || targetIndex == m_historyIndex)
-	{
-		return;
-	}
-
-	onStopAuditionClicked();
-	m_historyIndex = targetIndex;
-	auto buf = m_history[static_cast<size_t>(m_historyIndex)].buffer;
-
-	m_applyingInternalEdit = true;
-	m_standaloneBuffer = buf;
-	if (m_targetClip && buf)
-	{
-		m_targetClip->setSampleBuffer(buf);
-	}
-	m_waveformWidget->setBuffer(buf);
-	m_applyingInternalEdit = false;
-
-	updateAnalysisLabel();
-	updateUndoRedoUi();
-}
-
 void AudioToolsDialog::updateUndoRedoUi()
 {
-	const bool undoAvail = canUndo();
-	const bool redoAvail = canRedo();
+	auto* journal = m_journal.data();
+	const bool undoAvail = journal && journal->canUndo();
+	const bool redoAvail = journal && journal->canRedo();
+	const int cur = journal ? journal->currentIndex() : 0;
+	const int total = journal ? journal->count() : 0;
 
 	if (m_undoBtn)
 	{
 		m_undoBtn->setEnabled(undoAvail);
 		if (undoAvail)
 		{
-			const QString curLabel = m_history[static_cast<size_t>(m_historyIndex)].label;
 			m_undoBtn->setToolTip(tr("Undo \"%1\" (Ctrl+Z) — %2 step(s) available; click arrow for history")
-				.arg(curLabel).arg(undoStepCount()));
+				.arg(journal->undoText()).arg(cur));
 		}
 		else
 		{
-			m_undoBtn->setToolTip(tr("Undo last waveform edit (Ctrl+Z)"));
+			m_undoBtn->setToolTip(tr("Undo last action (Ctrl+Z)"));
 		}
 	}
 
@@ -1496,72 +1478,90 @@ void AudioToolsDialog::updateUndoRedoUi()
 		m_redoBtn->setEnabled(redoAvail);
 		if (redoAvail)
 		{
-			const QString nextLabel = m_history[static_cast<size_t>(m_historyIndex + 1)].label;
 			m_redoBtn->setToolTip(tr("Redo \"%1\" (Ctrl+Shift+Z / Ctrl+Y) — %2 step(s) available; click arrow for history")
-				.arg(nextLabel).arg(redoStepCount()));
+				.arg(journal->redoText()).arg(total - cur));
 		}
 		else
 		{
-			m_redoBtn->setToolTip(tr("Redo waveform edit (Ctrl+Shift+Z / Ctrl+Y)"));
+			m_redoBtn->setToolTip(tr("Redo action (Ctrl+Shift+Z / Ctrl+Y)"));
 		}
 	}
 
 	if (m_undoMenu)
 	{
 		m_undoMenu->clear();
-		for (int i = m_historyIndex - 1; i >= 0; --i)
+		if (journal && cur > 0)
 		{
-			const int stepsBack = m_historyIndex - i;
-			const QString stepLabel = m_history[static_cast<size_t>(i)].label;
-			const QString undoneLabel = m_history[static_cast<size_t>(i + 1)].label;
-			m_undoMenu->addAction(
-				tr("-%1: Back to %2 (undo %3)").arg(stepsBack).arg(stepLabel, undoneLabel),
-				this, [this, i]() { jumpToHistoryIndex(i); });
+			const int minTarget = std::max(0, cur - 20);
+			for (int target = cur - 1; target >= minTarget; --target)
+			{
+				const int stepsBack = cur - target;
+				const UndoHistoryEntryInfo undoneInfo = journal->entryInfo(target);
+				const QString cat = undoneInfo.category.isEmpty() ? QString() : QStringLiteral("[%1] ").arg(undoneInfo.category);
+				m_undoMenu->addAction(
+					tr("-%1: Undo %2%3").arg(stepsBack).arg(cat, undoneInfo.label),
+					this, [target]() {
+						if (auto* j = Engine::projectJournal()) { j->jumpTo(target); }
+					});
+			}
 		}
 	}
 
 	if (m_redoMenu)
 	{
 		m_redoMenu->clear();
-		for (int i = m_historyIndex + 1; i < static_cast<int>(m_history.size()); ++i)
+		if (journal && cur < total)
 		{
-			const int stepsFwd = i - m_historyIndex;
-			const QString stepLabel = m_history[static_cast<size_t>(i)].label;
-			m_redoMenu->addAction(
-				tr("+%1: %2").arg(stepsFwd).arg(stepLabel),
-				this, [this, i]() { jumpToHistoryIndex(i); });
+			const int maxTarget = std::min(total, cur + 20);
+			for (int target = cur + 1; target <= maxTarget; ++target)
+			{
+				const int stepsFwd = target - cur;
+				const UndoHistoryEntryInfo redoInfo = journal->entryInfo(target - 1);
+				const QString cat = redoInfo.category.isEmpty() ? QString() : QStringLiteral("[%1] ").arg(redoInfo.category);
+				m_redoMenu->addAction(
+					tr("+%1: Redo %2%3").arg(stepsFwd).arg(cat, redoInfo.label),
+					this, [target]() {
+						if (auto* j = Engine::projectJournal()) { j->jumpTo(target); }
+					});
+			}
 		}
 	}
 }
 
 bool AudioToolsDialog::canUndo() const
 {
-	return m_historyIndex > 0 && m_historyIndex < static_cast<int>(m_history.size());
+	return m_journal && m_journal->canUndo();
 }
 
 bool AudioToolsDialog::canRedo() const
 {
-	return m_historyIndex >= 0 && (m_historyIndex + 1) < static_cast<int>(m_history.size());
+	return m_journal && m_journal->canRedo();
 }
 
 int AudioToolsDialog::undoStepCount() const
 {
-	return canUndo() ? m_historyIndex : 0;
+	return m_journal ? m_journal->currentIndex() : 0;
 }
 
 int AudioToolsDialog::redoStepCount() const
 {
-	return canRedo() ? (static_cast<int>(m_history.size()) - 1 - m_historyIndex) : 0;
+	return m_journal ? (m_journal->count() - m_journal->currentIndex()) : 0;
 }
 
 void AudioToolsDialog::undoEdit()
 {
-	if (canUndo()) { jumpToHistoryIndex(m_historyIndex - 1); }
+	if (m_journal && m_journal->canUndo())
+	{
+		m_journal->undo();
+	}
 }
 
 void AudioToolsDialog::redoEdit()
 {
-	if (canRedo()) { jumpToHistoryIndex(m_historyIndex + 1); }
+	if (m_journal && m_journal->canRedo())
+	{
+		m_journal->redo();
+	}
 }
 
 void AudioToolsDialog::onUndoClicked()
@@ -1581,24 +1581,36 @@ void AudioToolsDialog::onExternalClipSampleChanged()
 		return;
 	}
 	onStopAuditionClicked();
-	auto extBuf = m_targetClip->sample().shareBuffer();
-	if (extBuf != m_standaloneBuffer)
-	{
-		m_standaloneBuffer = extBuf;
-		if (extBuf && !extBuf->empty())
-		{
-			pushHistorySnapshot(extBuf, tr("External Clip Update"));
-		}
-		syncControlsFromClip();
-		updateAnalysisLabel();
-	}
+	m_standaloneBuffer = m_targetClip->sample().shareBuffer();
+	syncControlsFromClip();
+	updateAnalysisLabel();
+}
+
+void AudioToolsDialog::onTargetClipDestroyed()
+{
+	onStopAuditionClicked();
+	m_targetClip = nullptr;
+	m_standaloneBuffer.reset();
+	syncControlsFromClip();
+	updateAnalysisLabel();
+	refreshTrackList();
 }
 
 void AudioToolsDialog::applyBufferEdit(std::shared_ptr<const SampleBuffer> newBuf, const QString& actionLabel)
 {
-	if (!newBuf) { return; }
+	if (!newBuf || newBuf->empty()) { return; }
 	onStopAuditionClicked();
-	pushHistorySnapshot(newBuf, actionLabel.isEmpty() ? tr("Waveform Edit") : actionLabel);
+
+	auto prevBuf = activeBuffer();
+	const QString label = actionLabel.isEmpty() ? tr("Waveform Edit") : actionLabel;
+	if (buffersNearlyEqual(prevBuf, newBuf))
+	{
+		if (m_analysisLabel)
+		{
+			m_analysisLabel->setText(tr("No audio change (%1)").arg(label));
+		}
+		return;
+	}
 
 	m_applyingInternalEdit = true;
 	m_standaloneBuffer = newBuf;
@@ -1610,6 +1622,37 @@ void AudioToolsDialog::applyBufferEdit(std::shared_ptr<const SampleBuffer> newBu
 	m_applyingInternalEdit = false;
 
 	updateAnalysisLabel();
+
+	if (auto* journal = Engine::projectJournal();
+		journal && journal->isJournalling() && !journal->isApplyingHistory())
+	{
+		QPointer<AudioToolsDialog> safeDlg(this);
+		QPointer<SampleClip> safeClip(m_targetClip);
+		auto applyState = [safeDlg, safeClip](const std::shared_ptr<const SampleBuffer>& buf) {
+			if (safeDlg) { safeDlg->onStopAuditionClicked(); }
+			if (safeClip && buf)
+			{
+				if (safeDlg) { safeDlg->m_applyingInternalEdit = true; }
+				safeClip->setSampleBuffer(buf);
+				if (safeDlg) { safeDlg->m_applyingInternalEdit = false; }
+			}
+			if (safeDlg && (!safeClip || safeDlg->m_targetClip == safeClip))
+			{
+				safeDlg->m_standaloneBuffer = buf;
+				safeDlg->syncControlsFromClip();
+				safeDlg->updateAnalysisLabel();
+			}
+		};
+
+		const QString clipTag = (m_targetClip && !m_targetClip->getName().isEmpty())
+			? QStringLiteral("%1 — %2").arg(label, m_targetClip->getName())
+			: label;
+		journal->pushCommand(
+			clipTag,
+			[applyState, prevBuf]() { applyState(prevBuf); },
+			[applyState, newBuf]() { applyState(newBuf); },
+			QStringLiteral("Audio"));
+	}
 }
 
 void AudioToolsDialog::updateAnalysisLabel()
@@ -1865,15 +1908,8 @@ void AudioToolsDialog::onLoadFileClicked()
 	if (!buf || buf->empty()) { return; }
 
 	onStopAuditionClicked();
-	const QString label = tr("Load %1").arg(QFileInfo(path).fileName());
-	if (m_history.empty())
-	{
-		resetHistoryWithBuffer(buf, label);
-	}
-	else
-	{
-		pushHistorySnapshot(buf, label);
-	}
+	auto prevBuf = activeBuffer();
+	const QString label = tr("Load Audio: %1").arg(QFileInfo(path).fileName());
 
 	m_applyingInternalEdit = true;
 	m_standaloneBuffer = buf;
@@ -1888,6 +1924,33 @@ void AudioToolsDialog::onLoadFileClicked()
 	}
 	m_applyingInternalEdit = false;
 	updateAnalysisLabel();
+
+	if (auto* journal = Engine::projectJournal();
+		journal && journal->isJournalling() && !journal->isApplyingHistory())
+	{
+		QPointer<AudioToolsDialog> safeDlg(this);
+		QPointer<SampleClip> safeClip(m_targetClip);
+		auto applyLoad = [safeDlg, safeClip](const std::shared_ptr<const SampleBuffer>& targetBuf) {
+			if (safeDlg) { safeDlg->onStopAuditionClicked(); }
+			if (safeClip && targetBuf)
+			{
+				if (safeDlg) { safeDlg->m_applyingInternalEdit = true; }
+				safeClip->setSampleBuffer(targetBuf);
+				if (safeDlg) { safeDlg->m_applyingInternalEdit = false; }
+			}
+			if (safeDlg && (!safeClip || safeDlg->m_targetClip == safeClip))
+			{
+				safeDlg->m_standaloneBuffer = targetBuf;
+				safeDlg->syncControlsFromClip();
+				safeDlg->updateAnalysisLabel();
+			}
+		};
+		journal->pushCommand(
+			label,
+			[applyLoad, prevBuf]() { applyLoad(prevBuf); },
+			[applyLoad, buf]() { applyLoad(buf); },
+			QStringLiteral("Audio"));
+	}
 }
 
 void AudioToolsDialog::onSaveWavClicked()
@@ -2000,6 +2063,40 @@ void AudioToolsDialog::onInsertToSongClicked()
 		clip->setSampleBuffer(buf);
 		clip->setDeclickMode(DeclickMode::Transient);
 		setTargetClip(clip);
+
+		if (auto* journal = Engine::projectJournal();
+			journal && journal->isJournalling() && !journal->isApplyingHistory())
+		{
+			QPointer<SampleTrack> safeTrack(target);
+			QPointer<AudioToolsDialog> safeDlg(this);
+			auto clipPtr = std::make_shared<QPointer<SampleClip>>(clip);
+			const QString label = target->name().isEmpty()
+				? tr("Insert Audio Clip")
+				: tr("Insert Audio Clip — %1").arg(target->name());
+			journal->pushCommand(
+				label,
+				[clipPtr]() {
+					if (!(*clipPtr)) { return; }
+					SampleClip* c = clipPtr->data();
+					*clipPtr = nullptr;
+					if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
+					delete c;
+					if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
+				},
+				[safeTrack, safeDlg, clipPtr, pos, buf]() {
+					if (!safeTrack) { return; }
+					auto* recreated = dynamic_cast<SampleClip*>(safeTrack->createClip(pos));
+					if (!recreated) { return; }
+					recreated->setSampleBuffer(buf);
+					recreated->setDeclickMode(DeclickMode::Transient);
+					*clipPtr = recreated;
+					if (safeDlg)
+					{
+						safeDlg->setTargetClip(recreated);
+					}
+				},
+				QStringLiteral("Clip"));
+		}
 	}
 }
 
@@ -2007,30 +2104,107 @@ void AudioToolsDialog::onClipPropertyChanged()
 {
 	if (m_updatingControls || !m_targetClip) { return; }
 
-	m_targetClip->setGainDb(static_cast<float>(m_clipGainSpin->value()));
-	m_targetClip->setPitchSemitones(static_cast<float>(m_clipPitchSpin->value()));
-	m_targetClip->setFadeInMs(static_cast<float>(m_fadeInSpin->value()));
-	m_targetClip->setFadeOutMs(static_cast<float>(m_fadeOutSpin->value()));
-	m_targetClip->setFadeCurve(static_cast<FadeCurve>(m_fadeCurveCombo->currentData().toInt()));
-	m_targetClip->setDeclickMode(static_cast<DeclickMode>(m_declickCombo->currentData().toInt()));
-	m_targetClip->sample().setReversed(m_reverseCheck->isChecked());
-	m_targetClip->setInvertPhase(m_phaseCheck->isChecked());
-	m_targetClip->setSwapStereo(m_swapCheck->isChecked());
-	m_targetClip->setMonoSum(m_monoCheck->isChecked());
+	const ClipPropsSnapshot before = m_lastClipProps;
+	ClipPropsSnapshot after;
+	after.gainDb = static_cast<float>(m_clipGainSpin->value());
+	after.pitchSemitones = static_cast<float>(m_clipPitchSpin->value());
+	after.fadeInMs = static_cast<float>(m_fadeInSpin->value());
+	after.fadeOutMs = static_cast<float>(m_fadeOutSpin->value());
+	after.fadeCurve = static_cast<FadeCurve>(m_fadeCurveCombo->currentData().toInt());
+	after.declickMode = static_cast<DeclickMode>(m_declickCombo->currentData().toInt());
+	after.reversed = m_reverseCheck->isChecked();
+	after.invertPhase = m_phaseCheck->isChecked();
+	after.swapStereo = m_swapCheck->isChecked();
+	after.monoSum = m_monoCheck->isChecked();
+
+	if (before == after) { return; }
+
+	m_applyingInternalEdit = true;
+	applyClipProps(m_targetClip, after);
+	m_applyingInternalEdit = false;
+	m_lastClipProps = after;
 
 	m_waveformWidget->setVisualOverlay(
-		AudioTools::dbToLinear(m_targetClip->gainDb()),
-		m_targetClip->fadeInMs(),
-		m_targetClip->fadeOutMs(),
-		m_targetClip->fadeCurve(),
-		m_targetClip->sample().reversed());
+		AudioTools::dbToLinear(after.gainDb),
+		after.fadeInMs,
+		after.fadeOutMs,
+		after.fadeCurve,
+		after.reversed);
+
+	if (auto* journal = Engine::projectJournal();
+		journal && journal->isJournalling() && !journal->isApplyingHistory())
+	{
+		QPointer<AudioToolsDialog> safeDlg(this);
+		QPointer<SampleClip> safeClip(m_targetClip);
+		auto applyPropsState = [safeDlg, safeClip](const ClipPropsSnapshot& snap) {
+			if (!safeClip) { return; }
+			if (safeDlg) { safeDlg->m_applyingInternalEdit = true; }
+			applyClipProps(safeClip, snap);
+			if (safeDlg)
+			{
+				safeDlg->m_applyingInternalEdit = false;
+				if (safeDlg->m_targetClip == safeClip)
+				{
+					safeDlg->syncControlsFromClip();
+					safeDlg->updateAnalysisLabel();
+				}
+			}
+		};
+
+		const QString label = !m_targetClip->getName().isEmpty()
+			? tr("Clip Properties — %1").arg(m_targetClip->getName())
+			: tr("Clip Properties");
+		journal->pushCommand(
+			label,
+			[applyPropsState, before]() { applyPropsState(before); },
+			[applyPropsState, after]() { applyPropsState(after); },
+			QStringLiteral("Audio"));
+	}
 }
 
 void AudioToolsDialog::onResetPropertiesClicked()
 {
 	if (!m_targetClip) { return; }
+	const ClipPropsSnapshot before = captureClipProps(m_targetClip);
+
+	m_applyingInternalEdit = true;
 	m_targetClip->resetAudioProperties();
+	m_applyingInternalEdit = false;
+
+	const ClipPropsSnapshot after = captureClipProps(m_targetClip);
 	syncControlsFromClip();
+
+	if (before == after) { return; }
+
+	if (auto* journal = Engine::projectJournal();
+		journal && journal->isJournalling() && !journal->isApplyingHistory())
+	{
+		QPointer<AudioToolsDialog> safeDlg(this);
+		QPointer<SampleClip> safeClip(m_targetClip);
+		auto applyPropsState = [safeDlg, safeClip](const ClipPropsSnapshot& snap) {
+			if (!safeClip) { return; }
+			if (safeDlg) { safeDlg->m_applyingInternalEdit = true; }
+			applyClipProps(safeClip, snap);
+			if (safeDlg)
+			{
+				safeDlg->m_applyingInternalEdit = false;
+				if (safeDlg->m_targetClip == safeClip)
+				{
+					safeDlg->syncControlsFromClip();
+					safeDlg->updateAnalysisLabel();
+				}
+			}
+		};
+
+		const QString label = !m_targetClip->getName().isEmpty()
+			? tr("Reset Clip Properties — %1").arg(m_targetClip->getName())
+			: tr("Reset Clip Properties");
+		journal->pushCommand(
+			label,
+			[applyPropsState, before]() { applyPropsState(before); },
+			[applyPropsState, after]() { applyPropsState(after); },
+			QStringLiteral("Audio"));
+	}
 }
 
 void AudioToolsDialog::onToolNormalize()

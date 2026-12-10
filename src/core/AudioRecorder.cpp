@@ -22,6 +22,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QThread>
 #include <QTimer>
@@ -32,6 +33,7 @@
 #include "AudioTools.h"
 #include "ConfigManager.h"
 #include "Engine.h"
+#include "ProjectJournal.h"
 #include "SampleClip.h"
 #include "SampleTrack.h"
 #include "Song.h"
@@ -764,16 +766,54 @@ RecordingResult AudioRecorder::stopRecording(bool createClipOnTrack)
 		{
 			clip->setSampleFile(res.wavPath);
 			clip->setDeclickMode(DeclickMode::Transient);
+			int assignedTakeLane = 0;
 			// If this track already uses Take Lanes (multi-take recording), preserve the final take on the next Take Lane
 			if (existingTakeLanes > 0)
 			{
-				clip->setTakeLane(existingTakeLanes + 1);
+				assignedTakeLane = existingTakeLanes + 1;
+				clip->setTakeLane(assignedTakeLane);
 				m_targetTrack->setTakeLanesExpanded(true);
 			}
 			res.createdClip = clip;
 			if (Song* song = Engine::getSong())
 			{
 				song->setModified();
+			}
+
+			if (auto* journal = Engine::projectJournal();
+				journal && journal->isJournalling() && !journal->isApplyingHistory())
+			{
+				QPointer<SampleTrack> safeTrack(m_targetTrack);
+				auto clipPtr = std::make_shared<QPointer<SampleClip>>(clip);
+				const TimePos startPos = m_startPos;
+				const QString wavPath = res.wavPath;
+				const QString label = m_targetTrack->name().isEmpty()
+					? tr("Record Audio")
+					: tr("Record Audio — %1").arg(m_targetTrack->name());
+				journal->pushCommand(
+					label,
+					[clipPtr]() {
+						if (!(*clipPtr)) { return; }
+						SampleClip* c = clipPtr->data();
+						*clipPtr = nullptr;
+						if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
+						delete c;
+						if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
+					},
+					[safeTrack, clipPtr, startPos, wavPath, assignedTakeLane]() {
+						if (!safeTrack) { return; }
+						auto* recreated = dynamic_cast<SampleClip*>(safeTrack->createClip(startPos));
+						if (!recreated) { return; }
+						recreated->setSampleFile(wavPath);
+						recreated->setDeclickMode(DeclickMode::Transient);
+						if (assignedTakeLane > 0)
+						{
+							recreated->setTakeLane(assignedTakeLane);
+							safeTrack->setTakeLanesExpanded(true);
+						}
+						*clipPtr = recreated;
+					},
+					QStringLiteral("Audio"));
 			}
 		}
 	}

@@ -14,15 +14,19 @@
  */
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QCoreApplication>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QListWidget>
 #include <QPixmap>
+#include <QPushButton>
 #include <QSignalSpy>
 #include <QtTest>
 
+#include "AudioToolsDialog.h"
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
@@ -32,6 +36,9 @@
 #include "OpenLoopsRpcServer.h"
 #include "PluginFactory.h"
 #include "ProjectJournal.h"
+#include "SampleBuffer.h"
+#include "SampleClip.h"
+#include "SampleTrack.h"
 #include "Song.h"
 #include "UndoHistoryView.h"
 
@@ -380,6 +387,93 @@ private slots:
 		j->undo();
 		QCOMPARE(j->count(), 0);
 		QCOMPARE(j->currentIndex(), 0);
+	}
+
+	void testAudioToolsDialogUnifiedGlobalUndoAndVisualSync()
+	{
+		auto* j = Engine::projectJournal();
+		auto* song = Engine::getSong();
+		auto* track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(track != nullptr);
+		track->setName(QStringLiteral("Vocal"));
+
+		// Build a 1024-frame quiet asymmetric stereo ramp buffer so Normalize & Reverse visibly change it
+		std::vector<SampleFrame> frames(1024);
+		for (size_t i = 0; i < frames.size(); ++i)
+		{
+			const float v = 0.25f * static_cast<float>(i) / static_cast<float>(frames.size());
+			frames[i] = SampleFrame{v, -v * 0.5f};
+		}
+		auto origBuf = std::make_shared<SampleBuffer>(frames.data(), frames.size(), 44100);
+		auto* clip = dynamic_cast<SampleClip*>(track->createClip(TimePos(0)));
+		QVERIFY(clip != nullptr);
+		clip->setSampleBuffer(origBuf);
+		j->clearJournal();
+
+		{
+			gui::AudioToolsDialog dlg;
+			dlg.resize(900, 620);
+			dlg.setTargetClip(clip);
+			QVERIFY(!dlg.canUndo());
+			QCOMPARE(dlg.undoStepCount(), 0);
+
+			// 1. Destructive edit (Normalize) pushes 1 entry to global ProjectJournal
+			QPushButton* normBtn = nullptr;
+			for (QPushButton* b : dlg.findChildren<QPushButton*>())
+			{
+				if (b->text() == QStringLiteral("Normalize")) { normBtn = b; break; }
+			}
+			QVERIFY(normBtn != nullptr);
+			normBtn->click();
+			QCOMPARE(j->count(), 1);
+			QCOMPARE(dlg.undoStepCount(), 1);
+			QVERIFY(j->undoText().contains(QStringLiteral("Normalize")));
+			const float peakAfterNorm = std::abs(clip->sample().buffer().data()[1023][0]);
+			QVERIFY(peakAfterNorm > 0.9f);
+
+			// 2. Clicking Normalize again is a no-op -> must NOT push a bogus duplicate undo entry!
+			normBtn->click();
+			QCOMPARE(j->count(), 1);
+
+			// 3. Non-destructive clip property edits (Gain + Reverse) push to global ProjectJournal & undo cleanly
+			QCheckBox* revCheck = nullptr;
+			for (QCheckBox* cb : dlg.findChildren<QCheckBox*>())
+			{
+				if (cb->text() == QStringLiteral("Reverse")) { revCheck = cb; break; }
+			}
+			QVERIFY(revCheck != nullptr);
+			revCheck->setChecked(true);
+			QCOMPARE(j->count(), 2);
+			QVERIFY(clip->sample().reversed());
+
+			// Undo Reverse -> updates BOTH SampleClip AND checkbox in AudioToolsDialog!
+			dlg.undoEdit();
+			QCOMPARE(j->currentIndex(), 1);
+			QVERIFY(!clip->sample().reversed());
+			QVERIFY(!revCheck->isChecked());
+
+			// Undo Normalize -> restores exact original peak!
+			dlg.undoEdit();
+			QCOMPARE(j->currentIndex(), 0);
+			const float peakAfterUndo = std::abs(clip->sample().buffer().data()[1023][0]);
+			QVERIFY(peakAfterUndo < 0.3f);
+
+			// Redo both steps -> restores Normalize + Reverse
+			dlg.redoEdit();
+			dlg.redoEdit();
+			QCOMPARE(j->currentIndex(), 2);
+			QVERIFY(clip->sample().reversed());
+			QVERIFY(std::abs(clip->sample().buffer().data()[1023][0]) > 0.9f);
+		}
+
+		// 4. Even AFTER AudioToolsDialog is destroyed, global Ctrl+Z still safely undoes clip edits!
+		j->undo();
+		QVERIFY(!clip->sample().reversed());
+		j->undo();
+		QVERIFY(std::abs(clip->sample().buffer().data()[1023][0]) < 0.3f);
+
+		song->removeTrack(track);
+		delete track;
 	}
 };
 

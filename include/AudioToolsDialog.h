@@ -20,12 +20,14 @@
 #include <QTimer>
 
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <memory>
 #include <vector>
 
 #include "AudioTools.h"
 #include "LmmsTypes.h"
+#include "lmms_export.h"
 
 class QCheckBox;
 class QComboBox;
@@ -39,6 +41,7 @@ class QToolButton;
 namespace lmms
 {
 
+class ProjectJournal;
 class SampleBuffer;
 class SampleClip;
 class SamplePlayHandle;
@@ -50,13 +53,11 @@ namespace gui
 class StereoInputMeterWidget;
 class AudioWaveformEditorWidget;
 
-class AudioToolsDialog : public QDialog
+class LMMS_EXPORT AudioToolsDialog : public QDialog
 {
 	Q_OBJECT
 public:
 	static constexpr int kMaxUndoSteps = 100;
-	static constexpr int kMinUndoSteps = 5;
-	static constexpr size_t kMaxUndoBytes = 512ULL * 1024ULL * 1024ULL;
 
 	explicit AudioToolsDialog(QWidget* parent = nullptr);
 	~AudioToolsDialog() override;
@@ -100,6 +101,7 @@ private slots:
 	void onUndoClicked();
 	void onRedoClicked();
 	void onExternalClipSampleChanged();
+	void onTargetClipDestroyed();
 
 	void onClipPropertyChanged();
 	void onResetPropertiesClicked();
@@ -119,32 +121,55 @@ private slots:
 	void onToolAnalyze();
 
 private:
-	struct UndoSnapshot
+	struct ClipPropsSnapshot
 	{
-		std::shared_ptr<const SampleBuffer> buffer;
-		QString label;
-		size_t approxBytes = 0;
+		float gainDb = 0.0f;
+		float pitchSemitones = 0.0f;
+		float fadeInMs = 0.0f;
+		float fadeOutMs = 0.0f;
+		FadeCurve fadeCurve = FadeCurve::Smooth;
+		DeclickMode declickMode = DeclickMode::None;
+		bool reversed = false;
+		bool invertPhase = false;
+		bool swapStereo = false;
+		bool monoSum = false;
+
+		bool operator==(const ClipPropsSnapshot& o) const noexcept
+		{
+			return std::abs(gainDb - o.gainDb) < 1e-4f
+				&& std::abs(pitchSemitones - o.pitchSemitones) < 1e-4f
+				&& std::abs(fadeInMs - o.fadeInMs) < 1e-3f
+				&& std::abs(fadeOutMs - o.fadeOutMs) < 1e-3f
+				&& fadeCurve == o.fadeCurve
+				&& declickMode == o.declickMode
+				&& reversed == o.reversed
+				&& invertPhase == o.invertPhase
+				&& swapStereo == o.swapStereo
+				&& monoSum == o.monoSum;
+		}
+		bool operator!=(const ClipPropsSnapshot& o) const noexcept { return !(*this == o); }
 	};
+
+	static ClipPropsSnapshot captureClipProps(SampleClip* clip);
+	static void applyClipProps(SampleClip* clip, const ClipPropsSnapshot& props);
 
 	void buildUi();
 	void refreshTrackList();
 	void refreshInputDevices();
 	void syncControlsFromClip();
 	void applyBufferEdit(std::shared_ptr<const SampleBuffer> newBuf, const QString& actionLabel = {});
-	void resetHistoryWithBuffer(std::shared_ptr<const SampleBuffer> buf, const QString& label);
-	void pushHistorySnapshot(std::shared_ptr<const SampleBuffer> buf, const QString& label);
-	void jumpToHistoryIndex(int targetIndex);
 	void updateUndoRedoUi();
 	void resetAuditionUi();
-	size_t totalHistoryBytes() const;
 	std::shared_ptr<const SampleBuffer> activeBuffer() const;
 	std::pair<f_cnt_t, f_cnt_t> effectiveSelectionFrames() const;
 	void updateAnalysisLabel();
 	SampleTrack* selectedAudioTrack() const;
 
+	QPointer<ProjectJournal> m_journal;
 	QPointer<SampleClip> m_targetClip;
 	QPointer<SampleTrack> m_preferredTrack;
 	std::shared_ptr<const SampleBuffer> m_standaloneBuffer;
+	ClipPropsSnapshot m_lastClipProps;
 	SamplePlayHandle* m_previewHandle = nullptr;
 	std::shared_ptr<std::atomic<bool>> m_previewAlive;
 	bool m_updatingControls = false;
@@ -157,10 +182,6 @@ private:
 	f_cnt_t m_auditionEndFrame = 0;
 	double m_auditionSampleRate = 44100.0;
 	double m_auditionSpeedRatio = 1.0;
-
-	// 100-step waveform Undo / Redo history
-	std::vector<UndoSnapshot> m_history;
-	int m_historyIndex = -1;
 
 	// Live Recorder section
 	QComboBox* m_trackCombo = nullptr;
