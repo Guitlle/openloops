@@ -26,6 +26,8 @@
 
 #include <clap/clap.h>
 
+#include <QPointer>
+
 #include "LmmsTypes.h"
 #include "LockFreeRingQueue.h"
 #include "SampleFrame.h"
@@ -88,6 +90,7 @@ public:
 	};
 
 	using ParamChangedCallback = std::function<void(clap_id, double)>;
+	using ParamRescanCallback = std::function<void(clap_param_rescan_flags)>;
 	using GuiResizeCallback = std::function<void(uint32_t, uint32_t)>;
 	using GuiClosedCallback = std::function<void()>;
 
@@ -136,6 +139,7 @@ public:
 	std::string paramValueToText(clap_id id, double value) const;
 
 	void setParamChangedCallback(ParamChangedCallback cb);
+	void setParamRescanCallback(ParamRescanCallback cb);
 
 	// Latency reporting (used by automatic DAG PDC)
 	uint32_t latencySamples() const { return m_latencySamples.load(std::memory_order_relaxed); }
@@ -153,8 +157,8 @@ public:
 	bool isGuiOpen() const { return m_guiOpen; }
 	bool isGuiFloating() const { return m_guiFloating; }
 	bool getGuiSize(uint32_t& width, uint32_t& height) const;
-	void setGuiResizeCallback(GuiResizeCallback cb) { m_guiResizeCb = std::move(cb); }
-	void setGuiClosedCallback(GuiClosedCallback cb) { m_guiClosedCb = std::move(cb); }
+	void setGuiResizeCallback(GuiResizeCallback cb);
+	void setGuiClosedCallback(GuiClosedCallback cb);
 
 	// Call periodically from main thread to service host->request_callback() and param feedback
 	void processMainThreadCallbacks();
@@ -235,6 +239,8 @@ private:
 	void drainPendingEventsInto(InputEventList& dst);
 	void queueOutputParamEvents(const OutputEventList& out);
 	void drainOutputParamCallbacks();
+	void stopProcessingLocked();
+	void deactivateLocked();
 
 	// CLAP host callbacks
 	static const void* hostGetExtension(const clap_host_t* host, const char* extensionId);
@@ -283,7 +289,14 @@ private:
 	std::atomic<std::thread::id> m_audioThreadId{};
 	std::atomic<bool> m_callbackRequested{false};
 	std::atomic<bool> m_flushRequested{false};
+	std::atomic<bool> m_restartRequested{false};
+	std::atomic<bool> m_latencyChangedRequested{false};
+	std::atomic<clap_param_rescan_flags> m_paramsRescanFlags{0};
 	std::atomic<uint32_t> m_latencySamples{0};
+	// Guards lifecycle transitions (activate/deactivate/destroy) against concurrent process().
+	// Audio thread uses try_to_lock so it NEVER blocks.
+	mutable std::mutex m_processMutex;
+	std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(true);
 
 	// Audio buffers (pre-allocated on activate)
 	double m_sampleRate = 44100.0;
@@ -307,12 +320,13 @@ private:
 	// Callbacks (invoked on main thread only)
 	mutable std::mutex m_callbackMutex;
 	ParamChangedCallback m_paramChangedCb;
+	ParamRescanCallback m_paramRescanCb;
 	GuiResizeCallback m_guiResizeCb;
 	GuiClosedCallback m_guiClosedCb;
 
 	// GUI & main-thread event loop state
 	std::unique_ptr<HostEventSupport> m_eventSupport;
-	QWidget* m_guiParentContainer = nullptr;
+	QPointer<QWidget> m_guiParentContainer;
 	bool m_guiOpen = false;
 	bool m_guiFloating = false;
 };

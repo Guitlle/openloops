@@ -362,6 +362,39 @@ private slots:
 		QVERIFY(synth->getParamValue(params[0].id, val));
 		QVERIFY(std::fabs(val - 0.75) < 1e-6);
 	}
+
+	void concurrentProcessAndLifecycleRestart()
+	{
+		// Verify process() on an audio thread never races with activate()/deactivate()
+		// on the main thread (non-blocking try_lock on audio thread).
+		ClapManager mgr;
+		mgr.clear();
+		mgr.scanDirectory(testClapDir());
+
+		auto synth = mgr.createInstance("org.openloops.test.sine_synth");
+		QVERIFY(synth != nullptr);
+		QVERIFY(synth->activate(48000.0, 1, 128));
+
+		std::atomic<bool> stop{false};
+		std::thread audioThread([&]() {
+			std::vector<SampleFrame> out(128);
+			while (!stop.load(std::memory_order_relaxed))
+			{
+				synth->process(nullptr, out.data(), 128);
+			}
+		});
+
+		for (int i = 0; i < 20; ++i)
+		{
+			synth->deactivate();
+			QVERIFY(synth->activate(48000.0, 1, 128));
+			synth->processMainThreadCallbacks();
+		}
+
+		stop.store(true, std::memory_order_relaxed);
+		audioThread.join();
+		QCOMPARE(synth->latencySamples(), 64u);
+	}
 };
 
 QTEST_GUILESS_MAIN(ClapHostTest)

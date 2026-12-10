@@ -541,7 +541,16 @@ AudioToolsDialog::AudioToolsDialog(QWidget* parent)
 
 AudioToolsDialog::~AudioToolsDialog()
 {
+	m_meterTimer.stop();
 	onStopAuditionClicked();
+	if (m_targetClip)
+	{
+		disconnect(m_targetClip, &SampleClip::sampleChanged, this, &AudioToolsDialog::onExternalClipSampleChanged);
+		m_targetClip = nullptr;
+	}
+	m_history.clear();
+	m_historyIndex = -1;
+	m_standaloneBuffer.reset();
 }
 
 void AudioToolsDialog::buildUi()
@@ -1956,7 +1965,10 @@ void AudioToolsDialog::onStopAuditionClicked()
 {
 	if (m_previewHandle && m_previewAlive && m_previewAlive->load(std::memory_order_acquire))
 	{
-		Engine::audioEngine()->removePlayHandle(m_previewHandle);
+		if (auto* ae = Engine::audioEngine())
+		{
+			ae->removePlayHandle(m_previewHandle);
+		}
 	}
 	m_previewHandle = nullptr;
 	m_previewAlive.reset();

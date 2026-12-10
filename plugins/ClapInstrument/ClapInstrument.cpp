@@ -17,6 +17,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -98,6 +99,8 @@ void ClapInstrument::loadSettings(const QDomElement& that)
 
 bool ClapInstrument::handleMidiEvent(const MidiEvent& event, const TimePos&, f_cnt_t offset)
 {
+	auto rtLock = tryLockAudio();
+	if (!rtLock.owns_lock()) { return false; }
 	auto* inst = clapInstance();
 	if (!inst || !inst->isValid()) { return false; }
 
@@ -190,7 +193,8 @@ bool ClapInstrument::handleMidiEvent(const MidiEvent& event, const TimePos&, f_c
 void ClapInstrument::play(SampleFrame* buf)
 {
 	const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
-	auto* inst = clapInstance();
+	auto rtLock = tryLockAudio();
+	auto* inst = rtLock.owns_lock() ? clapInstance() : nullptr;
 	if (!inst || !inst->isValid())
 	{
 		for (f_cnt_t i = 0; i < fpp; ++i)
@@ -244,18 +248,19 @@ ClapInstrumentView::ClapInstrumentView(ClapInstrument* instrument, QWidget* pare
 		connect(m_automateBtn, &QPushButton::clicked, this, &ClapInstrumentView::automateLastTweaked);
 		headerRow->addWidget(m_automateBtn);
 
-		auto updateAutoBtn = [this](const QString& paramName) {
-			if (!m_automateBtn) { return; }
+		QPointer<ClapInstrumentView> selfView(this);
+		auto updateAutoBtn = [selfView](const QString& paramName) {
+			if (!selfView || !selfView->m_automateBtn) { return; }
 			if (paramName.isEmpty())
 			{
-				m_automateBtn->setText(tr("Automate"));
-				m_automateBtn->setToolTip(tr("Create an automation clip for the last-tweaked parameter"));
+				selfView->m_automateBtn->setText(tr("Automate"));
+				selfView->m_automateBtn->setToolTip(tr("Create an automation clip for the last-tweaked parameter"));
 			}
 			else
 			{
 				const QString shortName = paramName.size() > 16 ? paramName.left(15) + QStringLiteral("…") : paramName;
-				m_automateBtn->setText(tr("Auto: %1").arg(shortName));
-				m_automateBtn->setToolTip(tr("Create an automation clip for \"%1\" (last tweaked)").arg(paramName));
+				selfView->m_automateBtn->setText(tr("Auto: %1").arg(shortName));
+				selfView->m_automateBtn->setToolTip(tr("Create an automation clip for \"%1\" (last tweaked)").arg(paramName));
 			}
 		};
 		if (instrument->hasLastTweakedParam())
@@ -274,25 +279,28 @@ ClapInstrumentView::ClapInstrumentView(ClapInstrument* instrument, QWidget* pare
 		connect(m_uiBtn, &QPushButton::toggled, this, &ClapInstrumentView::toggleNativeGui);
 		headerRow->addWidget(m_uiBtn);
 
-		inst->setGuiClosedCallback([this]() {
-			if (m_uiBtn)
+		QPointer<ClapInstrumentView> selfView(this);
+		inst->setGuiClosedCallback([selfView]() {
+			if (!selfView) { return; }
+			if (selfView->m_uiBtn)
 			{
-				QSignalBlocker blocker(m_uiBtn);
-				m_uiBtn->setChecked(false);
-				m_uiBtn->setText(tr("Show UI"));
+				QSignalBlocker blocker(selfView->m_uiBtn);
+				selfView->m_uiBtn->setChecked(false);
+				selfView->m_uiBtn->setText(tr("Show UI"));
 			}
-			if (m_embedHost) { m_embedHost->hide(); }
-			if (m_paramsScroll) { m_paramsScroll->show(); }
+			if (selfView->m_embedHost) { selfView->m_embedHost->hide(); }
+			if (selfView->m_paramsScroll) { selfView->m_paramsScroll->show(); }
 		});
-		inst->setGuiResizeCallback([this](uint32_t w, uint32_t h) {
-			if (m_embedHost && m_embedHost->isVisible())
+		inst->setGuiResizeCallback([selfView](uint32_t w, uint32_t h) {
+			if (!selfView) { return; }
+			if (selfView->m_embedHost && selfView->m_embedHost->isVisible())
 			{
-				m_embedHost->setFixedSize(static_cast<int>(w), static_cast<int>(h));
-				adjustSize();
+				selfView->m_embedHost->setFixedSize(static_cast<int>(w), static_cast<int>(h));
+				selfView->adjustSize();
 			}
-			else if (m_guiWindow && m_guiWindow->isVisible())
+			else if (selfView->m_guiWindow && selfView->m_guiWindow->isVisible())
 			{
-				m_guiWindow->resize(static_cast<int>(w), static_cast<int>(h));
+				selfView->m_guiWindow->resize(static_cast<int>(w), static_cast<int>(h));
 			}
 		});
 	}

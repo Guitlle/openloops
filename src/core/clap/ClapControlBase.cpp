@@ -38,7 +38,38 @@ ClapControlBase::ClapControlBase(Model* ownerModel, const QString& pluginId)
 	reload(sr, fpp);
 }
 
-ClapControlBase::~ClapControlBase() = default;
+ClapControlBase::~ClapControlBase()
+{
+	auto destroyOnMain = [this]() {
+		std::unique_ptr<ClapPluginInstance> oldInstance;
+		std::vector<ParamBinding> oldParams;
+		{
+			std::lock_guard<std::mutex> lock(m_rtMutex);
+			if (m_instance)
+			{
+				m_instance->setParamChangedCallback(nullptr);
+				m_instance->setParamRescanCallback(nullptr);
+			}
+			oldInstance = std::move(m_instance);
+			oldParams = std::move(m_params);
+			m_paramIndexById.clear();
+			m_lastTweakedIndex.reset();
+		}
+		// Destroy outside m_rtMutex on the main thread
+		oldInstance.reset();
+		oldParams.clear();
+	};
+
+	if (QCoreApplication* app = QCoreApplication::instance();
+		app && QThread::currentThread() != app->thread())
+	{
+		QMetaObject::invokeMethod(app, destroyOnMain, Qt::BlockingQueuedConnection);
+	}
+	else
+	{
+		destroyOnMain();
+	}
+}
 
 void ClapControlBase::reload(double sampleRate, uint32_t framesPerPeriod)
 {
@@ -52,24 +83,40 @@ void ClapControlBase::reload(double sampleRate, uint32_t framesPerPeriod)
 		return;
 	}
 
-	m_params.clear();
-	m_paramIndexById.clear();
-	m_lastTweakedIndex.reset();
-	if (m_instance) { m_instance->setParamChangedCallback(nullptr); }
-	m_instance.reset();
+	std::unique_ptr<ClapPluginInstance> oldInstance;
+	std::vector<ParamBinding> oldParams;
+	{
+		std::lock_guard<std::mutex> lock(m_rtMutex);
+		if (m_instance)
+		{
+			m_instance->setParamChangedCallback(nullptr);
+			m_instance->setParamRescanCallback(nullptr);
+		}
+		oldInstance = std::move(m_instance);
+		oldParams = std::move(m_params);
+		m_paramIndexById.clear();
+		m_lastTweakedIndex.reset();
+	}
+	// Destroy previous plugin instance cleanly outside m_rtMutex
+	oldInstance.reset();
+	oldParams.clear();
 
 	auto* mgr = Engine::getClapManager();
 	if (!mgr || m_pluginId.isEmpty()) { return; }
 
-	m_instance = mgr->createInstance(m_pluginId.toStdString());
-	if (!m_instance || !m_instance->isValid()) { return; }
+	auto newInstance = mgr->createInstance(m_pluginId.toStdString());
+	if (!newInstance || !newInstance->isValid()) { return; }
 
 	const uint32_t maxFrames = std::max(framesPerPeriod, 64u);
 	// Per CLAP spec, activate() runs on the main thread while start_processing()
 	// must be called lazily on the audio thread before the first process() block.
-	m_instance->activate(sampleRate, 1, maxFrames);
+	newInstance->activate(sampleRate, 1, maxFrames);
 
-	buildParamModels();
+	{
+		std::lock_guard<std::mutex> lock(m_rtMutex);
+		m_instance = std::move(newInstance);
+		buildParamModels();
+	}
 }
 
 FloatModel* ClapControlBase::lastTweakedModel() const
@@ -156,6 +203,14 @@ void ClapControlBase::buildParamModels()
 			recordLastTweaked(idx);
 		}
 	});
+
+	// Sync FloatModels when the plugin rescans parameter values (e.g. preset change in native UI)
+	m_instance->setParamRescanCallback([this](clap_param_rescan_flags flags) {
+		if ((flags & (CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_ALL)) != 0)
+		{
+			syncClapToModels();
+		}
+	});
 }
 
 void ClapControlBase::syncModelsToClap(f_cnt_t frames)
@@ -195,7 +250,17 @@ void ClapControlBase::syncModelsToClap(f_cnt_t frames)
 
 void ClapControlBase::syncClapToModels()
 {
+	if (QCoreApplication* app = QCoreApplication::instance();
+		app && QThread::currentThread() != app->thread())
+	{
+		QMetaObject::invokeMethod(app, [this]() {
+			syncClapToModels();
+		}, Qt::BlockingQueuedConnection);
+		return;
+	}
+
 	if (!m_instance) { return; }
+	m_updatingFromPlugin = true;
 	for (auto& p : m_params)
 	{
 		double val = 0.0;
@@ -209,6 +274,7 @@ void ClapControlBase::syncClapToModels()
 			}
 		}
 	}
+	m_updatingFromPlugin = false;
 }
 
 ClapTransportInfo ClapControlBase::currentTransport() const
@@ -231,6 +297,15 @@ ClapTransportInfo ClapControlBase::currentTransport() const
 
 void ClapControlBase::saveClapSettings(QDomDocument& doc, QDomElement& parent) const
 {
+	if (QCoreApplication* app = QCoreApplication::instance();
+		app && QThread::currentThread() != app->thread())
+	{
+		QMetaObject::invokeMethod(app, [this, &doc, &parent]() {
+			saveClapSettings(doc, parent);
+		}, Qt::BlockingQueuedConnection);
+		return;
+	}
+
 	parent.setAttribute("id", m_pluginId);
 
 	for (const auto& p : m_params)
@@ -253,6 +328,15 @@ void ClapControlBase::saveClapSettings(QDomDocument& doc, QDomElement& parent) c
 
 void ClapControlBase::loadClapSettings(const QDomElement& parent)
 {
+	if (QCoreApplication* app = QCoreApplication::instance();
+		app && QThread::currentThread() != app->thread())
+	{
+		QMetaObject::invokeMethod(app, [this, &parent]() {
+			loadClapSettings(parent);
+		}, Qt::BlockingQueuedConnection);
+		return;
+	}
+
 	const QString savedId = parent.attribute("id");
 	if (!savedId.isEmpty() && savedId != m_pluginId)
 	{
@@ -263,31 +347,51 @@ void ClapControlBase::loadClapSettings(const QDomElement& parent)
 		reload(sr, fpp);
 	}
 
+	bool stateLoaded = false;
 	if (m_instance && m_instance->supportsState() && parent.hasAttribute("clap_state"))
 	{
 		const QByteArray decoded = QByteArray::fromBase64(parent.attribute("clap_state").toLatin1());
 		if (!decoded.isEmpty())
 		{
-			m_instance->loadState(std::span<const uint8_t>(
+			stateLoaded = m_instance->loadState(std::span<const uint8_t>(
 				reinterpret_cast<const uint8_t*>(decoded.constData()),
 				static_cast<size_t>(decoded.size())));
-			syncClapToModels();
 		}
 	}
 
+	m_updatingFromPlugin = true;
 	for (auto& p : m_params)
 	{
 		const QString attrName = QString("param_%1").arg(p.info.id);
 		if (parent.hasAttribute(attrName))
 		{
+			// Always load FloatModel XML so AutomationClip model IDs reconnect cleanly.
 			p.model->loadSettings(parent, attrName);
-			p.lastSentValue = p.model->value();
-			if (m_instance)
+		}
+
+		if (stateLoaded && m_instance)
+		{
+			// Authoritative CLAP state already restored all internal params; sync our FloatModel
+			// without flooding the RT event queue with hundreds of redundant setParamValue() calls.
+			double curVal = p.model->value();
+			if (m_instance->getParamValue(p.info.id, curVal))
 			{
-				m_instance->setParamValue(p.info.id, static_cast<double>(p.lastSentValue), 0);
+				const float fv = static_cast<float>(curVal);
+				p.lastSentValue = fv;
+				p.model->setValue(fv);
+			}
+			else
+			{
+				p.lastSentValue = p.model->value();
 			}
 		}
+		else if (parent.hasAttribute(attrName) && m_instance)
+		{
+			p.lastSentValue = p.model->value();
+			m_instance->setParamValue(p.info.id, static_cast<double>(p.lastSentValue), 0);
+		}
 	}
+	m_updatingFromPlugin = false;
 }
 
 } // namespace lmms

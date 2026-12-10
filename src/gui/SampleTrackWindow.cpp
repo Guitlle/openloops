@@ -245,6 +245,7 @@ void SampleTrackWindow::modelChanged()
 	}
 
 	m_track = castModel<SampleTrack>();
+	if (!m_track) { return; }
 
 	m_nameLineEdit->setText(m_track->name());
 
@@ -284,6 +285,7 @@ void SampleTrackWindow::syncRecordingControls()
 
 void SampleTrackWindow::updateName()
 {
+	if (!m_track) { return; }
 	setWindowTitle(m_track->name().length() > 25 ? (m_track->name().left(24) + "...") : m_track->name());
 
 	if(m_nameLineEdit->text() != m_track->name())
@@ -296,6 +298,7 @@ void SampleTrackWindow::updateName()
 
 void SampleTrackWindow::textChanged(const QString& new_name)
 {
+	if (!m_track) { return; }
 	m_track->setName(new_name);
 }
 
@@ -323,8 +326,15 @@ void SampleTrackWindow::toggleVisibility(bool on)
 
 void SampleTrackWindow::closeEvent(QCloseEvent* ce)
 {
-	m_stv->setFocus();
-	m_stv->m_tlb->setChecked(false);
+	Q_UNUSED(ce);
+	if (m_stv)
+	{
+		m_stv->setFocus();
+		if (m_stv->m_tlb)
+		{
+			m_stv->m_tlb->setChecked(false);
+		}
+	}
 }
 
 

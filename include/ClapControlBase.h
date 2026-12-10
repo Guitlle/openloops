@@ -16,6 +16,7 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -54,6 +55,14 @@ public:
 	ClapPluginInstance* clapInstance() { return m_instance.get(); }
 	const ClapPluginInstance* clapInstance() const { return m_instance.get(); }
 
+	//! Non-blocking audio-thread guard protecting m_instance and m_params against
+	//! concurrent main-thread reload() / teardown. Returns an unlocked lock if a
+	//! lifecycle transition is currently in progress.
+	std::unique_lock<std::mutex> tryLockAudio() const
+	{
+		return std::unique_lock<std::mutex>(m_rtMutex, std::try_to_lock);
+	}
+
 	const std::vector<ParamBinding>& paramBindings() const { return m_params; }
 	size_t controlCount() const { return m_params.size(); }
 
@@ -78,6 +87,7 @@ private:
 
 	Model* m_ownerModel = nullptr;
 	QString m_pluginId;
+	mutable std::mutex m_rtMutex;
 	std::unique_ptr<ClapPluginInstance> m_instance;
 	std::vector<ParamBinding> m_params;
 	std::unordered_map<clap_id, size_t> m_paramIndexById;

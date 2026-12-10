@@ -346,17 +346,22 @@ ClapPluginInstance::ClapPluginInstance(
 
 ClapPluginInstance::~ClapPluginInstance()
 {
+	if (m_alive) { m_alive->store(false, std::memory_order_release); }
 	closeGui();
-	stopProcessing();
-	deactivate();
 	cleanupEventSupport();
 
-	if (m_plugin && m_plugin->destroy)
 	{
-		m_plugin->destroy(m_plugin);
-		m_plugin = nullptr;
+		std::lock_guard<std::mutex> lock(m_processMutex);
+		stopProcessingLocked();
+		deactivateLocked();
+
+		if (m_plugin && m_plugin->destroy)
+		{
+			m_plugin->destroy(m_plugin);
+			m_plugin = nullptr;
+		}
+		m_state.store(State::Created, std::memory_order_release);
 	}
-	m_state.store(State::Created, std::memory_order_release);
 }
 
 void ClapPluginInstance::ensureEventSupport()
@@ -368,7 +373,9 @@ void ClapPluginInstance::ensureEventSupport()
 	m_eventSupport = std::make_unique<HostEventSupport>();
 	m_eventSupport->pumpTimer = new QTimer();
 	m_eventSupport->pumpTimer->setInterval(16);
-	QObject::connect(m_eventSupport->pumpTimer, &QTimer::timeout, m_eventSupport->pumpTimer, [this]() {
+	auto alive = m_alive;
+	QObject::connect(m_eventSupport->pumpTimer, &QTimer::timeout, m_eventSupport->pumpTimer, [this, alive]() {
+		if (!alive || !alive->load(std::memory_order_acquire)) { return; }
 		processMainThreadCallbacks();
 	});
 	m_eventSupport->pumpTimer->start();
@@ -428,9 +435,10 @@ void ClapPluginInstance::queryExtensions()
 
 void ClapPluginInstance::updateLatency()
 {
-	// Per CLAP spec, clap_plugin_latency.get() must only be called when activated
+	// Per CLAP spec, clap_plugin_latency.get() must only be called on [main-thread] when activated.
 	const auto cur = m_state.load(std::memory_order_acquire);
 	if (cur != State::Activated && cur != State::Processing) { return; }
+	if (!hostIsMainThread(&m_host)) { return; }
 
 	if (m_plugin && m_extLatency && m_extLatency->get)
 	{
@@ -442,9 +450,9 @@ bool ClapPluginInstance::activate(double sampleRate, uint32_t minFrames, uint32_
 {
 	if (!isValid() || maxFrames == 0) { return false; }
 
-	const auto cur = m_state.load(std::memory_order_acquire);
-	if (cur == State::Processing) { stopProcessing(); }
-	if (m_state.load(std::memory_order_acquire) == State::Activated) { deactivate(); }
+	std::lock_guard<std::mutex> lock(m_processMutex);
+	stopProcessingLocked();
+	deactivateLocked();
 
 	m_sampleRate = sampleRate;
 	m_maxFrames = maxFrames;
@@ -468,10 +476,16 @@ bool ClapPluginInstance::activate(double sampleRate, uint32_t minFrames, uint32_
 
 void ClapPluginInstance::deactivate()
 {
+	std::lock_guard<std::mutex> lock(m_processMutex);
+	deactivateLocked();
+}
+
+void ClapPluginInstance::deactivateLocked()
+{
 	if (!m_plugin) { return; }
 	if (m_state.load(std::memory_order_acquire) == State::Processing)
 	{
-		stopProcessing();
+		stopProcessingLocked();
 	}
 	if (m_state.load(std::memory_order_acquire) == State::Activated)
 	{
@@ -502,6 +516,12 @@ bool ClapPluginInstance::startProcessing()
 
 void ClapPluginInstance::stopProcessing()
 {
+	std::lock_guard<std::mutex> lock(m_processMutex);
+	stopProcessingLocked();
+}
+
+void ClapPluginInstance::stopProcessingLocked()
+{
 	if (!m_plugin) { return; }
 	if (m_state.load(std::memory_order_acquire) == State::Processing)
 	{
@@ -523,6 +543,19 @@ void ClapPluginInstance::process(
 	const SampleFrame* sidechainInput)
 {
 	if (!output || frames == 0) { return; }
+
+	// Non-blocking try_lock guarantees zero RT stalls while preventing concurrent
+	// main-thread activate()/deactivate()/destroy() from racing with process().
+	std::unique_lock<std::mutex> lock(m_processMutex, std::try_to_lock);
+	if (!lock.owns_lock())
+	{
+		for (uint32_t i = 0; i < frames; ++i)
+		{
+			output[i][0] = 0.0f;
+			output[i][1] = 0.0f;
+		}
+		return;
+	}
 
 	const auto cur = m_state.load(std::memory_order_acquire);
 	if (!m_plugin || !m_plugin->process || (cur != State::Processing && cur != State::Activated))
@@ -933,6 +966,12 @@ void ClapPluginInstance::setParamChangedCallback(ParamChangedCallback cb)
 	m_paramChangedCb = std::move(cb);
 }
 
+void ClapPluginInstance::setParamRescanCallback(ParamRescanCallback cb)
+{
+	std::lock_guard<std::mutex> lock(m_callbackMutex);
+	m_paramRescanCb = std::move(cb);
+}
+
 // ============================================================================
 // State Serialization
 // ============================================================================
@@ -1167,8 +1206,10 @@ bool ClapPluginInstance::openGui(QWidget* parentContainer)
 
 				const int xfd = x11.connectionNumber(dpy);
 				m_eventSupport->x11Notifier = new QSocketNotifier(xfd, QSocketNotifier::Read);
+				auto alive = m_alive;
 				QObject::connect(m_eventSupport->x11Notifier, &QSocketNotifier::activated,
-					m_eventSupport->x11Notifier, [this]() {
+					m_eventSupport->x11Notifier, [this, alive]() {
+						if (!alive || !alive->load(std::memory_order_acquire)) { return; }
 						pumpXWaylandEvents();
 					});
 
@@ -1319,9 +1360,16 @@ void ClapPluginInstance::pumpXWaylandEvents()
 	}
 	if (shouldClose && m_eventSupport && m_eventSupport->pumpTimer)
 	{
-		QTimer::singleShot(0, m_eventSupport->pumpTimer, [this]() {
+		auto alive = m_alive;
+		QTimer::singleShot(0, m_eventSupport->pumpTimer, [this, alive]() {
+			if (!alive || !alive->load(std::memory_order_acquire)) { return; }
 			closeGui();
-			if (m_guiClosedCb) { m_guiClosedCb(); }
+			GuiClosedCallback cb;
+			{
+				std::lock_guard<std::mutex> lock(m_callbackMutex);
+				cb = m_guiClosedCb;
+			}
+			if (cb) { cb(); }
 		});
 	}
 #endif
@@ -1350,13 +1398,52 @@ bool ClapPluginInstance::getGuiSize(uint32_t& width, uint32_t& height) const
 	return m_extGui->get_size(m_plugin, &width, &height);
 }
 
+void ClapPluginInstance::setGuiResizeCallback(GuiResizeCallback cb)
+{
+	std::lock_guard<std::mutex> lock(m_callbackMutex);
+	m_guiResizeCb = std::move(cb);
+}
+
+void ClapPluginInstance::setGuiClosedCallback(GuiClosedCallback cb)
+{
+	std::lock_guard<std::mutex> lock(m_callbackMutex);
+	m_guiClosedCb = std::move(cb);
+}
+
 void ClapPluginInstance::processMainThreadCallbacks()
 {
-	if (!m_plugin) { return; }
+	if (!m_plugin || !hostIsMainThread(&m_host)) { return; }
+
+	if (m_restartRequested.exchange(false, std::memory_order_acq_rel))
+	{
+		const auto st = m_state.load(std::memory_order_acquire);
+		if ((st == State::Activated || st == State::Processing) && m_maxFrames > 0)
+		{
+			activate(m_sampleRate, 1, m_maxFrames);
+		}
+	}
+
 	if (m_callbackRequested.exchange(false, std::memory_order_acq_rel))
 	{
 		if (m_plugin->on_main_thread) { m_plugin->on_main_thread(m_plugin); }
 	}
+
+	if (m_latencyChangedRequested.exchange(false, std::memory_order_acq_rel))
+	{
+		updateLatency();
+	}
+
+	if (const clap_param_rescan_flags rescanFlags = m_paramsRescanFlags.exchange(0, std::memory_order_acq_rel);
+		rescanFlags != 0)
+	{
+		ParamRescanCallback cb;
+		{
+			std::lock_guard<std::mutex> lock(m_callbackMutex);
+			cb = m_paramRescanCb;
+		}
+		if (cb) { cb(rescanFlags); }
+	}
+
 	if (m_flushRequested.load(std::memory_order_acquire))
 	{
 		const auto st = m_state.load(std::memory_order_acquire);
@@ -1436,7 +1523,7 @@ const void* ClapPluginInstance::hostGetExtension(const clap_host_t*, const char*
 void ClapPluginInstance::hostRequestRestart(const clap_host_t* host)
 {
 	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
-	if (self) { self->m_callbackRequested.store(true, std::memory_order_release); }
+	if (self) { self->m_restartRequested.store(true, std::memory_order_release); }
 }
 
 void ClapPluginInstance::hostRequestProcess(const clap_host_t*) {}
@@ -1475,10 +1562,13 @@ bool ClapPluginInstance::hostIsAudioThread(const clap_host_t* host)
 	return tid != std::thread::id{} && std::this_thread::get_id() == tid;
 }
 
-void ClapPluginInstance::hostParamsRescan(const clap_host_t* host, clap_param_rescan_flags)
+void ClapPluginInstance::hostParamsRescan(const clap_host_t* host, clap_param_rescan_flags flags)
 {
 	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
-	if (self) { self->m_callbackRequested.store(true, std::memory_order_release); }
+	if (self)
+	{
+		self->m_paramsRescanFlags.fetch_or(flags, std::memory_order_acq_rel);
+	}
 }
 
 void ClapPluginInstance::hostParamsClear(const clap_host_t*, clap_id, clap_param_clear_flags) {}
@@ -1492,7 +1582,15 @@ void ClapPluginInstance::hostParamsRequestFlush(const clap_host_t* host)
 void ClapPluginInstance::hostLatencyChanged(const clap_host_t* host)
 {
 	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
-	if (self) { self->updateLatency(); }
+	if (!self) { return; }
+	if (hostIsMainThread(host))
+	{
+		self->updateLatency();
+	}
+	else
+	{
+		self->m_latencyChangedRequested.store(true, std::memory_order_release);
+	}
 }
 
 void ClapPluginInstance::hostStateMarkDirty(const clap_host_t*) {}
@@ -1516,6 +1614,12 @@ bool ClapPluginInstance::hostGuiRequestResize(const clap_host_t* host, uint32_t 
 	qDebug() << "CLAP GUI request_resize:" << QString::fromStdString(self->m_pluginId)
 			 << width << "x" << height;
 
+	GuiResizeCallback resizeCb;
+	{
+		std::lock_guard<std::mutex> lock(self->m_callbackMutex);
+		resizeCb = self->m_guiResizeCb;
+	}
+
 #ifdef OPENLOOPS_HAS_X11_HEADERS
 	if (self->m_eventSupport && self->m_eventSupport->x11Display && self->m_eventSupport->x11Window != 0)
 	{
@@ -1528,7 +1632,7 @@ bool ClapPluginInstance::hostGuiRequestResize(const clap_host_t* host, uint32_t 
 			self->m_eventSupport->x11Width = width;
 			self->m_eventSupport->x11Height = height;
 		}
-		if (self->m_guiResizeCb) { self->m_guiResizeCb(width, height); }
+		if (resizeCb) { resizeCb(width, height); }
 		return true;
 	}
 #endif
@@ -1536,13 +1640,13 @@ bool ClapPluginInstance::hostGuiRequestResize(const clap_host_t* host, uint32_t 
 	if (self->m_guiParentContainer)
 	{
 		self->m_guiParentContainer->setFixedSize(static_cast<int>(width), static_cast<int>(height));
-		if (self->m_guiResizeCb) { self->m_guiResizeCb(width, height); }
+		if (resizeCb) { resizeCb(width, height); }
 		return true;
 	}
 
-	if (self->m_guiResizeCb)
+	if (resizeCb)
 	{
-		self->m_guiResizeCb(width, height);
+		resizeCb(width, height);
 		return true;
 	}
 	return false;
@@ -1559,7 +1663,9 @@ void ClapPluginInstance::hostGuiClosed(const clap_host_t* host, bool wasDestroye
 	if (QCoreApplication* app = QCoreApplication::instance();
 		app && QThread::currentThread() != app->thread())
 	{
-		QMetaObject::invokeMethod(app, [host, wasDestroyed]() {
+		auto alive = self->m_alive;
+		QMetaObject::invokeMethod(app, [alive, host, wasDestroyed]() {
+			if (!alive || !alive->load(std::memory_order_acquire)) { return; }
 			hostGuiClosed(host, wasDestroyed);
 		}, Qt::QueuedConnection);
 		return;
@@ -1577,20 +1683,27 @@ void ClapPluginInstance::hostGuiClosed(const clap_host_t* host, bool wasDestroye
 		self->m_guiOpen = false;
 		self->m_guiFloating = false;
 	}
-	if (self->m_guiClosedCb) { self->m_guiClosedCb(); }
+	GuiClosedCallback closedCb;
+	{
+		std::lock_guard<std::mutex> lock(self->m_callbackMutex);
+		closedCb = self->m_guiClosedCb;
+	}
+	if (closedCb) { closedCb(); }
 }
 
 bool ClapPluginInstance::hostTimerRegister(const clap_host_t* host, uint32_t periodMs, clap_id* timerId)
 {
 	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
-	if (!self || !timerId) { return false; }
+	if (!self || !timerId || !hostIsMainThread(host)) { return false; }
 	self->ensureEventSupport();
 	if (!self->m_eventSupport) { return false; }
 
 	const clap_id id = self->m_eventSupport->nextTimerId++;
 	auto* timer = new QTimer();
 	timer->setInterval(static_cast<int>(std::max<uint32_t>(periodMs, 10u)));
-	QObject::connect(timer, &QTimer::timeout, timer, [self, id]() {
+	auto alive = self->m_alive;
+	QObject::connect(timer, &QTimer::timeout, timer, [self, alive, id]() {
+		if (!alive || !alive->load(std::memory_order_acquire)) { return; }
 		if (self->m_plugin && self->m_extTimerSupport && self->m_extTimerSupport->on_timer)
 		{
 			self->m_extTimerSupport->on_timer(self->m_plugin, id);
@@ -1605,7 +1718,7 @@ bool ClapPluginInstance::hostTimerRegister(const clap_host_t* host, uint32_t per
 bool ClapPluginInstance::hostTimerUnregister(const clap_host_t* host, clap_id timerId)
 {
 	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
-	if (!self || !self->m_eventSupport) { return false; }
+	if (!self || !self->m_eventSupport || !hostIsMainThread(host)) { return false; }
 	auto it = self->m_eventSupport->timers.find(timerId);
 	if (it == self->m_eventSupport->timers.end()) { return false; }
 	if (it->second)
@@ -1620,7 +1733,7 @@ bool ClapPluginInstance::hostTimerUnregister(const clap_host_t* host, clap_id ti
 bool ClapPluginInstance::hostPosixFdRegister(const clap_host_t* host, int fd, clap_posix_fd_flags_t flags)
 {
 	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
-	if (!self || fd < 0) { return false; }
+	if (!self || fd < 0 || !hostIsMainThread(host)) { return false; }
 	self->ensureEventSupport();
 	if (!self->m_eventSupport) { return false; }
 	if (self->m_eventSupport->fdWatches.count(fd) > 0)
@@ -1634,19 +1747,21 @@ bool ClapPluginInstance::hostPosixFdRegister(const clap_host_t* host, int fd, cl
 bool ClapPluginInstance::hostPosixFdModify(const clap_host_t* host, int fd, clap_posix_fd_flags_t flags)
 {
 	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
-	if (!self || !self->m_eventSupport || fd < 0) { return false; }
+	if (!self || !self->m_eventSupport || fd < 0 || !hostIsMainThread(host)) { return false; }
 	auto it = self->m_eventSupport->fdWatches.find(fd);
 	if (it == self->m_eventSupport->fdWatches.end()) { return false; }
 
 	auto& w = it->second;
-	auto syncNotifier = [self, fd](QSocketNotifier*& notifier, QSocketNotifier::Type type,
+	auto alive = self->m_alive;
+	auto syncNotifier = [self, alive, fd](QSocketNotifier*& notifier, QSocketNotifier::Type type,
 		clap_posix_fd_flags_t flagBit, bool enabled) {
 		if (enabled)
 		{
 			if (!notifier)
 			{
 				notifier = new QSocketNotifier(fd, type);
-				QObject::connect(notifier, &QSocketNotifier::activated, notifier, [self, fd, flagBit]() {
+				QObject::connect(notifier, &QSocketNotifier::activated, notifier, [self, alive, fd, flagBit]() {
+					if (!alive || !alive->load(std::memory_order_acquire)) { return; }
 					if (self->m_plugin && self->m_extPosixFdSupport && self->m_extPosixFdSupport->on_fd)
 					{
 						self->m_extPosixFdSupport->on_fd(self->m_plugin, fd, flagBit);
@@ -1673,7 +1788,7 @@ bool ClapPluginInstance::hostPosixFdModify(const clap_host_t* host, int fd, clap
 bool ClapPluginInstance::hostPosixFdUnregister(const clap_host_t* host, int fd)
 {
 	auto* self = static_cast<ClapPluginInstance*>(host->host_data);
-	if (!self || !self->m_eventSupport) { return false; }
+	if (!self || !self->m_eventSupport || !hostIsMainThread(host)) { return false; }
 	auto it = self->m_eventSupport->fdWatches.find(fd);
 	if (it == self->m_eventSupport->fdWatches.end()) { return false; }
 	it->second.clear();

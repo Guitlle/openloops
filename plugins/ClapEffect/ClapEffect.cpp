@@ -17,6 +17,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -115,18 +116,19 @@ ClapFxControlDialog::ClapFxControlDialog(ClapFxControls* controls)
 		connect(m_automateBtn, &QPushButton::clicked, this, &ClapFxControlDialog::automateLastTweaked);
 		headerRow->addWidget(m_automateBtn);
 
-		auto updateAutoBtn = [this](const QString& paramName) {
-			if (!m_automateBtn) { return; }
+		QPointer<ClapFxControlDialog> selfDlg(this);
+		auto updateAutoBtn = [selfDlg](const QString& paramName) {
+			if (!selfDlg || !selfDlg->m_automateBtn) { return; }
 			if (paramName.isEmpty())
 			{
-				m_automateBtn->setText(tr("Automate"));
-				m_automateBtn->setToolTip(tr("Create an automation clip for the last-tweaked parameter"));
+				selfDlg->m_automateBtn->setText(tr("Automate"));
+				selfDlg->m_automateBtn->setToolTip(tr("Create an automation clip for the last-tweaked parameter"));
 			}
 			else
 			{
 				const QString shortName = paramName.size() > 16 ? paramName.left(15) + QStringLiteral("…") : paramName;
-				m_automateBtn->setText(tr("Auto: %1").arg(shortName));
-				m_automateBtn->setToolTip(tr("Create an automation clip for \"%1\" (last tweaked)").arg(paramName));
+				selfDlg->m_automateBtn->setText(tr("Auto: %1").arg(shortName));
+				selfDlg->m_automateBtn->setToolTip(tr("Create an automation clip for \"%1\" (last tweaked)").arg(paramName));
 			}
 		};
 		if (controls->hasLastTweakedParam())
@@ -145,25 +147,28 @@ ClapFxControlDialog::ClapFxControlDialog(ClapFxControls* controls)
 		connect(m_uiBtn, &QPushButton::toggled, this, &ClapFxControlDialog::toggleNativeGui);
 		headerRow->addWidget(m_uiBtn);
 
-		inst->setGuiClosedCallback([this]() {
-			if (m_uiBtn)
+		QPointer<ClapFxControlDialog> selfDlg(this);
+		inst->setGuiClosedCallback([selfDlg]() {
+			if (!selfDlg) { return; }
+			if (selfDlg->m_uiBtn)
 			{
-				QSignalBlocker blocker(m_uiBtn);
-				m_uiBtn->setChecked(false);
-				m_uiBtn->setText(tr("Show UI"));
+				QSignalBlocker blocker(selfDlg->m_uiBtn);
+				selfDlg->m_uiBtn->setChecked(false);
+				selfDlg->m_uiBtn->setText(tr("Show UI"));
 			}
-			if (m_embedHost) { m_embedHost->hide(); }
-			if (m_paramsScroll) { m_paramsScroll->show(); }
+			if (selfDlg->m_embedHost) { selfDlg->m_embedHost->hide(); }
+			if (selfDlg->m_paramsScroll) { selfDlg->m_paramsScroll->show(); }
 		});
-		inst->setGuiResizeCallback([this](uint32_t w, uint32_t h) {
-			if (m_embedHost && m_embedHost->isVisible())
+		inst->setGuiResizeCallback([selfDlg](uint32_t w, uint32_t h) {
+			if (!selfDlg) { return; }
+			if (selfDlg->m_embedHost && selfDlg->m_embedHost->isVisible())
 			{
-				m_embedHost->setFixedSize(static_cast<int>(w), static_cast<int>(h));
-				adjustSize();
+				selfDlg->m_embedHost->setFixedSize(static_cast<int>(w), static_cast<int>(h));
+				selfDlg->adjustSize();
 			}
-			else if (m_guiWindow && m_guiWindow->isVisible())
+			else if (selfDlg->m_guiWindow && selfDlg->m_guiWindow->isVisible())
 			{
-				m_guiWindow->resize(static_cast<int>(w), static_cast<int>(h));
+				selfDlg->m_guiWindow->resize(static_cast<int>(w), static_cast<int>(h));
 			}
 		});
 	}
@@ -318,8 +323,8 @@ void ClapFxControlDialog::toggleNativeGui(bool checked)
 ClapEffect::ClapEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key)
 	: Effect(&clapeffect_plugin_descriptor, parent, key)
 	, m_controls(this, key ? key->attributes["id"] : QString())
-	, m_tmpOutput(Engine::audioEngine()->framesPerPeriod())
-	, m_sidechainInput(Engine::audioEngine()->framesPerPeriod())
+	, m_tmpOutput(std::max<size_t>(Engine::audioEngine()->framesPerPeriod(), 4096u))
+	, m_sidechainInput(std::max<size_t>(Engine::audioEngine()->framesPerPeriod(), 4096u))
 {
 	const auto* inst = m_controls.clapInstance();
 	setOkay(inst != nullptr && inst->isValid());
@@ -330,16 +335,15 @@ Effect::ProcessStatus ClapEffect::processAudioBufferImpl(AudioBuffer& inOut)
 	const f_cnt_t frames = inOut.frames();
 	auto* mainBuf = inOut.interleavedBuffer().asSampleFrames().data();
 
+	auto rtLock = m_controls.tryLockAudio();
+	if (!rtLock.owns_lock()) { return ProcessStatus::ContinueIfNotQuiet; }
+
 	const auto* inst = m_controls.clapInstance();
 	if (inst && inst->hasSidechainInput() && inOut.groupCount() > 1)
 	{
 		const auto scGroup = inOut.groupBuffers(1);
-		if (scGroup.channels() >= 2)
+		if (scGroup.channels() >= 2 && static_cast<size_t>(frames) <= m_sidechainInput.size())
 		{
-			if (static_cast<size_t>(frames) > m_sidechainInput.size())
-			{
-				m_sidechainInput.resize(static_cast<size_t>(frames));
-			}
 			const float* scL = scGroup.buffer(0).data();
 			const float* scR = scGroup.buffer(1).data();
 			for (f_cnt_t f = 0; f < frames; ++f)
@@ -347,10 +351,12 @@ Effect::ProcessStatus ClapEffect::processAudioBufferImpl(AudioBuffer& inOut)
 				m_sidechainInput[f][0] = scL[f];
 				m_sidechainInput[f][1] = scR[f];
 			}
+			rtLock.unlock();
 			return processWithSidechain(mainBuf, m_sidechainInput.data(), frames);
 		}
 	}
 
+	rtLock.unlock();
 	return processWithSidechain(mainBuf, nullptr, frames);
 }
 
@@ -362,12 +368,15 @@ Effect::ProcessStatus ClapEffect::processImpl(SampleFrame* buf, const f_cnt_t fr
 Effect::ProcessStatus ClapEffect::processWithSidechain(
 	SampleFrame* buf, const SampleFrame* sidechain, const f_cnt_t frames)
 {
+	auto rtLock = m_controls.tryLockAudio();
+	if (!rtLock.owns_lock()) { return ProcessStatus::ContinueIfNotQuiet; }
+
 	auto* inst = m_controls.clapInstance();
 	if (!inst || !inst->isValid()) { return ProcessStatus::ContinueIfNotQuiet; }
 
 	if (static_cast<size_t>(frames) > m_tmpOutput.size())
 	{
-		m_tmpOutput.resize(static_cast<size_t>(frames));
+		return ProcessStatus::ContinueIfNotQuiet;
 	}
 
 	m_controls.syncModelsToClap(frames);
