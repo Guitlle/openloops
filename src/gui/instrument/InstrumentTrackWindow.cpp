@@ -413,16 +413,12 @@ void InstrumentTrackWindow::modelChanged()
 	{
 		m_modulatorRackView->setTrack(m_track);
 	}
+	QObject::disconnect(m_modRackConn);
 	if (auto* rack = m_track->modulatorRack())
 	{
-		disconnect(rack, &ModulatorRack::rackChanged, this, nullptr);
-		connect(rack, &ModulatorRack::rackChanged, this, [this]() {
+		m_modRackConn = connect(rack, &ModulatorRack::rackChanged, this, [this]() {
 			updateModToggleBadge();
 		});
-		if (!rack->isEmpty() && m_modToggleBtn && !m_modToggleBtn->isChecked())
-		{
-			m_modToggleBtn->setChecked(true);
-		}
 	}
 	updateModToggleBadge();
 	m_midiView->setModel(&m_track->m_midiPort);
@@ -786,10 +782,13 @@ void InstrumentTrackWindow::viewPrevInstrument()
 
 void InstrumentTrackWindow::adjustTabSize(QWidget *w)
 {
-	// "-1" :
-	// in "TabWidget::addTab", under "Position tab's window", the widget is
-	// moved up by 1 pixel
-	w->resize(width() - 4, height() - 180);
+	if (!w) { return; }
+	// Subtract visible ModulatorRackView height so tab contents never overlap the inline MOD bay
+	const int modHeight = (m_modulatorRackView && m_modulatorRackView->isVisible())
+		? m_modulatorRackView->height()
+		: 0;
+	const int tabContentH = std::max(120, height() - 180 - modHeight);
+	w->resize(width() - 4, tabContentH);
 	w->update();
 }
 
@@ -837,6 +836,13 @@ void InstrumentTrackWindow::updateModToggleBadge()
 
 void InstrumentTrackWindow::updateSubWindow()
 {
+	if (layout()) { layout()->invalidate(); }
+	updateGeometry();
+
+	const int modExtraH = (m_modulatorRackView && m_modulatorRackView->isVisible())
+		? m_modulatorRackView->sizeHint().height()
+		: 0;
+
 	auto subWindow = findSubWindowInParents();
 	if (subWindow && m_instrumentView)
 	{
@@ -846,7 +852,7 @@ void InstrumentTrackWindow::updateSubWindow()
 		{
 			// TODO As of writing SlicerT is the only resizable instrument. Is this code specific to SlicerT?
 			// TODO Expand extraSpace in terms of specific widget sizes or replace with QLayout::setSizeConstraint.
-			const auto extraSpace = QSize(12, 208);
+			const auto extraSpace = QSize(12, 208 + modExtraH);
 			setMaximumSize(m_instrumentView->maximumSize() + extraSpace);
 			setMinimumSize(m_instrumentView->minimumSize() + extraSpace);
 		}
@@ -872,6 +878,12 @@ void InstrumentTrackWindow::updateSubWindow()
 		{
 			subWin->updateTitleBar();
 		}
+	}
+	else if (m_instrumentView && !m_instrumentView->isResizable())
+	{
+		setMinimumSize(sizeHint());
+		setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+		resize(sizeHint());
 	}
 }
 

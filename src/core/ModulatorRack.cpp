@@ -294,7 +294,11 @@ void ModulatorRack::restoreSnapshot(const UndoSnapshot& snap)
 	m_modulators = snap.modulators;
 	m_routes = snap.routes;
 	syncConfigToRt(false);
-	ModulationRouter::instance()->updateVisualTimerState();
+	if (auto* router = ModulationRouter::instance())
+	{
+		router->updateVisualTimerState();
+		router->notifyVisualRepaint();
+	}
 	emit rackChanged();
 }
 
@@ -370,7 +374,7 @@ uint32_t ModulatorRack::addModulator(const ModulatorConfig& config)
 	m_modulators.push_back(sanitized);
 	syncConfigToRt(false);
 	recordUndo(tr("Add Modulator: %1").arg(sanitized.name), std::move(before));
-	ModulationRouter::instance()->updateVisualTimerState();
+	if (auto* router = ModulationRouter::instance()) { router->updateVisualTimerState(); }
 	emit rackChanged();
 	return sanitized.id;
 }
@@ -404,7 +408,11 @@ bool ModulatorRack::removeModulator(size_t index)
 	m_modulators.erase(m_modulators.begin() + static_cast<ptrdiff_t>(index));
 	syncConfigToRt(false);
 	recordUndo(tr("Remove Modulator: %1").arg(modName), std::move(before));
-	ModulationRouter::instance()->updateVisualTimerState();
+	if (auto* router = ModulationRouter::instance())
+	{
+		router->updateVisualTimerState();
+		router->notifyVisualRepaint();
+	}
 	emit rackChanged();
 	return true;
 }
@@ -446,6 +454,7 @@ bool ModulatorRack::setModulatorEnabled(size_t index, bool enabled)
 	syncConfigToRt(false);
 	recordUndo(enabled ? tr("Enable Modulator: %1").arg(modName) : tr("Bypass Modulator: %1").arg(modName),
 		std::move(before));
+	if (auto* router = ModulationRouter::instance()) { router->notifyVisualRepaint(); }
 	emit rackChanged();
 	return true;
 }
@@ -469,10 +478,10 @@ bool ModulatorRack::setMacroValue(uint32_t modId, float value, bool recordUndoSt
 	return true;
 }
 
-void ModulatorRack::clear()
+void ModulatorRack::clear(bool recordUndoStep)
 {
 	if (m_modulators.empty() && m_routes.empty()) { return; }
-	UndoSnapshot before = captureSnapshot();
+	UndoSnapshot before = recordUndoStep ? captureSnapshot() : UndoSnapshot{};
 	if (auto* router = ModulationRouter::instance(); router && router->mappingRack() == this)
 	{
 		router->endMapping();
@@ -484,8 +493,15 @@ void ModulatorRack::clear()
 	m_modulators.clear();
 	m_routes.clear();
 	syncConfigToRt(true);
-	recordUndo(tr("Clear Modulators"), std::move(before));
-	ModulationRouter::instance()->updateVisualTimerState();
+	if (recordUndoStep)
+	{
+		recordUndo(tr("Clear Modulators"), std::move(before));
+	}
+	if (auto* router = ModulationRouter::instance())
+	{
+		router->updateVisualTimerState();
+		router->notifyVisualRepaint();
+	}
 	emit rackChanged();
 }
 
@@ -536,7 +552,11 @@ bool ModulatorRack::setRoute(uint32_t modId, AutomatableModel* target, float dep
 				.arg(static_cast<int>(std::lround(clamped * 100.0f))),
 			std::move(before));
 	}
-	ModulationRouter::instance()->updateVisualTimerState();
+	if (auto* router = ModulationRouter::instance())
+	{
+		router->updateVisualTimerState();
+		router->notifyVisualRepaint();
+	}
 	emit rackChanged();
 	return true;
 }
@@ -557,7 +577,11 @@ bool ModulatorRack::removeRoute(uint32_t modId, AutomatableModel* target, bool r
 	{
 		recordUndo(tr("Unmap Modulation: %1").arg(tLabel), std::move(before));
 	}
-	ModulationRouter::instance()->updateVisualTimerState();
+	if (auto* router = ModulationRouter::instance())
+	{
+		router->updateVisualTimerState();
+		router->notifyVisualRepaint();
+	}
 	emit rackChanged();
 	return true;
 }
@@ -580,7 +604,11 @@ void ModulatorRack::removeRoutesForTarget(AutomatableModel* target, bool recordU
 	{
 		recordUndo(tr("Clear Modulations: %1").arg(buildTargetLabel(target)), std::move(before));
 	}
-	ModulationRouter::instance()->updateVisualTimerState();
+	if (auto* router = ModulationRouter::instance())
+	{
+		router->updateVisualTimerState();
+		router->notifyVisualRepaint();
+	}
 	emit rackChanged();
 }
 
@@ -635,7 +663,22 @@ void ModulatorRack::copyLiveScope(size_t index, std::array<float, kScopeSamples>
 	}
 }
 
-void ModulatorRack::detachDestroyedModel(AutomatableModel* model)
+void ModulatorRack::detachDestroyedModelRt(AutomatableModel* model) noexcept
+{
+	if (!model) { return; }
+	std::lock_guard<std::mutex> lock(m_rtMutex);
+	size_t write = 0;
+	for (size_t i = 0; i < m_rtRouteCount; ++i)
+	{
+		if (m_rtRoutes[i].target != model)
+		{
+			m_rtRoutes[write++] = m_rtRoutes[i];
+		}
+	}
+	m_rtRouteCount = write;
+}
+
+void ModulatorRack::detachDestroyedModelUi(AutomatableModel* model)
 {
 	if (!model) { return; }
 	bool changed = false;
@@ -650,18 +693,6 @@ void ModulatorRack::detachDestroyedModel(AutomatableModel* model)
 		{
 			++it;
 		}
-	}
-	{
-		std::lock_guard<std::mutex> lock(m_rtMutex);
-		size_t write = 0;
-		for (size_t i = 0; i < m_rtRouteCount; ++i)
-		{
-			if (m_rtRoutes[i].target != model)
-			{
-				m_rtRoutes[write++] = m_rtRoutes[i];
-			}
-		}
-		m_rtRouteCount = write;
 	}
 	if (changed)
 	{
@@ -1071,7 +1102,7 @@ void ModulatorRack::loadSettings(const QDomElement& element)
 			if (savedTarget == 0) { continue; }
 			ModulatorRoute r;
 			r.modId = cfg.id;
-			r.savedTargetId = ProjectJournal::idFromSave(savedTarget);
+			r.savedTargetId = savedTarget;
 			r.depth = std::clamp(rel.attribute(QStringLiteral("depth"), QStringLiteral("0.35")).toFloat(), -1.0f, 1.0f);
 			r.targetLabel = rel.attribute(QStringLiteral("label"));
 			m_routes.push_back(std::move(r));
@@ -1080,7 +1111,7 @@ void ModulatorRack::loadSettings(const QDomElement& element)
 
 	resolveTargetIds();
 	syncConfigToRt(true);
-	ModulationRouter::instance()->updateVisualTimerState();
+	if (auto* router = ModulationRouter::instance()) { router->updateVisualTimerState(); }
 	emit rackChanged();
 }
 
@@ -1093,21 +1124,29 @@ void ModulatorRack::resolveTargetIds()
 	{
 		if (!r.target && r.savedTargetId != 0)
 		{
-			if (auto* jo = journal->journallingObject(r.savedTargetId))
+			// Mirror AutomationClip::resolveAllIDs(): freshly loaded XML models have raw saved IDs
+			// (without EO_ID_MSB), whereas existing in-memory models have EO_ID_MSB set.
+			JournallingObject* jo = journal->journallingObject(r.savedTargetId);
+			if (!dynamic_cast<AutomatableModel*>(jo))
 			{
-				if (auto* m = dynamic_cast<AutomatableModel*>(jo))
-				{
-					r.target = m;
-					if (r.targetLabel.isEmpty()) { r.targetLabel = buildTargetLabel(m); }
-					anyResolved = true;
-				}
+				jo = journal->journallingObject(ProjectJournal::idFromSave(r.savedTargetId));
+			}
+			if (!dynamic_cast<AutomatableModel*>(jo))
+			{
+				jo = journal->journallingObject(ProjectJournal::idToSave(r.savedTargetId));
+			}
+			if (auto* m = dynamic_cast<AutomatableModel*>(jo))
+			{
+				r.target = m;
+				if (r.targetLabel.isEmpty()) { r.targetLabel = buildTargetLabel(m); }
+				anyResolved = true;
 			}
 		}
 	}
 	if (anyResolved)
 	{
 		syncConfigToRt(false);
-		ModulationRouter::instance()->updateVisualTimerState();
+		if (auto* router = ModulationRouter::instance()) { router->updateVisualTimerState(); }
 		emit rackChanged();
 	}
 }
@@ -1116,8 +1155,17 @@ void ModulatorRack::resolveTargetIds()
 // ModulationRouter
 // ============================================================================
 
+namespace
+{
+std::atomic<bool> s_routerDestroyed{false};
+}
+
 ModulationRouter* ModulationRouter::instance()
 {
+	if (s_routerDestroyed.load(std::memory_order_acquire))
+	{
+		return nullptr;
+	}
 	static ModulationRouter s_router;
 	return &s_router;
 }
@@ -1127,6 +1175,18 @@ ModulationRouter::ModulationRouter(QObject* parent)
 {
 	m_visualTimer.setInterval(33); // ~30 fps for live knob modulation arcs & scopes
 	connect(&m_visualTimer, &QTimer::timeout, this, &ModulationRouter::modulationVisualTick);
+	if (auto* app = QCoreApplication::instance())
+	{
+		connect(app, &QCoreApplication::aboutToQuit, this, [this]() {
+			m_visualTimer.stop();
+		});
+	}
+}
+
+ModulationRouter::~ModulationRouter()
+{
+	s_routerDestroyed.store(true, std::memory_order_release);
+	m_visualTimer.stop();
 }
 
 void ModulationRouter::registerRack(ModulatorRack* rack)
@@ -1142,20 +1202,23 @@ void ModulationRouter::registerRack(ModulatorRack* rack)
 void ModulationRouter::unregisterRack(ModulatorRack* rack)
 {
 	if (!rack) { return; }
-	if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
 	{
 		std::lock_guard<std::mutex> lock(m_registryMutex);
 		m_racks.erase(std::remove(m_racks.begin(), m_racks.end(), rack), m_racks.end());
 	}
-	if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
 	updateVisualTimerState();
 }
 
 void ModulationRouter::unregisterModel(AutomatableModel* model)
 {
 	if (!model) { return; }
+	// Lock-free fast-path: skip mutex & allocations when no modulation routes exist anywhere
+	if (!m_hasAnyRoutes.load(std::memory_order_acquire) && !model->hasActiveModulation())
+	{
+		return;
+	}
+
 	std::vector<QPointer<ModulatorRack>> racksCopy;
-	if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
 	{
 		std::lock_guard<std::mutex> lock(m_registryMutex);
 		size_t write = 0;
@@ -1168,13 +1231,20 @@ void ModulationRouter::unregisterModel(AutomatableModel* model)
 		}
 		m_prevActiveCount = write;
 		racksCopy.reserve(m_racks.size());
-		for (ModulatorRack* rack : m_racks) { racksCopy.emplace_back(rack); }
+		for (ModulatorRack* rack : m_racks)
+		{
+			if (!rack) { continue; }
+			// Phase 1 (under m_registryMutex -> m_rtMutex): strip RT pointer immediately (zero race window)
+			rack->detachDestroyedModelRt(model);
+			racksCopy.emplace_back(rack);
+		}
 	}
+	// Phase 2 (outside m_registryMutex): update UI routes vector & emit rackChanged safely
 	for (const auto& rack : racksCopy)
 	{
-		if (rack) { rack->detachDestroyedModel(model); }
+		if (rack) { rack->detachDestroyedModelUi(model); }
 	}
-	if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
+	updateVisualTimerState();
 }
 
 void ModulationRouter::resolveAllTargets()
@@ -1194,7 +1264,6 @@ void ModulationRouter::resolveAllTargets()
 
 void ModulationRouter::clearAllModulationStates()
 {
-	if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
 	{
 		std::lock_guard<std::mutex> lock(m_registryMutex);
 		for (size_t i = 0; i < m_prevActiveCount; ++i)
@@ -1206,9 +1275,9 @@ void ModulationRouter::clearAllModulationStates()
 		}
 		m_prevActiveCount = 0;
 	}
-	if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
 	endMapping();
 	updateVisualTimerState();
+	notifyVisualRepaint();
 }
 
 void ModulationRouter::processAllPeriods(f_cnt_t frames, double bpm, sample_rate_t sampleRate) noexcept
@@ -1337,7 +1406,7 @@ void ModulationRouter::clearAllRoutesForTarget(AutomatableModel* target)
 
 bool ModulationRouter::hasAnyRoutesForTarget(const AutomatableModel* target) const
 {
-	if (!target) { return false; }
+	if (!target || !m_hasAnyRoutes.load(std::memory_order_acquire)) { return false; }
 	std::lock_guard<std::mutex> lock(m_registryMutex);
 	for (const ModulatorRack* r : m_racks)
 	{
@@ -1350,27 +1419,39 @@ bool ModulationRouter::hasAnyRoutesForTarget(const AutomatableModel* target) con
 	return false;
 }
 
-void ModulationRouter::updateVisualTimerState()
+void ModulationRouter::notifyVisualRepaint()
 {
 	auto* app = QCoreApplication::instance();
-	if (!app) { return; }
+	if (!app || s_routerDestroyed.load(std::memory_order_acquire)) { return; }
 	if (QThread::currentThread() != app->thread())
 	{
-		QMetaObject::invokeMethod(this, &ModulationRouter::updateVisualTimerState, Qt::QueuedConnection);
+		QMetaObject::invokeMethod(this, &ModulationRouter::modulationVisualTick, Qt::QueuedConnection);
 		return;
 	}
+	emit modulationVisualTick();
+}
 
+void ModulationRouter::updateVisualTimerState()
+{
 	bool anyModulators = false;
+	bool anyRoutes = false;
 	{
 		std::lock_guard<std::mutex> lock(m_registryMutex);
 		for (const ModulatorRack* r : m_racks)
 		{
-			if (r && !r->isEmpty())
-			{
-				anyModulators = true;
-				break;
-			}
+			if (!r) { continue; }
+			if (!r->isEmpty()) { anyModulators = true; }
+			if (r->routeCount() > 0) { anyRoutes = true; }
 		}
+	}
+	m_hasAnyRoutes.store(anyRoutes, std::memory_order_release);
+
+	auto* app = QCoreApplication::instance();
+	if (!app || s_routerDestroyed.load(std::memory_order_acquire)) { return; }
+	if (QThread::currentThread() != app->thread())
+	{
+		QMetaObject::invokeMethod(this, &ModulationRouter::updateVisualTimerState, Qt::QueuedConnection);
+		return;
 	}
 
 	if (anyModulators && !m_visualTimer.isActive())

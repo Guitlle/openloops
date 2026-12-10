@@ -113,9 +113,15 @@ void Knob::initUi( const QString & _name )
 	if (auto* router = ModulationRouter::instance())
 	{
 		connect(router, &ModulationRouter::modulationVisualTick, this, [this]() {
-			if (isVisible() && model() && model()->hasActiveModulation())
+			const bool hasMod = model() && model()->hasActiveModulation();
+			if (isVisible() && (hasMod || m_hadActiveModulation))
 			{
+				m_hadActiveModulation = hasMod;
 				update();
+			}
+			else
+			{
+				m_hadActiveModulation = hasMod;
 			}
 		});
 		connect(router, &ModulationRouter::mappingChanged, this, [this]() {

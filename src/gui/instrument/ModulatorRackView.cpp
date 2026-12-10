@@ -121,11 +121,17 @@ private:
 class StepBarsWidget : public QWidget
 {
 public:
-	StepBarsWidget(ModulatorRack* rack, size_t modIndex, std::function<void(int, float)> onStepEdited, QWidget* parent = nullptr)
+	StepBarsWidget(
+		ModulatorRack* rack,
+		uint32_t modId,
+		std::function<void(int, float)> onStepEdited,
+		std::function<void(const std::array<float, 16>&)> onDragFinished,
+		QWidget* parent = nullptr)
 		: QWidget(parent)
 		, m_rack(rack)
-		, m_modIndex(modIndex)
+		, m_modId(modId)
 		, m_onStepEdited(std::move(onStepEdited))
+		, m_onDragFinished(std::move(onDragFinished))
 	{
 		setFixedHeight(32);
 		setMinimumWidth(140);
@@ -142,14 +148,14 @@ protected:
 		p.setPen(QColor(34, 44, 62));
 		p.drawRoundedRect(r, 3, 3);
 
-		if (!m_rack || m_modIndex >= m_rack->modulatorCount()) { return; }
-		const auto& cfg = m_rack->modulators()[m_modIndex];
-		const int steps = std::clamp(cfg.stepCount, 2, 16);
+		const auto* cfg = m_rack ? m_rack->findModulator(m_modId) : nullptr;
+		if (!cfg) { return; }
+		const int steps = std::clamp(cfg->stepCount, 2, 16);
 		const double bw = static_cast<double>(r.width() - 4) / static_cast<double>(steps);
 
 		for (int i = 0; i < steps; ++i)
 		{
-			const float val = std::clamp(cfg.stepValues[static_cast<size_t>(i)], 0.0f, 1.0f);
+			const float val = std::clamp(cfg->stepValues[static_cast<size_t>(i)], 0.0f, 1.0f);
 			const int x = static_cast<int>(r.left() + 2 + i * bw);
 			const int w = std::max(2, static_cast<int>(bw) - 2);
 			const int barH = std::max(2, static_cast<int>(val * (r.height() - 6)));
@@ -158,18 +164,34 @@ protected:
 		}
 	}
 
-	void mousePressEvent(QMouseEvent* ev) override { handlePointer(ev); }
+	void mousePressEvent(QMouseEvent* ev) override
+	{
+		if (const auto* cfg = m_rack ? m_rack->findModulator(m_modId) : nullptr)
+		{
+			m_startValues = cfg->stepValues;
+			m_dragging = true;
+		}
+		handlePointer(ev);
+	}
 	void mouseMoveEvent(QMouseEvent* ev) override
 	{
 		if (ev->buttons() & Qt::LeftButton) { handlePointer(ev); }
+	}
+	void mouseReleaseEvent(QMouseEvent*) override
+	{
+		if (m_dragging)
+		{
+			m_dragging = false;
+			if (m_onDragFinished) { m_onDragFinished(m_startValues); }
+		}
 	}
 
 private:
 	void handlePointer(QMouseEvent* ev)
 	{
-		if (!m_rack || m_modIndex >= m_rack->modulatorCount() || !m_onStepEdited) { return; }
-		const auto& cfg = m_rack->modulators()[m_modIndex];
-		const int steps = std::clamp(cfg.stepCount, 2, 16);
+		const auto* cfg = m_rack ? m_rack->findModulator(m_modId) : nullptr;
+		if (!cfg || !m_onStepEdited) { return; }
+		const int steps = std::clamp(cfg->stepCount, 2, 16);
 		const double relX = std::clamp(static_cast<double>(ev->position().x()) / std::max(1, width()), 0.0, 0.9999);
 		const int stepIdx = std::clamp(static_cast<int>(relX * steps), 0, steps - 1);
 		const float relY = static_cast<float>(std::clamp(1.0 - (ev->position().y() / std::max(1, height())), 0.0, 1.0));
@@ -178,8 +200,11 @@ private:
 	}
 
 	QPointer<ModulatorRack> m_rack;
-	size_t m_modIndex = 0;
+	uint32_t m_modId = 0;
 	std::function<void(int, float)> m_onStepEdited;
+	std::function<void(const std::array<float, 16>&)> m_onDragFinished;
+	std::array<float, 16> m_startValues{};
+	bool m_dragging = false;
 };
 
 } // namespace
@@ -462,8 +487,10 @@ QWidget* ModulatorRackView::createModulatorCard(size_t index, const ModulatorCon
 	enBtn->setStyleSheet(QStringLiteral(
 		"QPushButton { background: transparent; border: none; color: %1; font-size: 11px; padding: 0; }")
 		.arg(cfg.enabled ? QStringLiteral("#38BDF8") : QStringLiteral("#475569")));
-	connect(enBtn, &QPushButton::clicked, this, [this, index, enabled = !cfg.enabled]() {
-		if (m_rack) { m_rack->setModulatorEnabled(index, enabled); }
+	connect(enBtn, &QPushButton::clicked, this, [this, modId, enabled = !cfg.enabled]() {
+		if (!m_rack) { return; }
+		const int idx = m_rack->indexOfModulator(modId);
+		if (idx >= 0) { m_rack->setModulatorEnabled(static_cast<size_t>(idx), enabled); }
 	});
 
 	auto* nameBtn = new QPushButton(cfg.name, card);
@@ -496,8 +523,8 @@ QWidget* ModulatorRackView::createModulatorCard(size_t index, const ModulatorCon
 	delBtn->setStyleSheet(QStringLiteral(
 		"QPushButton { background: transparent; border: none; color: #64748B; font-size: 12px; padding: 0; }"
 		"QPushButton:hover { color: #F87171; }"));
-	connect(delBtn, &QPushButton::clicked, this, [this, index]() {
-		if (m_rack) { m_rack->removeModulator(index); }
+	connect(delBtn, &QPushButton::clicked, this, [this, modId]() {
+		if (m_rack) { m_rack->removeModulatorById(modId); }
 	});
 
 	hdr->addWidget(enBtn);
@@ -506,24 +533,42 @@ QWidget* ModulatorRackView::createModulatorCard(size_t index, const ModulatorCon
 	hdr->addWidget(delBtn);
 	vbox->addLayout(hdr);
 
-	auto updateCfg = [this, index](auto&& mutator, bool recordUndo = true) {
-		if (!m_rack || index >= m_rack->modulatorCount()) { return; }
-		ModulatorConfig c = m_rack->modulators()[index];
+	auto updateCfg = [this, modId](auto&& mutator, bool recordUndo = true) {
+		if (!m_rack) { return; }
+		const int idx = m_rack->indexOfModulator(modId);
+		if (idx < 0) { return; }
+		ModulatorConfig c = m_rack->modulators()[static_cast<size_t>(idx)];
 		mutator(c);
 		m_updatingFromUi = true;
-		m_rack->setModulatorConfig(index, c, recordUndo);
+		m_rack->setModulatorConfig(static_cast<size_t>(idx), c, recordUndo);
 		m_updatingFromUi = false;
 	};
 
 	// Live scope or interactive StepSeq bars
 	if (cfg.type == ModulatorType::StepSeq)
 	{
-		auto* stepBars = new StepBarsWidget(m_rack, index,
+		auto* stepBars = new StepBarsWidget(
+			m_rack,
+			modId,
 			[updateCfg](int stepIdx, float val) {
 				updateCfg([stepIdx, val](ModulatorConfig& c) {
 					c.stepValues[static_cast<size_t>(stepIdx)] = val;
 				}, false);
-			}, card);
+			},
+			[this, modId](const std::array<float, 16>& startVals) {
+				if (!m_rack) { return; }
+				const int idx = m_rack->indexOfModulator(modId);
+				if (idx < 0) { return; }
+				ModulatorConfig finalCfg = m_rack->modulators()[static_cast<size_t>(idx)];
+				if (finalCfg.stepValues == startVals) { return; }
+				ModulatorConfig beforeCfg = finalCfg;
+				beforeCfg.stepValues = startVals;
+				m_updatingFromUi = true;
+				m_rack->setModulatorConfig(static_cast<size_t>(idx), beforeCfg, false);
+				m_rack->setModulatorConfig(static_cast<size_t>(idx), finalCfg, true);
+				m_updatingFromUi = false;
+			},
+			card);
 		vbox->addWidget(stepBars);
 	}
 	else
@@ -561,11 +606,13 @@ QWidget* ModulatorRackView::createModulatorCard(size_t index, const ModulatorCon
 			auto* biBtn = new QPushButton(cfg.bipolar ? QStringLiteral("±") : QStringLiteral("+"), card);
 			biBtn->setFixedSize(22, 18);
 			biBtn->setToolTip(cfg.bipolar ? tr("Bipolar (-1..+1)") : tr("Unipolar (0..+1)"));
-			connect(biBtn, &QPushButton::clicked, this, [this, index, nextBi = !cfg.bipolar]() {
-				if (!m_rack || index >= m_rack->modulatorCount()) { return; }
-				ModulatorConfig c = m_rack->modulators()[index];
+			connect(biBtn, &QPushButton::clicked, this, [this, modId, nextBi = !cfg.bipolar]() {
+				if (!m_rack) { return; }
+				const int idx = m_rack->indexOfModulator(modId);
+				if (idx < 0) { return; }
+				ModulatorConfig c = m_rack->modulators()[static_cast<size_t>(idx)];
 				c.bipolar = nextBi;
-				m_rack->setModulatorConfig(index, c, true);
+				m_rack->setModulatorConfig(static_cast<size_t>(idx), c, true);
 			});
 
 			auto* rtBtn = new QPushButton(QStringLiteral("R"), card);
@@ -641,10 +688,21 @@ QWidget* ModulatorRackView::createModulatorCard(size_t index, const ModulatorCon
 			gainSb->setDecimals(1);
 			gainSb->setSuffix(QStringLiteral("x"));
 			gainSb->setValue(cfg.envGain);
+			gainSb->setProperty("committedVal", static_cast<double>(cfg.envGain));
 			gainSb->setFixedWidth(48);
 			gainSb->setToolTip(tr("Envelope Follower sensitivity gain"));
 			connect(gainSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [updateCfg](double v) {
 				updateCfg([v](ModulatorConfig& c) { c.envGain = static_cast<float>(v); }, false);
+			});
+			connect(gainSb, &QDoubleSpinBox::editingFinished, this, [updateCfg, gainSb]() {
+				const float prev = static_cast<float>(gainSb->property("committedVal").toDouble());
+				const float cur = static_cast<float>(gainSb->value());
+				if (std::abs(cur - prev) > 1e-4f)
+				{
+					updateCfg([prev](ModulatorConfig& c) { c.envGain = prev; }, false);
+					updateCfg([cur](ModulatorConfig& c) { c.envGain = cur; }, true);
+					gainSb->setProperty("committedVal", static_cast<double>(cur));
+				}
 			});
 
 			auto* invBtn = new QPushButton(tr("Duck"), card);
@@ -652,8 +710,13 @@ QWidget* ModulatorRackView::createModulatorCard(size_t index, const ModulatorCon
 			invBtn->setChecked(cfg.envInvert);
 			invBtn->setFixedHeight(18);
 			invBtn->setToolTip(tr("Invert envelope (sidechain ducking)"));
-			connect(invBtn, &QPushButton::toggled, this, [updateCfg](bool on) {
-				updateCfg([on](ModulatorConfig& c) { c.envInvert = on; });
+			connect(invBtn, &QPushButton::toggled, this, [this, modId](bool on) {
+				if (!m_rack) { return; }
+				const int idx = m_rack->indexOfModulator(modId);
+				if (idx < 0) { return; }
+				ModulatorConfig c = m_rack->modulators()[static_cast<size_t>(idx)];
+				c.envInvert = on;
+				m_rack->setModulatorConfig(static_cast<size_t>(idx), c, true);
 			});
 
 			ctrlRow->addWidget(srcCombo);
@@ -676,11 +739,13 @@ QWidget* ModulatorRackView::createModulatorCard(size_t index, const ModulatorCon
 			const int stIdx = stepsCombo->findData(cfg.stepCount);
 			stepsCombo->setCurrentIndex(stIdx >= 0 ? stIdx : 1);
 			stepsCombo->setFixedWidth(48);
-			connect(stepsCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, index, stepsCombo](int idx) {
-				if (!m_rack || index >= m_rack->modulatorCount()) { return; }
-				ModulatorConfig c = m_rack->modulators()[index];
+			connect(stepsCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, modId, stepsCombo](int idx) {
+				if (!m_rack) { return; }
+				const int mIdx = m_rack->indexOfModulator(modId);
+				if (mIdx < 0) { return; }
+				ModulatorConfig c = m_rack->modulators()[static_cast<size_t>(mIdx)];
 				c.stepCount = stepsCombo->itemData(idx).toInt();
-				m_rack->setModulatorConfig(index, c, true);
+				m_rack->setModulatorConfig(static_cast<size_t>(mIdx), c, true);
 			});
 
 			auto* smSb = new QDoubleSpinBox(card);
@@ -688,10 +753,21 @@ QWidget* ModulatorRackView::createModulatorCard(size_t index, const ModulatorCon
 			smSb->setSingleStep(0.1);
 			smSb->setDecimals(1);
 			smSb->setValue(cfg.smooth);
+			smSb->setProperty("committedVal", static_cast<double>(cfg.smooth));
 			smSb->setFixedWidth(44);
 			smSb->setToolTip(tr("Step glide smoothing"));
 			connect(smSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [updateCfg](double v) {
 				updateCfg([v](ModulatorConfig& c) { c.smooth = static_cast<float>(v); }, false);
+			});
+			connect(smSb, &QDoubleSpinBox::editingFinished, this, [updateCfg, smSb]() {
+				const float prev = static_cast<float>(smSb->property("committedVal").toDouble());
+				const float cur = static_cast<float>(smSb->value());
+				if (std::abs(cur - prev) > 1e-4f)
+				{
+					updateCfg([prev](ModulatorConfig& c) { c.smooth = prev; }, false);
+					updateCfg([cur](ModulatorConfig& c) { c.smooth = cur; }, true);
+					smSb->setProperty("committedVal", static_cast<double>(cur));
+				}
 			});
 
 			ctrlRow->addWidget(rateCombo);
@@ -714,19 +790,32 @@ QWidget* ModulatorRackView::createModulatorCard(size_t index, const ModulatorCon
 			smSb->setSingleStep(0.1);
 			smSb->setDecimals(1);
 			smSb->setValue(cfg.smooth);
+			smSb->setProperty("committedVal", static_cast<double>(cfg.smooth));
 			smSb->setFixedWidth(46);
 			smSb->setToolTip(tr("Smoothness (0 = S&H steps, 1 = organic drift)"));
 			connect(smSb, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [updateCfg](double v) {
 				updateCfg([v](ModulatorConfig& c) { c.smooth = static_cast<float>(v); }, false);
 			});
+			connect(smSb, &QDoubleSpinBox::editingFinished, this, [updateCfg, smSb]() {
+				const float prev = static_cast<float>(smSb->property("committedVal").toDouble());
+				const float cur = static_cast<float>(smSb->value());
+				if (std::abs(cur - prev) > 1e-4f)
+				{
+					updateCfg([prev](ModulatorConfig& c) { c.smooth = prev; }, false);
+					updateCfg([cur](ModulatorConfig& c) { c.smooth = cur; }, true);
+					smSb->setProperty("committedVal", static_cast<double>(cur));
+				}
+			});
 
 			auto* biBtn = new QPushButton(cfg.bipolar ? QStringLiteral("±") : QStringLiteral("+"), card);
 			biBtn->setFixedSize(22, 18);
-			connect(biBtn, &QPushButton::clicked, this, [this, index, nextBi = !cfg.bipolar]() {
-				if (!m_rack || index >= m_rack->modulatorCount()) { return; }
-				ModulatorConfig c = m_rack->modulators()[index];
+			connect(biBtn, &QPushButton::clicked, this, [this, modId, nextBi = !cfg.bipolar]() {
+				if (!m_rack) { return; }
+				const int idx = m_rack->indexOfModulator(modId);
+				if (idx < 0) { return; }
+				ModulatorConfig c = m_rack->modulators()[static_cast<size_t>(idx)];
 				c.bipolar = nextBi;
-				m_rack->setModulatorConfig(index, c, true);
+				m_rack->setModulatorConfig(static_cast<size_t>(idx), c, true);
 			});
 
 			ctrlRow->addWidget(rateCombo);

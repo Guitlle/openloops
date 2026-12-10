@@ -130,6 +130,8 @@ private:
 
 	void paintLevels(QPaintEvent* ev, QPainter& painter, bool linear = false);
 	void paintFaderTicks(QPainter& painter);
+	void drawModulationOverlay(QPainter& painter);
+	int calculateYForValue(float val) const;
 
 	float determineAdjustmentDelta(const Qt::KeyboardModifiers & modifiers) const;
 	void adjustModelByDBDelta(float value);
@@ -192,6 +194,12 @@ private:
 	QColor m_unityMarker {63, 63, 63, 255};
 
 	bool m_renderUnityLine {true};
+	bool m_modMappingDrag {false};
+	bool m_modMappingDragged {false};
+	int m_modDragStartY {0};
+	float m_modStartDepth {0.0f};
+	float m_modCurrentDepth {0.0f};
+	bool m_hadActiveModulation {false};
 } ;
 
 

@@ -328,11 +328,26 @@ void ClapControlBase::syncModelsToClap(f_cnt_t frames)
 
 		if (p.info.isModulatable())
 		{
-			const float baseV = p.model->baseValue();
-			if (baseV != p.lastSentValue)
+			if (frames > 0 && p.model->controllerConnection() && p.model->useControllerValue())
 			{
-				p.lastSentValue = baseV;
-				m_instance->setParamValue(p.info.id, static_cast<double>(baseV), 0);
+				for (f_cnt_t f = 0; f < frames; ++f)
+				{
+					const float bv = p.model->baseValue(f);
+					if (bv != p.lastSentValue)
+					{
+						p.lastSentValue = bv;
+						m_instance->setParamValue(p.info.id, static_cast<double>(bv), static_cast<uint32_t>(f));
+					}
+				}
+			}
+			else
+			{
+				const float baseV = p.model->baseValue();
+				if (baseV != p.lastSentValue)
+				{
+					p.lastSentValue = baseV;
+					m_instance->setParamValue(p.info.id, static_cast<double>(baseV), 0);
+				}
 			}
 			const double modAmount = static_cast<double>(p.model->modulationOffsetNorm())
 				* (p.info.maxValue - p.info.minValue);
@@ -497,9 +512,10 @@ void ClapControlBase::loadClapSettings(const QDomElement& parent)
 	for (auto& p : m_params)
 	{
 		const QString attrName = QString("param_%1").arg(p.info.id);
-		if (parent.hasAttribute(attrName))
+		const bool hasSavedParam = parent.hasAttribute(attrName) || !parent.firstChildElement(attrName).isNull();
+		if (hasSavedParam)
 		{
-			// Always load FloatModel XML so AutomationClip model IDs reconnect cleanly.
+			// Always load FloatModel XML (attribute OR child element) so AutomationClip and ModulatorRack model IDs reconnect cleanly.
 			p.model->loadSettings(parent, attrName);
 		}
 
@@ -507,7 +523,7 @@ void ClapControlBase::loadClapSettings(const QDomElement& parent)
 		{
 			// Authoritative CLAP state already restored all internal params; sync our FloatModel
 			// without flooding the RT event queue with hundreds of redundant setParamValue() calls.
-			double curVal = p.model->value();
+			double curVal = p.model->baseValue();
 			if (m_instance->getParamValue(p.info.id, curVal))
 			{
 				const float fv = static_cast<float>(curVal);
@@ -516,12 +532,12 @@ void ClapControlBase::loadClapSettings(const QDomElement& parent)
 			}
 			else
 			{
-				p.lastSentValue = p.model->value();
+				p.lastSentValue = p.model->baseValue();
 			}
 		}
-		else if (parent.hasAttribute(attrName) && m_instance)
+		else if (hasSavedParam && m_instance)
 		{
-			p.lastSentValue = p.model->value();
+			p.lastSentValue = p.model->baseValue();
 			m_instance->setParamValue(p.info.id, static_cast<double>(p.lastSentValue), 0);
 		}
 	}

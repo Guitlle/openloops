@@ -98,6 +98,16 @@ bool AutomatableModel::isAutomated() const
 	return AutomationClip::isAutomated( this );
 }
 
+bool AutomatableModel::isModulated() const
+{
+	if (auto* router = ModulationRouter::instance())
+	{
+		return router->hasAnyRoutesForTarget(this);
+	}
+	return false;
+}
+
+
 
 
 bool AutomatableModel::mustQuoteName(const QString& name)
@@ -110,7 +120,7 @@ void AutomatableModel::saveSettings( QDomDocument& doc, QDomElement& element, co
 {
 	bool mustQuote = mustQuoteName(name);
 
-	if( isAutomated() || m_scaleType != ScaleType::Linear )
+	if( isAutomated() || isModulated() || m_scaleType != ScaleType::Linear )
 	{
 		// automation needs tuple of data (name, id, value)
 		// scale type also needs an extra value
@@ -395,8 +405,8 @@ void AutomatableModel::setRange( const float min, const float max,
 
 		setStep( step );
 
-		// re-adjust value
-		setValue( value<float>() );
+		// re-adjust base value (preserve active modulation offset separately)
+		setValue( baseValue<float>() );
 
 		emit propertiesChanged();
 	}
@@ -780,7 +790,7 @@ void AutomatableModel::setUseControllerValue(bool b)
 
 float FloatModel::getRoundedValue() const
 {
-	return std::round(value() / step<float>()) * step<float>();
+	return std::round(baseValue() / step<float>()) * step<float>();
 }
 
 

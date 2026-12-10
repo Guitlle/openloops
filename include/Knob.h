@@ -230,6 +230,7 @@ private:
 	QColor m_lineInactiveColor;
 	QColor m_arcActiveColor;
 	QColor m_arcInactiveColor;
+	bool m_hadActiveModulation = false;
 	
 	QColor m_textColor;
 

@@ -148,7 +148,7 @@ public:
 	bool setModulatorConfig(size_t index, const ModulatorConfig& config, bool recordUndoStep = true);
 	bool setModulatorEnabled(size_t index, bool enabled);
 	bool setMacroValue(uint32_t modId, float value, bool recordUndoStep = false);
-	void clear();
+	void clear(bool recordUndoStep = true);
 
 	// Target routing (bipolar -1.0..+1.0)
 	bool setRoute(uint32_t modId, AutomatableModel* target, float depth, bool recordUndoStep = true);
@@ -167,8 +167,11 @@ public:
 	void loadSettings(const QDomElement& element);
 	void resolveTargetIds();
 
-	// Called by ModulationRouter when an AutomatableModel is destroyed
-	void detachDestroyedModel(AutomatableModel* model);
+	// Two-phase model teardown called by ModulationRouter::unregisterModel():
+	//   1. detachDestroyedModelRt() runs under m_registryMutex -> m_rtMutex (zero signals, race-free)
+	//   2. detachDestroyedModelUi() runs outside m_registryMutex (updates m_routes & emits rackChanged)
+	void detachDestroyedModelRt(AutomatableModel* model) noexcept;
+	void detachDestroyedModelUi(AutomatableModel* model);
 	InstrumentTrack* ownerTrack() const noexcept { return m_ownerTrack; }
 
 	// Called by ModulationRouter on the audio thread (zero allocations, try_lock)
@@ -278,6 +281,7 @@ public:
 	bool hasAnyRoutesForTarget(const AutomatableModel* target) const;
 
 	void updateVisualTimerState();
+	void notifyVisualRepaint();
 
 signals:
 	void mappingChanged();
@@ -285,12 +289,13 @@ signals:
 
 private:
 	explicit ModulationRouter(QObject* parent = nullptr);
-	~ModulationRouter() override = default;
+	~ModulationRouter() override;
 
 	static constexpr size_t kMaxActiveTargets = 512;
 
 	mutable std::mutex m_registryMutex;
 	std::vector<ModulatorRack*> m_racks;
+	std::atomic<bool> m_hasAnyRoutes{false};
 
 	// Audio-thread scratch buffers (preallocated, zero RT allocations)
 	std::array<ModulatorRack::TargetAccum, kMaxActiveTargets> m_rtAccum{};
@@ -299,7 +304,6 @@ private:
 
 	QPointer<ModulatorRack> m_mappingRack;
 	uint32_t m_mappingModId = 0;
-
 	QTimer m_visualTimer;
 };
 

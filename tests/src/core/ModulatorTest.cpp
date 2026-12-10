@@ -22,6 +22,7 @@
 #include <QMouseEvent>
 #include <QPixmap>
 #include <QProcess>
+#include <QWheelEvent>
 #include <QtTest>
 
 #include <array>
@@ -34,6 +35,7 @@
 #include "ClapManager.h"
 #include "ConfigManager.h"
 #include "Engine.h"
+#include "Fader.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "Knob.h"
@@ -527,10 +529,139 @@ private slots:
 		knob.render(&knobPx);
 		QVERIFY(!knobPx.isNull());
 
+		// Mapping Mode wheel adjusts modulation depth without touching baseValue()
+		const float depthBeforeWheel = rack->routeDepth(lfoId, &knobModel);
+		QWheelEvent wheelUp(center, center, QPoint(0, 0), QPoint(0, 120),
+			Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+		QApplication::sendEvent(&knob, &wheelUp);
+		QVERIFY(rack->routeDepth(lfoId, &knobModel) > depthBeforeWheel + 0.03f);
+		QCOMPARE(knobModel.baseValue(), 50.0f);
+
+		// Mapping Mode double-click unmaps the active modulator from the knob
+		QMouseEvent dblClick(QEvent::MouseButtonDblClick, center, center, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(&knob, &dblClick);
+		QVERIFY(!rack->hasRoute(lfoId, &knobModel));
+
+		// Exit Mapping Mode, apply a large active modulation (+30%) via Macro, then scroll wheel on Knob:
+		// baseValue() must move smoothly by ~1 step from 50.0, NOT jump to 80.0 (modulated value)!
+		ModulationRouter::instance()->endMapping();
+		ModulatorConfig macro;
+		macro.type = ModulatorType::Macro;
+		macro.bipolar = false;
+		macro.macroValue = 1.0f;
+		const uint32_t macroId = rack->addModulator(macro);
+		QVERIFY(rack->setRoute(macroId, &knobModel, 0.30f, false));
+		ModulationRouter::instance()->processAllPeriods(256, 120.0, 48000);
+		QVERIFY(std::abs(knobModel.value() - 80.0f) < 1.0f);
+		QCOMPARE(knobModel.baseValue(), 50.0f);
+
+		QWheelEvent baseWheelUp(center, center, QPoint(0, 0), QPoint(0, 120),
+			Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+		QApplication::sendEvent(&knob, &baseWheelUp);
+		QVERIFY2(knobModel.baseValue() > 50.0f && knobModel.baseValue() < 55.0f,
+			qPrintable(QStringLiteral("Expected smooth base edit near 51, got %1").arg(knobModel.baseValue())));
+
+		// Also verify Mixer Fader participates in Bitwig Mod Mapping Mode and renders cleanly
+		FloatModel faderModel(1.0f, 0.0f, 2.0f, 0.01f, nullptr, QStringLiteral("Ch1 Vol"));
+		gui::Fader fader(&faderModel, QStringLiteral("Ch1 Vol"), nullptr, true);
+		fader.resize(26, 120);
+		ModulationRouter::instance()->beginMapping(rack, macroId);
+		const QPointF fCenter(13.0, 60.0);
+		const QPointF fUp(13.0, 10.0);
+		QMouseEvent fPress(QEvent::MouseButtonPress, fCenter, fCenter, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(&fader, &fPress);
+		QMouseEvent fMove(QEvent::MouseMove, fUp, fUp, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(&fader, &fMove);
+		QMouseEvent fRel(QEvent::MouseButtonRelease, fUp, fUp, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+		QApplication::sendEvent(&fader, &fRel);
+		QVERIFY(rack->hasRoute(macroId, &faderModel));
+		QCOMPARE(faderModel.baseValue(), 1.0f);
+		ModulationRouter::instance()->processAllPeriods(256, 120.0, 48000);
+		QPixmap faderPx(fader.size());
+		fader.render(&faderPx);
+		QVERIFY(!faderPx.isNull());
+
 		ModulationRouter::instance()->endMapping();
 		rackView.setTrack(nullptr);
 		song->removeTrack(track);
 		delete track;
+	}
+
+	void testFreshTrackFullXmlReloadLinearAndClapTargets()
+	{
+		// Regression test: linear non-automated native + CLAP params MUST save their JournallingObject ID
+		// so reloading into a brand-new InstrumentTrack reconnects every modulator route cleanly!
+		auto* song = Engine::getSong();
+		auto* srcTrack = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(srcTrack != nullptr);
+		srcTrack->setName(QStringLiteral("SaveReloadSrc"));
+
+		Plugin::Descriptor::SubPluginFeatures::Key key;
+		key.name = QStringLiteral("OpenLoops Test Sine Synth");
+		key.attributes[QStringLiteral("id")] = QStringLiteral("org.openloops.test.sine_synth");
+		auto* srcInst = srcTrack->loadInstrument(QStringLiteral("clapinstrument"), &key);
+		QVERIFY(srcInst != nullptr);
+		auto* srcClap = dynamic_cast<ClapControlBase*>(srcInst);
+		QVERIFY(srcClap && srcClap->isLoaded());
+
+		FloatModel* srcGain = nullptr;
+		for (const auto& b : srcClap->paramBindings())
+		{
+			if (b.info.name == "Gain") { srcGain = b.model.get(); break; }
+		}
+		QVERIFY(srcGain != nullptr);
+		QVERIFY(!srcTrack->volumeModel()->isAutomated());
+		QVERIFY(!srcGain->isAutomated());
+
+		auto* srcRack = srcTrack->modulatorRack();
+		ModulatorConfig lfo;
+		lfo.type = ModulatorType::Lfo;
+		lfo.name = QStringLiteral("ReloadLfo");
+		const uint32_t modId = srcRack->addModulator(lfo);
+		QVERIFY(srcRack->setRoute(modId, srcTrack->volumeModel(), 0.25f, false));
+		QVERIFY(srcRack->setRoute(modId, srcGain, 0.40f, false));
+		QVERIFY(srcTrack->volumeModel()->isModulated());
+		QVERIFY(srcGain->isModulated());
+
+		// Serialize full InstrumentTrack state, then destroy source track completely
+		QDomDocument doc(QStringLiteral("openloops-reload-test"));
+		QDomElement root = doc.createElement(QStringLiteral("project"));
+		doc.appendChild(root);
+		QDomElement savedTrackEl = srcTrack->saveState(doc, root);
+		QVERIFY(!savedTrackEl.isNull());
+
+		song->removeTrack(srcTrack);
+		delete srcTrack;
+
+		// Load into a brand-new InstrumentTrack and resolve all targets
+		auto* dstTrack = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(dstTrack != nullptr);
+		dstTrack->restoreState(savedTrackEl);
+		ModulationRouter::instance()->resolveAllTargets();
+
+		auto* dstRack = dstTrack->modulatorRack();
+		QCOMPARE(static_cast<int>(dstRack->modulatorCount()), 1);
+		QCOMPARE(static_cast<int>(dstRack->routeCount()), 2);
+
+		const uint32_t dstModId = dstRack->modulators()[0].id;
+		QVERIFY2(dstRack->hasRoute(dstModId, dstTrack->volumeModel()),
+			"Linear non-automated track volumeModel lost modulation route after fresh-track reload!");
+		QVERIFY(std::abs(dstRack->routeDepth(dstModId, dstTrack->volumeModel()) - 0.25f) < 1e-3f);
+
+		auto* dstClap = dynamic_cast<ClapControlBase*>(dstTrack->instrument());
+		QVERIFY(dstClap && dstClap->isLoaded());
+		FloatModel* dstGain = nullptr;
+		for (const auto& b : dstClap->paramBindings())
+		{
+			if (b.info.name == "Gain") { dstGain = b.model.get(); break; }
+		}
+		QVERIFY(dstGain != nullptr);
+		QVERIFY2(dstRack->hasRoute(dstModId, dstGain),
+			"CLAP Gain parameter lost modulation route after fresh-track reload!");
+		QVERIFY(std::abs(dstRack->routeDepth(dstModId, dstGain) - 0.40f) < 1e-3f);
+
+		song->removeTrack(dstTrack);
+		delete dstTrack;
 	}
 
 	void testRpcPythonSdkAndCliEndToEnd()

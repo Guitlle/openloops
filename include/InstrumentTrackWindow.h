@@ -167,6 +167,7 @@ private:
 
 	// Bitwig-style collapsible inline modulator bay (visible across all tabs)
 	ModulatorRackView* m_modulatorRackView = nullptr;
+	QMetaObject::Connection m_modRackConn;
 
 
 	// test-piano at the bottom of every instrument-settings-window

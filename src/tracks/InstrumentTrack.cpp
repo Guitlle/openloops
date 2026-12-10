@@ -661,6 +661,7 @@ void InstrumentTrack::processMidiFxBlock(f_cnt_t frames)
 			{
 				continue;
 			}
+			m_modNoteTriggerCounter.fetch_add(1, std::memory_order_relaxed);
 
 			// Look ahead in this same block for a matching NoteOff for this tag
 			f_cnt_t handleFrames = std::numeric_limits<f_cnt_t>::max() / 2;
@@ -1200,7 +1201,7 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 	// clear effect-chain, MIDI FX chain, and modulator rack just in case we load an old preset without FX-data
 	m_audioBusHandle.effects()->clear();
 	m_midiFxChain.clear();
-	m_modulatorRack.clear();
+	m_modulatorRack.clear(false);
 
 	// We set MIDI CC enable to false so the knobs don't trigger MIDI CC events while
 	// they are being loaded. After all knobs are loaded we load the right value of m_midiCCEnable.

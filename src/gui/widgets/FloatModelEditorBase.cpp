@@ -253,7 +253,7 @@ void FloatModelEditorBase::mousePressEvent(QMouseEvent * me)
 			(me->modifiers() & Qt::ShiftModifier))
 	{
 		new StringPairDrag("float_value",
-					QString::number(model()->value()),
+					QString::number(model()->baseValue()),
 							QPixmap(), this);
 	}
 	else
@@ -294,7 +294,7 @@ void FloatModelEditorBase::mouseMoveEvent(QMouseEvent * me)
 	if (m_interaction == InteractionType::MouseDrag && pos != m_lastMousePos)
 	{
 		setPosition(pos);
-		emit sliderMoved(model()->value());
+		emit sliderMoved(model()->baseValue());
 		// original position for next time is current position
 		m_lastMousePos = pos;
 	}
@@ -370,8 +370,17 @@ void FloatModelEditorBase::focusOutEvent(QFocusEvent * fe)
 }
 
 
-void FloatModelEditorBase::mouseDoubleClickEvent(QMouseEvent *)
+void FloatModelEditorBase::mouseDoubleClickEvent(QMouseEvent* me)
 {
+	if (auto* router = ModulationRouter::instance(); router && router->isMapping() && model())
+	{
+		m_modMappingDrag = false;
+		router->mappingRack()->removeRoute(router->mappingModId(), model(), true);
+		s_textFloat->hide();
+		update();
+		if (me) { me->accept(); }
+		return;
+	}
 	enterValue();
 }
 
@@ -400,6 +409,28 @@ void FloatModelEditorBase::paintEvent(QPaintEvent *)
 
 void FloatModelEditorBase::wheelEvent(QWheelEvent * we)
 {
+	if (auto* router = ModulationRouter::instance(); router && router->isMapping() && model())
+	{
+		we->accept();
+		const int deltaY = we->angleDelta().y();
+		if (deltaY == 0) { return; }
+		const float dir = (deltaY > 0 ? 1.0f : -1.0f) * (we->inverted() ? -1.0f : 1.0f);
+		const float step = (we->modifiers() & Qt::ControlModifier) ? 0.01f : 0.05f;
+		const float curDepth = router->mappingRack()->routeDepth(router->mappingModId(), model());
+		const float nextDepth = std::clamp(curDepth + dir * step, -1.0f, 1.0f);
+		router->applyMappingToModel(model(), nextDepth, true);
+
+		const int pct = static_cast<int>(std::lround(nextDepth * 100.0f));
+		s_textFloat->setText(QStringLiteral("%1 → %2: %3%4%")
+			.arg(router->mappingModName(), model()->displayName())
+			.arg(pct >= 0 ? QStringLiteral("+") : QString())
+			.arg(pct));
+		s_textFloat->moveGlobal(this, QPoint(width() + 2, 0));
+		s_textFloat->showWithDelay(0, 1000);
+		update();
+		return;
+	}
+
 	const auto oldInteraction = m_interaction;
 	updateInteractionState(we);
 
@@ -453,8 +484,8 @@ void FloatModelEditorBase::wheelEvent(QWheelEvent * we)
 		direction = -direction;
 	}
 
-	// Compute the number of steps but make sure that we always do at least one step
-	const float currentValue = model()->value();
+	// Compute the number of steps relative to baseValue() so active modulation never fights user scrolling
+	const float currentValue = model()->baseValue();
 	const float valueOffset = range / numberOfStepsForFullSweep;
 	const float scaledValueOffset = model()->scaledValue(model()->inverseScaledValue(currentValue) + valueOffset) - currentValue;
 	const float stepMult = std::max(scaledValueOffset / step, 1.f);
@@ -464,15 +495,15 @@ void FloatModelEditorBase::wheelEvent(QWheelEvent * we)
 	// Only force a text update for the 1st wheel event
 	showTextFloat(0, 1000, m_interaction != oldInteraction);
 
-	emit sliderMoved(model()->value());
+	emit sliderMoved(model()->baseValue());
 }
 
 
 void FloatModelEditorBase::setPosition(const QPoint & p)
 {
-	// knob position is changed depending on last mouse position
+	// knob position is changed relative to baseValue() so active modulation rides cleanly on top
 	const float valueOffset = getValue(p - m_lastMousePos) + m_leftOver;
-	const float currentValue = model()->value();
+	const float currentValue = model()->baseValue();
 	const float scaledValueOffset = currentValue - model()->scaledValue(model()->inverseScaledValue(currentValue) - valueOffset);
 	const auto step = model()->step<float>();
 	const float roundedValue = std::round((currentValue - scaledValueOffset) / step) * step;

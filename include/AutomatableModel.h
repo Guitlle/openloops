@@ -119,6 +119,7 @@ public:
 	}
 
 	bool isAutomated() const;
+	bool isModulated() const;
 	bool isAutomatedOrControlled() const
 	{
 		return isAutomated() || m_controllerConnection != nullptr;

@@ -56,7 +56,11 @@
 #include "ConfigManager.h"
 #include "DeprecationHelper.h"
 #include "KeyboardShortcuts.h"
+#include "ModulatorRack.h"
 #include "SimpleTextFloat.h"
+
+#include <algorithm>
+#include <cmath>
 
 namespace
 {
@@ -102,6 +106,25 @@ Fader::Fader(FloatModel* model, const QString& name, QWidget* parent, bool model
 		// Trigger manually so that the tool tip is initialized correctly
 		modelValueChanged();
 	}
+
+	if (auto* router = ModulationRouter::instance())
+	{
+		connect(router, &ModulationRouter::modulationVisualTick, this, [this]() {
+			const bool hasMod = this->model() && this->model()->hasActiveModulation();
+			if (isVisible() && (hasMod || m_hadActiveModulation))
+			{
+				m_hadActiveModulation = hasMod;
+				update();
+			}
+			else
+			{
+				m_hadActiveModulation = hasMod;
+			}
+		});
+		connect(router, &ModulationRouter::mappingChanged, this, [this]() {
+			if (isVisible()) { update(); }
+		});
+	}
 }
 
 
@@ -132,7 +155,8 @@ void Fader::adjustByDialog()
 	if (modelIsLinear())
 	{
 		auto maxDB = ampToDbfs(model()->maxValue());
-		const auto currentValue = model()->value() <= 0. ? c_faderMinDb : ampToDbfs(model()->value());
+		const auto baseVal = model()->baseValue();
+		const auto currentValue = baseVal <= 0. ? c_faderMinDb : ampToDbfs(baseVal);
 
 		float enteredValue = QInputDialog::getDouble(this, tr("Set value"),
 							tr("Please enter a new value between %1 and %2:").arg(c_faderMinDb).arg(maxDB),
@@ -164,6 +188,16 @@ void Fader::contextMenuEvent(QContextMenuEvent* ev)
 {
 	CaptionMenu contextMenu(windowTitle());
 	addDefaultActions(&contextMenu);
+	if (auto* router = ModulationRouter::instance(); router && model() && router->hasAnyRoutesForTarget(model()))
+	{
+		contextMenu.addAction(tr("Clear Modulations"), this, [this]() {
+			if (model())
+			{
+				ModulationRouter::instance()->clearAllRoutesForTarget(model());
+				update();
+			}
+		});
+	}
 	contextMenu.exec(QCursor::pos());
 	ev->accept();
 }
@@ -173,6 +207,30 @@ void Fader::contextMenuEvent(QContextMenuEvent* ev)
 
 void Fader::mouseMoveEvent(QMouseEvent* mouseEvent)
 {
+	if (m_modMappingDrag && mouseEvent && model())
+	{
+		if (auto* router = ModulationRouter::instance(); router && router->isMapping())
+		{
+			const int dy = m_modDragStartY - position(mouseEvent).y();
+			if (std::abs(dy) >= 2) { m_modMappingDragged = true; }
+			const float scale = (mouseEvent->modifiers() & Qt::ShiftModifier) ? 360.0f : 120.0f;
+			m_modCurrentDepth = std::clamp(m_modStartDepth + static_cast<float>(dy) / scale, -1.0f, 1.0f);
+			router->applyMappingToModel(model(), m_modCurrentDepth, false);
+
+			const int pct = static_cast<int>(std::lround(m_modCurrentDepth * 100.0f));
+			s_textFloat->setSource(this);
+			s_textFloat->setText(QStringLiteral("%1 → %2: %3%4%")
+				.arg(router->mappingModName(), model()->displayName())
+				.arg(pct >= 0 ? QStringLiteral("+") : QString())
+				.arg(pct));
+			s_textFloat->moveGlobal(this, QPoint(width() + 2, calculateKnobPosYFromModel() - s_textFloat->height() / 2));
+			s_textFloat->show();
+			update();
+			mouseEvent->accept();
+			return;
+		}
+	}
+
 	const int localY = position(mouseEvent).y();
 
 	setVolumeByLocalPixelValue(localY);
@@ -189,6 +247,30 @@ void Fader::mouseMoveEvent(QMouseEvent* mouseEvent)
 void Fader::mousePressEvent(QMouseEvent* mouseEvent)
 {
 	const auto pos = position(mouseEvent);
+
+	if (mouseEvent && mouseEvent->button() == Qt::LeftButton && model())
+	{
+		if (auto* router = ModulationRouter::instance(); router && router->isMapping())
+		{
+			m_modMappingDrag = true;
+			m_modMappingDragged = false;
+			m_modDragStartY = pos.y();
+			m_modStartDepth = router->mappingRack()->routeDepth(router->mappingModId(), model());
+			m_modCurrentDepth = m_modStartDepth;
+
+			const float displayDepth = (std::abs(m_modStartDepth) < 0.005f) ? 0.35f : m_modStartDepth;
+			const int pct = static_cast<int>(std::lround(displayDepth * 100.0f));
+			s_textFloat->setSource(this);
+			s_textFloat->setText(QStringLiteral("%1 → %2: %3%4%")
+				.arg(router->mappingModName(), model()->displayName())
+				.arg(pct >= 0 ? QStringLiteral("+") : QString())
+				.arg(pct));
+			s_textFloat->moveGlobal(this, QPoint(width() + 2, calculateKnobPosYFromModel() - s_textFloat->height() / 2));
+			s_textFloat->show();
+			mouseEvent->accept();
+			return;
+		}
+	}
 
 	if (mouseEvent->button() == Qt::LeftButton &&
 			!(mouseEvent->modifiers() & KBD_COPY_MODIFIER))
@@ -242,6 +324,15 @@ void Fader::mousePressEvent(QMouseEvent* mouseEvent)
 
 void Fader::mouseDoubleClickEvent(QMouseEvent* mouseEvent)
 {
+	if (auto* router = ModulationRouter::instance(); router && router->isMapping() && model())
+	{
+		m_modMappingDrag = false;
+		router->mappingRack()->removeRoute(router->mappingModId(), model(), true);
+		s_textFloat->hide();
+		update();
+		if (mouseEvent) { mouseEvent->accept(); }
+		return;
+	}
 	adjustByDialog();
 
 	mouseEvent->accept();
@@ -251,6 +342,23 @@ void Fader::mouseDoubleClickEvent(QMouseEvent* mouseEvent)
 
 void Fader::mouseReleaseEvent(QMouseEvent* mouseEvent)
 {
+	if (m_modMappingDrag)
+	{
+		m_modMappingDrag = false;
+		if (auto* router = ModulationRouter::instance(); router && router->isMapping() && model())
+		{
+			const float finalDepth = (!m_modMappingDragged && std::abs(m_modStartDepth) < 0.005f)
+				? 0.35f
+				: m_modCurrentDepth;
+			router->applyMappingToModel(model(), m_modStartDepth, false);
+			router->applyMappingToModel(model(), finalDepth, true);
+			update();
+		}
+		s_textFloat->hide();
+		if (mouseEvent) { mouseEvent->accept(); }
+		return;
+	}
+
 	if (mouseEvent && mouseEvent->button() == Qt::LeftButton)
 	{
 		AutomatableModel* thisModel = model();
@@ -269,6 +377,28 @@ void Fader::mouseReleaseEvent(QMouseEvent* mouseEvent)
 
 void Fader::wheelEvent (QWheelEvent* ev)
 {
+	if (auto* router = ModulationRouter::instance(); router && router->isMapping() && model())
+	{
+		ev->accept();
+		if (ev->angleDelta().y() == 0) { return; }
+		const float dir = (ev->angleDelta().y() > 0 ? 1.0f : -1.0f) * (ev->inverted() ? -1.0f : 1.0f);
+		const float step = (ev->modifiers() & Qt::ControlModifier) ? 0.01f : 0.05f;
+		const float curDepth = router->mappingRack()->routeDepth(router->mappingModId(), model());
+		const float nextDepth = std::clamp(curDepth + dir * step, -1.0f, 1.0f);
+		router->applyMappingToModel(model(), nextDepth, true);
+
+		const int pct = static_cast<int>(std::lround(nextDepth * 100.0f));
+		s_textFloat->setSource(this);
+		s_textFloat->setText(QStringLiteral("%1 → %2: %3%4%")
+			.arg(router->mappingModName(), model()->displayName())
+			.arg(pct >= 0 ? QStringLiteral("+") : QString())
+			.arg(pct));
+		s_textFloat->moveGlobal(this, QPoint(width() + 2, calculateKnobPosYFromModel() - s_textFloat->height() / 2));
+		s_textFloat->showWithTimeout(1000);
+		update();
+		return;
+	}
+
 	ev->accept();
 	if (ev->angleDelta().y() == 0) { return; }
 
@@ -305,7 +435,7 @@ void Fader::adjustModelByDBDelta(float value)
 {
 	if (modelIsLinear())
 	{
-		const auto modelValue = model()->value();
+		const auto modelValue = model()->baseValue();
 
 		if (modelValue <= 0.)
 		{
@@ -328,62 +458,46 @@ void Fader::adjustModelByDBDelta(float value)
 	}
 	else
 	{
-		const auto adjustedValue = std::clamp(model()->value() + value, model()->minValue(), model()->maxValue());
+		const auto adjustedValue = std::clamp(model()->baseValue() + value, model()->minValue(), model()->maxValue());
 
 		model()->setValue(adjustedValue);
 	}
 }
 
-int Fader::calculateKnobPosYFromModel() const
+int Fader::calculateYForValue(float value) const
 {
 	auto* m = model();
+	if (!m) { return height(); }
 
 	auto const minV = m->minValue();
 	auto const maxV = m->maxValue();
-	auto const value = m->value();
 
 	if (modelIsLinear())
 	{
-		// This method calculates the pixel position where the lower end of
-		// the fader knob should be for the amplification value in the model.
-		//
-		// The following assumes that the model describes an amplification,
-		// i.e. that values are in [0, max] and that 1 is unity, i.e. 0 dbFS.
-
 		auto const distanceToMin = value - minV;
-
-		// Prevent dbFS calculations with zero or negative values
 		if (distanceToMin <= 0)
 		{
 			return height();
 		}
 		else
 		{
-			// Make sure that we do not get values less that the minimum fader dbFS
-			// for the calculations that will follow.
 			auto const actualDb = std::max(c_faderMinDb, ampToDbfs(value));
-
 			const auto scaledRatio = computeScaledRatio(actualDb);
-
-			// This returns results between:
-			// * m_knobSize.height()  for a ratio of 1
-			// * height()         for a ratio of 0
 			return height() - (height() - m_knobSize.height()) * scaledRatio;
 		}
 	}
 	else
 	{
-		// The model is in dB so we just show that in a linear fashion
-		
 		auto const clampedValue = std::clamp(value, minV, maxV);
-
-		auto const ratio = (clampedValue - minV) / (maxV - minV);
-
-		// This returns results between:
-		// * m_knobSize.height()  for a ratio of 1
-		// * height()         for a ratio of 0
+		auto const ratio = (maxV != minV) ? (clampedValue - minV) / (maxV - minV) : 0.f;
 		return height() - (height() - m_knobSize.height()) * ratio;
 	}
+}
+
+int Fader::calculateKnobPosYFromModel() const
+{
+	auto* m = model();
+	return m ? calculateYForValue(m->baseValue()) : height();
 }
 
 
@@ -505,7 +619,7 @@ void Fader::updateTextFloat()
 	}
 	else
 	{
-		s_textFloat->setText(m_description + " " + QString("%1 ").arg(model()->value() * m_conversionFactor) + " " + m_unit);
+		s_textFloat->setText(m_description + " " + QString("%1 ").arg(model()->baseValue() * m_conversionFactor) + " " + m_unit);
 	}
 
 	s_textFloat->moveGlobal(this, QPoint(width() + 2, calculateKnobPosYFromModel() - s_textFloat->height() / 2));
@@ -527,7 +641,7 @@ QString Fader::getModelValueAsDbString() const
 		// model() was a dangling pointer, so return a sane default value.
 		return label.arg(tr("-inf"));
 	}
-	const auto value = newModel->value();
+	const auto value = newModel->baseValue();
 
 	if (modelIsLinear())
 	{
@@ -546,6 +660,61 @@ QString Fader::getModelValueAsDbString() const
 	}
 }
 
+void Fader::drawModulationOverlay(QPainter& painter)
+{
+	const auto* m = model();
+	if (!m || m->maxValue() == m->minValue()) { return; }
+
+	auto* router = ModulationRouter::instance();
+	const bool mapping = router && router->isMapping();
+	const bool hasMod = m->hasActiveModulation();
+	if (!mapping && !hasMod) { return; }
+
+	painter.save();
+	painter.setRenderHint(QPainter::Antialiasing, true);
+
+	if (mapping)
+	{
+		painter.setPen(QPen(QColor(56, 189, 248, 160), 1.25, Qt::DotLine));
+		painter.setBrush(Qt::NoBrush);
+		painter.drawRoundedRect(rect().adjusted(1, 1, -2, -2), 2, 2);
+	}
+
+	if (hasMod)
+	{
+		const float range = m->maxValue() - m->minValue();
+		const float baseVal = m->baseValue();
+		const int halfCap = m_knobSize.height() / 2;
+		const int baseY = calculateYForValue(baseVal) - halfCap;
+		const int xBar = width() - 4;
+
+		const float modMax = m->modulationMaxNorm();
+		if (modMax > 0.001f)
+		{
+			const float maxVal = std::clamp(baseVal + modMax * range, m->minValue(), m->maxValue());
+			const int maxY = calculateYForValue(maxVal) - halfCap;
+			painter.setPen(QPen(QColor(56, 189, 248, 230), 2.5, Qt::SolidLine, Qt::RoundCap));
+			painter.drawLine(xBar, baseY, xBar, maxY);
+		}
+
+		const float modMin = m->modulationMinNorm();
+		if (modMin < -0.001f)
+		{
+			const float minVal = std::clamp(baseVal + modMin * range, m->minValue(), m->maxValue());
+			const int minY = calculateYForValue(minVal) - halfCap;
+			painter.setPen(QPen(QColor(245, 158, 11, 230), 2.5, Qt::SolidLine, Qt::RoundCap));
+			painter.drawLine(xBar, baseY, xBar, minY);
+		}
+
+		const int liveY = calculateYForValue(m->value()) - halfCap;
+		painter.setPen(QPen(QColor(14, 165, 233), 1.0));
+		painter.setBrush(QColor(248, 250, 252));
+		painter.drawEllipse(QPointF(xBar, liveY), 2.3, 2.3);
+	}
+
+	painter.restore();
+}
+
 void Fader::paintEvent(QPaintEvent* ev)
 {
 	QPainter painter(this);
@@ -558,8 +727,11 @@ void Fader::paintEvent(QPaintEvent* ev)
 		paintFaderTicks(painter);
 	}
 
-	// Draw the knob
+	// Draw the knob (anchored to baseValue)
 	painter.drawPixmap((width() - m_knobSize.width()) / 2, calculateKnobPosYFromModel() - m_knobSize.height(), m_knob);
+
+	// Draw Bitwig-style modulation range bar & live dot
+	drawModulationOverlay(painter);
 }
 
 void Fader::paintLevels(QPaintEvent* ev, QPainter& painter, bool linear)
