@@ -19,10 +19,14 @@
 #include "StudioDockWorkspace.h"
 
 #include <QDataStream>
+#include <QEvent>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QIODevice>
 #include <QLabel>
 #include <QMenu>
+#include <QMouseEvent>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -30,6 +34,7 @@
 #include <QTabWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <algorithm>
 #include <vector>
 
@@ -42,6 +47,166 @@ namespace
 {
 
 constexpr int kSplitterHandleWidth = 6;
+
+class FloatingPluginFrame : public QFrame
+{
+public:
+	FloatingPluginFrame(
+		QWidget* workspaceParent,
+		const QString& title,
+		const QIcon& icon,
+		std::function<void()> onCloseRequested)
+		: QFrame(workspaceParent)
+		, m_onCloseRequested(std::move(onCloseRequested))
+	{
+		setObjectName(QStringLiteral("studioFloatingPluginFrame"));
+		setAutoFillBackground(true);
+		setFrameShape(QFrame::NoFrame);
+		setStyleSheet(QStringLiteral(
+			"QFrame#studioFloatingPluginFrame {"
+			"  background: #1b1f27;"
+			"  border: 1px solid #465066;"
+			"  border-radius: 5px;"
+			"}"
+			"QWidget#studioFloatingPluginTitleBar {"
+			"  background: #252b36;"
+			"  border-bottom: 1px solid #384154;"
+			"  border-top-left-radius: 4px;"
+			"  border-top-right-radius: 4px;"
+			"}"
+			"QToolButton#studioFloatingPluginCloseBtn {"
+			"  background: transparent;"
+			"  color: #cbd5e1;"
+			"  border: none;"
+			"  border-radius: 3px;"
+			"  font-weight: bold;"
+			"  padding: 0 5px;"
+			"}"
+			"QToolButton#studioFloatingPluginCloseBtn:hover {"
+			"  background: #dc2626;"
+			"  color: #ffffff;"
+			"}"));
+
+		m_layout = new QVBoxLayout(this);
+		m_layout->setContentsMargins(1, 1, 1, 1);
+		m_layout->setSpacing(0);
+		m_layout->setSizeConstraint(QLayout::SetFixedSize);
+
+		m_titleBar = new QWidget(this);
+		m_titleBar->setObjectName(QStringLiteral("studioFloatingPluginTitleBar"));
+		m_titleBar->setFixedHeight(26);
+		m_titleBar->setCursor(Qt::OpenHandCursor);
+		m_titleBar->installEventFilter(this);
+
+		auto* titleRow = new QHBoxLayout(m_titleBar);
+		titleRow->setContentsMargins(7, 2, 4, 2);
+		titleRow->setSpacing(6);
+
+		if (!icon.isNull())
+		{
+			auto* iconLbl = new QLabel(m_titleBar);
+			iconLbl->setPixmap(icon.pixmap(16, 16));
+			iconLbl->setFixedSize(16, 16);
+			iconLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
+			titleRow->addWidget(iconLbl);
+		}
+
+		m_titleLabel = new QLabel(title, m_titleBar);
+		m_titleLabel->setStyleSheet(QStringLiteral("QLabel { color: #e2e8f0; font-size: 11px; font-weight: 600; background: transparent; }"));
+		m_titleLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
+		titleRow->addWidget(m_titleLabel, 1);
+
+		auto* closeBtn = new QToolButton(m_titleBar);
+		closeBtn->setObjectName(QStringLiteral("studioFloatingPluginCloseBtn"));
+		closeBtn->setText(QStringLiteral("×"));
+		closeBtn->setFixedSize(20, 20);
+		closeBtn->setCursor(Qt::ArrowCursor);
+		closeBtn->setToolTip(tr("Close window"));
+		connect(closeBtn, &QToolButton::clicked, this, [this]() {
+			if (m_onCloseRequested) { m_onCloseRequested(); }
+		});
+		titleRow->addWidget(closeBtn);
+
+		m_layout->addWidget(m_titleBar);
+	}
+
+	QLabel* titleLabel() const { return m_titleLabel; }
+
+	void setContentWidget(QWidget* content)
+	{
+		if (!content) { return; }
+		m_content = content;
+		content->setParent(this, Qt::Widget);
+		content->setAttribute(Qt::WA_NativeWindow, false);
+		m_layout->addWidget(content);
+		adjustSize();
+	}
+
+	void takeContentWidget()
+	{
+		if (m_content)
+		{
+			m_layout->removeWidget(m_content);
+			m_content = nullptr;
+		}
+	}
+
+protected:
+	void mousePressEvent(QMouseEvent* event) override
+	{
+		raise();
+		QFrame::mousePressEvent(event);
+	}
+
+	bool eventFilter(QObject* watched, QEvent* event) override
+	{
+		if (watched == m_titleBar)
+		{
+			if (event->type() == QEvent::MouseButtonPress)
+			{
+				auto* me = static_cast<QMouseEvent*>(event);
+				if (me->button() == Qt::LeftButton)
+				{
+					raise();
+					m_dragging = true;
+					m_dragOffset = me->globalPosition().toPoint() - pos();
+					m_titleBar->setCursor(Qt::ClosedHandCursor);
+					return true;
+				}
+			}
+			else if (event->type() == QEvent::MouseMove && m_dragging)
+			{
+				auto* me = static_cast<QMouseEvent*>(event);
+				QPoint nextPos = me->globalPosition().toPoint() - m_dragOffset;
+				if (QWidget* p = parentWidget())
+				{
+					const int maxX = std::max(0, p->width() - std::min(width(), 80));
+					const int maxY = std::max(0, p->height() - 26);
+					nextPos.setX(std::clamp(nextPos.x(), -std::max(0, width() - 80), maxX));
+					nextPos.setY(std::clamp(nextPos.y(), 0, maxY));
+				}
+				move(nextPos);
+				return true;
+			}
+			else if (event->type() == QEvent::MouseButtonRelease && m_dragging)
+			{
+				m_dragging = false;
+				m_titleBar->setCursor(Qt::OpenHandCursor);
+				return true;
+			}
+		}
+		return QFrame::eventFilter(watched, event);
+	}
+
+private:
+	QVBoxLayout* m_layout = nullptr;
+	QWidget* m_titleBar = nullptr;
+	QLabel* m_titleLabel = nullptr;
+	QPointer<QWidget> m_content;
+	std::function<void()> m_onCloseRequested;
+	bool m_dragging = false;
+	QPoint m_dragOffset;
+};
 
 bool isVisiblePane(StudioDockWorkspace::Pane pane)
 {
@@ -589,7 +754,7 @@ int StudioDockWorkspace::pluginIndexForTabWidget(const QWidget* tabPage) const
 	if (!tabPage) { return -1; }
 	for (size_t i = 0; i < m_plugins.size(); ++i)
 	{
-		if (m_plugins[i].wrapper == tabPage || m_plugins[i].content == tabPage)
+		if (m_plugins[i].floatingFrame == tabPage || m_plugins[i].content == tabPage)
 		{
 			return static_cast<int>(i);
 		}
@@ -601,7 +766,30 @@ bool StudioDockWorkspace::isPluginWidgetOpen(const QWidget* content) const
 {
 	const int idx = pluginIndexForContent(content);
 	if (idx < 0) { return false; }
-	return isVisiblePane(m_plugins[static_cast<size_t>(idx)].pane);
+	const auto& e = m_plugins[static_cast<size_t>(idx)];
+	return e.visible && e.floatingFrame && e.floatingFrame->isVisible();
+}
+
+void StudioDockWorkspace::clampFloatingFrame(QWidget* frame) const
+{
+	if (!frame) { return; }
+	const int wsW = std::max(width(), 200);
+	const int wsH = std::max(height(), 120);
+	const int x = std::clamp(frame->x(), 0, std::max(0, wsW - std::min(frame->width(), 120)));
+	const int y = std::clamp(frame->y(), 0, std::max(0, wsH - 28));
+	frame->move(x, y);
+}
+
+void StudioDockWorkspace::resizeEvent(QResizeEvent* event)
+{
+	QWidget::resizeEvent(event);
+	for (const auto& e : m_plugins)
+	{
+		if (e.visible && e.floatingFrame)
+		{
+			clampFloatingFrame(e.floatingFrame);
+		}
+	}
 }
 
 bool StudioDockWorkspace::openPluginWidget(
@@ -613,7 +801,6 @@ bool StudioDockWorkspace::openPluginWidget(
 	std::function<void()> onClose)
 {
 	if (!content) { return false; }
-	const Pane targetPane = isVisiblePane(pane) ? pane : Pane::Right;
 
 	int idx = pluginIndexForContent(content);
 	if (idx < 0)
@@ -622,29 +809,49 @@ bool StudioDockWorkspace::openPluginWidget(
 		{
 			subWindow->setDetached(false);
 			subWindow->hide();
+			content->removeEventFilter(subWindow);
+			if (subWindow->widget() == content)
+			{
+				subWindow->setWidget(nullptr);
+			}
 		}
 
+		// Strip any stale Qt::Window flag / native QWindow so the plugin stays strictly
+		// inside the OpenLoops Studio main window rather than spawning an OS window.
 		content->hide();
+		if (QWindow* wh = content->windowHandle())
+		{
+			wh->destroy();
+		}
 		content->setAttribute(Qt::WA_NativeWindow, false);
-		content->setParent(m_hiddenHost, Qt::Widget);
-		content->setAttribute(Qt::WA_NativeWindow, false);
+		content->setWindowFlags(Qt::Widget);
 
-		auto* wrapper = new QScrollArea(m_hiddenHost);
-		wrapper->setFrameShape(QFrame::NoFrame);
-		wrapper->setWidgetResizable(false);
-		wrapper->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-		wrapper->setAutoFillBackground(true);
-		wrapper->setWidget(content);
-		content->show();
+		const QString resolvedTitle = title.isEmpty() ? content->windowTitle() : title;
+		auto* frame = new FloatingPluginFrame(
+			this,
+			resolvedTitle,
+			icon,
+			[this, content]() { hidePluginWidget(content); });
+		frame->setContentWidget(content);
+
+		// Cascade initial placement near the center-right of the OpenLoops workspace
+		const QSize fSz = frame->sizeHint().isValid() ? frame->sizeHint() : frame->size();
+		const int offset = (m_floatingCascade++ % 6) * 28;
+		const int startX = std::max(16, (width() - fSz.width()) / 2 + offset);
+		const int startY = std::max(16, (height() - fSz.height()) / 2 + offset);
+		frame->move(startX, startY);
+		clampFloatingFrame(frame);
 
 		PluginEntry entry;
 		entry.content = content;
-		entry.wrapper = wrapper;
+		entry.floatingFrame = frame;
+		entry.titleLabel = frame->titleLabel();
 		entry.subWindow = subWindow;
-		entry.title = title.isEmpty() ? content->windowTitle() : title;
+		entry.title = resolvedTitle;
 		entry.icon = icon;
+		entry.visible = true;
 		entry.pane = Pane::Hidden;
-		entry.preferredPane = targetPane;
+		entry.preferredPane = pane;
 		entry.onClose = std::move(onClose);
 		m_plugins.push_back(std::move(entry));
 		idx = static_cast<int>(m_plugins.size()) - 1;
@@ -654,11 +861,7 @@ bool StudioDockWorkspace::openPluginWidget(
 			if (i < 0) { return; }
 			auto& e = m_plugins[static_cast<size_t>(i)];
 			e.title = newTitle;
-			if (QTabWidget* tabs = paneWidget(e.pane))
-			{
-				const int tIdx = tabs->indexOf(e.wrapper);
-				if (tIdx >= 0) { tabs->setTabText(tIdx, newTitle); }
-			}
+			if (e.titleLabel) { e.titleLabel->setText(newTitle); }
 		});
 		connect(content, &QObject::destroyed, this, [this, content]() {
 			removePluginWidget(content);
@@ -667,72 +870,49 @@ bool StudioDockWorkspace::openPluginWidget(
 	else
 	{
 		auto& e = m_plugins[static_cast<size_t>(idx)];
-		if (!title.isEmpty()) { e.title = title; }
+		if (!title.isEmpty())
+		{
+			e.title = title;
+			if (e.titleLabel) { e.titleLabel->setText(title); }
+		}
 		if (!icon.isNull()) { e.icon = icon; }
 		if (subWindow) { e.subWindow = subWindow; }
 		if (onClose) { e.onClose = std::move(onClose); }
+		e.visible = true;
 	}
 
-	const Pane dest = isVisiblePane(m_plugins[static_cast<size_t>(idx)].pane)
-		? m_plugins[static_cast<size_t>(idx)].pane
-		: m_plugins[static_cast<size_t>(idx)].preferredPane;
-	movePluginWidgetToPane(content, isVisiblePane(dest) ? dest : targetPane);
+	auto& entry = m_plugins[static_cast<size_t>(idx)];
+	if (entry.content && entry.floatingFrame)
+	{
+		if (entry.content->isWindow())
+		{
+			entry.content->setWindowFlags(Qt::Widget);
+		}
+		entry.content->show();
+		entry.floatingFrame->adjustSize();
+		clampFloatingFrame(entry.floatingFrame);
+		entry.floatingFrame->show();
+		entry.floatingFrame->raise();
+	}
 	return true;
 }
 
 void StudioDockWorkspace::movePluginWidgetToPane(QWidget* content, Pane pane)
 {
+	if (!isVisiblePane(pane))
+	{
+		hidePluginWidget(content);
+		return;
+	}
 	const int idx = pluginIndexForContent(content);
 	if (idx < 0) { return; }
 	auto& entry = m_plugins[static_cast<size_t>(idx)];
-	if (!entry.wrapper || !entry.content) { return; }
-
-	if (QTabWidget* curTabs = paneWidget(entry.pane))
+	entry.visible = true;
+	if (entry.content && entry.floatingFrame)
 	{
-		const int tIdx = curTabs->indexOf(entry.wrapper);
-		if (tIdx >= 0) { curTabs->removeTab(tIdx); }
-	}
-
-	if (!isVisiblePane(pane))
-	{
-		entry.wrapper->hide();
-		entry.wrapper->setParent(m_hiddenHost, Qt::Widget);
-		entry.content->hide();
-		entry.pane = Pane::Hidden;
-		updatePaneVisibility();
-		return;
-	}
-
-	QTabWidget* destTabs = paneWidget(pane);
-	if (!destTabs) { return; }
-
-	const bool wasRightEmpty = (m_rightTabs->count() == 0);
-	const bool wasBottomEmpty = (m_bottomTabs->count() == 0);
-
-	entry.pane = pane;
-	entry.preferredPane = pane;
-	entry.content->show();
-	entry.wrapper->show();
-	const int tabIdx = destTabs->addTab(entry.wrapper, entry.icon, entry.title);
-	destTabs->setCurrentIndex(tabIdx);
-
-	if (isPaneCollapsed(pane))
-	{
-		setPaneCollapsed(pane, false);
-	}
-	updatePaneVisibility();
-
-	const int totalW = std::max(width(), 1200);
-	const int totalH = std::max(height(), 700);
-	if (pane == Pane::Right && wasRightEmpty && m_leftTabs->count() > 0)
-	{
-		const int leftW = static_cast<int>(totalW * 0.56);
-		m_hSplitter->setSizes({leftW, totalW - leftW});
-	}
-	if (pane == Pane::Bottom && wasBottomEmpty && (m_leftTabs->count() > 0 || m_rightTabs->count() > 0))
-	{
-		const int topH = static_cast<int>(totalH * 0.60);
-		m_vSplitter->setSizes({topH, totalH - topH});
+		entry.content->show();
+		entry.floatingFrame->show();
+		entry.floatingFrame->raise();
 	}
 }
 
@@ -740,8 +920,11 @@ void StudioDockWorkspace::hidePluginWidget(QWidget* content)
 {
 	const int idx = pluginIndexForContent(content);
 	if (idx < 0) { return; }
-	auto onCloseCb = m_plugins[static_cast<size_t>(idx)].onClose;
-	movePluginWidgetToPane(content, Pane::Hidden);
+	auto& entry = m_plugins[static_cast<size_t>(idx)];
+	auto onCloseCb = entry.onClose;
+	entry.visible = false;
+	if (entry.floatingFrame) { entry.floatingFrame->hide(); }
+	if (entry.content) { entry.content->hide(); }
 	if (onCloseCb) { onCloseCb(); }
 }
 
@@ -752,20 +935,15 @@ void StudioDockWorkspace::removePluginWidget(QWidget* content)
 	PluginEntry entry = std::move(m_plugins[static_cast<size_t>(idx)]);
 	m_plugins.erase(m_plugins.begin() + idx);
 
-	if (entry.wrapper)
+	if (entry.floatingFrame)
 	{
-		if (QTabWidget* tabs = paneWidget(entry.pane))
+		if (auto* frame = static_cast<FloatingPluginFrame*>(entry.floatingFrame.data()))
 		{
-			const int tIdx = tabs->indexOf(entry.wrapper);
-			if (tIdx >= 0) { tabs->removeTab(tIdx); }
+			frame->takeContentWidget();
 		}
-		if (entry.content && entry.wrapper->widget() == entry.content)
-		{
-			entry.wrapper->takeWidget();
-		}
-		entry.wrapper->deleteLater();
+		entry.floatingFrame->hide();
+		entry.floatingFrame->deleteLater();
 	}
-	updatePaneVisibility();
 }
 
 void StudioDockWorkspace::popOutPluginWidget(QWidget* content)
@@ -776,18 +954,14 @@ void StudioDockWorkspace::popOutPluginWidget(QWidget* content)
 	PluginEntry entry = std::move(m_plugins[static_cast<size_t>(idx)]);
 	m_plugins.erase(m_plugins.begin() + idx);
 
-	if (entry.wrapper)
+	if (entry.floatingFrame)
 	{
-		if (QTabWidget* tabs = paneWidget(entry.pane))
+		if (auto* frame = static_cast<FloatingPluginFrame*>(entry.floatingFrame.data()))
 		{
-			const int tIdx = tabs->indexOf(entry.wrapper);
-			if (tIdx >= 0) { tabs->removeTab(tIdx); }
+			frame->takeContentWidget();
 		}
-		if (entry.content && entry.wrapper->widget() == entry.content)
-		{
-			entry.wrapper->takeWidget();
-		}
-		entry.wrapper->deleteLater();
+		entry.floatingFrame->hide();
+		entry.floatingFrame->deleteLater();
 	}
 
 	if (entry.content && entry.subWindow)
@@ -798,7 +972,6 @@ void StudioDockWorkspace::popOutPluginWidget(QWidget* content)
 		entry.content->raise();
 		entry.content->activateWindow();
 	}
-	updatePaneVisibility();
 }
 
 bool StudioDockWorkspace::isPaneCollapsed(Pane pane) const

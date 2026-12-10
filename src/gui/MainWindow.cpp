@@ -45,6 +45,7 @@
 #include "AutomationEditor.h"
 #include "ControllerRackView.h"
 #include "DeprecationHelper.h"
+#include "EffectControlDialog.h"
 #include "embed.h"
 #include "Engine.h"
 #include "ExportProjectDialog.h"
@@ -804,12 +805,19 @@ SubWindow* MainWindow::addWindowedWidget(QWidget *w, Qt::WindowFlags windowFlags
 
 	if (m_finalized && m_dockedMode && w)
 	{
-		win->setDetached(true);
-		const QSize sz = w->sizeHint().isValid() ? w->sizeHint() : w->size();
-		const QPoint center = frameGeometry().isValid() ? frameGeometry().center() : QPoint(640, 380);
-		const int offset = (m_floatingCascadeIndex++ % 6) * 26;
-		w->move(std::max(24, center.x() - sz.width() / 2 + offset),
-			std::max(24, center.y() - sz.height() / 2 + offset));
+		// InstrumentTrackWindow and EffectControlDialog are hosted as in-app floating
+		// overlay windows inside StudioDockWorkspace — do not detach them as OS windows.
+		const bool hostedInApp = qobject_cast<InstrumentTrackWindow*>(w) != nullptr
+			|| dynamic_cast<EffectControlDialog*>(w) != nullptr;
+		if (!hostedInApp)
+		{
+			win->setDetached(true);
+			const QSize sz = w->sizeHint().isValid() ? w->sizeHint() : w->size();
+			const QPoint center = frameGeometry().isValid() ? frameGeometry().center() : QPoint(640, 380);
+			const int offset = (m_floatingCascadeIndex++ % 6) * 26;
+			w->move(std::max(24, center.x() - sz.width() / 2 + offset),
+				std::max(24, center.y() - sz.height() / 2 + offset));
+		}
 	}
 
 	return win;
@@ -2320,12 +2328,14 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 			}
 		}
 
-		// Detach all non-core SubWindows (plugins/instruments/microtuner/tools, visible or hidden)
-		// so they float cleanly above the tabbed workspace when shown.
+		// Detach non-core SubWindows except InstrumentTrackWindow/EffectControlDialog
+		// (which are hosted as in-app floating windows inside StudioDockWorkspace).
 		for (QMdiSubWindow* mdiWin : m_workspace->subWindowList())
 		{
 			if (auto* sub = qobject_cast<SubWindow*>(mdiWin);
-				sub && sub->widget() && !m_coreEditorSubWindows.contains(sub->widget()))
+				sub && sub->widget() && !m_coreEditorSubWindows.contains(sub->widget())
+				&& !qobject_cast<InstrumentTrackWindow*>(sub->widget())
+				&& !dynamic_cast<EffectControlDialog*>(sub->widget()))
 			{
 				sub->setDetached(true);
 			}

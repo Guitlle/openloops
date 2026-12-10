@@ -120,6 +120,9 @@ public:
 	int visibleDockCount() const;
 	int dockedVisibleCount() const;
 
+protected:
+	void resizeEvent(QResizeEvent* event) override;
+
 private:
 	struct PanelEntry
 	{
@@ -134,10 +137,12 @@ private:
 	struct PluginEntry
 	{
 		QPointer<QWidget> content;
-		QPointer<QScrollArea> wrapper;
+		QPointer<QWidget> floatingFrame;
+		QPointer<QLabel> titleLabel;
 		QPointer<SubWindow> subWindow;
 		QString title;
 		QIcon icon;
+		bool visible = false;
 		Pane pane = Pane::Hidden;
 		Pane preferredPane = Pane::Right;
 		std::function<void()> onClose;
@@ -148,6 +153,7 @@ private:
 	void placePanelInPane(PanelId id, Pane pane, bool makeActive, bool adjustSplitters);
 	void updatePaneVisibility();
 	void showPaneContextMenu(Pane pane, const QPoint& globalPos, int tabIndex);
+	void clampFloatingFrame(QWidget* frame) const;
 	PanelId panelIdForWidget(const QWidget* content) const;
 	int pluginIndexForContent(const QWidget* content) const;
 	int pluginIndexForTabWidget(const QWidget* tabPage) const;
@@ -167,6 +173,7 @@ private:
 	std::array<bool, 4> m_paneCollapsed{};
 	std::array<QToolButton*, 4> m_paneCollapseBtns{};
 	int m_savedBottomHeight = 240;
+	int m_floatingCascade = 0;
 };
 
 } // namespace lmms::gui
