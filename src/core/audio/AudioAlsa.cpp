@@ -93,6 +93,11 @@ AudioAlsa::AudioAlsa( bool & _success_ful, AudioEngine*  _audioEngine ) :
 			m_handle = nullptr;
 			continue;
 		}
+		printf("[AudioAlsa] opened playback device '%s' (rate=%u, period=%lu, buf=%lu)\n",
+			dev.toUtf8().constData(),
+			static_cast<unsigned int>(sampleRate()),
+			static_cast<unsigned long>(m_periodSize),
+			static_cast<unsigned long>(m_bufferSize));
 		opened = true;
 		break;
 	}

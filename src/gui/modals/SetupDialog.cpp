@@ -1029,6 +1029,9 @@ void SetupDialog::accept()
 					QString::number(m_vstAlwaysOnTop));
 	ConfigManager::inst()->setValue("ui", "disableautoquit",
 					QString::number(m_disableAutoQuit));
+	const QString prevAudioDev = ConfigManager::inst()->value("audioengine", "audiodev");
+	const QString prevAlsaDev = ConfigManager::inst()->value("audioalsa", "device");
+
 	ConfigManager::inst()->setValue("audioengine", "audiodev",
 					m_audioIfaceNames[m_audioInterfaces->currentText()]);
 	ConfigManager::inst()->setValue("audioengine", "sanitizemix",
@@ -1068,6 +1071,20 @@ void SetupDialog::accept()
 		it.value()->saveSettings();
 	}
 	ConfigManager::inst()->saveConfigFile();
+
+	// Hot-swap the live audio device immediately when audio interface or ALSA device changed
+	// (so switching from Dummy -> ALSA works right away without restarting).
+	const QString newAudioDev = ConfigManager::inst()->value("audioengine", "audiodev");
+	const QString newAlsaDev = ConfigManager::inst()->value("audioalsa", "device");
+	if (auto* ae = Engine::audioEngine())
+	{
+		const bool driverChanged = (newAudioDev != prevAudioDev) || (ae->audioDevName() != newAudioDev);
+		const bool alsaDevChanged = (newAudioDev == AudioAlsa::name() && newAlsaDev != prevAlsaDev);
+		if (driverChanged || alsaDevChanged)
+		{
+			ae->setAudioDevice(nullptr, true);
+		}
+	}
 }
 
 

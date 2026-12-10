@@ -470,8 +470,7 @@ void AudioEngine::doSetAudioDevice( AudioDevice * _dev )
 	}
 	else
 	{
-		printf( "param _dev == NULL in AudioEngine::setAudioDevice(...). "
-					"Trying any working audio-device\n" );
+		printf("[AudioEngine] reloading audio device from config...\n");
 		m_audioDev = tryAudioDevices();
 	}
 }
@@ -838,16 +837,20 @@ bool AudioEngine::isMidiDevNameValid(QString name)
 AudioDevice * AudioEngine::tryAudioDevices()
 {
 	bool success_ful = false;
-	QString dev_name = ConfigManager::inst()->value( "audioengine", "audiodev" );
+	const QString raw_dev_name = ConfigManager::inst()->value( "audioengine", "audiodev" );
+	QString dev_name = raw_dev_name;
 	if( !isAudioDevNameValid( dev_name ) )
 	{
 		dev_name = "";
 	}
+	printf("[AudioEngine] init: config audiodev='%s' (valid='%s')\n",
+		raw_dev_name.toUtf8().constData(), dev_name.toUtf8().constData());
 
 	m_audioDevStartFailed = false;
 
 	if (dev_name == AudioDummy::name())
 	{
+		printf("[AudioEngine] using explicitly configured Dummy backend\n");
 		m_audioDevName = AudioDummy::name();
 		return new AudioDummy(success_ful, this);
 	}
@@ -858,7 +861,7 @@ AudioDevice * AudioEngine::tryAudioDevices()
 		if (target == AudioSdl::name())
 		{
 			dev = new AudioSdl(success_ful, this);
-			if (success_ful) { m_audioDevName = AudioSdl::name(); return dev; }
+			if (success_ful) { m_audioDevName = AudioSdl::name(); printf("[AudioEngine] using '%s'\n", m_audioDevName.toUtf8().constData()); return dev; }
 			delete dev;
 		}
 #endif
@@ -866,7 +869,7 @@ AudioDevice * AudioEngine::tryAudioDevices()
 		if (target == AudioAlsa::name())
 		{
 			dev = new AudioAlsa(success_ful, this);
-			if (success_ful) { m_audioDevName = AudioAlsa::name(); return dev; }
+			if (success_ful) { m_audioDevName = AudioAlsa::name(); printf("[AudioEngine] using '%s'\n", m_audioDevName.toUtf8().constData()); return dev; }
 			delete dev;
 		}
 #endif
@@ -874,7 +877,7 @@ AudioDevice * AudioEngine::tryAudioDevices()
 		if (target == AudioPulseAudio::name())
 		{
 			dev = new AudioPulseAudio(success_ful, this);
-			if (success_ful) { m_audioDevName = AudioPulseAudio::name(); return dev; }
+			if (success_ful) { m_audioDevName = AudioPulseAudio::name(); printf("[AudioEngine] using '%s'\n", m_audioDevName.toUtf8().constData()); return dev; }
 			delete dev;
 		}
 #endif
@@ -882,7 +885,7 @@ AudioDevice * AudioEngine::tryAudioDevices()
 		if (target == AudioSndio::name())
 		{
 			dev = new AudioSndio(success_ful, this);
-			if (success_ful) { m_audioDevName = AudioSndio::name(); return dev; }
+			if (success_ful) { m_audioDevName = AudioSndio::name(); printf("[AudioEngine] using '%s'\n", m_audioDevName.toUtf8().constData()); return dev; }
 			delete dev;
 		}
 #endif
@@ -890,7 +893,7 @@ AudioDevice * AudioEngine::tryAudioDevices()
 		if (target == AudioJack::name())
 		{
 			dev = new AudioJack(success_ful, this);
-			if (success_ful) { m_audioDevName = AudioJack::name(); return dev; }
+			if (success_ful) { m_audioDevName = AudioJack::name(); printf("[AudioEngine] using '%s'\n", m_audioDevName.toUtf8().constData()); return dev; }
 			delete dev;
 		}
 #endif
@@ -898,10 +901,11 @@ AudioDevice * AudioEngine::tryAudioDevices()
 		if (target == AudioPortAudio::name())
 		{
 			dev = new AudioPortAudio(success_ful, this);
-			if (success_ful) { m_audioDevName = AudioPortAudio::name(); return dev; }
+			if (success_ful) { m_audioDevName = AudioPortAudio::name(); printf("[AudioEngine] using '%s'\n", m_audioDevName.toUtf8().constData()); return dev; }
 			delete dev;
 		}
 #endif
+		printf("[AudioEngine] backend '%s' failed to initialize\n", target.toUtf8().constData());
 		return nullptr;
 	};
 
