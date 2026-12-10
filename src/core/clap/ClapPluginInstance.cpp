@@ -104,6 +104,8 @@ struct X11Api
 	Atom (*internAtom)(Display*, const char*, int) = nullptr;
 	int (*setWMProtocols)(Display*, Window, Atom*, int) = nullptr;
 	int (*selectInput)(Display*, Window, long) = nullptr;
+	int (*changeProperty)(Display*, Window, Atom, Atom, int, int, const unsigned char*, int) = nullptr;
+	int (*sendEvent)(Display*, Window, int, long, XEvent*) = nullptr;
 	int (*flush)(Display*) = nullptr;
 	int (*sync)(Display*, int) = nullptr;
 	int (*pending)(Display*) = nullptr;
@@ -138,6 +140,8 @@ struct X11Api
 			loadSym(a.internAtom, "XInternAtom");
 			loadSym(a.setWMProtocols, "XSetWMProtocols");
 			loadSym(a.selectInput, "XSelectInput");
+			loadSym(a.changeProperty, "XChangeProperty");
+			loadSym(a.sendEvent, "XSendEvent");
 			loadSym(a.flush, "XFlush");
 			loadSym(a.sync, "XSync");
 			loadSym(a.pending, "XPending");
@@ -1336,6 +1340,36 @@ bool ClapPluginInstance::openGui(QWidget* parentContainer)
 
 				if (x11.mapRaised) { x11.mapRaised(dpy, xwin); }
 				else { x11.mapWindow(dpy, xwin); }
+
+				// Keep XWayland plugin windows above OpenLoops and request compositor activation
+				// so plugins like Odin 2 don't open hidden behind the main Wayland window.
+				if (x11.internAtom && x11.changeProperty)
+				{
+					const Atom wmState = x11.internAtom(dpy, "_NET_WM_STATE", 0);
+					const Atom wmStateAbove = x11.internAtom(dpy, "_NET_WM_STATE_ABOVE", 0);
+					const Atom atomType = x11.internAtom(dpy, "ATOM", 0);
+					if (wmState && wmStateAbove && atomType)
+					{
+						x11.changeProperty(dpy, xwin, wmState, atomType, 32, PropModeAppend,
+							reinterpret_cast<const unsigned char*>(&wmStateAbove), 1);
+					}
+				}
+				if (x11.internAtom && x11.sendEvent)
+				{
+					const Atom activeAtom = x11.internAtom(dpy, "_NET_ACTIVE_WINDOW", 0);
+					if (activeAtom)
+					{
+						XEvent ev{};
+						ev.xclient.type = ClientMessage;
+						ev.xclient.window = xwin;
+						ev.xclient.message_type = activeAtom;
+						ev.xclient.format = 32;
+						ev.xclient.data.l[0] = 1; // source indication: application
+						ev.xclient.data.l[1] = CurrentTime;
+						x11.sendEvent(dpy, root, 0, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+					}
+				}
+
 				if (x11.sync) { x11.sync(dpy, 0); }
 				else { x11.flush(dpy); }
 

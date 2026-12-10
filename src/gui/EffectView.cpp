@@ -38,6 +38,7 @@
 #include "Knob.h"
 #include "LedCheckBox.h"
 #include "MainWindow.h"
+#include "StudioDockWorkspace.h"
 #include "SubWindow.h"
 #include "TempoSyncKnob.h"
 
@@ -109,6 +110,18 @@ EffectView::EffectView( Effect * _model, QWidget * _parent ) :
 
 EffectView::~EffectView()
 {
+	if (m_controlView)
+	{
+		if (auto* gui = getGUI(); gui && gui->mainWindow() && gui->mainWindow()->dockWorkspace())
+		{
+			gui->mainWindow()->dockWorkspace()->removePluginWidget(m_controlView);
+		}
+		if (!m_subWindow || m_controlView->parentWidget() != m_subWindow)
+		{
+			delete m_controlView;
+			m_controlView = nullptr;
+		}
+	}
 	delete m_subWindow;
 }
 
@@ -119,6 +132,34 @@ void EffectView::editControls()
 {
 	if (m_subWindow && m_controlView)
 	{
+		if (auto* gui = getGUI(); gui && gui->mainWindow() && gui->mainWindow()->isDockedWorkspace()
+			&& gui->mainWindow()->dockWorkspace())
+		{
+			auto* dock = gui->mainWindow()->dockWorkspace();
+			if (!dock->isPluginWidgetOpen(m_controlView))
+			{
+				dock->openPluginWidget(
+					m_controlView,
+					qobject_cast<SubWindow*>(m_subWindow),
+					m_controlView->windowTitle(),
+					m_controlView->windowIcon(),
+					StudioDockWorkspace::Pane::Right,
+					[this]() {
+						if (effect() && effect()->controls())
+						{
+							effect()->controls()->setViewVisible(false);
+						}
+					});
+				effect()->controls()->setViewVisible(true);
+			}
+			else
+			{
+				dock->hidePluginWidget(m_controlView);
+				effect()->controls()->setViewVisible(false);
+			}
+			return;
+		}
+
 		if (!m_controlView->isVisible())
 		{
 			m_subWindow->show();

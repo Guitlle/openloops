@@ -26,18 +26,24 @@
 #include <QString>
 #include <QWidget>
 #include <array>
+#include <functional>
+#include <vector>
 
 #include "MainWindow.h"
 #include "lmms_export.h"
 
 class QLabel;
 class QPoint;
+class QScrollArea;
 class QSplitter;
 class QStackedWidget;
 class QTabWidget;
+class QToolButton;
 
 namespace lmms::gui
 {
+
+class SubWindow;
 
 class LMMS_EXPORT StudioDockWorkspace : public QWidget
 {
@@ -89,6 +95,24 @@ public:
 	void showPanel(PanelId id);
 	void movePanelToPane(PanelId id, Pane pane);
 
+	// Dynamic internal plugin tabs (Instruments, FX, etc.)
+	bool openPluginWidget(
+		QWidget* content,
+		SubWindow* subWindow,
+		const QString& title,
+		const QIcon& icon = QIcon(),
+		Pane pane = Pane::Right,
+		std::function<void()> onClose = {});
+	void hidePluginWidget(QWidget* content);
+	void removePluginWidget(QWidget* content);
+	bool isPluginWidgetOpen(const QWidget* content) const;
+	void movePluginWidgetToPane(QWidget* content, Pane pane);
+	void popOutPluginWidget(QWidget* content);
+
+	// Collapse/expand a pane down to its tab bar strip
+	bool isPaneCollapsed(Pane pane) const;
+	void setPaneCollapsed(Pane pane, bool collapsed);
+
 	QByteArray saveDockState() const;
 	bool restoreDockState(const QByteArray& state);
 
@@ -106,12 +130,26 @@ private:
 		Pane preferredPane = Pane::Left;
 	};
 
+	struct PluginEntry
+	{
+		QPointer<QWidget> content;
+		QPointer<QScrollArea> wrapper;
+		QPointer<SubWindow> subWindow;
+		QString title;
+		QIcon icon;
+		Pane pane = Pane::Hidden;
+		Pane preferredPane = Pane::Right;
+		std::function<void()> onClose;
+	};
+
 	static Pane defaultPaneForPanel(PanelId id);
 	QTabWidget* createPaneTabWidget(Pane pane);
 	void placePanelInPane(PanelId id, Pane pane, bool makeActive, bool adjustSplitters);
 	void updatePaneVisibility();
 	void showPaneContextMenu(Pane pane, const QPoint& globalPos, int tabIndex);
 	PanelId panelIdForWidget(const QWidget* content) const;
+	int pluginIndexForContent(const QWidget* content) const;
+	int pluginIndexForTabWidget(const QWidget* tabPage) const;
 
 	QStackedWidget* m_stack = nullptr;
 	QSplitter* m_vSplitter = nullptr;
@@ -124,6 +162,10 @@ private:
 
 	std::array<PanelEntry, static_cast<size_t>(PanelId::Count)> m_panels{};
 	QHash<const QWidget*, PanelId> m_contentToPanel;
+	std::vector<PluginEntry> m_plugins;
+	std::array<bool, 4> m_paneCollapsed{};
+	std::array<QToolButton*, 4> m_paneCollapseBtns{};
+	int m_savedBottomHeight = 240;
 };
 
 } // namespace lmms::gui

@@ -63,6 +63,7 @@
 #include "PluginView.h"
 #include "Song.h"
 #include "StringPairDrag.h"
+#include "StudioDockWorkspace.h"
 #include "SubWindow.h"
 #include "TabWidget.h"
 #include "TrackContainerView.h"
@@ -309,6 +310,11 @@ void InstrumentTrackWindow::resizeEvent(QResizeEvent * event) {
 
 InstrumentTrackWindow::~InstrumentTrackWindow()
 {
+	if (auto* gui = getGUI(); gui && gui->mainWindow() && gui->mainWindow()->dockWorkspace())
+	{
+		gui->mainWindow()->dockWorkspace()->removePluginWidget(this);
+	}
+
 	delete m_instrumentView;
 
 	if (auto* sub = qobject_cast<SubWindow*>(parentWidget()))
@@ -518,6 +524,32 @@ void InstrumentTrackWindow::textChanged( const QString& newName )
 
 void InstrumentTrackWindow::toggleVisibility( bool on )
 {
+	if (auto* gui = getGUI(); gui && gui->mainWindow() && gui->mainWindow()->isDockedWorkspace()
+		&& gui->mainWindow()->dockWorkspace())
+	{
+		auto* dock = gui->mainWindow()->dockWorkspace();
+		if (on)
+		{
+			dock->openPluginWidget(
+				this,
+				qobject_cast<SubWindow*>(parentWidget()),
+				windowTitle(),
+				windowIcon(),
+				StudioDockWorkspace::Pane::Right,
+				[this]() {
+					if (m_itv && m_itv->m_tlb)
+					{
+						m_itv->m_tlb->setChecked(false);
+					}
+				});
+		}
+		else
+		{
+			dock->hidePluginWidget(this);
+		}
+		return;
+	}
+
 	if( on )
 	{
 		show();

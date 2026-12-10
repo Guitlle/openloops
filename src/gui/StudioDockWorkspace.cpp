@@ -19,9 +19,11 @@
 #include "StudioDockWorkspace.h"
 
 #include <QDataStream>
+#include <QHBoxLayout>
 #include <QIODevice>
 #include <QLabel>
 #include <QMenu>
+#include <QScrollArea>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTabBar>
@@ -30,6 +32,8 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <vector>
+
+#include "SubWindow.h"
 
 namespace lmms::gui
 {
@@ -137,19 +141,45 @@ QTabWidget* StudioDockWorkspace::createPaneTabWidget(Pane pane)
 			const int tabIdx = bar->tabAt(pos);
 			showPaneContextMenu(pane, bar->mapToGlobal(pos), tabIdx);
 		});
+		connect(bar, &QTabBar::tabBarClicked, this, [this, pane](int) {
+			if (isPaneCollapsed(pane))
+			{
+				setPaneCollapsed(pane, false);
+			}
+		});
 	}
 
-	auto* menuBtn = new QToolButton(tabs);
+	auto* cornerBox = new QWidget(tabs);
+	auto* cornerLayout = new QHBoxLayout(cornerBox);
+	cornerLayout->setContentsMargins(0, 0, 2, 0);
+	cornerLayout->setSpacing(1);
+
+	auto* collapseBtn = new QToolButton(cornerBox);
+	collapseBtn->setObjectName(QStringLiteral("studioPaneCollapseBtn"));
+	collapseBtn->setText(QStringLiteral("▾"));
+	collapseBtn->setAutoRaise(true);
+	collapseBtn->setFixedSize(22, 24);
+	collapseBtn->setFocusPolicy(Qt::NoFocus);
+	collapseBtn->setToolTip(tr("Collapse/expand pane to tab bar"));
+	connect(collapseBtn, &QToolButton::clicked, this, [this, pane]() {
+		setPaneCollapsed(pane, !isPaneCollapsed(pane));
+	});
+	m_paneCollapseBtns[static_cast<size_t>(pane)] = collapseBtn;
+
+	auto* menuBtn = new QToolButton(cornerBox);
 	menuBtn->setObjectName(QStringLiteral("studioPaneMenuBtn"));
 	menuBtn->setText(QStringLiteral("⋮"));
 	menuBtn->setAutoRaise(true);
-	menuBtn->setFixedSize(24, 24);
+	menuBtn->setFixedSize(22, 24);
 	menuBtn->setFocusPolicy(Qt::NoFocus);
 	menuBtn->setToolTip(tr("Move active panel or open hidden panels"));
 	connect(menuBtn, &QToolButton::clicked, this, [this, pane, tabs, menuBtn]() {
 		showPaneContextMenu(pane, menuBtn->mapToGlobal(QPoint(0, menuBtn->height())), tabs->currentIndex());
 	});
-	tabs->setCornerWidget(menuBtn, Qt::TopRightCorner);
+
+	cornerLayout->addWidget(collapseBtn);
+	cornerLayout->addWidget(menuBtn);
+	tabs->setCornerWidget(cornerBox, Qt::TopRightCorner);
 
 	connect(tabs, &QTabWidget::tabCloseRequested, this, [this, tabs](int index) {
 		QWidget* w = tabs->widget(index);
@@ -157,6 +187,12 @@ QTabWidget* StudioDockWorkspace::createPaneTabWidget(Pane pane)
 		if (id != PanelId::Count)
 		{
 			placePanelInPane(id, Pane::Hidden, false, false);
+			return;
+		}
+		const int pIdx = pluginIndexForTabWidget(w);
+		if (pIdx >= 0 && m_plugins[static_cast<size_t>(pIdx)].content)
+		{
+			hidePluginWidget(m_plugins[static_cast<size_t>(pIdx)].content);
 		}
 	});
 
@@ -537,6 +573,280 @@ void StudioDockWorkspace::movePanelToPane(PanelId id, Pane pane)
 	placePanelInPane(id, pane, pane != Pane::Hidden, true);
 }
 
+int StudioDockWorkspace::pluginIndexForContent(const QWidget* content) const
+{
+	if (!content) { return -1; }
+	for (size_t i = 0; i < m_plugins.size(); ++i)
+	{
+		if (m_plugins[i].content == content) { return static_cast<int>(i); }
+	}
+	return -1;
+}
+
+int StudioDockWorkspace::pluginIndexForTabWidget(const QWidget* tabPage) const
+{
+	if (!tabPage) { return -1; }
+	for (size_t i = 0; i < m_plugins.size(); ++i)
+	{
+		if (m_plugins[i].wrapper == tabPage || m_plugins[i].content == tabPage)
+		{
+			return static_cast<int>(i);
+		}
+	}
+	return -1;
+}
+
+bool StudioDockWorkspace::isPluginWidgetOpen(const QWidget* content) const
+{
+	const int idx = pluginIndexForContent(content);
+	if (idx < 0) { return false; }
+	return isVisiblePane(m_plugins[static_cast<size_t>(idx)].pane);
+}
+
+bool StudioDockWorkspace::openPluginWidget(
+	QWidget* content,
+	SubWindow* subWindow,
+	const QString& title,
+	const QIcon& icon,
+	Pane pane,
+	std::function<void()> onClose)
+{
+	if (!content) { return false; }
+	const Pane targetPane = isVisiblePane(pane) ? pane : Pane::Right;
+
+	int idx = pluginIndexForContent(content);
+	if (idx < 0)
+	{
+		if (subWindow)
+		{
+			subWindow->setDetached(false);
+			subWindow->hide();
+		}
+
+		content->hide();
+		content->setAttribute(Qt::WA_NativeWindow, false);
+		content->setParent(m_hiddenHost, Qt::Widget);
+		content->setAttribute(Qt::WA_NativeWindow, false);
+
+		auto* wrapper = new QScrollArea(m_hiddenHost);
+		wrapper->setFrameShape(QFrame::NoFrame);
+		wrapper->setWidgetResizable(false);
+		wrapper->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+		wrapper->setAutoFillBackground(true);
+		wrapper->setWidget(content);
+		content->show();
+
+		PluginEntry entry;
+		entry.content = content;
+		entry.wrapper = wrapper;
+		entry.subWindow = subWindow;
+		entry.title = title.isEmpty() ? content->windowTitle() : title;
+		entry.icon = icon;
+		entry.pane = Pane::Hidden;
+		entry.preferredPane = targetPane;
+		entry.onClose = std::move(onClose);
+		m_plugins.push_back(std::move(entry));
+		idx = static_cast<int>(m_plugins.size()) - 1;
+
+		connect(content, &QWidget::windowTitleChanged, this, [this, content](const QString& newTitle) {
+			const int i = pluginIndexForContent(content);
+			if (i < 0) { return; }
+			auto& e = m_plugins[static_cast<size_t>(i)];
+			e.title = newTitle;
+			if (QTabWidget* tabs = paneWidget(e.pane))
+			{
+				const int tIdx = tabs->indexOf(e.wrapper);
+				if (tIdx >= 0) { tabs->setTabText(tIdx, newTitle); }
+			}
+		});
+		connect(content, &QObject::destroyed, this, [this, content]() {
+			removePluginWidget(content);
+		});
+	}
+	else
+	{
+		auto& e = m_plugins[static_cast<size_t>(idx)];
+		if (!title.isEmpty()) { e.title = title; }
+		if (!icon.isNull()) { e.icon = icon; }
+		if (subWindow) { e.subWindow = subWindow; }
+		if (onClose) { e.onClose = std::move(onClose); }
+	}
+
+	const Pane dest = isVisiblePane(m_plugins[static_cast<size_t>(idx)].pane)
+		? m_plugins[static_cast<size_t>(idx)].pane
+		: m_plugins[static_cast<size_t>(idx)].preferredPane;
+	movePluginWidgetToPane(content, isVisiblePane(dest) ? dest : targetPane);
+	return true;
+}
+
+void StudioDockWorkspace::movePluginWidgetToPane(QWidget* content, Pane pane)
+{
+	const int idx = pluginIndexForContent(content);
+	if (idx < 0) { return; }
+	auto& entry = m_plugins[static_cast<size_t>(idx)];
+	if (!entry.wrapper || !entry.content) { return; }
+
+	if (QTabWidget* curTabs = paneWidget(entry.pane))
+	{
+		const int tIdx = curTabs->indexOf(entry.wrapper);
+		if (tIdx >= 0) { curTabs->removeTab(tIdx); }
+	}
+
+	if (!isVisiblePane(pane))
+	{
+		entry.wrapper->hide();
+		entry.wrapper->setParent(m_hiddenHost, Qt::Widget);
+		entry.content->hide();
+		entry.pane = Pane::Hidden;
+		updatePaneVisibility();
+		return;
+	}
+
+	QTabWidget* destTabs = paneWidget(pane);
+	if (!destTabs) { return; }
+
+	const bool wasRightEmpty = (m_rightTabs->count() == 0);
+	const bool wasBottomEmpty = (m_bottomTabs->count() == 0);
+
+	entry.pane = pane;
+	entry.preferredPane = pane;
+	entry.content->show();
+	entry.wrapper->show();
+	const int tabIdx = destTabs->addTab(entry.wrapper, entry.icon, entry.title);
+	destTabs->setCurrentIndex(tabIdx);
+
+	if (isPaneCollapsed(pane))
+	{
+		setPaneCollapsed(pane, false);
+	}
+	updatePaneVisibility();
+
+	const int totalW = std::max(width(), 1200);
+	const int totalH = std::max(height(), 700);
+	if (pane == Pane::Right && wasRightEmpty && m_leftTabs->count() > 0)
+	{
+		const int leftW = static_cast<int>(totalW * 0.56);
+		m_hSplitter->setSizes({leftW, totalW - leftW});
+	}
+	if (pane == Pane::Bottom && wasBottomEmpty && (m_leftTabs->count() > 0 || m_rightTabs->count() > 0))
+	{
+		const int topH = static_cast<int>(totalH * 0.60);
+		m_vSplitter->setSizes({topH, totalH - topH});
+	}
+}
+
+void StudioDockWorkspace::hidePluginWidget(QWidget* content)
+{
+	const int idx = pluginIndexForContent(content);
+	if (idx < 0) { return; }
+	auto onCloseCb = m_plugins[static_cast<size_t>(idx)].onClose;
+	movePluginWidgetToPane(content, Pane::Hidden);
+	if (onCloseCb) { onCloseCb(); }
+}
+
+void StudioDockWorkspace::removePluginWidget(QWidget* content)
+{
+	const int idx = pluginIndexForContent(content);
+	if (idx < 0) { return; }
+	PluginEntry entry = std::move(m_plugins[static_cast<size_t>(idx)]);
+	m_plugins.erase(m_plugins.begin() + idx);
+
+	if (entry.wrapper)
+	{
+		if (QTabWidget* tabs = paneWidget(entry.pane))
+		{
+			const int tIdx = tabs->indexOf(entry.wrapper);
+			if (tIdx >= 0) { tabs->removeTab(tIdx); }
+		}
+		if (entry.content && entry.wrapper->widget() == entry.content)
+		{
+			entry.wrapper->takeWidget();
+		}
+		entry.wrapper->deleteLater();
+	}
+	updatePaneVisibility();
+}
+
+void StudioDockWorkspace::popOutPluginWidget(QWidget* content)
+{
+	const int idx = pluginIndexForContent(content);
+	if (idx < 0) { return; }
+
+	PluginEntry entry = std::move(m_plugins[static_cast<size_t>(idx)]);
+	m_plugins.erase(m_plugins.begin() + idx);
+
+	if (entry.wrapper)
+	{
+		if (QTabWidget* tabs = paneWidget(entry.pane))
+		{
+			const int tIdx = tabs->indexOf(entry.wrapper);
+			if (tIdx >= 0) { tabs->removeTab(tIdx); }
+		}
+		if (entry.content && entry.wrapper->widget() == entry.content)
+		{
+			entry.wrapper->takeWidget();
+		}
+		entry.wrapper->deleteLater();
+	}
+
+	if (entry.content && entry.subWindow)
+	{
+		entry.subWindow->setWidget(entry.content);
+		entry.subWindow->setDetached(true);
+		entry.content->show();
+		entry.content->raise();
+		entry.content->activateWindow();
+	}
+	updatePaneVisibility();
+}
+
+bool StudioDockWorkspace::isPaneCollapsed(Pane pane) const
+{
+	const auto i = static_cast<size_t>(pane);
+	return (i < m_paneCollapsed.size()) ? m_paneCollapsed[i] : false;
+}
+
+void StudioDockWorkspace::setPaneCollapsed(Pane pane, bool collapsed)
+{
+	if (!isVisiblePane(pane)) { return; }
+	QTabWidget* tabs = paneWidget(pane);
+	if (!tabs) { return; }
+
+	const auto i = static_cast<size_t>(pane);
+	if (m_paneCollapsed[i] == collapsed) { return; }
+	m_paneCollapsed[i] = collapsed;
+
+	const int barH = tabs->tabBar() ? std::max(26, tabs->tabBar()->sizeHint().height() + 2) : 28;
+	if (collapsed)
+	{
+		if (pane == Pane::Bottom && m_vSplitter && m_vSplitter->sizes().size() == 2)
+		{
+			m_savedBottomHeight = std::max(120, m_vSplitter->sizes()[1]);
+		}
+		tabs->setMaximumHeight(barH);
+		if (pane == Pane::Bottom && m_vSplitter)
+		{
+			const int totalH = std::max(height(), 400);
+			m_vSplitter->setSizes({std::max(100, totalH - barH), barH});
+		}
+	}
+	else
+	{
+		tabs->setMaximumHeight(QWIDGETSIZE_MAX);
+		if (pane == Pane::Bottom && m_vSplitter)
+		{
+			const int totalH = std::max(height(), 400);
+			const int botH = std::clamp(m_savedBottomHeight, 120, std::max(140, totalH - 180));
+			m_vSplitter->setSizes({std::max(120, totalH - botH), botH});
+		}
+	}
+
+	if (QToolButton* btn = m_paneCollapseBtns[i])
+	{
+		btn->setText(collapsed ? QStringLiteral("▸") : QStringLiteral("▾"));
+	}
+}
+
 void StudioDockWorkspace::showPaneContextMenu(Pane pane, const QPoint& globalPos, int tabIndex)
 {
 	QTabWidget* tabs = paneWidget(pane);
@@ -545,9 +855,16 @@ void StudioDockWorkspace::showPaneContextMenu(Pane pane, const QPoint& globalPos
 	QMenu menu(this);
 
 	PanelId targetId = PanelId::Count;
+	QWidget* pluginTarget = nullptr;
 	if (tabIndex >= 0 && tabIndex < tabs->count())
 	{
-		targetId = panelIdForWidget(tabs->widget(tabIndex));
+		QWidget* page = tabs->widget(tabIndex);
+		targetId = panelIdForWidget(page);
+		if (targetId == PanelId::Count)
+		{
+			const int pIdx = pluginIndexForTabWidget(page);
+			if (pIdx >= 0) { pluginTarget = m_plugins[static_cast<size_t>(pIdx)].content; }
+		}
 	}
 
 	if (targetId != PanelId::Count)
@@ -573,6 +890,37 @@ void StudioDockWorkspace::showPaneContextMenu(Pane pane, const QPoint& globalPos
 		});
 		menu.addSeparator();
 	}
+	else if (pluginTarget)
+	{
+		auto* moveLeft = menu.addAction(tr("Move to Left Pane"), [this, pluginTarget]() {
+			movePluginWidgetToPane(pluginTarget, Pane::Left);
+		});
+		moveLeft->setEnabled(pane != Pane::Left);
+
+		auto* moveRight = menu.addAction(tr("Move to Right Pane"), [this, pluginTarget]() {
+			movePluginWidgetToPane(pluginTarget, Pane::Right);
+		});
+		moveRight->setEnabled(pane != Pane::Right);
+
+		auto* moveBottom = menu.addAction(tr("Move to Bottom Pane"), [this, pluginTarget]() {
+			movePluginWidgetToPane(pluginTarget, Pane::Bottom);
+		});
+		moveBottom->setEnabled(pane != Pane::Bottom);
+
+		menu.addSeparator();
+		menu.addAction(tr("Pop Out (Floating Window)"), [this, pluginTarget]() {
+			popOutPluginWidget(pluginTarget);
+		});
+		menu.addAction(tr("Close Tab"), [this, pluginTarget]() {
+			hidePluginWidget(pluginTarget);
+		});
+		menu.addSeparator();
+	}
+
+	menu.addAction(isPaneCollapsed(pane) ? tr("Expand Pane") : tr("Collapse Pane to Tab Bar"), [this, pane]() {
+		setPaneCollapsed(pane, !isPaneCollapsed(pane));
+	});
+	menu.addSeparator();
 
 	auto* openMenu = menu.addMenu(tr("Open Panel in This Pane"));
 	int hiddenCount = 0;
