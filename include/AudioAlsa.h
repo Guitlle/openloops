@@ -110,6 +110,7 @@ private:
 
 	int setHWParams( const ch_cnt_t _channels, snd_pcm_access_t _access );
 	int setSWParams();
+	bool reopenPlaybackDevice();
 	int handleError( int _err );
 
 	bool openCaptureDevice(const QString& deviceName, QString* errorOut);

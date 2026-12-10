@@ -30,9 +30,14 @@
 #include <algorithm>
 #include <chrono>
 
+#include <QMessageBox>
+#include <QMetaObject>
+
 #include "AudioEngine.h"
 #include "ConfigManager.h"
+#include "GuiApplication.h"
 #include "LmmsCommonMacros.h"
+#include "MainWindow.h"
 #include "endian_handling.h"
 
 namespace lmms
@@ -539,16 +544,75 @@ void AudioAlsa::stopProcessingImpl()
 	stopProcessingThread( this );
 }
 
+bool AudioAlsa::reopenPlaybackDevice()
+{
+	if (m_handle != nullptr)
+	{
+		snd_pcm_close(m_handle);
+		m_handle = nullptr;
+	}
+
+	QStringList candidates;
+	const QString configured = probeDevice();
+	if (!configured.isEmpty() && configured != QLatin1String("null"))
+	{
+		candidates << configured;
+	}
+	for (const char* fallback : {"default", "pipewire", "pulse"})
+	{
+		const QString fb = QLatin1String(fallback);
+		if (!candidates.contains(fb)) { candidates << fb; }
+	}
+
+	for (const QString& dev : candidates)
+	{
+		snd_pcm_t* h = nullptr;
+		if (snd_pcm_open(&h, dev.toLatin1().constData(), SND_PCM_STREAM_PLAYBACK, 0) < 0 || !h)
+		{
+			continue;
+		}
+		m_handle = h;
+		if (setHWParams(channels(), SND_PCM_ACCESS_RW_INTERLEAVED) == 0 && setSWParams() == 0)
+		{
+			qWarning("AudioAlsa: reopened playback device '%s'", dev.toUtf8().constData());
+			return true;
+		}
+		snd_pcm_close(m_handle);
+		m_handle = nullptr;
+	}
+	return false;
+}
+
 void AudioAlsa::run() noexcept LMMS_NONBLOCKING
 {
 	const auto framesPerAudioBuffer = audioEngine()->framesPerAudioBuffer();
 	const auto ch = channels();
 	auto buf = std::vector<float>(framesPerAudioBuffer * ch);
-	auto s16Buf = std::vector<int16_t>(m_playbackIsFloat ? 0 : framesPerAudioBuffer * ch);
+	auto s16Buf = std::vector<int16_t>(framesPerAudioBuffer * ch);
 	const auto periodUs = std::max<int64_t>(1000,
 		static_cast<int64_t>(framesPerAudioBuffer) * 1000000LL
 		/ std::max<int64_t>(1, static_cast<int64_t>(sampleRate())));
 	int consecutiveErrors = 0;
+	int fastPeriods = 0;
+	int reopenAttempts = 0;
+	bool notifiedUser = false;
+
+	auto notifyAudioGlitchOnce = [&]() {
+		if (notifiedUser) { return; }
+		notifiedUser = true;
+		if (auto* gui = gui::getGUI(); gui && gui->mainWindow())
+		{
+			auto* mw = gui->mainWindow();
+			QMetaObject::invokeMethod(mw, [mw]() {
+				QMessageBox::warning(
+					mw,
+					QObject::tr("Audio Output Not Responding"),
+					QObject::tr("The ALSA audio output device stopped responding or is set to a null sink.\n\n"
+								"Playback has been paced to real time to prevent tempo/recording glitches. "
+								"Check Edit -> Settings -> Audio Settings and select an active output device."));
+			}, Qt::QueuedConnection);
+		}
+	};
 
 	while (AudioDevice::isRunning())
 	{
@@ -566,8 +630,8 @@ void AudioAlsa::run() noexcept LMMS_NONBLOCKING
 		}
 
 		snd_pcm_uframes_t writtenTotal = 0;
-		bool writeFailed = false;
-		while (writtenTotal < framesPerAudioBuffer && AudioDevice::isRunning())
+		bool writeFailed = (m_handle == nullptr);
+		while (!writeFailed && writtenTotal < framesPerAudioBuffer && AudioDevice::isRunning())
 		{
 			const snd_pcm_uframes_t remaining = framesPerAudioBuffer - writtenTotal;
 			const snd_pcm_sframes_t framesWritten = m_playbackIsFloat
@@ -602,19 +666,57 @@ void AudioAlsa::run() noexcept LMMS_NONBLOCKING
 			consecutiveErrors = 0;
 		}
 
-		if (writeFailed)
+		const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - t0).count();
+
+		if (!writeFailed)
 		{
-			// Never spin unthrottled on ALSA disconnect/error: pace the engine to real time so
-			// playback tempo never runs away and CPU stays low while retrying ALSA recovery.
-			const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
-				std::chrono::steady_clock::now() - t0).count();
+			if (elapsedUs < periodUs / 4)
+			{
+				++fastPeriods;
+			}
+			else
+			{
+				fastPeriods = 0;
+				reopenAttempts = 0;
+				notifiedUser = false;
+			}
+		}
+
+		// Guard against both ALSA write errors AND unpaced/null/disconnected sinks that
+		// accept writes faster than real time without blocking.
+		const bool unpacedSink = (fastPeriods > 12);
+		if (writeFailed || unpacedSink)
+		{
 			if (elapsedUs < periodUs)
 			{
 				std::this_thread::sleep_for(std::chrono::microseconds(periodUs - elapsedUs));
 			}
-			if ((++consecutiveErrors % 40) == 0)
+
+			const int badCount = writeFailed ? ++consecutiveErrors : fastPeriods;
+			if ((badCount % 40) == 0 && m_handle)
 			{
 				snd_pcm_prepare(m_handle);
+			}
+			if ((badCount % 160) == 0)
+			{
+				if (reopenAttempts < 3)
+				{
+					++reopenAttempts;
+					if (reopenPlaybackDevice())
+					{
+						fastPeriods = 0;
+						consecutiveErrors = 0;
+					}
+					else if (reopenAttempts >= 3)
+					{
+						notifyAudioGlitchOnce();
+					}
+				}
+				else
+				{
+					notifyAudioGlitchOnce();
+				}
 			}
 		}
 	}
