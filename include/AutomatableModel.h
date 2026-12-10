@@ -25,6 +25,7 @@
 #ifndef LMMS_AUTOMATABLE_MODEL_H
 #define LMMS_AUTOMATABLE_MODEL_H
 
+#include <atomic>
 #include <cmath>
 #include <QMap>
 #include <QMutex>
@@ -150,14 +151,8 @@ public:
 	}
 
 	template<class T>
-	inline T value( int frameOffset = 0 ) const
+	inline T baseValue( int frameOffset = 0 ) const
 	{
-		// TODO
-		// The `m_value` should only be updated whenever the Controller value changes,
-		// instead of the Model calling `controller->currentValue()` every time.
-		// This becomes even worse in the case of linked Models, where it has to
-		// loop through the list of all links.
-
 		if (m_useControllerValue)
 		{
 			if (m_controllerConnection)
@@ -173,6 +168,53 @@ public:
 			}
 		}
 		return castValue<T>( m_value );
+	}
+
+	inline float modulationOffsetNorm() const noexcept
+	{
+		return m_modOffsetNorm.load(std::memory_order_relaxed);
+	}
+
+	inline float modulationMinNorm() const noexcept
+	{
+		return m_modMinNorm.load(std::memory_order_relaxed);
+	}
+
+	inline float modulationMaxNorm() const noexcept
+	{
+		return m_modMaxNorm.load(std::memory_order_relaxed);
+	}
+
+	inline bool hasActiveModulation() const noexcept
+	{
+		return m_modMinNorm.load(std::memory_order_relaxed) != 0.0f
+			|| m_modMaxNorm.load(std::memory_order_relaxed) != 0.0f
+			|| m_modOffsetNorm.load(std::memory_order_relaxed) != 0.0f;
+	}
+
+	inline void setModulationState(float offsetNorm, float minExtentNorm, float maxExtentNorm) noexcept
+	{
+		m_modOffsetNorm.store(offsetNorm, std::memory_order_relaxed);
+		m_modMinNorm.store(minExtentNorm, std::memory_order_relaxed);
+		m_modMaxNorm.store(maxExtentNorm, std::memory_order_relaxed);
+	}
+
+	inline void clearModulationState() noexcept
+	{
+		setModulationState(0.0f, 0.0f, 0.0f);
+	}
+
+	float applyModulationToValue(float baseVal) const noexcept;
+
+	template<class T>
+	inline T value( int frameOffset = 0 ) const
+	{
+		float v = baseValue<float>(frameOffset);
+		if (m_modOffsetNorm.load(std::memory_order_relaxed) != 0.0f)
+		{
+			v = applyModulationToValue(v);
+		}
+		return castValue<T>(v);
 	}
 
 	float controllerValue( int frameOffset ) const;
@@ -435,6 +477,11 @@ private:
 
 	bool m_useControllerValue;
 
+	// Lock-free additive modulation state updated on audio thread by ModulationRouter
+	std::atomic<float> m_modOffsetNorm{0.0f};
+	std::atomic<float> m_modMinNorm{0.0f};
+	std::atomic<float> m_modMaxNorm{0.0f};
+
 signals:
 	void initValueChanged( float val );
 	void destroyed( lmms::jo_id_t id );
@@ -451,6 +498,11 @@ public:
 	T value( int frameOffset = 0 ) const
 	{
 		return AutomatableModel::value<T>( frameOffset );
+	}
+
+	T baseValue( int frameOffset = 0 ) const
+	{
+		return AutomatableModel::baseValue<T>( frameOffset );
 	}
 
 	T initValue() const

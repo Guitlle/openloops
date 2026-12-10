@@ -93,6 +93,11 @@ Pass `--json` before any subcommand for machine-readable output.
 | `midifx set <track> <idx> <k=v ...>` | Update parameters or `enabled=true\|false` on MIDI FX device `<idx>` |
 | `midifx remove <track> <idx>` / `move <track> <from> <to>` / `clear <track>` | Remove, reorder, or clear MIDI FX devices on `<track>` |
 | `midifx bake <track> [--no-bypass]` | Render `<track>`'s MIDI FX stack deterministically into editable Piano Roll clips |
+| `mod list <track>` | List all inline modulators, live outputs, and bipolar target routes on `<track>` |
+| `mod add <track> <type> [k=v ...]` | Add an inline modulator (`lfo`, `macro`, `env_follower`, `step`, `random`) with inline params (e.g. `rate=1/8 waveform=sine value=0.6`) |
+| `mod set <track> <idx> <k=v ...>` | Update parameters or `enabled=true\|false` on modulator `<idx>` |
+| `mod map <track> <idx> <param> <depth> [--target-track NAME]` | Route modulator `<idx>` to `<param>` with bipolar depth (`-1.0..+1.0`), optionally targeting another track |
+| `mod unmap <track> <idx> <param> [--target-track NAME]` / `remove <track> <idx>` / `clear <track>` | Remove a modulation route, remove a modulator, or clear the track's modulator rack |
 | `auto (--track NAME \| --channel CH) [--effect FX] --param P --points "0:0.1,4:0.9" [--bar 0] [--bars N] [--normalized] [--curve linear\|discrete\|cubic]` | Create or update an `AutomationClip` targeting a track, effect, or mixer parameter |
 
 ### Live Recording, Comping, Audio Clip Tools & Consolidation
@@ -150,6 +155,16 @@ with Studio() as s:
         .every(4, "stutter", count=4, division="1/32", pan=80)
         .every(8, "echo", division="3/16", repeats=3, diatonic_shift=2, pan=70))
 
+    # Bitwig-style inline ModulatorRack — live cyan/amber knob arcs + CLAP_EVENT_PARAM_MOD
+    (lead.mod.clear()
+        .lfo("1/8", waveform="sine", smooth=0.1)
+        .map("cutoff", 0.35)
+        .map("pan", -0.25)
+        .macro(0.6, name="Energy")
+        .map("res", 0.40)
+        .env_follower(source=1, attack_ms=4, release_ms=110, invert=True)
+        .map("vol", 0.45))
+
     # Optional: freeze the generative chain straight into editable Piano Roll notes
     # lead.midifx.bake(bypass=True)
 
@@ -161,6 +176,7 @@ with Studio() as s:
 * `scale(root, kind="minor", octaves=1)` & `scale_degree(root, kind, degree)` — `major`, `minor`, `dorian`, `phrygian`, `phrygian_dom`, `lydian`, `mixolydian`, `pentatonic_minor`, `pentatonic_major`, `harmonic_minor`, `blues`, `whole_tone`
 * `P[0, 2, 4]` — composable scale-degree pattern with `+ int`, `+ (0, 2, 4)` chord lacing, `.reverse()`, `.rotate()`, `.stutter()`, and `.in_scale(root, kind)`
 * `track.midifx` — fluent live MIDI FX rack proxy (`.scale()`, `.chord()`, `.arp()`, `.humanize()`, `.echo()`, `.stutter()`, `.follow()`, `.every(N, fx_type, ...)`, `.bake()`)
+* `track.mod` — fluent Bitwig-style inline modulator rack proxy (`.lfo()`, `.macro()`, `.env_follower()`, `.step()`, `.random()`, `.map(param, depth)`, `.unmap()`, `.set()`, `.remove()`, `.clear()`)
 * `chord(root, quality="min7")` — `maj`, `min`, `dim`, `aug`, `sus2`, `sus4`, `maj7`, `min7`, `dom7`, `min9`, `maj9`
 * `euclid(pulses, steps, rotation=0)` — Bjorklund Euclidean step string (uppercase `X`, `!`, `*` in step strings apply 1.25× velocity accents)
 
@@ -178,5 +194,6 @@ Newline-delimited JSON-RPC 2.0 over a Unix domain stream socket (`AF_UNIX`, `SOC
 * **Session & Undo:** `ping`, `get_state`, `set_bpm`, `play`, `stop`, `list_plugins`, `get_pdc`, `save_project`, `undo`, `redo`, `undo_history`
 * **Tracks, Patterns & Automation:** `add_track`, `set_pattern`, `pattern_steps`, `list_params`, `set_param`, `set_track_mix`, `set_automation`, `list_groove_styles`, `generate_groove`, `freeze_track`, `unfreeze_track`
 * **MIDI FX Rack:** `list_midifx`, `add_midifx`, `set_midifx`, `remove_midifx`, `move_midifx`, `clear_midifx`, `bake_midifx`
+* **Inline Modulators:** `list_modulators`, `add_modulator`, `set_modulator`, `remove_modulator`, `map_modulator`, `unmap_modulator`, `clear_modulators`
 * **Mixer & FX Chains:** `create_mixer_channel`, `list_mixer`, `set_mixer_channel`, `add_send`, `remove_send`, `add_effect`, `list_effects`, `set_effect_param`, `remove_effect`
 * **Recording, Comping & Audio:** `record_status`, `record_start`, `record_stop`, `record_split_take`, `record_dump_retro`, `track_arm`, `track_take_lanes`, `track_comp_take`, `clip_audio_tools`, `consolidate`

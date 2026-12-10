@@ -35,6 +35,7 @@
 #include "Midi.h"
 #include "MidiEventProcessor.h"
 #include "MidiFx.h"
+#include "ModulatorRack.h"
 #include "MidiPort.h"
 #include "MixerChannelLcdModel.h"
 #include "NotePlayHandle.h"
@@ -223,6 +224,26 @@ public:
 		return &m_midiFxChain;
 	}
 
+	ModulatorRack* modulatorRack()
+	{
+		return &m_modulatorRack;
+	}
+
+	const ModulatorRack* modulatorRack() const
+	{
+		return &m_modulatorRack;
+	}
+
+	float lastModAudioPeak() const noexcept
+	{
+		return m_audioBusHandle.lastPeak();
+	}
+
+	uint32_t modNoteTriggerCounter() const noexcept
+	{
+		return m_modNoteTriggerCounter.load(std::memory_order_relaxed);
+	}
+
 	bool hasPendingMidiFxWork() const
 	{
 		return m_midiFxChain.hasEnabledDevices() || m_hasActiveFxNotes.load(std::memory_order_acquire);
@@ -348,6 +369,8 @@ private:
 	Instrument * m_instrument;
 	InstrumentSoundShaping m_soundShaping;
 	MidiFxChain m_midiFxChain;
+	ModulatorRack m_modulatorRack;
+	std::atomic<uint32_t> m_modNoteTriggerCounter{0};
 
 	struct ActiveFxNote
 	{

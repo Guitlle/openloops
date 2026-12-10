@@ -25,6 +25,7 @@
 #include "AudioEngine.h"
 #include "ClapManager.h"
 #include "Engine.h"
+#include "ModulatorRack.h"
 #include "Song.h"
 
 namespace lmms
@@ -148,6 +149,10 @@ void ClapControlBase::recordLastTweaked(size_t index)
 	if (m_lastTweakedCb)
 	{
 		m_lastTweakedCb(m_params[index].model.get(), QString::fromStdString(m_params[index].info.name));
+	}
+	if (auto* router = ModulationRouter::instance())
+	{
+		router->notifyModelTweaked(m_params[index].model.get());
 	}
 }
 
@@ -308,7 +313,26 @@ void ClapControlBase::syncModelsToClap(f_cnt_t frames)
 
 	for (auto& p : m_params)
 	{
-		if (p.info.isReadOnly()) { continue; }
+		if (p.info.isReadOnly() || !p.model) { continue; }
+
+		if (p.info.isModulatable())
+		{
+			const float baseV = p.model->baseValue();
+			if (baseV != p.lastSentValue)
+			{
+				p.lastSentValue = baseV;
+				m_instance->setParamValue(p.info.id, static_cast<double>(baseV), 0);
+			}
+			const double modAmount = static_cast<double>(p.model->modulationOffsetNorm())
+				* (p.info.maxValue - p.info.minValue);
+			if (std::fabs(modAmount - p.lastSentModAmount) > 1e-7)
+			{
+				p.lastSentModAmount = modAmount;
+				m_instance->pushParamMod(p.info.id, modAmount, 0);
+			}
+			continue;
+		}
+
 		if (frames > 0)
 		{
 			if (const ValueBuffer* vb = p.model->valueBuffer())

@@ -34,6 +34,7 @@
 class QLabel;
 class QLineEdit;
 class QMdiSubWindow;
+class QPushButton;
 
 namespace lmms
 {
@@ -52,6 +53,7 @@ class Knob;
 class LcdSpinBox;
 class LeftRightNav;
 class MidiFxChainView;
+class ModulatorRackView;
 class PianoView;
 class PluginView;
 class TabWidget;
@@ -133,6 +135,7 @@ private:
 
 	QMdiSubWindow* findSubWindowInParents();
 	void updateSubWindow();
+	void updateModToggleBadge();
 
 	InstrumentTrack * m_track;
 	InstrumentTrackView * m_itv;
@@ -149,6 +152,7 @@ private:
 	LcdSpinBox* m_pitchRangeSpinBox;
 	QLabel * m_pitchRangeLabel;
 	MixerChannelLcdSpinBox * m_mixerChannelNumber;
+	QPushButton* m_modToggleBtn = nullptr;
 
 
 
@@ -160,6 +164,9 @@ private:
 	InstrumentMidiIOView * m_midiView;
 	EffectRackView * m_effectView;
 	InstrumentTuningView *m_tuningView;
+
+	// Bitwig-style collapsible inline modulator bay (visible across all tabs)
+	ModulatorRackView* m_modulatorRackView = nullptr;
 
 
 	// test-piano at the bottom of every instrument-settings-window

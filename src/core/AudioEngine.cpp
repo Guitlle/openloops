@@ -37,6 +37,7 @@
 #include "PatternStore.h"
 #include "Song.h"
 #include "EnvelopeAndLfoParameters.h"
+#include "ModulatorRack.h"
 #include "NotePlayHandle.h"
 #include "ConfigManager.h"
 
@@ -268,6 +269,11 @@ void AudioEngine::renderStageNoteSetup()
 	};
 	processTrackContainerMidiFx(Engine::getSong());
 	processTrackContainerMidiFx(Engine::patternStore());
+
+	// Update all inline per-track modulators (LFO, Macro, EnvFollower, StepSeq, Random)
+	// before instruments, effects, and CLAP plugins render this block.
+	const double bpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
+	ModulationRouter::instance()->processAllPeriods(framesPerPeriod(), bpm, outputSampleRate());
 
 	// add all play-handles that have to be added
 	for( LocklessListElement * e = m_newPlayHandles.popList(); e; )

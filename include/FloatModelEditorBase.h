@@ -224,6 +224,12 @@ private:
 
 	std::optional<QString> m_staticToolTip;
 
+	bool m_modMappingDrag = false;
+	bool m_modMappingDragged = false;
+	int m_modDragStartY = 0;
+	float m_modStartDepth = 0.0f;
+	float m_modCurrentDepth = 0.0f;
+
 	static SimpleTextFloat* s_textFloat;
 };
 

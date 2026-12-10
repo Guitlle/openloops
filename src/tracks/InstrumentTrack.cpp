@@ -69,6 +69,7 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_instrument(nullptr),
 	m_soundShaping(this),
 	m_midiFxChain(this),
+	m_modulatorRack(this),
 	m_livePitchUid(MidiLivePitchBus::allocateTrackUid()),
 	m_piano(this),
 	m_microtuner()
@@ -329,6 +330,7 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 		case MidiNoteOn:
 			if( event.velocity() > 0 )
 			{
+				m_modNoteTriggerCounter.fetch_add(1, std::memory_order_relaxed);
 				if (m_midiFxChain.hasEnabledDevices())
 				{
 					if (event.key() >= firstKey() && event.key() <= lastKey())
@@ -1040,6 +1042,8 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 				? 0
 				: remainingTicks * frames_per_tick;
 
+			m_modNoteTriggerCounter.fetch_add(1, std::memory_order_relaxed);
+
 			if (m_midiFxChain.hasEnabledDevices())
 			{
 				m_midiFxPatternTrack = pattern_track;
@@ -1141,6 +1145,7 @@ void InstrumentTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& 
 	}
 	m_soundShaping.saveState( doc, thisElement );
 	m_midiFxChain.saveSettings(doc, thisElement);
+	m_modulatorRack.saveSettings(doc, thisElement);
 
 	// Save the midi port info if we are not in song saving mode, e.g. in
 	// track cloning mode or if we are in song saving mode and the user
@@ -1192,9 +1197,10 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 	m_useMasterPitchModel.loadSettings( thisElement, "usemasterpitch");
 	m_microtuner.loadSettings(thisElement);
 
-	// clear effect-chain and MIDI FX chain just in case we load an old preset without FX-data
+	// clear effect-chain, MIDI FX chain, and modulator rack just in case we load an old preset without FX-data
 	m_audioBusHandle.effects()->clear();
 	m_midiFxChain.clear();
+	m_modulatorRack.clear();
 
 	// We set MIDI CC enable to false so the knobs don't trigger MIDI CC events while
 	// they are being loaded. After all knobs are loaded we load the right value of m_midiCCEnable.
@@ -1212,6 +1218,10 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 			else if (node.nodeName() == QLatin1String("midifxchain"))
 			{
 				m_midiFxChain.loadSettings(node.toElement());
+			}
+			else if (node.nodeName() == QLatin1String("modulators"))
+			{
+				m_modulatorRack.loadSettings(node.toElement());
 			}
 			else if( m_midiPort.nodeName() == node.nodeName() )
 			{

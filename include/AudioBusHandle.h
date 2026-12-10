@@ -110,6 +110,9 @@ public:
 	void setLiveInputMonitor(bool enabled) noexcept { m_liveInputMonitor.store(enabled, std::memory_order_relaxed); }
 	bool liveInputMonitor() const noexcept { return m_liveInputMonitor.load(std::memory_order_relaxed); }
 
+	//! Lock-free peak amplitude of the most recent processed period (used by track Envelope Follower modulators).
+	float lastPeak() const noexcept { return m_lastPeak.load(std::memory_order_relaxed); }
+
 private:
 	volatile bool m_bufferUsage;
 
@@ -133,6 +136,7 @@ private:
 	std::atomic<f_cnt_t> m_staticSourceLatency{0};
 	DelayLine m_pdcDelay;
 	std::atomic<bool> m_liveInputMonitor{false};
+	std::atomic<float> m_lastPeak{0.0f};
 
 	std::atomic<bool> m_corrupted = false;
 

@@ -31,8 +31,10 @@
 #include "embed.h"
 #include "FontHelper.h"
 #include "lmms_math.h"
+#include "ModulatorRack.h"
 
 #include <algorithm>
+#include <cmath>
 
 
 namespace lmms::gui
@@ -106,6 +108,22 @@ void Knob::initUi( const QString & _name )
 		break;
 	default:
 		break;
+	}
+
+	if (auto* router = ModulationRouter::instance())
+	{
+		connect(router, &ModulationRouter::modulationVisualTick, this, [this]() {
+			if (isVisible() && model() && model()->hasActiveModulation())
+			{
+				update();
+			}
+		});
+		connect(router, &ModulationRouter::mappingChanged, this, [this]() {
+			if (isVisible())
+			{
+				update();
+			}
+		});
 	}
 }
 
@@ -364,7 +382,7 @@ bool Knob::updateAngle()
 	int angle = 0;
 	if( model() && model()->maxValue() != model()->minValue() )
 	{
-		angle = angleFromValue( model()->inverseScaledValue( model()->value() ), model()->minValue(), model()->maxValue(), m_totalAngle );
+		angle = angleFromValue( model()->inverseScaledValue( model()->baseValue() ), model()->minValue(), model()->maxValue(), m_totalAngle );
 	}
 	if( qAbs( angle - m_angle ) > 0 )
 	{
@@ -501,11 +519,112 @@ void Knob::drawLabel(QPainter& p)
 	}
 }
 
+void Knob::drawModulationOverlay(QPainter& p)
+{
+	const auto* m = model();
+	if (!m || m->maxValue() == m->minValue()) { return; }
+
+	auto* router = ModulationRouter::instance();
+	const bool mapping = router && router->isMapping();
+	const bool hasMod = m->hasActiveModulation();
+	if (!mapping && !hasMod) { return; }
+
+	QPointF center;
+	float arcRadius = 0.0f;
+	if (m_knobNum == KnobType::Styled)
+	{
+		center = centerPoint();
+		arcRadius = std::max(4.0f, outerRadius());
+	}
+	else if (m_knobPixmap)
+	{
+		center = QPointF(width() * 0.5, m_knobPixmap->height() * 0.5);
+		arcRadius = std::max(4.0f, m_knobPixmap->width() * 0.5f - 1.5f);
+	}
+	else
+	{
+		center = QPointF(width() * 0.5, height() * 0.5);
+		arcRadius = std::max(4.0f, std::min(width(), height()) * 0.5f - 2.0f);
+	}
+
+	const QRectF arcRect(
+		center.x() - arcRadius,
+		center.y() - arcRadius,
+		arcRadius * 2.0f,
+		arcRadius * 2.0f);
+
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing, true);
+
+	// Subtle dashed cyan mapping-mode halo when Bitwig Mod Mapping Mode ("⊕") is active
+	if (mapping)
+	{
+		QPen haloPen(QColor(56, 189, 248, 150), 1.25, Qt::DotLine);
+		p.setPen(haloPen);
+		p.setBrush(Qt::NoBrush);
+		p.drawEllipse(arcRect.adjusted(-0.5, -0.5, 0.5, 0.5));
+	}
+
+	if (hasMod)
+	{
+		const float range = m->maxValue() - m->minValue();
+		const float invBase = m->inverseScaledValue(m->baseValue());
+		const float baseNorm = std::clamp((invBase - m->minValue()) / range, 0.0f, 1.0f);
+		const float modMin = m->modulationMinNorm();
+		const float modMax = m->modulationMaxNorm();
+		const float modOff = m->modulationOffsetNorm();
+
+		const auto normToDeg = [this](float n) -> float {
+			return (std::clamp(n, 0.0f, 1.0f) - 0.5f) * m_totalAngle;
+		};
+
+		const float baseDeg = normToDeg(baseNorm);
+		const int baseQt16 = static_cast<int>(std::lround((90.0f - baseDeg) * 16.0f));
+
+		// Positive modulation range arc (cyan)
+		if (modMax > 0.001f)
+		{
+			const float maxDeg = normToDeg(baseNorm + modMax);
+			const int span16 = static_cast<int>(std::lround(-16.0f * (maxDeg - baseDeg)));
+			if (span16 != 0)
+			{
+				p.setPen(QPen(QColor(56, 189, 248, 225), 2.5, Qt::SolidLine, Qt::RoundCap));
+				p.drawArc(arcRect, baseQt16, span16);
+			}
+		}
+
+		// Negative modulation range arc (amber)
+		if (modMin < -0.001f)
+		{
+			const float minDeg = normToDeg(baseNorm + modMin);
+			const int span16 = static_cast<int>(std::lround(-16.0f * (minDeg - baseDeg)));
+			if (span16 != 0)
+			{
+				p.setPen(QPen(QColor(245, 158, 11, 225), 2.5, Qt::SolidLine, Qt::RoundCap));
+				p.drawArc(arcRect, baseQt16, span16);
+			}
+		}
+
+		// Live moving modulated value dot
+		const float liveDeg = normToDeg(baseNorm + modOff);
+		const float rad = liveDeg * std::numbers::pi_v<float> / 180.0f;
+		const QPointF dotPos(
+			center.x() + std::sin(rad) * arcRadius,
+			center.y() - std::cos(rad) * arcRadius);
+		p.setPen(QPen(QColor(14, 165, 233), 1.0));
+		p.setBrush(QColor(248, 250, 252));
+		p.drawEllipse(dotPos, 2.2, 2.2);
+	}
+
+	p.restore();
+}
+
 void Knob::paintEvent(QPaintEvent*)
 {
 	QPainter p(this);
 
 	drawKnob(&p);
+	drawModulationOverlay(p);
 	drawLabel(p);
 }
 

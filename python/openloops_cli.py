@@ -480,6 +480,43 @@ def build_parser() -> argparse.ArgumentParser:
     p_mfx_bake.add_argument("track", help="Instrument track name")
     p_mfx_bake.add_argument("--no-bypass", action="store_true", help="Keep MIDI FX enabled after baking")
 
+    # mod (Bitwig-style inline ModulatorRack)
+    p_mod = sub.add_parser("mod", help="Manage Bitwig-style inline modulators (lfo, macro, env_follower, step, random)")
+    mod_sub = p_mod.add_subparsers(dest="mod_cmd", required=True)
+
+    p_mod_list = mod_sub.add_parser("list", help="List modulators and routes on a track")
+    p_mod_list.add_argument("track", help="Instrument track name")
+
+    p_mod_add = mod_sub.add_parser("add", help="Add a modulator (lfo, macro, env_follower, step, random)")
+    p_mod_add.add_argument("track", help="Instrument track name")
+    p_mod_add.add_argument("type", help="Modulator type (lfo, macro, env_follower, step, random)")
+    p_mod_add.add_argument("params", nargs="*", help="Inline key=value parameters (e.g. rate=1/8 waveform=sine value=0.6)")
+
+    p_mod_set = mod_sub.add_parser("set", help="Modify parameters on a modulator")
+    p_mod_set.add_argument("track", help="Instrument track name")
+    p_mod_set.add_argument("index", type=int, help="0-based modulator index")
+    p_mod_set.add_argument("params", nargs="+", help="key=value parameters (e.g. enabled=false rate=1/4 value=0.8)")
+
+    p_mod_rm = mod_sub.add_parser("remove", help="Remove a modulator by index")
+    p_mod_rm.add_argument("track", help="Instrument track name")
+    p_mod_rm.add_argument("index", type=int, help="0-based modulator index")
+
+    p_mod_map = mod_sub.add_parser("map", help="Route a modulator to a parameter with bipolar depth (-1..+1)")
+    p_mod_map.add_argument("track", help="Source modulator track name")
+    p_mod_map.add_argument("index", type=int, help="0-based modulator index")
+    p_mod_map.add_argument("param", help="Target parameter name (fuzzy match) or index")
+    p_mod_map.add_argument("depth", type=float, help="Bipolar modulation depth (-1.0 .. +1.0)")
+    p_mod_map.add_argument("--target-track", default=None, help="Optional different target instrument track")
+
+    p_mod_unmap = mod_sub.add_parser("unmap", help="Remove a modulation route")
+    p_mod_unmap.add_argument("track", help="Source modulator track name")
+    p_mod_unmap.add_argument("index", type=int, help="0-based modulator index")
+    p_mod_unmap.add_argument("param", help="Target parameter name or index")
+    p_mod_unmap.add_argument("--target-track", default=None, help="Optional different target instrument track")
+
+    p_mod_clr = mod_sub.add_parser("clear", help="Remove all modulators from a track")
+    p_mod_clr.add_argument("track", help="Instrument track name")
+
     # undo / redo / history (global 100-step undo/redo timeline)
     p_undo = sub.add_parser("undo", help="Undo one or more global session actions (up to 100 steps)")
     p_undo.add_argument("steps", nargs="?", type=int, default=1, help="Number of steps to undo (default 1)")
@@ -1090,6 +1127,57 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     raise ValueError(f"Unknown midifx subcommand: {args.mfx_cmd}")
                 _emit(res, as_json=as_json, human_fn=_show_midifx)
+
+            elif args.cmd == "mod":
+                def _parse_mod_params(pairs: list[str]) -> dict[str, Any]:
+                    parsed = _parse_mixed_kv(pairs)
+                    if "values" in parsed and isinstance(parsed["values"], str):
+                        parsed["values"] = [float(x.strip()) for x in parsed["values"].split(",") if x.strip()]
+                    return parsed
+
+                def _show_mods(d: dict) -> None:
+                    mods = d.get("modulators", [])
+                    print(f"Modulators '{d['track']}' ({len(mods)}):")
+                    for m in mods:
+                        mark = "ON " if m.get("enabled", True) else "OFF"
+                        routes = m.get("routes", [])
+                        r_str = ", ".join(f"{r['target']} ({r['depth'] * 100:+.0f}%)" for r in routes) or "unmapped"
+                        print(f"  [{m['index']}] ({mark}) {m['name']} ({m['type']}) out={m.get('output', 0.0):+.2f} -> {r_str}")
+
+                if args.mod_cmd == "list":
+                    res = studio.call("list_modulators", {"track": args.track})
+                elif args.mod_cmd == "add":
+                    payload = {"track": args.track, "type": args.type, **_parse_mod_params(args.params)}
+                    res = studio.call("add_modulator", payload)
+                elif args.mod_cmd == "set":
+                    payload = {"track": args.track, "index": args.index, **_parse_mod_params(args.params)}
+                    res = studio.call("set_modulator", payload)
+                elif args.mod_cmd == "remove":
+                    res = studio.call("remove_modulator", {"track": args.track, "index": args.index})
+                elif args.mod_cmd == "map":
+                    payload = {
+                        "track": args.track,
+                        "index": args.index,
+                        "param": args.param.replace("_", " "),
+                        "depth": args.depth,
+                    }
+                    if args.target_track:
+                        payload["target_track"] = args.target_track
+                    res = studio.call("map_modulator", payload)
+                elif args.mod_cmd == "unmap":
+                    payload = {
+                        "track": args.track,
+                        "index": args.index,
+                        "param": args.param.replace("_", " "),
+                    }
+                    if args.target_track:
+                        payload["target_track"] = args.target_track
+                    res = studio.call("unmap_modulator", payload)
+                elif args.mod_cmd == "clear":
+                    res = studio.call("clear_modulators", {"track": args.track})
+                else:
+                    raise ValueError(f"Unknown mod subcommand: {args.mod_cmd}")
+                _emit(res, as_json=as_json, human_fn=_show_mods)
 
             elif args.cmd in ("undo", "redo", "history"):
                 def _show_history(d: dict) -> None:

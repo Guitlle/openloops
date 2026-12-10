@@ -44,6 +44,7 @@ public:
 		ClapParamInfo info;
 		std::unique_ptr<FloatModel> model;
 		float lastSentValue = 0.0f;
+		double lastSentModAmount = 0.0;
 	};
 
 	using LastTweakedCallback = std::function<void(FloatModel*, const QString&)>;

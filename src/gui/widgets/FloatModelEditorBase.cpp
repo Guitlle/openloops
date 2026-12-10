@@ -39,6 +39,7 @@
 #include "KeyboardShortcuts.h"
 #include "LocaleHelper.h"
 #include "MainWindow.h"
+#include "ModulatorRack.h"
 #include "ProjectJournal.h"
 #include "SimpleTextFloat.h"
 #include "StringPairDrag.h"
@@ -153,6 +154,16 @@ void FloatModelEditorBase::contextMenuEvent(QContextMenuEvent *)
 
 	CaptionMenu contextMenu(model()->displayName(), this);
 	addDefaultActions(&contextMenu);
+	if (auto* router = ModulationRouter::instance(); router && router->hasAnyRoutesForTarget(model()))
+	{
+		contextMenu.addAction(tr("Clear Modulations"), this, [this]() {
+			if (model())
+			{
+				ModulationRouter::instance()->clearAllRoutesForTarget(model());
+				update();
+			}
+		});
+	}
 	contextMenu.addAction(QPixmap(),
 		model()->isScaleLogarithmic() ? tr("Set linear") : tr("Set logarithmic"),
 		this, SLOT(toggleScale()));
@@ -197,6 +208,29 @@ void FloatModelEditorBase::dropEvent(QDropEvent * de)
 
 void FloatModelEditorBase::mousePressEvent(QMouseEvent * me)
 {
+	if (me && me->button() == Qt::LeftButton && model())
+	{
+		if (auto* router = ModulationRouter::instance(); router && router->isMapping())
+		{
+			m_modMappingDrag = true;
+			m_modMappingDragged = false;
+			m_modDragStartY = position(me).y();
+			m_modStartDepth = router->mappingRack()->routeDepth(router->mappingModId(), model());
+			m_modCurrentDepth = m_modStartDepth;
+
+			const float displayDepth = (std::abs(m_modStartDepth) < 0.005f) ? 0.35f : m_modStartDepth;
+			const int pct = static_cast<int>(std::lround(displayDepth * 100.0f));
+			s_textFloat->setText(QStringLiteral("%1 → %2: %3%4%")
+				.arg(router->mappingModName(), model()->displayName())
+				.arg(pct >= 0 ? QStringLiteral("+") : QString())
+				.arg(pct));
+			s_textFloat->moveGlobal(this, QPoint(width() + 2, 0));
+			s_textFloat->showWithDelay(0, 0);
+			me->accept();
+			return;
+		}
+	}
+
 	updateInteractionState(me);
 
 	if (isMouseDragAdjustment(me))
@@ -231,6 +265,29 @@ void FloatModelEditorBase::mousePressEvent(QMouseEvent * me)
 
 void FloatModelEditorBase::mouseMoveEvent(QMouseEvent * me)
 {
+	if (m_modMappingDrag && me && model())
+	{
+		if (auto* router = ModulationRouter::instance(); router && router->isMapping())
+		{
+			const int dy = m_modDragStartY - position(me).y();
+			if (std::abs(dy) >= 2) { m_modMappingDragged = true; }
+			const float scale = (me->modifiers() & Qt::ShiftModifier) ? 360.0f : 120.0f;
+			m_modCurrentDepth = std::clamp(m_modStartDepth + static_cast<float>(dy) / scale, -1.0f, 1.0f);
+			router->applyMappingToModel(model(), m_modCurrentDepth, false);
+
+			const int pct = static_cast<int>(std::lround(m_modCurrentDepth * 100.0f));
+			s_textFloat->setText(QStringLiteral("%1 → %2: %3%4%")
+				.arg(router->mappingModName(), model()->displayName())
+				.arg(pct >= 0 ? QStringLiteral("+") : QString())
+				.arg(pct));
+			s_textFloat->moveGlobal(this, QPoint(width() + 2, 0));
+			s_textFloat->showWithDelay(0, 0);
+			update();
+			me->accept();
+			return;
+		}
+	}
+
 	updateInteractionState(me);
 
 	const auto pos = position(me);
@@ -251,6 +308,24 @@ void FloatModelEditorBase::mouseMoveEvent(QMouseEvent * me)
 
 void FloatModelEditorBase::mouseReleaseEvent(QMouseEvent* event)
 {
+	if (m_modMappingDrag)
+	{
+		m_modMappingDrag = false;
+		if (auto* router = ModulationRouter::instance(); router && router->isMapping() && model())
+		{
+			const float finalDepth = (!m_modMappingDragged && std::abs(m_modStartDepth) < 0.005f)
+				? 0.35f
+				: m_modCurrentDepth;
+			// Restore pre-drag depth silently then commit final depth as 1 clean undo step
+			router->applyMappingToModel(model(), m_modStartDepth, false);
+			router->applyMappingToModel(model(), finalDepth, true);
+			update();
+		}
+		s_textFloat->hide();
+		if (event) { event->accept(); }
+		return;
+	}
+
 	updateInteractionState(event);
 
 	if (event && event->button() == Qt::LeftButton)

@@ -47,6 +47,7 @@
 #include "Keymap.h"
 #include "NotePlayHandle.h"
 #include "MidiClip.h"
+#include "ModulatorRack.h"
 #include "PatternEditor.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
@@ -1148,6 +1149,7 @@ void Song::clearProject()
 	Engine::patternStore()->clearAllTracks();
 	Engine::patternStore()->setSwingPercent(0.0f);
 	clearAllTracks();
+	ModulationRouter::instance()->clearAllModulationStates();
 
 	Engine::mixer()->clear();
 
@@ -1438,8 +1440,9 @@ void Song::loadProject( const QString & fileName )
 	std::erase_if(m_controllers,
 		[](Controller* c){return c->type() == Controller::ControllerType::Dummy;});
 
-	// resolve all IDs so that autoModels are automated
+	// resolve all IDs so that autoModels are automated and modulated
 	AutomationClip::resolveAllIDs();
+	ModulationRouter::instance()->resolveAllTargets();
 
 
 	Engine::audioEngine()->doneChangeInModel();

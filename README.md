@@ -44,7 +44,7 @@ Or extract the portable `.tar.gz` archive (uses your system Qt 6 & audio librari
 | [docs/PLUGINS.md](docs/PLUGINS.md) | Reference guide for all 37 built-in instruments, effects, parameters, PDC, and Aux 3/4 sidechain support |
 | [docs/WORKFLOWS.md](docs/WORKFLOWS.md) | Producer guide: Pattern Editor overhaul, live recording & comping, Audio Clip Tools (WSOLA/transients), Automation Tier 1 & 2, Track Freeze, Sidechain & CLAP |
 | [docs/CLI_AND_SCRIPTING.md](docs/CLI_AND_SCRIPTING.md) | Full `openloops-cli`, Python live-coding SDK (`python/openloops.py`), and JSON-RPC 2.0 protocol reference |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Developer guide: Qt 6 / C++20 build, 31-suite headless CTest workflow, RT-safety rules, DAG PDC, Linux packaging, and plugin authoring |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Developer guide: Qt 6 / C++20 build, 32-suite headless CTest workflow, RT-safety rules, DAG PDC, Linux packaging, and plugin authoring |
 
 ## Building & Testing (Qt 6 + C++20)
 

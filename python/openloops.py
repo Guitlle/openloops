@@ -548,6 +548,238 @@ class MidiFxChainProxy:
         return self._studio.call("bake_midifx", payload)
 
 
+class ModRackProxy:
+    """
+    Bitwig-style fluent builder for an InstrumentTrack's inline ModulatorRack.
+
+    Every method creates/updates modulators and bipolar modulation routes directly
+    in the track's collapsible MOD strip (with live knob modulation rings and
+    native CLAP_EVENT_PARAM_MOD forwarding for CLAP instruments).
+
+    Example:
+        (lead.mod.clear()
+            .lfo("1/8", waveform="sine")
+            .map("cutoff", 0.35)
+            .map("pan", -0.25)
+            .macro(0.6, name="Energy")
+            .map("res", 0.40)
+            .env_follower(source=1, invert=True)
+            .map("vol", 0.55))
+    """
+
+    def __init__(self, studio: "Studio", track: str, *, pattern: int | None = None):
+        self._studio = studio
+        self.track = track
+        self._pattern = pattern
+        self._last_index: int | None = None
+
+    def _base_payload(self) -> dict:
+        payload: dict = {"track": self.track}
+        if self._pattern is not None:
+            payload["pattern"] = int(self._pattern)
+        return payload
+
+    def list(self) -> list[dict]:
+        """Return all modulators and their modulation routes on this track."""
+        return self._studio.call("list_modulators", self._base_payload())["modulators"]
+
+    def clear(self) -> "ModRackProxy":
+        """Remove all modulators and routes from this track."""
+        self._studio.call("clear_modulators", self._base_payload())
+        self._last_index = None
+        return self
+
+    def add(self, mod_type: str, **kwargs) -> "ModRackProxy":
+        """Append a modulator (`lfo`, `macro`, `env_follower`, `step`, `random`)."""
+        payload = self._base_payload()
+        payload["type"] = mod_type
+        payload.update(kwargs)
+        res = self._studio.call("add_modulator", payload)
+        self._last_index = int(res.get("added_index", len(res.get("modulators", [])) - 1))
+        return self
+
+    def lfo(
+        self,
+        rate: Union[str, int] = "1/4",
+        *,
+        waveform: str = "sine",
+        hz: float | None = None,
+        phase: float = 0.0,
+        smooth: float = 0.0,
+        bipolar: bool = True,
+        retrigger: bool = False,
+        name: str | None = None,
+        **kwargs,
+    ) -> "ModRackProxy":
+        """Add an LFO modulator (tempo-synced `rate` or free-running `hz`)."""
+        opts: dict = {
+            "waveform": waveform,
+            "phase": float(phase),
+            "smooth": float(smooth),
+            "bipolar": bool(bipolar),
+            "retrigger": bool(retrigger),
+            **kwargs,
+        }
+        if hz is not None:
+            opts["hz"] = float(hz)
+            opts["sync"] = False
+        else:
+            opts["rate"] = rate
+            opts["sync"] = True
+        if name is not None:
+            opts["name"] = name
+        return self.add("lfo", **opts)
+
+    def macro(
+        self,
+        value: float = 0.5,
+        *,
+        name: str | None = None,
+        bipolar: bool = False,
+        **kwargs,
+    ) -> "ModRackProxy":
+        """Add a Macro knob modulator (0..1 or -1..+1 when bipolar=True)."""
+        opts: dict = {"value": float(value), "bipolar": bool(bipolar), **kwargs}
+        if name is not None:
+            opts["name"] = name
+        return self.add("macro", **opts)
+
+    def env_follower(
+        self,
+        *,
+        source: int = -1,
+        attack_ms: float = 5.0,
+        release_ms: float = 120.0,
+        gain: float = 1.5,
+        invert: bool = False,
+        name: str | None = None,
+        **kwargs,
+    ) -> "ModRackProxy":
+        """Add an Audio Envelope Follower (-1 = self track, or mixer channel index for sidechain ducking)."""
+        opts: dict = {
+            "source": int(source),
+            "attack_ms": float(attack_ms),
+            "release_ms": float(release_ms),
+            "gain": float(gain),
+            "invert": bool(invert),
+            **kwargs,
+        }
+        if name is not None:
+            opts["name"] = name
+        return self.add("env_follower", **opts)
+
+    def step(
+        self,
+        values: Sequence[float] | None = None,
+        *,
+        rate: Union[str, int] = "1/16",
+        steps: int | None = None,
+        smooth: float = 0.0,
+        bipolar: bool = False,
+        retrigger: bool = False,
+        name: str | None = None,
+        **kwargs,
+    ) -> "ModRackProxy":
+        """Add a 2..16-step tempo-synced Modulation Step Sequencer."""
+        opts: dict = {
+            "rate": rate,
+            "smooth": float(smooth),
+            "bipolar": bool(bipolar),
+            "retrigger": bool(retrigger),
+            **kwargs,
+        }
+        if values is not None:
+            opts["values"] = [float(v) for v in values]
+            opts["steps"] = len(opts["values"])
+        elif steps is not None:
+            opts["steps"] = int(steps)
+        if name is not None:
+            opts["name"] = name
+        return self.add("step", **opts)
+
+    def random(
+        self,
+        rate: Union[str, int] = "1/8",
+        *,
+        smooth: float = 0.65,
+        seed: int = 1337,
+        bipolar: bool = True,
+        name: str | None = None,
+        **kwargs,
+    ) -> "ModRackProxy":
+        """Add a deterministic seeded Random / Smooth Drift modulator."""
+        opts: dict = {
+            "rate": rate,
+            "smooth": float(smooth),
+            "seed": int(seed),
+            "bipolar": bool(bipolar),
+            **kwargs,
+        }
+        if name is not None:
+            opts["name"] = name
+        return self.add("random", **opts)
+
+    def set(self, index: int, **kwargs) -> "ModRackProxy":
+        """Update parameters or enabled state on modulator at `index`."""
+        payload = self._base_payload()
+        payload["index"] = int(index)
+        payload.update(kwargs)
+        self._studio.call("set_modulator", payload)
+        self._last_index = int(index)
+        return self
+
+    def remove(self, index: int) -> "ModRackProxy":
+        """Remove modulator at `index` and all its routes."""
+        payload = self._base_payload()
+        payload["index"] = int(index)
+        self._studio.call("remove_modulator", payload)
+        if self._last_index == index:
+            self._last_index = None
+        return self
+
+    def map(
+        self,
+        param: Union[str, int],
+        depth: float = 0.35,
+        *,
+        index: int | None = None,
+        target_track: Union[str, "TrackProxy", None] = None,
+    ) -> "ModRackProxy":
+        """Route modulator (`index`, or most recently added) to `param` with bipolar depth (-1..+1)."""
+        payload = self._base_payload()
+        idx = self._last_index if index is None else index
+        if idx is not None:
+            payload["index"] = int(idx)
+        payload["param"] = param.replace("_", " ") if isinstance(param, str) else param
+        payload["depth"] = float(depth)
+        if target_track is not None:
+            payload["target_track"] = (
+                target_track.name if isinstance(target_track, TrackProxy) else str(target_track)
+            )
+        self._studio.call("map_modulator", payload)
+        return self
+
+    def unmap(
+        self,
+        param: Union[str, int],
+        *,
+        index: int | None = None,
+        target_track: Union[str, "TrackProxy", None] = None,
+    ) -> "ModRackProxy":
+        """Remove a modulation route from modulator (`index` or latest) to `param`."""
+        payload = self._base_payload()
+        idx = self._last_index if index is None else index
+        if idx is not None:
+            payload["index"] = int(idx)
+        payload["param"] = param.replace("_", " ") if isinstance(param, str) else param
+        if target_track is not None:
+            payload["target_track"] = (
+                target_track.name if isinstance(target_track, TrackProxy) else str(target_track)
+            )
+        self._studio.call("unmap_modulator", payload)
+        return self
+
+
 class TrackProxy:
     """Ergonomic handle to an OpenLoops InstrumentTrack (native or CLAP)."""
 
@@ -560,6 +792,11 @@ class TrackProxy:
     def midifx(self) -> MidiFxChainProxy:
         """FoxDot-style fluent proxy to this track's stackable MIDI FX rack."""
         return MidiFxChainProxy(self._studio, self.name, pattern=self._pattern)
+
+    @property
+    def mod(self) -> ModRackProxy:
+        """Bitwig-style fluent proxy to this track's inline ModulatorRack."""
+        return ModRackProxy(self._studio, self.name, pattern=self._pattern)
 
     def loop(
         self,

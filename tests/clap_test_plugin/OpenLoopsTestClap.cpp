@@ -35,6 +35,7 @@ struct TestSynth
 	bool activated = false;
 	double sampleRate = 44100.0;
 	double gain = 0.5;
+	double gainMod = 0.0;
 	double detuneSemis = 0.0;
 
 	struct Voice
@@ -192,6 +193,11 @@ void synthApplyEvents(TestSynth* s, const clap_input_events_t* in)
 			if (ev->param_id == kSynthParamGain) { s->gain = std::clamp(ev->value, 0.0, 1.0); }
 			else if (ev->param_id == kSynthParamDetune) { s->detuneSemis = std::clamp(ev->value, -12.0, 12.0); }
 		}
+		else if (h->type == CLAP_EVENT_PARAM_MOD)
+		{
+			const auto* ev = reinterpret_cast<const clap_event_param_mod_t*>(h);
+			if (ev->param_id == kSynthParamGain) { s->gainMod = ev->amount; }
+		}
 	}
 }
 void synthParamsFlush(const clap_plugin_t* p, const clap_input_events_t* in, const clap_output_events_t*)
@@ -296,7 +302,12 @@ bool synthStartProcessing(const clap_plugin_t* p)
 	return true;
 }
 void synthStopProcessing(const clap_plugin_t*) {}
-void synthReset(const clap_plugin_t* p) { static_cast<TestSynth*>(p->plugin_data)->voice = {}; }
+void synthReset(const clap_plugin_t* p)
+{
+	auto* s = static_cast<TestSynth*>(p->plugin_data);
+	s->voice = {};
+	s->gainMod = 0.0;
+}
 
 clap_process_status synthProcess(const clap_plugin_t* p, const clap_process_t* proc)
 {
@@ -319,7 +330,8 @@ clap_process_status synthProcess(const clap_plugin_t* p, const clap_process_t* p
 
 	const double freq = 440.0 * std::pow(2.0, (static_cast<double>(s->voice.key) - 69.0 + s->detuneSemis) / 12.0);
 	const double phaseInc = kTwoPi * freq / s->sampleRate;
-	const double amp = s->gain * s->voice.velocity * s->voice.exprVolume;
+	const double effectiveGain = std::clamp(s->gain + s->gainMod, 0.0, 1.0);
+	const double amp = effectiveGain * s->voice.velocity * s->voice.exprVolume;
 	const double gainL = s->voice.pan <= 0.5 ? 1.0 : 2.0 * (1.0 - s->voice.pan);
 	const double gainR = s->voice.pan >= 0.5 ? 1.0 : 2.0 * s->voice.pan;
 

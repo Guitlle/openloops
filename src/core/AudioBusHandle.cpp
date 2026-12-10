@@ -271,12 +271,29 @@ void AudioBusHandle::doProcessing()
 			toPlanar(m_buffer.interleavedBuffer(), m_buffer.groupBuffers(0));
 			m_buffer.updateAllSilenceFlags();
 		}
+		float peak = 0.0f;
+		const auto group = m_buffer.groupBuffers(0);
+		for (std::size_t ch = 0; ch < group.channels(); ++ch)
+		{
+			const auto samples = group.buffer(ch);
+			const auto count = std::min<std::size_t>(static_cast<std::size_t>(fpp), samples.size());
+			for (std::size_t f = 0; f < count; ++f)
+			{
+				const float a = std::abs(samples[f]);
+				if (a > peak) { peak = a; }
+			}
+		}
+		m_lastPeak.store(peak, std::memory_order_relaxed);
 		if (m_nextMixerChannel >= 0 && m_nextMixerChannel < Engine::mixer()->numChannels())
 		{
 			// Bus has already aligned its output to nextMixerChannel's arrival time
 			Engine::mixer()->mixToChannel(m_buffer, m_nextMixerChannel, true);
 		}
 		m_bufferUsage = false;
+	}
+	else
+	{
+		m_lastPeak.store(0.0f, std::memory_order_relaxed);
 	}
 }
 

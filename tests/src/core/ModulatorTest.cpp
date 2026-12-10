@@ -1,0 +1,615 @@
+/*
+ * ModulatorTest.cpp - Comprehensive tests for Bitwig-style inline ModulatorRack,
+ *                     additive AutomatableModel modulation, CLAP_EVENT_PARAM_MOD,
+ *                     Global 100-Step Undo, XML persistence, GUI Mapping Mode,
+ *                     JSON-RPC, CLI, and Python SDK (`track.mod`).
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include <QApplication>
+#include <QCoreApplication>
+#include <QDir>
+#include <QDomDocument>
+#include <QElapsedTimer>
+#include <QMouseEvent>
+#include <QPixmap>
+#include <QProcess>
+#include <QtTest>
+
+#include <array>
+#include <cmath>
+#include <memory>
+
+#include "AudioEngine.h"
+#include "AutomatableModel.h"
+#include "ClapControlBase.h"
+#include "ClapManager.h"
+#include "ConfigManager.h"
+#include "Engine.h"
+#include "Instrument.h"
+#include "InstrumentTrack.h"
+#include "Knob.h"
+#include "ModulatorRack.h"
+#include "ModulatorRackView.h"
+#include "NotePlayHandle.h"
+#include "OpenLoopsRpcServer.h"
+#include "PluginFactory.h"
+#include "ProjectJournal.h"
+#include "Song.h"
+#include "ValueBuffer.h"
+
+using namespace lmms;
+
+class ModulatorTest : public QObject
+{
+	Q_OBJECT
+
+private slots:
+	void initTestCase()
+	{
+		qputenv("OPENLOOPS_DISABLE_RPC", "1");
+		QDir::addSearchPath(QStringLiteral("plugins"), QCoreApplication::applicationDirPath() + QStringLiteral("/../plugins"));
+		ConfigManager::inst()->setValue("app", "configured", "1");
+		ConfigManager::inst()->setValue("audioengine", "audiodev", "Dummy (no sound output)");
+		Engine::init(true);
+		const QString clapDir = QCoreApplication::applicationDirPath() + QStringLiteral("/clap_test_plugins");
+		Engine::getClapManager()->scanDirectory(clapDir);
+		PluginFactory::instance()->discoverPlugins();
+	}
+
+	void cleanupTestCase()
+	{
+		if (auto* song = Engine::getSong())
+		{
+			song->clearProject();
+		}
+		Engine::destroy();
+	}
+
+	void testAdditiveModulationLinearLogAndValueBuffer()
+	{
+		// Linear FloatModel [0..100], base 50
+		FloatModel linModel(50.0f, 0.0f, 100.0f, 0.1f, nullptr, QStringLiteral("CutoffLin"));
+		QCOMPARE(linModel.baseValue(), 50.0f);
+		QCOMPARE(linModel.value(), 50.0f);
+		QVERIFY(!linModel.hasActiveModulation());
+
+		// Apply +0.25 normalized modulation -> +25.0 -> 75.0, while baseValue stays 50.0
+		linModel.setModulationState(0.25f, -0.3f, 0.3f);
+		QVERIFY(linModel.hasActiveModulation());
+		QCOMPARE(linModel.baseValue(), 50.0f);
+		QVERIFY(std::abs(linModel.value() - 75.0f) < 0.05f);
+		QVERIFY(std::abs(linModel.modulationMinNorm() - (-0.3f)) < 1e-4f);
+		QVERIFY(std::abs(linModel.modulationMaxNorm() - 0.3f) < 1e-4f);
+
+		// Verify clamping at upper and lower bounds
+		linModel.setModulationState(0.9f, 0.0f, 0.9f);
+		QCOMPARE(linModel.value(), 100.0f);
+		linModel.setModulationState(-0.9f, -0.9f, 0.0f);
+		QCOMPARE(linModel.value(), 0.0f);
+
+		// Verify zipper-free valueBuffer() returns a buffer interpolating to modulated target
+		linModel.setModulationState(0.20f, 0.0f, 0.20f);
+		ValueBuffer* vb = linModel.valueBuffer();
+		QVERIFY(vb != nullptr);
+		QVERIFY(vb->length() > 0);
+		QVERIFY(std::abs(vb->values()[vb->length() - 1] - 70.0f) < 0.2f);
+		QCOMPARE(linModel.baseValue(), 50.0f);
+
+		// Clear restores baseValue exactly
+		linModel.clearModulationState();
+		QVERIFY(!linModel.hasActiveModulation());
+		QCOMPARE(linModel.value(), 50.0f);
+
+		// Logarithmic FloatModel [20..20000] Hz
+		FloatModel logModel(200.0f, 20.0f, 20000.0f, 1.0f, nullptr, QStringLiteral("CutoffLog"));
+		logModel.setScaleLogarithmic(true);
+		const float baseLog = logModel.baseValue();
+		logModel.setModulationState(0.25f, -0.25f, 0.25f);
+		QCOMPARE(logModel.baseValue(), baseLog);
+		QVERIFY(logModel.value() > baseLog * 1.5f);
+		QVERIFY(logModel.value() <= 20000.0f);
+		logModel.setModulationState(-0.25f, -0.25f, 0.25f);
+		QVERIFY(logModel.value() < baseLog * 0.7f);
+		QVERIFY(logModel.value() >= 20.0f);
+		logModel.clearModulationState();
+	}
+
+	void testAllFiveModulatorTypesAndMultiSourceStacking()
+	{
+		auto* song = Engine::getSong();
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		track->setName(QStringLiteral("ModEngineTrack"));
+
+		auto* rack = track->modulatorRack();
+		FloatModel target(50.0f, 0.0f, 100.0f, 0.1f, nullptr, QStringLiteral("TestTarget"));
+
+		// 1. Macro (unipolar 0.5) routed with +0.40 depth -> +0.20 normalized -> +20.0
+		ModulatorConfig macro;
+		macro.type = ModulatorType::Macro;
+		macro.bipolar = false;
+		macro.macroValue = 0.5f;
+		const uint32_t macroId = rack->addModulator(macro);
+		QVERIFY(macroId != 0);
+		QVERIFY(rack->setRoute(macroId, &target, 0.40f, false));
+
+		ModulationRouter::instance()->processAllPeriods(256, 120.0, 48000);
+		QVERIFY(std::abs(target.modulationOffsetNorm() - 0.20f) < 0.01f);
+		QVERIFY(std::abs(target.value() - 70.0f) < 1.0f);
+
+		// 2. Stack a second Macro (unipolar 1.0) with +0.15 depth -> total offset +0.35 -> 85.0
+		ModulatorConfig macro2;
+		macro2.type = ModulatorType::Macro;
+		macro2.bipolar = false;
+		macro2.macroValue = 1.0f;
+		const uint32_t macro2Id = rack->addModulator(macro2);
+		QVERIFY(rack->setRoute(macro2Id, &target, 0.15f, false));
+
+		ModulationRouter::instance()->processAllPeriods(256, 120.0, 48000);
+		QVERIFY(std::abs(target.modulationOffsetNorm() - 0.35f) < 0.01f);
+		QVERIFY(std::abs(target.value() - 85.0f) < 1.0f);
+		// Verify extent bounds sum both routes: [0, 0.40 + 0.15 = 0.55]
+		QVERIFY(std::abs(target.modulationMaxNorm() - 0.55f) < 0.01f);
+
+		// 3. LFO (free Hz, sine, bipolar) oscillates both positive and negative
+		rack->clear();
+		ModulatorConfig lfo;
+		lfo.type = ModulatorType::Lfo;
+		lfo.tempoSync = false;
+		lfo.freeHz = 4.0f;
+		lfo.waveform = ModLfoWaveform::Sine;
+		lfo.smooth = 0.0f;
+		lfo.bipolar = true;
+		const uint32_t lfoId = rack->addModulator(lfo);
+		QVERIFY(rack->setRoute(lfoId, &target, 0.5f, false));
+
+		float minSeen = 10.0f;
+		float maxSeen = -10.0f;
+		for (int i = 0; i < 60; ++i)
+		{
+			ModulationRouter::instance()->processAllPeriods(256, 120.0, 48000);
+			const float off = target.modulationOffsetNorm();
+			minSeen = std::min(minSeen, off);
+			maxSeen = std::max(maxSeen, off);
+		}
+		QVERIFY(maxSeen > 0.35f);
+		QVERIFY(minSeen < -0.35f);
+
+		// 4. StepSeq (4 steps: [1.0, 0.0, 0.5, 0.25], unipolar, smooth=0)
+		rack->clear();
+		ModulatorConfig seq;
+		seq.type = ModulatorType::StepSeq;
+		seq.bipolar = false;
+		seq.smooth = 0.0f;
+		seq.tempoSync = true;
+		seq.syncRateIndex = 1; // 1/16 = 0.25 beat = 6000 frames @ 120 BPM / 48 kHz
+		seq.stepCount = 4;
+		seq.stepValues[0] = 1.0f;
+		seq.stepValues[1] = 0.0f;
+		seq.stepValues[2] = 0.5f;
+		seq.stepValues[3] = 0.25f;
+		const uint32_t seqId = rack->addModulator(seq);
+		QVERIFY(rack->setRoute(seqId, &target, 1.0f, false));
+
+		ModulationRouter::instance()->processAllPeriods(256, 120.0, 48000);
+		const float step0Out = rack->liveOutput(0);
+		QVERIFY(std::abs(step0Out - 1.0f) < 0.05f);
+		// Advance past step 0 (6000 frames) into step 1
+		for (int i = 0; i < 25; ++i)
+		{
+			ModulationRouter::instance()->processAllPeriods(256, 120.0, 48000);
+		}
+		const float step1Out = rack->liveOutput(0);
+		QVERIFY(std::abs(step1Out - 0.0f) < 0.05f);
+
+		// 5. Random (seeded deterministic S&H / smooth drift) produces varying non-NaN outputs
+		rack->clear();
+		ModulatorConfig rnd;
+		rnd.type = ModulatorType::Random;
+		rnd.tempoSync = false;
+		rnd.freeHz = 12.0f;
+		rnd.smooth = 0.2f;
+		rnd.randomSeed = 4242u;
+		const uint32_t rndId = rack->addModulator(rnd);
+		QVERIFY(rack->setRoute(rndId, &target, 0.5f, false));
+		float rMin = 10.0f;
+		float rMax = -10.0f;
+		for (int i = 0; i < 80; ++i)
+		{
+			ModulationRouter::instance()->processAllPeriods(256, 120.0, 48000);
+			const float o = rack->liveOutput(0);
+			QVERIFY(std::isfinite(o));
+			rMin = std::min(rMin, o);
+			rMax = std::max(rMax, o);
+		}
+		QVERIFY(rMax - rMin > 0.2f);
+
+		// 6. Envelope Follower (direct RT test with synthetic peak + invert/duck mode)
+		rack->clear();
+		ModulatorConfig env;
+		env.type = ModulatorType::EnvFollower;
+		env.bipolar = false;
+		env.envSourceChannel = -1;
+		env.envAttackMs = 2.0f;
+		env.envReleaseMs = 50.0f;
+		env.envGain = 1.0f;
+		env.envInvert = false;
+		const uint32_t envId = rack->addModulator(env);
+		QVERIFY(rack->setRoute(envId, &target, 0.5f, false));
+
+		std::array<ModulatorRack::TargetAccum, 8> accum{};
+		size_t accumCount = 0;
+		for (int i = 0; i < 10; ++i)
+		{
+			accumCount = 0;
+			rack->processPeriodRt(256, 120.0, 48000, 0.8f, 0, accum.data(), accumCount, accum.size());
+		}
+		QCOMPARE(static_cast<int>(accumCount), 1);
+		QVERIFY(accum[0].offset > 0.30f);
+
+		// Now flip to Invert/Duck mode -> output becomes negative for sidechain ducking
+		env.envInvert = true;
+		rack->setModulatorConfig(0, env, false);
+		accumCount = 0;
+		rack->processPeriodRt(256, 120.0, 48000, 0.8f, 0, accum.data(), accumCount, accum.size());
+		QCOMPARE(static_cast<int>(accumCount), 1);
+		QVERIFY(accum[0].offset < -0.25f);
+
+		song->removeTrack(track);
+		delete track;
+	}
+
+	void testDestroyedModelSafety()
+	{
+		auto* song = Engine::getSong();
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		auto* rack = track->modulatorRack();
+
+		auto tempModel = std::make_unique<FloatModel>(0.5f, 0.0f, 1.0f, 0.01f, nullptr, QStringLiteral("Ephemeral"));
+		ModulatorConfig macro;
+		macro.type = ModulatorType::Macro;
+		macro.bipolar = false;
+		macro.macroValue = 0.8f;
+		const uint32_t modId = rack->addModulator(macro);
+		QVERIFY(rack->setRoute(modId, tempModel.get(), 0.4f, false));
+		QCOMPARE(static_cast<int>(rack->routeCount()), 1);
+
+		ModulationRouter::instance()->processAllPeriods(256, 120.0, 48000);
+		QVERIFY(tempModel->hasActiveModulation());
+
+		// Destroy target while route is active -> ~AutomatableModel() must detach cleanly
+		tempModel.reset();
+		QCOMPARE(static_cast<int>(rack->routeCount()), 0);
+
+		// Audio thread tick after destruction must not crash or touch freed memory
+		ModulationRouter::instance()->processAllPeriods(256, 120.0, 48000);
+
+		song->removeTrack(track);
+		delete track;
+	}
+
+	void testXmlRoundTripAndResolveTargets()
+	{
+		auto* song = Engine::getSong();
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		track->setName(QStringLiteral("XmlModTrack"));
+
+		auto* rack = track->modulatorRack();
+		ModulatorConfig lfo;
+		lfo.type = ModulatorType::Lfo;
+		lfo.name = QStringLiteral("Wobble");
+		lfo.waveform = ModLfoWaveform::Triangle;
+		lfo.syncRateIndex = 2; // 1/8
+		lfo.smooth = 0.15f;
+		const uint32_t lfoId = rack->addModulator(lfo);
+		QVERIFY(rack->setRoute(lfoId, track->volumeModel(), 0.30f, false));
+
+		ModulatorConfig seq;
+		seq.type = ModulatorType::StepSeq;
+		seq.name = QStringLiteral("GateSeq");
+		seq.stepCount = 4;
+		seq.stepValues[0] = 0.9f;
+		seq.stepValues[1] = 0.1f;
+		seq.stepValues[2] = 0.7f;
+		seq.stepValues[3] = 0.3f;
+		const uint32_t seqId = rack->addModulator(seq);
+		QVERIFY(rack->setRoute(seqId, track->panningModel(), -0.45f, false));
+
+		QDomDocument doc(QStringLiteral("openloops-test"));
+		QDomElement root = doc.createElement(QStringLiteral("track"));
+		doc.appendChild(root);
+		rack->saveSettings(doc, root);
+
+		// Wipe rack, then reload from XML and resolve JournallingObject IDs
+		rack->clear();
+		QCOMPARE(static_cast<int>(rack->modulatorCount()), 0);
+		QCOMPARE(static_cast<int>(rack->routeCount()), 0);
+
+		rack->loadSettings(root.firstChildElement(QStringLiteral("modulators")));
+		ModulationRouter::instance()->resolveAllTargets();
+
+		QCOMPARE(static_cast<int>(rack->modulatorCount()), 2);
+		QCOMPARE(static_cast<int>(rack->routeCount()), 2);
+		QCOMPARE(rack->modulators()[0].name, QStringLiteral("Wobble"));
+		QCOMPARE(rack->modulators()[0].waveform, ModLfoWaveform::Triangle);
+		QCOMPARE(rack->modulators()[1].stepCount, 4);
+		QVERIFY(std::abs(rack->modulators()[1].stepValues[2] - 0.7f) < 1e-3f);
+
+		// Verify targets actually resolved back to track->volumeModel() and track->panningModel()
+		QVERIFY(std::abs(rack->routeDepth(rack->modulators()[0].id, track->volumeModel()) - 0.30f) < 1e-3f);
+		QVERIFY(std::abs(rack->routeDepth(rack->modulators()[1].id, track->panningModel()) - (-0.45f)) < 1e-3f);
+
+		song->removeTrack(track);
+		delete track;
+	}
+
+	void testGlobalUndoRedoIntegration()
+	{
+		auto* song = Engine::getSong();
+		auto* journal = Engine::projectJournal();
+		journal->clearJournal();
+
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		track->setName(QStringLiteral("UndoModTrack"));
+		journal->clearJournal();
+
+		auto* rack = track->modulatorRack();
+		const uint32_t modId = rack->addModulator(ModulatorType::Macro);
+		QCOMPARE(static_cast<int>(rack->modulatorCount()), 1);
+		QVERIFY(journal->canUndo());
+
+		QVERIFY(rack->setRoute(modId, track->volumeModel(), 0.42f, true));
+		QCOMPARE(static_cast<int>(rack->routeCount()), 1);
+		QVERIFY(std::abs(rack->routeDepth(modId, track->volumeModel()) - 0.42f) < 1e-3f);
+
+		// Undo route mapping
+		journal->undo();
+		QCOMPARE(static_cast<int>(rack->modulatorCount()), 1);
+		QCOMPARE(static_cast<int>(rack->routeCount()), 0);
+
+		// Undo adding modulator
+		journal->undo();
+		QCOMPARE(static_cast<int>(rack->modulatorCount()), 0);
+
+		// Redo both steps
+		journal->redo();
+		QCOMPARE(static_cast<int>(rack->modulatorCount()), 1);
+		journal->redo();
+		QCOMPARE(static_cast<int>(rack->routeCount()), 1);
+		QVERIFY(std::abs(rack->routeDepth(modId, track->volumeModel()) - 0.42f) < 1e-3f);
+
+		song->removeTrack(track);
+		delete track;
+	}
+
+	void testClapNonDestructiveParamModAndAutoMap()
+	{
+		auto* song = Engine::getSong();
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		track->setName(QStringLiteral("ClapModTrack"));
+
+		Plugin::Descriptor::SubPluginFeatures::Key key;
+		key.name = QStringLiteral("OpenLoops Test Sine Synth");
+		key.attributes[QStringLiteral("id")] = QStringLiteral("org.openloops.test.sine_synth");
+		auto* inst = track->loadInstrument(QStringLiteral("clapinstrument"), &key);
+		QVERIFY2(inst != nullptr, "Failed to load clapinstrument");
+		auto* clapBase = dynamic_cast<ClapControlBase*>(inst);
+		QVERIFY(clapBase != nullptr);
+		QVERIFY2(clapBase->isLoaded(), "Failed to load OpenLoops Test Sine Synth CLAP");
+
+		// Find the modulatable "Gain" parameter (min 0, max 1, default 0.5)
+		FloatModel* gainModel = nullptr;
+		for (const auto& binding : clapBase->paramBindings())
+		{
+			if (binding.info.name == "Gain")
+			{
+				QVERIFY(binding.info.isModulatable());
+				gainModel = binding.model.get();
+				break;
+			}
+		}
+		QVERIFY(gainModel != nullptr);
+		gainModel->setValue(0.30f);
+
+		auto measurePeak = [&]() -> float {
+			const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
+			std::vector<SampleFrame> buf(frames);
+			inst->handleMidiEvent(MidiEvent(MidiNoteOn, 0, 69, 127), TimePos(0), 0);
+			inst->play(buf.data());
+			float peak = 0.0f;
+			for (f_cnt_t f = 0; f < frames; ++f)
+			{
+				peak = std::max(peak, std::max(std::abs(buf[f][0]), std::abs(buf[f][1])));
+			}
+			inst->handleMidiEvent(MidiEvent(MidiNoteOff, 0, 69, 0), TimePos(0), 0);
+			inst->play(buf.data());
+			return peak;
+		};
+
+		// Baseline peak with Gain = 0.30 and no modulation
+		const float basePeak = measurePeak();
+		QVERIFY2(basePeak > 0.15f && basePeak < 0.45f,
+			qPrintable(QStringLiteral("Unexpected baseline CLAP peak: %1").arg(basePeak)));
+
+		// Attach Macro (1.0) -> Gain (+0.50 depth) => effective gain 0.80 via CLAP_EVENT_PARAM_MOD!
+		auto* rack = track->modulatorRack();
+		ModulatorConfig macro;
+		macro.type = ModulatorType::Macro;
+		macro.bipolar = false;
+		macro.macroValue = 1.0f;
+		const uint32_t macroId = rack->addModulator(macro);
+		QVERIFY(rack->setRoute(macroId, gainModel, 0.50f, false));
+		ModulationRouter::instance()->processAllPeriods(256, 120.0, 48000);
+
+		const float modPeak = measurePeak();
+		QVERIFY2(modPeak > basePeak + 0.30f,
+			qPrintable(QStringLiteral("Expected CLAP_EVENT_PARAM_MOD boost: base=%1 mod=%2")
+				.arg(basePeak).arg(modPeak)));
+		// Non-destructive guarantee: base knob value stayed 0.30!
+		QVERIFY(std::abs(gainModel->baseValue() - 0.30f) < 1e-4f);
+
+		// Also verify Bitwig Mapping Mode auto-map when tweaking a CLAP parameter
+		rack->removeRoute(macroId, gainModel, false);
+		ModulationRouter::instance()->beginMapping(rack, macroId);
+		QVERIFY(ModulationRouter::instance()->isMapping());
+		ModulationRouter::instance()->notifyModelTweaked(gainModel);
+		QVERIFY(rack->hasRoute(macroId, gainModel));
+		ModulationRouter::instance()->endMapping();
+		QVERIFY(!ModulationRouter::instance()->isMapping());
+
+		song->removeTrack(track);
+		delete track;
+	}
+
+	void testGuiModulatorRackViewAndKnobModMapping()
+	{
+		auto* song = Engine::getSong();
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		track->setName(QStringLiteral("GuiModTrack"));
+
+		auto* rack = track->modulatorRack();
+		const uint32_t lfoId = rack->addModulator(ModulatorType::Lfo);
+		rack->addModulator(ModulatorType::StepSeq);
+
+		gui::ModulatorRackView rackView(track);
+		rackView.resize(620, 170);
+		QCOMPARE(rackView.modulatorCardCount(), 2);
+
+		// Create a Knob attached to a FloatModel and test Bitwig click+drag Mod Mapping
+		FloatModel knobModel(50.0f, 0.0f, 100.0f, 0.1f, nullptr, QStringLiteral("Filter Cutoff"));
+		gui::Knob knob(gui::KnobType::Bright26);
+		knob.setModel(&knobModel);
+		knob.resize(36, 36);
+
+		auto* journal = Engine::projectJournal();
+		journal->clearJournal();
+
+		// Enter Bitwig Mapping Mode for LFO 1 and drag UP on the Knob
+		ModulationRouter::instance()->beginMapping(rack, lfoId);
+		QVERIFY(ModulationRouter::instance()->isMapping());
+
+		const QPointF center(18.0, 18.0);
+		const QPointF draggedUp(18.0, -32.0); // 50px upward drag -> +50% depth
+		QMouseEvent press(QEvent::MouseButtonPress, center, center, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(&knob, &press);
+		QMouseEvent move(QEvent::MouseMove, draggedUp, draggedUp, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(&knob, &move);
+		QMouseEvent release(QEvent::MouseButtonRelease, draggedUp, draggedUp, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+		QApplication::sendEvent(&knob, &release);
+
+		// Route created with positive depth, base knob value untouched, and 1 clean undo step recorded
+		QVERIFY(rack->hasRoute(lfoId, &knobModel));
+		QVERIFY(rack->routeDepth(lfoId, &knobModel) > 0.30f);
+		QCOMPARE(knobModel.baseValue(), 50.0f);
+		QCOMPARE(journal->count(), 1);
+
+		// Render both ModulatorRackView and modulated Knob to offscreen QPixmaps
+		ModulationRouter::instance()->processAllPeriods(256, 120.0, 48000);
+		QPixmap rackPx(rackView.size());
+		rackView.render(&rackPx);
+		QVERIFY(!rackPx.isNull());
+
+		QPixmap knobPx(knob.size());
+		knob.render(&knobPx);
+		QVERIFY(!knobPx.isNull());
+
+		ModulationRouter::instance()->endMapping();
+		rackView.setTrack(nullptr);
+		song->removeTrack(track);
+		delete track;
+	}
+
+	void testRpcPythonSdkAndCliEndToEnd()
+	{
+		OpenLoopsRpcServer server;
+		const QString sockName = QStringLiteral("openloops-mod-test-%1")
+			.arg(QCoreApplication::applicationPid());
+		QVERIFY(server.start(sockName));
+
+		const QString pyCode = QStringLiteral(
+			"import sys\n"
+			"sys.path.insert(0, r'%1')\n"
+			"from openloops import Studio\n"
+			"s = Studio(socket_name=r'%2')\n"
+			"lead = s.track('ModRpcLead', 'tripleoscillator')\n"
+			"(lead.mod.clear()\n"
+			"    .lfo('1/8', waveform='triangle', smooth=0.1, name='FilterWobble')\n"
+			"    .map('vol', 0.35)\n"
+			"    .map('pan', -0.25)\n"
+			"    .macro(0.65, name='Macro1')\n"
+			"    .map('vol', 0.20)\n"
+			"    .step([1.0, 0.2, 0.8, 0.4], rate='1/16')\n"
+			"    .env_follower(source=-1, attack_ms=5, release_ms=100, invert=True)\n"
+			"    .random('1/4', smooth=0.5, seed=99))\n"
+			"mods = lead.mod.list()\n"
+			"assert len(mods) == 5, mods\n"
+			"assert mods[0]['type'] == 'lfo' and mods[0]['name'] == 'FilterWobble'\n"
+			"assert len(mods[0]['routes']) == 2, mods[0]\n"
+			"assert mods[1]['type'] == 'macro' and abs(mods[1]['value'] - 0.65) < 1e-3\n"
+			"assert mods[2]['type'] == 'step' and mods[2]['steps'] == 4\n"
+			"assert mods[3]['type'] == 'env_follower' and mods[3]['invert'] is True\n"
+			"assert mods[4]['type'] == 'random' and mods[4]['seed'] == 99\n"
+			"lead.mod.set(1, value=0.85)\n"
+			"lead.mod.unmap('pan', index=0)\n"
+			"mods2 = lead.mod.list()\n"
+			"assert abs(mods2[1]['value'] - 0.85) < 1e-3\n"
+			"assert len(mods2[0]['routes']) == 1\n"
+			"print('MOD_SDK_OK')\n"
+		).arg(QStringLiteral(OPENLOOPS_PYTHON_DIR), sockName);
+
+		QProcess proc;
+		proc.start(QStringLiteral("python3"), {QStringLiteral("-c"), pyCode});
+		QVERIFY(proc.waitForStarted(5000));
+		QElapsedTimer timer;
+		timer.start();
+		while (proc.state() == QProcess::Running && timer.elapsed() < 10000)
+		{
+			QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+		}
+		QVERIFY2(proc.state() == QProcess::NotRunning, "Python Mod SDK test timed out");
+		const QByteArray stdoutBytes = proc.readAllStandardOutput();
+		const QByteArray stderrBytes = proc.readAllStandardError();
+		QVERIFY2(proc.exitCode() == 0, qPrintable(QStringLiteral("Python failed:\n%1\n%2")
+			.arg(QString::fromUtf8(stdoutBytes), QString::fromUtf8(stderrBytes))));
+		QVERIFY(stdoutBytes.contains("MOD_SDK_OK"));
+
+		// Verify openloops-cli mod subcommands end-to-end
+		QProcess cli;
+		cli.start(QStringLiteral("python3"), {
+			QStringLiteral(OPENLOOPS_PYTHON_DIR "/openloops_cli.py"),
+			QStringLiteral("--socket"), sockName,
+			QStringLiteral("--json"),
+			QStringLiteral("mod"), QStringLiteral("list"), QStringLiteral("ModRpcLead")
+		});
+		QVERIFY(cli.waitForStarted(5000));
+		timer.restart();
+		while (cli.state() == QProcess::Running && timer.elapsed() < 10000)
+		{
+			QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+		}
+		QCOMPARE(cli.exitCode(), 0);
+		const QByteArray cliOut = cli.readAllStandardOutput();
+		QVERIFY(cliOut.contains("\"FilterWobble\""));
+		QVERIFY(cliOut.contains("\"env_follower\""));
+		QVERIFY(cliOut.contains("\"random\""));
+
+		server.stop();
+	}
+};
+
+QTEST_MAIN(ModulatorTest)
+#include "ModulatorTest.moc"

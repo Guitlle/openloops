@@ -32,6 +32,7 @@
 #include "AutomationClip.h"
 #include "ControllerConnection.h"
 #include "LocaleHelper.h"
+#include "ModulatorRack.h"
 #include "ProjectJournal.h"
 #include "Song.h"
 
@@ -72,6 +73,11 @@ AutomatableModel::AutomatableModel(
 
 AutomatableModel::~AutomatableModel()
 {
+	if (auto* router = ModulationRouter::instance())
+	{
+		router->unregisterModel(this);
+	}
+
 	unlink();
 
 	if (m_controllerConnection)
@@ -537,6 +543,35 @@ float AutomatableModel::controllerValue( int frameOffset ) const
 	return v;
 }
 
+float AutomatableModel::applyModulationToValue(float baseVal) const noexcept
+{
+	const float modNorm = m_modOffsetNorm.load(std::memory_order_relaxed);
+	if (modNorm == 0.0f || m_range == 0.0f)
+	{
+		return baseVal;
+	}
+
+	float v = baseVal;
+	if (m_scaleType == ScaleType::Logarithmic)
+	{
+		const float inv = inverseScaledValue(baseVal);
+		const float baseNorm = (inv - m_minValue) / m_range;
+		const float modTargetNorm = std::clamp(baseNorm + modNorm, 0.0f, 1.0f);
+		v = logToLinearScale(modTargetNorm);
+	}
+	else
+	{
+		v = baseVal + (modNorm * m_range);
+	}
+
+	v = std::clamp(v, m_minValue, m_maxValue);
+	if (approximatelyEqual(m_step, 1.0f) && m_hasStrictStepSize)
+	{
+		v = std::round(v);
+	}
+	return v;
+}
+
 ValueBuffer * AutomatableModel::valueBuffer()
 {
 	QMutexLocker m( &m_valueBufferMutex );
@@ -562,18 +597,21 @@ ValueBuffer * AutomatableModel::valueBuffer()
 		{
 			float * values = vb->values();
 			float * nvalues = m_valueBuffer.values();
+			const bool hasMod = (m_modOffsetNorm.load(std::memory_order_relaxed) != 0.0f);
 			switch( m_scaleType )
 			{
 			case ScaleType::Linear:
 				for( int i = 0; i < m_valueBuffer.length(); i++ )
 				{
-					nvalues[i] = minValue<float>() + ( range() * values[i] );
+					const float bv = minValue<float>() + ( range() * values[i] );
+					nvalues[i] = hasMod ? applyModulationToValue(bv) : bv;
 				}
 				break;
 			case ScaleType::Logarithmic:
 				for( int i = 0; i < m_valueBuffer.length(); i++ )
 				{
-					nvalues[i] = logToLinearScale( values[i] );
+					const float bv = logToLinearScale( values[i] );
+					nvalues[i] = hasMod ? applyModulationToValue(bv) : bv;
 				}
 				break;
 			default:
@@ -598,9 +636,11 @@ ValueBuffer * AutomatableModel::valueBuffer()
 					auto vb = next->valueBuffer();
 					float* values = vb->values();
 					float* nvalues = m_valueBuffer.values();
+					const bool hasMod = (m_modOffsetNorm.load(std::memory_order_relaxed) != 0.0f);
 					for (int i = 0; i < vb->length(); i++)
 					{
-						nvalues[i] = fittedValue(values[i]);
+						const float bv = fittedValue(values[i]);
+						nvalues[i] = hasMod ? applyModulationToValue(bv) : bv;
 					}
 					m_lastUpdatedPeriod = s_periodCounter;
 					m_hasSampleExactData = true;
@@ -613,11 +653,12 @@ ValueBuffer * AutomatableModel::valueBuffer()
 	// updated `m_value` and `m_oldValue` across all linked models, so the `valueBuffer()`
 	// will be the same (even if it is calculated separatly for each model).
 
-	// Populate value buffer by interpolatating between the old and new value
-	if (m_oldValue != val)
+	// Populate value buffer by interpolating between the old and new (modulated) value
+	const float targetVal = applyModulationToValue(val);
+	if (m_oldValue != targetVal)
 	{
-		m_valueBuffer.interpolate(m_oldValue, val);
-		m_oldValue = val;
+		m_valueBuffer.interpolate(m_oldValue, targetVal);
+		m_oldValue = targetVal;
 		m_lastUpdatedPeriod = s_periodCounter;
 		m_hasSampleExactData = true;
 		return &m_valueBuffer;

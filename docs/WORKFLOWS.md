@@ -32,7 +32,7 @@ OpenLoops Studio uses a lock-free ring buffer (`AudioRecorder`) to stream audio 
 Double-click **any** `SampleClip` block in the Song Editor (even an empty one) or press **`Ctrl+Shift+R`** to open the **Audio Recorder & Clip Editor** pre-targeted to that clip and track (`Load Audio...` supports WAV, MP3, OGG, Opus, FLAC, AIFF, AU, CAF, VOX, and `.ds`).
 
 * **Audition Playhead & Transport Feedback:** An animated emerald playhead sweeps across the waveform synced to selection bounds and clip pitch ratio, with live `▶ Playing...` / `■ Stop` feedback.
-* **100-Step Undo / Redo & History Menu:** Every destructive edit pushes a labeled snapshot onto a 100-step RAM-capped stack (`Ctrl+Z`, `Ctrl+Shift+Z` / `Ctrl+Y`, plus a clickable `↩` / `↪` History dropdown to jump back N steps in one click).
+* **Unified 100-Step Global Undo / Redo:** Every destructive edit, recording take, and non-destructive clip property change records a labeled step on the global 100-step `ProjectJournal` timeline (`Ctrl+Z`, `Ctrl+Shift+Z` / `Ctrl+Y`, and the dockable `Undo History` panel) with immediate waveform and clip synchronization.
 
 ### Non-Destructive Clip Properties
 Applied in real time during playback with zero file rewriting:
@@ -110,6 +110,17 @@ Open the **`MIDI FX`** tab inside any Instrument Track window (or program it liv
   * **`Follow Track`:** Cross-track reactivity (FoxDot `p2.follow(p1)`) reading a lock-free pitch bus from any other track in **`Follow Root`** (pitch-class transpose), **`Follow Chord`** (expand trigger into source track's held chord), or **`Follow Scale`** mode.
 * **Universal `When` Cycle Conditions (FoxDot `.every()` / Elektron Trig Conditions):** Every device supports `Always`, `Every N Notes`, or `On Bar X of Y` (e.g. `Stutter` on `Bar 4 of 4` for automatic bar-4 fills).
 * **1-Click Bake to MIDI:** Click **`Bake to MIDI`** (or call `track.midifx.bake()`) to render the entire MIDI FX stack deterministically into editable Piano Roll notes and automatically bypass the chain.
+
+### Bitwig-Style Inline Modulators (`MOD` Strip & Live Knob Rings)
+Click the **`MOD`** pill in the top bar of any Instrument Track window (or program it via `track.mod` / `./openloops-cli mod`) to expand an inline collapsible Modulator Rack right beneath the instrument/FX tabs — staying visible across every tab (`Plugin`, `ENV/LFO`, `FX`, `MIDI FX`, `MIDI`):
+* **5 Stackable Modulator Devices (up to 8 per track):**
+  * **`LFO`:** Tempo-synced (`1/32..8 Bars`) or free-running (`0.05..30 Hz`), 6 waveforms (`Sine`, `Triangle`, `Saw Up`, `Saw Down`, `Square`, `S&H`), bipolar/unipolar toggle, smoothing, phase offset, note retrigger, and live 30 fps mini-oscilloscope.
+  * **`Macro`:** Single high-resolution macro dial (`0..1` or bipolar `-1..+1`) to sweep multiple synth and FX parameters together at different bipolar depths.
+  * **`Env Follower`:** Real-time audio envelope follower reading either the track's own output (`Self`) or any Mixer Channel (`ch 0..N`) with Attack, Release, Gain, and **Invert / Duck** mode for instant sidechain filter pumping.
+  * **`Step Seq`:** Interactive 2–16 step tempo-synced bar sequencer (click/drag bars directly) with smoothing and note retrigger.
+  * **`Random`:** Deterministic seeded Sample & Hold / smooth organic drift modulator.
+* **Bitwig-Style `⊕` Mod Mapping Mode:** Click any modulator's glowing **`⊕`** button (or press `Esc` to exit) and **click-drag vertically on any knob, slider, or fader** anywhere in the DAW to assign bipolar modulation depth (`-100%..+100%`) directly with a live readout (`LFO 1 → Cutoff: +42%`) and 1-step Global Undo. Right-click any modulated control → **Clear Modulations** to detach routes cleanly.
+* **Live Knob Modulation Arcs & Native `CLAP_EVENT_PARAM_MOD`:** Base knob needles stay anchored to your base/automated value while glowing **cyan** (positive) and **amber** (negative) arcs plus a bright live white dot show stacked modulation in real time. For CLAP plugins declaring `CLAP_PARAM_IS_MODULATABLE` (such as Surge XT, Vital, or Odin 2), OpenLoops forwards non-destructive **`CLAP_EVENT_PARAM_MOD`** directly so native plugin UIs render modulation rings natively — and tweaking a knob inside a native CLAP GUI during Mapping Mode auto-maps it immediately.
 
 ### Song Editor
 * **Clip Editing:** Copy, cut, paste, and duplicate clips; drag clip edges for free non-destructive trimming with hover handles.

@@ -54,6 +54,7 @@ set(LMMS_SRCS
 	core/MixerChannelLcdModel.cpp
 	core/Model.cpp
 	core/ModelVisitor.cpp
+	core/ModulatorRack.cpp
 	core/Note.cpp
 	core/NotePlayHandle.cpp
 	core/Oscillator.cpp

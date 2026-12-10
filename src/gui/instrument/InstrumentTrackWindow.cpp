@@ -57,6 +57,7 @@
 #include "LeftRightNav.h"
 #include "MainWindow.h"
 #include "MidiFxChainView.h"
+#include "ModulatorRackView.h"
 #include "PianoView.h"
 #include "PluginFactory.h"
 #include "PluginView.h"
@@ -227,6 +228,18 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	basicControlsLayout->addWidget(label, 1, 8);
 	basicControlsLayout->setAlignment( label, labelAlignment );
 
+	// Bitwig-style inline Modulators drawer toggle pill
+	m_modToggleBtn = new QPushButton(tr("MOD"), this);
+	m_modToggleBtn->setCheckable(true);
+	m_modToggleBtn->setMinimumSize(38, 32);
+	m_modToggleBtn->setToolTip(tr("Toggle inline Bitwig-style Modulators bay (LFO, Macro, Env Follower, Step Seq, Random)"));
+	basicControlsLayout->addWidget(m_modToggleBtn, 0, 9);
+
+	label = new QLabel(tr("MOD"), this);
+	label->setStyleSheet(labelStyleSheet);
+	basicControlsLayout->addWidget(label, 1, 9);
+	basicControlsLayout->setAlignment(label, labelAlignment);
+
 	generalSettingsLayout->addLayout( basicControlsLayout );
 
 
@@ -259,6 +272,18 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	m_tabWidget->addTab(m_midiView, tr("MIDI"), "midi_tab", 4);
 	m_tabWidget->addTab(m_tuningView, tr("Tuning and transposition"), "tuning_tab", 5);
 
+	// Bitwig-style collapsible inline Modulator bay (visible across ALL tabs so you can map directly onto Plugin/Env/FX knobs!)
+	m_modulatorRackView = new ModulatorRackView(m_track, this);
+	m_modulatorRackView->hide();
+	connect(m_modToggleBtn, &QPushButton::toggled, this, [this](bool on) {
+		if (m_modulatorRackView)
+		{
+			m_modulatorRackView->setVisible(on);
+			updateSubWindow();
+		}
+		updateModToggleBadge();
+	});
+
 	// setup piano-widget
 	m_pianoView = new PianoView( this );
 	m_pianoView->setMinimumHeight( PIANO_HEIGHT );
@@ -273,6 +298,7 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	// Use QWidgetItem explicitly to make the size hint change on instrument changes
 	// QLayout::addWidget() uses QWidgetItemV2 with size hint caching
 	vlayout->insertItem(1, new QWidgetItem(m_tabWidget));
+	vlayout->addWidget(m_modulatorRackView);
 	vlayout->addWidget( m_pianoView );
 	setModel( _itv->model() );
 
@@ -383,6 +409,22 @@ void InstrumentTrackWindow::modelChanged()
 
 	m_ssView->setModel(&m_track->m_soundShaping);
 	m_midiFxView->setTrack(m_track);
+	if (m_modulatorRackView)
+	{
+		m_modulatorRackView->setTrack(m_track);
+	}
+	if (auto* rack = m_track->modulatorRack())
+	{
+		disconnect(rack, &ModulatorRack::rackChanged, this, nullptr);
+		connect(rack, &ModulatorRack::rackChanged, this, [this]() {
+			updateModToggleBadge();
+		});
+		if (!rack->isEmpty() && m_modToggleBtn && !m_modToggleBtn->isChecked())
+		{
+			m_modToggleBtn->setChecked(true);
+		}
+	}
+	updateModToggleBadge();
 	m_midiView->setModel(&m_track->m_midiPort);
 	m_effectView->setModel(m_track->m_audioBusHandle.effects());
 	m_tuningView->pitchGroupBox()->setModel(&m_track->m_useMasterPitchModel);
@@ -770,6 +812,27 @@ QMdiSubWindow* InstrumentTrackWindow::findSubWindowInParents()
 	}
 
 	return nullptr;
+}
+
+void InstrumentTrackWindow::updateModToggleBadge()
+{
+	if (!m_modToggleBtn) { return; }
+	const size_t n = (m_track && m_track->modulatorRack()) ? m_track->modulatorRack()->modulatorCount() : 0;
+	const bool checked = m_modToggleBtn->isChecked();
+	m_modToggleBtn->setText(n > 0 ? QStringLiteral("MOD·%1").arg(n) : tr("MOD"));
+	if (checked || n > 0)
+	{
+		m_modToggleBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: %1; color: %2; border: 1px solid #38BDF8; border-radius: 4px; font-size: 9px; font-weight: 700; padding: 2px 4px; }")
+			.arg(checked ? QStringLiteral("#0284C7") : QStringLiteral("#152538"),
+				 checked ? QStringLiteral("#FFFFFF") : QStringLiteral("#38BDF8")));
+	}
+	else
+	{
+		m_modToggleBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: #1B2230; color: #94A3B8; border: 1px solid #2D384C; border-radius: 4px; font-size: 9px; font-weight: 700; padding: 2px 4px; }"
+			"QPushButton:hover { border-color: #38BDF8; color: #E2E8F0; }"));
+	}
 }
 
 void InstrumentTrackWindow::updateSubWindow()

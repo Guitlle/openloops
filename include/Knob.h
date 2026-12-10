@@ -199,6 +199,7 @@ private:
 						float _innerRadius = 1) const;
 
 	void drawKnob( QPainter * _p );
+	void drawModulationOverlay(QPainter& p);
 	void drawLabel(QPainter& p);
 	bool updateAngle();
 
