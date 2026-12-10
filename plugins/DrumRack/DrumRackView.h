@@ -81,7 +81,7 @@ public:
 	DrumRackView(Instrument* instrument, QWidget* parent);
 	~DrumRackView() override = default;
 
-	QSize sizeHint() const override { return QSize(560, 385); }
+	QSize sizeHint() const override { return QSize(560, 410); }
 	QSize minimumSizeHint() const override { return sizeHint(); }
 
 protected:
@@ -96,7 +96,9 @@ private slots:
 	void onFileDroppedOnPad(int padIndex, const QString& filePath);
 	void onKitSelected(int kitIndex);
 	void onChokeComboChanged(int index);
+	void onFxChannelChanged(int value);
 	void onBaseNoteChanged(int value);
+	void onGroovesClicked();
 	void refreshAllPads();
 	void refreshSinglePad(int padIndex);
 	void refreshInspector();
@@ -123,6 +125,7 @@ private:
 	Knob* m_pitchKnob = nullptr;
 	Knob* m_decayKnob = nullptr;
 	QComboBox* m_chokeCombo = nullptr;
+	QSpinBox* m_fxChannelSpin = nullptr;
 	LedCheckBox* m_muteCheck = nullptr;
 
 	QTimer m_meterTimer;

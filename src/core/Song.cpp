@@ -1192,8 +1192,8 @@ void Song::createNewProject()
 	auto tripleOscTrack = Track::create(Track::Type::Instrument, this);
 	dynamic_cast<InstrumentTrack*>(tripleOscTrack)->loadInstrument("tripleoscillator");
 
-	auto kickerTrack = Track::create(Track::Type::Instrument, Engine::patternStore());
-	dynamic_cast<InstrumentTrack*>(kickerTrack)->loadInstrument("kicker");
+	auto drumRackTrack = Track::create(Track::Type::Instrument, Engine::patternStore());
+	dynamic_cast<InstrumentTrack*>(drumRackTrack)->loadInstrument("drumrack");
 
 	Track::create( Track::Type::Sample, this );
 	Track::create( Track::Type::Pattern, this );

@@ -14,6 +14,7 @@
 #ifndef LMMS_DRUMRACK_H
 #define LMMS_DRUMRACK_H
 
+#include "AudioBuffer.h"
 #include "AutomatableModel.h"
 #include "DrumRackDsp.h"
 #include "Instrument.h"
@@ -47,6 +48,7 @@ public:
 		std::unique_ptr<FloatModel> pitch;      // -24 .. +24 st
 		std::unique_ptr<FloatModel> decay;      // 20 .. 5000 ms
 		std::unique_ptr<IntModel> chokeGroup;   // 0..4
+		std::unique_ptr<IntModel> mixerChannel; // 0 = Track default, 1..64 = Direct Mixer FX channel
 		std::unique_ptr<BoolModel> mute;        // false/true
 		QString samplePath;
 		QString label;
@@ -72,7 +74,7 @@ public:
 	void setPadSampleBuffer(int padIndex, std::shared_ptr<const SampleBuffer> buffer,
 		const QString& label = QString(), const QString& samplePath = QString());
 	void clearPad(int padIndex);
-	bool loadStarterKit(int kitIndex);
+	Q_INVOKABLE bool loadStarterKit(int kitIndex);
 
 	// Thread-safe audition / trigger (safe from GUI or audio thread)
 	void triggerPad(int padIndex, float velocity = 1.0f, float notePan = 0.0f, int delayFrames = 0);
@@ -117,6 +119,8 @@ private:
 	IntModel m_selectedPadModel;
 
 	DrumRackDsp m_dsp;
+	AudioBuffer m_auxBuffer;
+	std::vector<SampleFrame> m_auxScratch;
 
 	// Lock-free MPSC ring buffer for note/audition triggers
 	std::array<TriggerEvent, kQueueCapacity> m_triggerQueue{};

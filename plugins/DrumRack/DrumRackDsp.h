@@ -217,92 +217,75 @@ public:
 		for (auto& v : m_voices)
 		{
 			if (!v.active) { continue; }
+			renderVoice(v, outBuf, frames, masterGain);
+		}
+	}
 
-			const SampleFrame* data = v.data;
-			const size_t nFrames = v.numFrames;
-			if (!data || nFrames == 0)
+	template <typename EmitAuxFn>
+	void renderRouted(
+		SampleFrame* mainOutBuf,
+		int frames,
+		float masterGain,
+		const std::array<int, kNumPads>& padChannels,
+		SampleFrame* auxScratch,
+		EmitAuxFn&& emitAuxChannel)
+	{
+		if (!mainOutBuf || frames <= 0) { return; }
+
+		for (int f = 0; f < frames; ++f)
+		{
+			mainOutBuf[f][0] = 0.0f;
+			mainOutBuf[f][1] = 0.0f;
+		}
+
+		// Collect active non-zero aux channels (bounded by kNumPads)
+		std::array<int, kNumPads> auxChannels{};
+		int auxCount = 0;
+
+		for (auto& v : m_voices)
+		{
+			if (!v.active) { continue; }
+			const int ch = (v.padIndex >= 0 && v.padIndex < kNumPads)
+				? padChannels[static_cast<size_t>(v.padIndex)]
+				: 0;
+			if (ch <= 0 || !auxScratch)
 			{
-				v.active = false;
-				continue;
+				renderVoice(v, mainOutBuf, frames, masterGain);
 			}
+			else
+			{
+				bool seen = false;
+				for (int i = 0; i < auxCount; ++i)
+				{
+					if (auxChannels[static_cast<size_t>(i)] == ch) { seen = true; break; }
+				}
+				if (!seen && auxCount < kNumPads)
+				{
+					auxChannels[static_cast<size_t>(auxCount++)] = ch;
+				}
+			}
+		}
 
-			const bool unitStep = std::abs(v.step - 1.0) < 1e-6 && std::abs(v.playPos - std::floor(v.playPos)) < 1e-6;
-
+		for (int i = 0; i < auxCount; ++i)
+		{
+			const int ch = auxChannels[static_cast<size_t>(i)];
 			for (int f = 0; f < frames; ++f)
 			{
-				if (v.delayFrames > 0)
+				auxScratch[f][0] = 0.0f;
+				auxScratch[f][1] = 0.0f;
+			}
+			for (auto& v : m_voices)
+			{
+				if (!v.active) { continue; }
+				const int vCh = (v.padIndex >= 0 && v.padIndex < kNumPads)
+					? padChannels[static_cast<size_t>(v.padIndex)]
+					: 0;
+				if (vCh == ch)
 				{
-					--v.delayFrames;
-					continue;
-				}
-
-				if (v.playPos >= static_cast<double>(nFrames))
-				{
-					v.active = false;
-					break;
-				}
-
-				float sL = 0.0f;
-				float sR = 0.0f;
-
-				if (unitStep)
-				{
-					const size_t idx = static_cast<size_t>(v.playPos);
-					sL = data[idx][0];
-					sR = data[idx][1];
-				}
-				else
-				{
-					const size_t i1 = static_cast<size_t>(v.playPos);
-					const float frac = static_cast<float>(v.playPos - static_cast<double>(i1));
-					const size_t i0 = (i1 > 0) ? (i1 - 1) : 0;
-					const size_t i2 = (i1 + 1 < nFrames) ? (i1 + 1) : (nFrames - 1);
-					const size_t i3 = (i1 + 2 < nFrames) ? (i1 + 2) : (nFrames - 1);
-					sL = cubicHermite(data[i0][0], data[i1][0], data[i2][0], data[i3][0], frac);
-					sR = cubicHermite(data[i0][1], data[i1][1], data[i2][1], data[i3][1], frac);
-				}
-
-				float amp = v.env;
-				if (v.choking)
-				{
-					if (v.chokeDelayFrames > 0)
-					{
-						--v.chokeDelayFrames;
-					}
-					else
-					{
-						amp *= v.chokeGain;
-						v.chokeGain -= v.chokeStep;
-						if (v.chokeGain <= 0.0f)
-						{
-							v.active = false;
-							break;
-						}
-					}
-				}
-
-				outBuf[f][0] += sL * v.gainL * amp * masterGain;
-				outBuf[f][1] += sR * v.gainR * amp * masterGain;
-
-				v.playPos += v.step;
-
-				if (v.decayCoeff < 1.0f)
-				{
-					if (v.decayHoldRemaining > 0)
-					{
-						--v.decayHoldRemaining;
-					}
-					else
-					{
-						v.env *= v.decayCoeff;
-						if (v.env < 1e-4f)
-						{
-							v.active = false;
-							break;
-						}
-					}
+					renderVoice(v, auxScratch, frames, masterGain);
 				}
 			}
+			emitAuxChannel(ch, auxScratch, frames);
 		}
 	}
 
@@ -356,6 +339,95 @@ private:
 		const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
 		const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
 		return ((c3 * t + c2) * t + c1) * t + c0;
+	}
+
+	static inline void renderVoice(Voice& v, SampleFrame* outBuf, int frames, float masterGain)
+	{
+		const SampleFrame* data = v.data;
+		const size_t nFrames = v.numFrames;
+		if (!data || nFrames == 0)
+		{
+			v.active = false;
+			return;
+		}
+
+		const bool unitStep = std::abs(v.step - 1.0) < 1e-6 && std::abs(v.playPos - std::floor(v.playPos)) < 1e-6;
+
+		for (int f = 0; f < frames; ++f)
+		{
+			if (v.delayFrames > 0)
+			{
+				--v.delayFrames;
+				continue;
+			}
+
+			if (v.playPos >= static_cast<double>(nFrames))
+			{
+				v.active = false;
+				break;
+			}
+
+			float sL = 0.0f;
+			float sR = 0.0f;
+
+			if (unitStep)
+			{
+				const size_t idx = static_cast<size_t>(v.playPos);
+				sL = data[idx][0];
+				sR = data[idx][1];
+			}
+			else
+			{
+				const size_t i1 = static_cast<size_t>(v.playPos);
+				const float frac = static_cast<float>(v.playPos - static_cast<double>(i1));
+				const size_t i0 = (i1 > 0) ? (i1 - 1) : 0;
+				const size_t i2 = (i1 + 1 < nFrames) ? (i1 + 1) : (nFrames - 1);
+				const size_t i3 = (i1 + 2 < nFrames) ? (i1 + 2) : (nFrames - 1);
+				sL = cubicHermite(data[i0][0], data[i1][0], data[i2][0], data[i3][0], frac);
+				sR = cubicHermite(data[i0][1], data[i1][1], data[i2][1], data[i3][1], frac);
+			}
+
+			float amp = v.env;
+			if (v.choking)
+			{
+				if (v.chokeDelayFrames > 0)
+				{
+					--v.chokeDelayFrames;
+				}
+				else
+				{
+					amp *= v.chokeGain;
+					v.chokeGain -= v.chokeStep;
+					if (v.chokeGain <= 0.0f)
+					{
+						v.active = false;
+						break;
+					}
+				}
+			}
+
+			outBuf[f][0] += sL * v.gainL * amp * masterGain;
+			outBuf[f][1] += sR * v.gainR * amp * masterGain;
+
+			v.playPos += v.step;
+
+			if (v.decayCoeff < 1.0f)
+			{
+				if (v.decayHoldRemaining > 0)
+				{
+					--v.decayHoldRemaining;
+				}
+				else
+				{
+					v.env *= v.decayCoeff;
+					if (v.env < 1e-4f)
+					{
+						v.active = false;
+						break;
+					}
+				}
+			}
+		}
 	}
 
 	std::array<Voice, kMaxVoices> m_voices{};

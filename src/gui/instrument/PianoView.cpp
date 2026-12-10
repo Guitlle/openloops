@@ -36,9 +36,12 @@
  * \todo write isWhite inline function and replace throughout
  */
 
+#include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include <QCursor>
+#include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QPainter>
 #include <QPainterPath>  // IWYU pragma: keep
@@ -76,12 +79,18 @@ const int LABEL_TEXT_SIZE = 8;      /*!< The height of the key label text */
 
 
 
+constexpr int kMinKeyboardOctave = -1;
+constexpr int kMaxKeyboardOctave = 7;
+int s_keyboardOctave = 3; // Default C3 (MIDI 48)
+std::vector<PianoView*> s_pianoViews;
+
 PianoView::PianoView(QWidget *parent)
 	: QWidget(parent)
 	, ModelView(nullptr, this)
-	, m_startKey{Octave::Octave_3 + Key::C}
+	, m_startKey{(s_keyboardOctave - FirstOctave) * KeysPerOctave}
 {
 	setFocusPolicy(Qt::StrongFocus);
+	s_pianoViews.push_back(this);
 
 	// Black keys are drawn halfway between successive white keys, so they do not
 	// contribute to the total width. Half of a black key is added in case the last
@@ -94,21 +103,124 @@ PianoView::PianoView(QWidget *parent)
 	m_pianoScroll = new QScrollBar( Qt::Horizontal, this );
 	m_pianoScroll->setSingleStep( 1 );
 	m_pianoScroll->setPageStep( 20 );
-	m_pianoScroll->setValue(static_cast<int>(Octave::Octave_3) * Piano::WhiteKeysPerOctave);
+	m_pianoScroll->setValue((s_keyboardOctave - FirstOctave) * Piano::WhiteKeysPerOctave);
 
 	// and connect it to this widget
 	connect( m_pianoScroll, SIGNAL(valueChanged(int)),
 			this, SLOT(pianoScrolled(int)));
+
+	// Compact QWERTY keyboard base-octave selector next to the scrollbar
+	const QString octBtnStyle = QStringLiteral(
+		"QToolButton { background: #1e232d; color: #cbd5e1; border: 1px solid #334155;"
+		" border-radius: 2px; font-weight: 700; font-size: 10px; padding: 0px; }"
+		"QToolButton:hover { background: #2d3544; color: #f8fafc; }"
+		"QToolButton:disabled { color: #475569; }");
+
+	m_octDownBtn = new QToolButton(this);
+	m_octDownBtn->setText(QStringLiteral("-"));
+	m_octDownBtn->setFixedSize(16, 14);
+	m_octDownBtn->setFocusPolicy(Qt::NoFocus);
+	m_octDownBtn->setToolTip(tr("Lower computer keyboard octave"));
+	m_octDownBtn->setStyleSheet(octBtnStyle);
+
+	m_octLabel = new QLabel(this);
+	m_octLabel->setFixedSize(26, 14);
+	m_octLabel->setAlignment(Qt::AlignCenter);
+	m_octLabel->setToolTip(tr("Computer keyboard base octave (applies to Piano & Piano Roll)"));
+	m_octLabel->setStyleSheet(QStringLiteral(
+		"QLabel { background: #151922; color: #38bdf8; border: 1px solid #334155;"
+		" border-radius: 2px; font-size: 9px; font-weight: 700; }"));
+
+	m_octUpBtn = new QToolButton(this);
+	m_octUpBtn->setText(QStringLiteral("+"));
+	m_octUpBtn->setFixedSize(16, 14);
+	m_octUpBtn->setFocusPolicy(Qt::NoFocus);
+	m_octUpBtn->setToolTip(tr("Raise computer keyboard octave"));
+	m_octUpBtn->setStyleSheet(octBtnStyle);
+
+	connect(m_octDownBtn, &QToolButton::clicked, this, [this]() {
+		releaseAllNotes();
+		setKeyboardOctave(s_keyboardOctave - 1);
+		syncOctaveDisplay(true);
+	});
+	connect(m_octUpBtn, &QToolButton::clicked, this, [this]() {
+		releaseAllNotes();
+		setKeyboardOctave(s_keyboardOctave + 1);
+		syncOctaveDisplay(true);
+	});
+
+	auto* bottomRow = new QHBoxLayout();
+	bottomRow->setSpacing(2);
+	bottomRow->setContentsMargins(2, 0, 0, 0);
+	bottomRow->addWidget(m_octDownBtn);
+	bottomRow->addWidget(m_octLabel);
+	bottomRow->addWidget(m_octUpBtn);
+	bottomRow->addWidget(m_pianoScroll, 1);
 
 	// create a layout for ourselves
 	auto layout = new QVBoxLayout(this);
 	layout->setSpacing( 0 );
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->addSpacing( PIANO_BASE+PW_WHITE_KEY_HEIGHT );
-	layout->addWidget( m_pianoScroll );
+	layout->addLayout(bottomRow);
+
+	syncOctaveDisplay(false);
 
 	// trigger a redraw if keymap definitions change (different keys may become disabled)
 	connect(Engine::getSong(), SIGNAL(keymapListChanged(int)), this, SLOT(update()));
+}
+
+PianoView::~PianoView()
+{
+	std::erase(s_pianoViews, this);
+}
+
+int PianoView::keyboardOctave()
+{
+	return s_keyboardOctave;
+}
+
+void PianoView::setKeyboardOctave(int octave)
+{
+	const int clamped = std::clamp(octave, kMinKeyboardOctave, kMaxKeyboardOctave);
+	if (s_keyboardOctave == clamped) { return; }
+	s_keyboardOctave = clamped;
+	for (PianoView* pv : s_pianoViews)
+	{
+		if (pv) { pv->syncOctaveDisplay(false); }
+	}
+}
+
+void PianoView::syncOctaveDisplay(bool scrollToOctave)
+{
+	if (m_octLabel)
+	{
+		m_octLabel->setText(QStringLiteral("C%1").arg(s_keyboardOctave));
+	}
+	if (m_octDownBtn) { m_octDownBtn->setEnabled(s_keyboardOctave > kMinKeyboardOctave); }
+	if (m_octUpBtn) { m_octUpBtn->setEnabled(s_keyboardOctave < kMaxKeyboardOctave); }
+	if (scrollToOctave && m_pianoScroll)
+	{
+		const int whiteKeyPos = std::clamp(
+			(s_keyboardOctave - FirstOctave) * static_cast<int>(Piano::WhiteKeysPerOctave),
+			m_pianoScroll->minimum(),
+			m_pianoScroll->maximum());
+		m_pianoScroll->setValue(whiteKeyPos);
+	}
+}
+
+void PianoView::releaseAllNotes()
+{
+	if (!m_piano) { return; }
+	for (int i = 0; i < NumKeys; ++i)
+	{
+		if (m_piano->isKeyPressed(i))
+		{
+			m_piano->midiEventProcessor()->processInEvent(MidiEvent(MidiNoteOff, -1, i, 0));
+			m_piano->setKeyState(i, false);
+		}
+	}
+	update();
 }
 
 static int getKeyOffsetFromKeyEvent( QKeyEvent * _ke )
@@ -253,8 +365,10 @@ static int getKeyOffsetFromKeyEvent( QKeyEvent * _ke )
 
 int PianoView::getKeyFromKeyEvent( QKeyEvent * ke )
 {
-	const auto key = static_cast<Key>(getKeyOffsetFromKeyEvent(ke));
-	return DefaultOctave + key - KeysPerOctave;
+	const int offset = getKeyOffsetFromKeyEvent(ke);
+	if (offset < 0) { return -100; }
+	const int key = (s_keyboardOctave - FirstOctave) * KeysPerOctave + offset;
+	return (key >= 0 && key < NumKeys) ? key : -100;
 }
 
 void PianoView::modelChanged()

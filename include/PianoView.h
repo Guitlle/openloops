@@ -25,8 +25,10 @@
 #ifndef LMMS_GUI_PIANO_VIEW_H
 #define LMMS_GUI_PIANO_VIEW_H
 
+#include <QLabel>
 #include <QPixmap>
 #include <QScrollBar>
+#include <QToolButton>
 
 #include "AutomatableModel.h"
 #include "ModelView.h"
@@ -48,10 +50,14 @@ public:
 	//! @param parent the parent instrument plugin window
 	//! @todo Are the descriptions of the m_startkey and m_lastkey properties correct?
 	PianoView(QWidget* parent);
-	~PianoView() override = default;
+	~PianoView() override;
 
 	//! @brief Map a keyboard key being pressed to a note in our keyboard view
 	static int getKeyFromKeyEvent( QKeyEvent * _ke );
+
+	//! @brief Base MIDI octave for computer-keyboard note input (default 3 = C3, range -1..7)
+	static int keyboardOctave();
+	static void setKeyboardOctave(int octave);
 
 
 public:
@@ -172,9 +178,15 @@ private:
 	Piano* m_piano = nullptr;
 
 	QScrollBar * m_pianoScroll;
+	QToolButton* m_octDownBtn = nullptr;
+	QToolButton* m_octUpBtn = nullptr;
+	QLabel* m_octLabel = nullptr;
 	int m_startKey; //!< first key when drawing
 	int m_lastKey = -1; //!< previously pressed key
 	IntModel* m_movedNoteModel = nullptr; //!< note marker which is being moved
+
+	void syncOctaveDisplay(bool scrollToOctave);
+	void releaseAllNotes();
 
 private slots:
 	//! @brief Handle the scrolling on the piano display view

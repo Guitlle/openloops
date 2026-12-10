@@ -14,8 +14,12 @@
 #include "DrumRackView.h"
 
 #include "ConfigManager.h"
+#include "Engine.h"
+#include "GuiApplication.h"
 #include "Knob.h"
 #include "LedCheckBox.h"
+#include "MainWindow.h"
+#include "Mixer.h"
 
 #include <QComboBox>
 #include <QDragEnterEvent>
@@ -333,6 +337,15 @@ DrumRackView::DrumRackView(Instrument* instrument, QWidget* parent)
 	connect(m_baseNoteSpin, qOverload<int>(&QSpinBox::valueChanged), this, &DrumRackView::onBaseNoteChanged);
 	headerLayout->addWidget(m_baseNoteSpin);
 
+	auto* groovesBtn = new QPushButton(tr("Grooves..."), this);
+	groovesBtn->setToolTip(tr("Open Rhythm & Groove Designer for this DrumRack"));
+	groovesBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background-color: #1e3a5f; color: #e2e8f0; border: 1px solid #38bdf8;"
+		" border-radius: 4px; padding: 3px 8px; font-size: 11px; font-weight: 600; }"
+		"QPushButton:hover { background-color: #264b7a; color: #ffffff; }"));
+	connect(groovesBtn, &QPushButton::clicked, this, &DrumRackView::onGroovesClicked);
+	headerLayout->addWidget(groovesBtn);
+
 	rootLayout->addLayout(headerLayout);
 
 	// Body: 4x4 Pad Grid (left) + Selected Pad Inspector (right)
@@ -435,6 +448,23 @@ DrumRackView::DrumRackView(Instrument* instrument, QWidget* parent)
 	m_muteCheck = new LedCheckBox(tr("Mute"), inspector);
 	chokeRow->addWidget(m_muteCheck);
 	inspLayout->addLayout(chokeRow);
+
+	// Per-pad Mixer FX Channel routing row
+	auto* fxRow = new QHBoxLayout();
+	fxRow->setSpacing(6);
+	auto* fxLbl = new QLabel(tr("FX Ch:"), inspector);
+	fxLbl->setStyleSheet(QStringLiteral("font-size: 11px; color: #94a3b8;"));
+	fxRow->addWidget(fxLbl);
+
+	m_fxChannelSpin = new QSpinBox(inspector);
+	const int maxMixCh = Engine::mixer() ? std::max(1, static_cast<int>(Engine::mixer()->numChannels()) - 1) : 64;
+	m_fxChannelSpin->setRange(0, maxMixCh);
+	m_fxChannelSpin->setSpecialValueText(tr("Track"));
+	m_fxChannelSpin->setPrefix(QStringLiteral("FX "));
+	m_fxChannelSpin->setToolTip(tr("Route this pad directly to a Mixer FX channel (Track = use DrumRack track FX)"));
+	connect(m_fxChannelSpin, qOverload<int>(&QSpinBox::valueChanged), this, &DrumRackView::onFxChannelChanged);
+	fxRow->addWidget(m_fxChannelSpin, 1);
+	inspLayout->addLayout(fxRow);
 
 	// Divider + Master Gain
 	auto* sep = new QFrame(inspector);
@@ -609,6 +639,18 @@ void DrumRackView::onChokeComboChanged(int index)
 	}
 }
 
+void DrumRackView::onFxChannelChanged(int value)
+{
+	if (m_updatingUi) { return; }
+	if (auto* m = drumModel())
+	{
+		const int maxMixCh = Engine::mixer() ? std::max(1, static_cast<int>(Engine::mixer()->numChannels()) - 1) : 64;
+		auto& chModel = *m->pad(m_selectedPad).mixerChannel;
+		chModel.setRange(0, maxMixCh);
+		chModel.setValue(std::clamp(value, 0, maxMixCh));
+	}
+}
+
 void DrumRackView::onBaseNoteChanged(int value)
 {
 	if (m_updatingUi) { return; }
@@ -617,6 +659,14 @@ void DrumRackView::onBaseNoteChanged(int value)
 		m->baseNoteModel().setValue(std::clamp(value, 0, 112));
 		refreshAllPads();
 		refreshInspector();
+	}
+}
+
+void DrumRackView::onGroovesClicked()
+{
+	if (auto* gui = getGUI(); gui && gui->mainWindow())
+	{
+		gui->mainWindow()->showGrooveDesigner();
 	}
 }
 
@@ -686,6 +736,12 @@ void DrumRackView::refreshInspector()
 
 	m_updatingUi = true;
 	m_chokeCombo->setCurrentIndex(std::clamp(p.chokeGroup->value(), 0, DrumRackDsp::kMaxChokeGroups));
+	if (m_fxChannelSpin)
+	{
+		const int maxMixCh = Engine::mixer() ? std::max(1, static_cast<int>(Engine::mixer()->numChannels()) - 1) : 64;
+		m_fxChannelSpin->setRange(0, maxMixCh);
+		m_fxChannelSpin->setValue(std::clamp(p.mixerChannel->value(), 0, maxMixCh));
+	}
 	m_baseNoteSpin->setValue(m->baseNoteModel().value());
 	m_updatingUi = false;
 }

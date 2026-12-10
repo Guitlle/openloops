@@ -19,6 +19,7 @@
 #include "Engine.h"
 #include "InstrumentPlayHandle.h"
 #include "InstrumentTrack.h"
+#include "Mixer.h"
 #include "NotePlayHandle.h"
 #include "PathUtil.h"
 #include "Song.h"
@@ -59,7 +60,10 @@ DrumRackInstrument::DrumRackInstrument(InstrumentTrack* instrumentTrack)
 	, m_masterGainModel(0.0f, -24.0f, 12.0f, 0.1f, this, tr("Master Gain"))
 	, m_baseNoteModel(36, 0, 112, this, tr("Base MIDI Note"))
 	, m_selectedPadModel(0, 0, kNumPads - 1, this, tr("Selected Pad"))
+	, m_auxBuffer(Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : 256, 2)
+	, m_auxScratch(Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : 256)
 {
+	const int maxMixCh = Engine::mixer() ? std::max(1, static_cast<int>(Engine::mixer()->numChannels()) - 1) : 64;
 	for (int i = 0; i < kNumPads; ++i)
 	{
 		auto& p = m_pads[static_cast<size_t>(i)];
@@ -70,6 +74,7 @@ DrumRackInstrument::DrumRackInstrument(InstrumentTrack* instrumentTrack)
 		p.decay = std::make_unique<FloatModel>(5000.0f, 20.0f, 5000.0f, 1.0f, this, prefix + tr("Decay"));
 		p.decay->setScaleLogarithmic(true);
 		p.chokeGroup = std::make_unique<IntModel>(0, 0, DrumRackDsp::kMaxChokeGroups, this, prefix + tr("Choke"));
+		p.mixerChannel = std::make_unique<IntModel>(0, 0, maxMixCh, this, prefix + tr("FX Channel"));
 		p.mute = std::make_unique<BoolModel>(false, this, prefix + tr("Mute"));
 		p.label = defaultPadName(i);
 	}
@@ -218,17 +223,17 @@ bool DrumRackInstrument::loadStarterKit(int kitIndex)
 	static constexpr const char* kKits[3][kNumPads] = {
 		// 0: Electronic
 		{
-			"kick01.ogg", "rim01.ogg", "snare_electro01.ogg", "clap01.ogg",
+			"kick01.ogg", "rim01.ogg", "snare04.ogg", "clap01.ogg",
 			"snare01.ogg", "tom_low01.ogg", "hihat_closed01.ogg", "tom_mid01.ogg",
 			"hihat_foot_pedal01.ogg", "tom_hi01.ogg", "hihat_opened01.ogg", "clav01.ogg",
 			"crash01.ogg", "shaker01.ogg", "ride01.ogg", "zap01.ogg"
 		},
 		// 1: Acoustic
 		{
-			"bassdrum_acoustic01.ogg", "sidestick01.ogg", "snare_acoustic01.ogg", "clap02.ogg",
-			"snare_rim01.ogg", "tom01.ogg", "hihat_closed02.ogg", "tom02.ogg",
+			"bassdrum_acoustic01.ogg", "sidestick01.ogg", "snare07.ogg", "clap02.ogg",
+			"snare_rim01.ogg", "tom05.ogg", "hihat_closed02.ogg", "tom02.ogg",
 			"hihat_foot_pedal01.ogg", "tom03.ogg", "hihat_opened02.ogg", "wood01.ogg",
-			"crash02.ogg", "shaker02.ogg", "ride02.ogg", "tom04.ogg"
+			"crash02.ogg", "shaker02.ogg", "ride01.ogg", "tom04.ogg"
 		},
 		// 2: Hip-Hop / Lo-Fi
 		{
@@ -385,7 +390,48 @@ void DrumRackInstrument::play(SampleFrame* workingBuffer)
 	}
 
 	const float masterGain = dbfsToAmp(m_masterGainModel.value());
-	m_dsp.render(workingBuffer, frames, masterGain);
+	Mixer* mixer = Engine::mixer();
+	const int maxMixCh = mixer ? static_cast<int>(mixer->numChannels()) : 0;
+
+	std::array<int, kNumPads> padChannels{};
+	bool anyAuxRouting = false;
+	for (int i = 0; i < kNumPads; ++i)
+	{
+		const int ch = m_pads[static_cast<size_t>(i)].mixerChannel->value();
+		if (ch > 0 && ch < maxMixCh)
+		{
+			padChannels[static_cast<size_t>(i)] = ch;
+			anyAuxRouting = true;
+		}
+	}
+
+	if (!anyAuxRouting || !mixer
+		|| static_cast<int>(m_auxBuffer.frames()) < frames
+		|| static_cast<int>(m_auxScratch.size()) < frames)
+	{
+		m_dsp.render(workingBuffer, frames, masterGain);
+	}
+	else
+	{
+		m_dsp.renderRouted(
+			workingBuffer,
+			frames,
+			masterGain,
+			padChannels,
+			m_auxScratch.data(),
+			[this, mixer](int destCh, const SampleFrame* aux, int nFrames) {
+				auto outL = m_auxBuffer.buffer(0);
+				auto outR = m_auxBuffer.buffer(1);
+				for (int f = 0; f < nFrames; ++f)
+				{
+					outL[static_cast<size_t>(f)] = aux[f][0];
+					outR[static_cast<size_t>(f)] = aux[f][1];
+				}
+				m_auxBuffer.assumeNonSilent(0);
+				m_auxBuffer.assumeNonSilent(1);
+				mixer->mixToChannel(m_auxBuffer, static_cast<mix_ch_t>(destCh));
+			});
+	}
 }
 
 void DrumRackInstrument::saveSettings(QDomDocument& doc, QDomElement& element)
@@ -406,6 +452,7 @@ void DrumRackInstrument::saveSettings(QDomDocument& doc, QDomElement& element)
 		p.pitch->saveSettings(doc, padEl, "pitch");
 		p.decay->saveSettings(doc, padEl, "decay");
 		p.chokeGroup->saveSettings(doc, padEl, "choke");
+		p.mixerChannel->saveSettings(doc, padEl, "mixch");
 		p.mute->saveSettings(doc, padEl, "mute");
 		element.appendChild(padEl);
 	}
@@ -418,6 +465,11 @@ void DrumRackInstrument::loadSettings(const QDomElement& element)
 	m_selectedPadModel.loadSettings(element, "selected_pad");
 
 	QDomElement padEl = element.firstChildElement(QStringLiteral("pad"));
+	if (padEl.isNull())
+	{
+		loadStarterKit(0);
+		return;
+	}
 	while (!padEl.isNull())
 	{
 		const int idx = padEl.attribute(QStringLiteral("index"), QStringLiteral("-1")).toInt();
@@ -429,6 +481,11 @@ void DrumRackInstrument::loadSettings(const QDomElement& element)
 			p.pitch->loadSettings(padEl, "pitch");
 			p.decay->loadSettings(padEl, "decay");
 			p.chokeGroup->loadSettings(padEl, "choke");
+			if (Engine::mixer())
+			{
+				p.mixerChannel->setRange(0, std::max(1, static_cast<int>(Engine::mixer()->numChannels()) - 1));
+			}
+			p.mixerChannel->loadSettings(padEl, "mixch");
 			p.mute->loadSettings(padEl, "mute");
 
 			const QString src = padEl.attribute(QStringLiteral("src"));
