@@ -30,6 +30,7 @@
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
 #include "PatternStore.h"
+#include "ProjectJournal.h"
 #include "Song.h"
 
 namespace lmms::gui
@@ -275,7 +276,6 @@ void MidiFxChainView::rebuildCards()
 		if (QWidget* w = item->widget())
 		{
 			w->hide();
-			w->setParent(nullptr);
 			w->deleteLater();
 		}
 		delete item;
@@ -728,20 +728,31 @@ void MidiFxChainView::bakeTrackClips()
 	int totalNotes = 0;
 	int bakedClips = 0;
 
-	const auto& clips = m_track->getClips();
-	for (Clip* clip : clips)
 	{
-		auto* midiClip = dynamic_cast<MidiClip*>(clip);
-		if (midiClip && !midiClip->notes().empty())
+		ProjectJournal::ScopedMacro macro(
+			Engine::projectJournal(),
+			tr("Bake MIDI FX — %1").arg(m_track->name()),
+			QStringLiteral("MIDI FX"));
+
+		const auto& clips = m_track->getClips();
+		for (Clip* clip : clips)
 		{
-			totalNotes += m_track->bakeMidiFxToClip(midiClip, false);
-			++bakedClips;
+			auto* midiClip = dynamic_cast<MidiClip*>(clip);
+			if (midiClip && !midiClip->notes().empty())
+			{
+				totalNotes += m_track->bakeMidiFxToClip(midiClip, false);
+				++bakedClips;
+			}
+		}
+
+		if (bakedClips > 0)
+		{
+			m_chain->setAllEnabled(false);
 		}
 	}
 
 	if (bakedClips > 0)
 	{
-		m_chain->setAllEnabled(false);
 		if (m_statusLabel)
 		{
 			m_statusLabel->setText(tr("Baked %1 notes across %2 clip(s) — MIDI FX bypassed.")

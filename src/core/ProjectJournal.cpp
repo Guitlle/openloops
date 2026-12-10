@@ -153,6 +153,89 @@ void ProjectJournal::commitEntry(HistoryEntry&& entry)
 	emit historyChanged();
 }
 
+bool ProjectJournal::applyEntryUndo(size_t entryIdx)
+{
+	if (entryIdx >= m_entries.size()) { return false; }
+	bool appliedAny = false;
+	const int stepCount = static_cast<int>(m_entries[entryIdx].steps.size());
+	for (int i = stepCount - 1; i >= 0; --i)
+	{
+		if (entryIdx >= m_entries.size() || static_cast<size_t>(i) >= m_entries[entryIdx].steps.size())
+		{
+			break;
+		}
+		HistoryStep& step = m_entries[entryIdx].steps[static_cast<size_t>(i)];
+		if (step.kind == HistoryStep::Kind::JournalCheckpoint)
+		{
+			JournallingObject* jo = m_joIDs.value(step.joID, nullptr);
+			if (!jo) { continue; }
+
+			DataFile curState(DataFile::Type::JournalData);
+			jo->saveState(curState, curState.content());
+			step.afterState = curState;
+			step.hasAfterState = true;
+
+			DataFile beforeCopy = step.beforeState;
+			jo->restoreState(beforeCopy.content().firstChildElement());
+			if (!beforeCopy.content().elementsByTagName(QStringLiteral("automationclip")).isEmpty())
+			{
+				AutomationClip::resolveAllIDs();
+			}
+			appliedAny = true;
+		}
+		else if (step.kind == HistoryStep::Kind::Command)
+		{
+			if (auto fn = step.undoFn)
+			{
+				fn();
+				appliedAny = true;
+			}
+		}
+	}
+	return appliedAny;
+}
+
+bool ProjectJournal::applyEntryRedo(size_t entryIdx)
+{
+	if (entryIdx >= m_entries.size()) { return false; }
+	bool appliedAny = false;
+	const size_t stepCount = m_entries[entryIdx].steps.size();
+	for (size_t i = 0; i < stepCount; ++i)
+	{
+		if (entryIdx >= m_entries.size() || i >= m_entries[entryIdx].steps.size())
+		{
+			break;
+		}
+		HistoryStep& step = m_entries[entryIdx].steps[i];
+		if (step.kind == HistoryStep::Kind::JournalCheckpoint)
+		{
+			JournallingObject* jo = m_joIDs.value(step.joID, nullptr);
+			if (!jo || !step.hasAfterState) { continue; }
+
+			DataFile curState(DataFile::Type::JournalData);
+			jo->saveState(curState, curState.content());
+			step.beforeState = curState;
+
+			DataFile afterCopy = step.afterState;
+			jo->restoreState(afterCopy.content().firstChildElement());
+			if (!afterCopy.content().elementsByTagName(QStringLiteral("automationclip")).isEmpty())
+			{
+				AutomationClip::resolveAllIDs();
+			}
+			appliedAny = true;
+		}
+		else if (step.kind == HistoryStep::Kind::Command)
+		{
+			if (auto fn = step.redoFn)
+			{
+				fn();
+				appliedAny = true;
+			}
+		}
+	}
+	return appliedAny;
+}
+
 void ProjectJournal::undo()
 {
 	if (m_cursor <= 0 || m_applyingHistory) { return; }
@@ -162,45 +245,21 @@ void ProjectJournal::undo()
 	m_journalling = false;
 
 	bool appliedAny = false;
-	while (m_cursor > 0 && !appliedAny)
+	while (m_cursor > 0 && !appliedAny && !m_clearDeferred)
 	{
 		--m_cursor;
-		HistoryEntry& entry = m_entries[static_cast<size_t>(m_cursor)];
-
-		// Apply steps in reverse order
-		for (int i = static_cast<int>(entry.steps.size()) - 1; i >= 0; --i)
-		{
-			HistoryStep& step = entry.steps[static_cast<size_t>(i)];
-			if (step.kind == HistoryStep::Kind::JournalCheckpoint)
-			{
-				JournallingObject* jo = m_joIDs.value(step.joID, nullptr);
-				if (!jo) { continue; }
-
-				DataFile curState(DataFile::Type::JournalData);
-				jo->saveState(curState, curState.content());
-				step.afterState = curState;
-				step.hasAfterState = true;
-
-				jo->restoreState(step.beforeState.content().firstChildElement());
-				if (!step.beforeState.content().elementsByTagName(QStringLiteral("automationclip")).isEmpty())
-				{
-					AutomationClip::resolveAllIDs();
-				}
-				appliedAny = true;
-			}
-			else if (step.kind == HistoryStep::Kind::Command)
-			{
-				if (step.undoFn)
-				{
-					step.undoFn();
-					appliedAny = true;
-				}
-			}
-		}
+		appliedAny = applyEntryUndo(static_cast<size_t>(m_cursor));
 	}
 
 	m_journalling = prevJournalling;
 	m_applyingHistory = false;
+
+	if (m_clearDeferred)
+	{
+		m_clearDeferred = false;
+		clearJournal();
+		return;
+	}
 
 	if (appliedAny && Engine::getSong())
 	{
@@ -218,43 +277,22 @@ void ProjectJournal::redo()
 	m_journalling = false;
 
 	bool appliedAny = false;
-	while (m_cursor < static_cast<int>(m_entries.size()) && !appliedAny)
+	while (m_cursor < static_cast<int>(m_entries.size()) && !appliedAny && !m_clearDeferred)
 	{
-		HistoryEntry& entry = m_entries[static_cast<size_t>(m_cursor)];
+		const size_t idx = static_cast<size_t>(m_cursor);
 		++m_cursor;
-
-		// Apply steps in forward order
-		for (auto& step : entry.steps)
-		{
-			if (step.kind == HistoryStep::Kind::JournalCheckpoint)
-			{
-				JournallingObject* jo = m_joIDs.value(step.joID, nullptr);
-				if (!jo || !step.hasAfterState) { continue; }
-
-				DataFile curState(DataFile::Type::JournalData);
-				jo->saveState(curState, curState.content());
-				step.beforeState = curState;
-
-				jo->restoreState(step.afterState.content().firstChildElement());
-				if (!step.afterState.content().elementsByTagName(QStringLiteral("automationclip")).isEmpty())
-				{
-					AutomationClip::resolveAllIDs();
-				}
-				appliedAny = true;
-			}
-			else if (step.kind == HistoryStep::Kind::Command)
-			{
-				if (step.redoFn)
-				{
-					step.redoFn();
-					appliedAny = true;
-				}
-			}
-		}
+		appliedAny = applyEntryRedo(idx);
 	}
 
 	m_journalling = prevJournalling;
 	m_applyingHistory = false;
+
+	if (m_clearDeferred)
+	{
+		m_clearDeferred = false;
+		clearJournal();
+		return;
+	}
 
 	if (appliedAny && Engine::getSong())
 	{
@@ -265,15 +303,42 @@ void ProjectJournal::redo()
 
 void ProjectJournal::jumpTo(int targetIndex)
 {
+	if (m_applyingHistory) { return; }
 	const int clamped = std::clamp(targetIndex, 0, count());
-	while (m_cursor > clamped && canUndo())
+	if (clamped == m_cursor) { return; }
+
+	const bool prevJournalling = m_journalling;
+	m_applyingHistory = true;
+	m_journalling = false;
+
+	bool appliedAny = false;
+	while (m_cursor > clamped && !m_clearDeferred)
 	{
-		undo();
+		--m_cursor;
+		appliedAny |= applyEntryUndo(static_cast<size_t>(m_cursor));
 	}
-	while (m_cursor < clamped && canRedo())
+	while (m_cursor < clamped && !m_clearDeferred)
 	{
-		redo();
+		const size_t idx = static_cast<size_t>(m_cursor);
+		++m_cursor;
+		appliedAny |= applyEntryRedo(idx);
 	}
+
+	m_journalling = prevJournalling;
+	m_applyingHistory = false;
+
+	if (m_clearDeferred)
+	{
+		m_clearDeferred = false;
+		clearJournal();
+		return;
+	}
+
+	if (appliedAny && Engine::getSong())
+	{
+		Engine::getSong()->setModified();
+	}
+	emit historyChanged();
 }
 
 bool ProjectJournal::canUndo() const
@@ -438,10 +503,17 @@ jo_id_t ProjectJournal::idFromSave(jo_id_t id)
 
 void ProjectJournal::clearJournal()
 {
+	if (m_applyingHistory)
+	{
+		m_clearDeferred = true;
+		return;
+	}
+	m_clearDeferred = false;
 	m_entries.clear();
 	m_cursor = 0;
 	m_macroDepth = 0;
 	m_activeMacro = HistoryEntry{};
+	m_unregisteredIds.clear();
 
 	for (JoIdMap::Iterator it = m_joIDs.begin(); it != m_joIDs.end(); )
 	{

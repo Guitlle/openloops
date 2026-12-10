@@ -17,6 +17,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 #include "Engine.h"
@@ -93,7 +94,7 @@ UndoHistoryView::UndoHistoryView(ProjectJournal* journal, QWidget* parent)
 		{
 			m_journal->jumpTo(row);
 		}
-	});
+	}, Qt::QueuedConnection);
 	root->addWidget(m_list, 1);
 
 	auto* hint = new QLabel(tr("Click any step to jump directly to that state (up to %1 steps).")
@@ -115,6 +116,7 @@ void UndoHistoryView::setJournal(ProjectJournal* journal)
 	if (m_journal)
 	{
 		connect(m_journal, &ProjectJournal::historyChanged, this, &UndoHistoryView::refresh);
+		connect(m_journal, &QObject::destroyed, this, &UndoHistoryView::refresh);
 	}
 	refresh();
 }
@@ -129,6 +131,7 @@ void UndoHistoryView::refresh()
 	if (!m_list) { return; }
 
 	m_rebuilding = true;
+	const QSignalBlocker listBlocker(m_list);
 	m_list->clear();
 
 	const int total = m_journal ? m_journal->count() : 0;

@@ -14,6 +14,7 @@
 #ifndef OPENLOOPS_GUI_MIDI_FX_CHAIN_VIEW_H
 #define OPENLOOPS_GUI_MIDI_FX_CHAIN_VIEW_H
 
+#include <QPointer>
 #include <QWidget>
 
 #include "MidiFx.h"
@@ -40,7 +41,7 @@ public:
 	~MidiFxChainView() override = default;
 
 	void setTrack(InstrumentTrack* track);
-	InstrumentTrack* track() const { return m_track; }
+	InstrumentTrack* track() const { return m_track.data(); }
 
 	int deviceCardCount() const;
 
@@ -52,8 +53,8 @@ private:
 	QWidget* createDeviceCard(size_t index, const MidiFxDeviceConfig& cfg);
 	void updateToolbarState();
 
-	InstrumentTrack* m_track = nullptr;
-	MidiFxChain* m_chain = nullptr;
+	QPointer<InstrumentTrack> m_track;
+	QPointer<MidiFxChain> m_chain;
 	bool m_updatingFromUi = false;
 
 	QPushButton* m_addBtn = nullptr;

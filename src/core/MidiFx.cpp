@@ -700,12 +700,14 @@ void MidiFxChain::recordUndo(const QString& label, std::vector<MidiFxDeviceConfi
 		[self, before = std::move(before)]() {
 			if (!self) { return; }
 			self->m_devices = before;
+			self->resolveFollowTargets();
 			self->syncConfigToRt(false);
 			emit self->chainChanged();
 		},
 		[self, after = std::move(after)]() {
 			if (!self) { return; }
 			self->m_devices = after;
+			self->resolveFollowTargets();
 			self->syncConfigToRt(false);
 			emit self->chainChanged();
 		},

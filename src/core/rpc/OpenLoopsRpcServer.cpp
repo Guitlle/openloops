@@ -3011,18 +3011,24 @@ QJsonObject OpenLoopsRpcServer::handleBakeMidiFx(const QJsonObject& params)
 	const bool bypass = params.value("bypass").toBool(true);
 	int totalNotes = 0;
 	int bakedClips = 0;
-	for (Clip* clip : track->getClips())
 	{
-		auto* mc = dynamic_cast<MidiClip*>(clip);
-		if (mc && !mc->notes().empty())
+		ProjectJournal::ScopedMacro macro(
+			Engine::projectJournal(),
+			tr("Bake MIDI FX — %1").arg(track->name()),
+			QStringLiteral("MIDI FX"));
+		for (Clip* clip : track->getClips())
 		{
-			totalNotes += track->bakeMidiFxToClip(mc, false);
-			++bakedClips;
+			auto* mc = dynamic_cast<MidiClip*>(clip);
+			if (mc && !mc->notes().empty())
+			{
+				totalNotes += track->bakeMidiFxToClip(mc, false);
+				++bakedClips;
+			}
 		}
-	}
-	if (bypass && bakedClips > 0)
-	{
-		track->midiFxChain()->setAllEnabled(false);
+		if (bypass && bakedClips > 0)
+		{
+			track->midiFxChain()->setAllEnabled(false);
+		}
 	}
 
 	QJsonObject res = serializeMidiFxChain(track);
@@ -3076,11 +3082,15 @@ QJsonObject OpenLoopsRpcServer::handleUndo(const QJsonObject& params)
 {
 	auto* journal = Engine::projectJournal();
 	const int steps = std::clamp(params.value("steps").toInt(1), 1, ProjectJournal::MAX_UNDO_STATES);
-	if (journal)
+	if (journal && journal->canUndo())
 	{
-		for (int i = 0; i < steps && journal->canUndo(); ++i)
+		if (steps == 1)
 		{
 			journal->undo();
+		}
+		else
+		{
+			journal->jumpTo(journal->currentIndex() - steps);
 		}
 	}
 	return serializeUndoHistory(journal);
@@ -3090,11 +3100,15 @@ QJsonObject OpenLoopsRpcServer::handleRedo(const QJsonObject& params)
 {
 	auto* journal = Engine::projectJournal();
 	const int steps = std::clamp(params.value("steps").toInt(1), 1, ProjectJournal::MAX_UNDO_STATES);
-	if (journal)
+	if (journal && journal->canRedo())
 	{
-		for (int i = 0; i < steps && journal->canRedo(); ++i)
+		if (steps == 1)
 		{
 			journal->redo();
+		}
+		else
+		{
+			journal->jumpTo(journal->currentIndex() + steps);
 		}
 	}
 	return serializeUndoHistory(journal);

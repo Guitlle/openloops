@@ -281,6 +281,11 @@ MainWindow::~MainWindow()
 	// TODO: Close tools
 	// dependencies are such that the editors must be destroyed BEFORE Song is deletect in Engine::destroy
 	//   see issue #2015 on github
+	if (auto* journal = Engine::projectJournal())
+	{
+		journal->disconnect(this);
+	}
+	delete getGUI()->getUndoHistoryView();
 	delete getGUI()->automationEditor();
 	delete getGUI()->pianoRoll();
 	delete getGUI()->songEditor();
@@ -643,7 +648,9 @@ void MainWindow::finalize()
 				const QString cat = info.category.isEmpty() ? QString() : QStringLiteral("[%1] ").arg(info.category);
 				auto* act = m_undoHistoryMenu->addAction(
 					QStringLiteral("%1#%2 %3%4").arg(mark).arg(step).arg(cat, info.label),
-					this, [journal, step]() { journal->jumpTo(step); });
+					this, [step]() {
+						if (auto* j = Engine::projectJournal()) { j->jumpTo(step); }
+					});
 				if (step == cur)
 				{
 					QFont f = act->font();
@@ -655,7 +662,9 @@ void MainWindow::finalize()
 			{
 				auto* baseAct = m_undoHistoryMenu->addAction(
 					cur == 0 ? tr("▶ Initial State") : tr("● Initial State"),
-					this, [journal]() { journal->jumpTo(0); });
+					this, []() {
+						if (auto* j = Engine::projectJournal()) { j->jumpTo(0); }
+					});
 				if (cur == 0)
 				{
 					QFont f = baseAct->font();

@@ -68,6 +68,14 @@ private slots:
 		j->setJournalling(true);
 	}
 
+	void cleanup()
+	{
+		if (auto* j = Engine::projectJournal())
+		{
+			j->clearJournal();
+		}
+	}
+
 	void test100StepCapAndJumpTo()
 	{
 		auto* j = Engine::projectJournal();
@@ -314,6 +322,64 @@ private slots:
 		const QJsonObject afterJump = call("undo_history", QJsonObject{{"jump_to", 0}});
 		QCOMPARE(afterJump["current_index"].toInt(), 0);
 		QCOMPARE(x, 10);
+	}
+
+	void testLifecycleSafetyDeadEntriesAndSingleSignalJump()
+	{
+		// 1. UndoHistoryView & ScopedMacro survive ProjectJournal destruction safely (QPointer)
+		{
+			auto* tempJournal = new ProjectJournal();
+			tempJournal->setJournalling(true);
+			gui::UndoHistoryView view(tempJournal);
+			tempJournal->pushCommand(QStringLiteral("Temp"), []() {}, []() {}, QStringLiteral("Edit"));
+			QCOMPARE(view.rowCount(), 2);
+
+			{
+				ProjectJournal::ScopedMacro macro(tempJournal, QStringLiteral("Temp Macro"));
+				delete tempJournal;
+				tempJournal = nullptr;
+				// ScopedMacro destructor must not crash on destroyed journal
+			}
+			// View must have safely refreshed to empty state via QPointer + destroyed()
+			QCOMPARE(view.rowCount(), 1);
+			view.refresh();
+			QCOMPARE(view.rowCount(), 1);
+		}
+
+		// 2. jumpTo() emits historyChanged() ONCE even across many steps, and never overshoots dead joIDs
+		auto* j = Engine::projectJournal();
+		auto* song = Engine::getSong();
+		auto* tempTrack = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(tempTrack != nullptr);
+
+		int val = 0;
+		j->pushCommand(QStringLiteral("Step 1"), [&val]() { val = 0; }, [&val]() { val = 1; });
+		val = 1;
+		// Step 2: checkpoint on a model that will be deleted before jumpTo
+		tempTrack->volumeModel()->setValue(42.0f);
+		j->pushCommand(QStringLiteral("Step 3"), [&val]() { val = 1; }, [&val]() { val = 3; });
+		val = 3;
+		QCOMPARE(j->count(), 3);
+
+		// Delete tempTrack so Step 2's joID becomes nullptr (dead)
+		song->removeTrack(tempTrack);
+		delete tempTrack;
+
+		QSignalSpy spy(j, &ProjectJournal::historyChanged);
+		j->jumpTo(1);
+		QCOMPARE(j->currentIndex(), 1); // Must land at 1, not overshoot to 0
+		QCOMPARE(val, 1);
+		QCOMPARE(spy.count(), 1); // Exactly one historyChanged() emission
+
+		// 3. Reentrant clearJournal() inside an undo callback defers cleanly instead of invalidating vector
+		j->clearJournal();
+		j->pushCommand(
+			QStringLiteral("Self Clearing"),
+			[j]() { j->clearJournal(); },
+			[]() {});
+		j->undo();
+		QCOMPARE(j->count(), 0);
+		QCOMPARE(j->currentIndex(), 0);
 	}
 };
 

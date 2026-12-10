@@ -14,6 +14,7 @@
 #ifndef OPENLOOPS_GUI_UNDO_HISTORY_VIEW_H
 #define OPENLOOPS_GUI_UNDO_HISTORY_VIEW_H
 
+#include <QPointer>
 #include <QWidget>
 
 #include "lmms_export.h"
@@ -44,7 +45,7 @@ public slots:
 	void refresh();
 
 private:
-	ProjectJournal* m_journal = nullptr;
+	QPointer<ProjectJournal> m_journal;
 	bool m_rebuilding = false;
 
 	QLabel* m_countLabel = nullptr;

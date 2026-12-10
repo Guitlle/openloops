@@ -35,6 +35,7 @@
 #include <algorithm>
 
 #include "AudioEngine.h"
+#include "AutomationClip.h"
 #include "DataFile.h"
 #include "DeprecationHelper.h"
 #include "EffectSelectDialog.h"
@@ -75,12 +76,14 @@ void pushEffectChainUndo(EffectChain* chain, const QString& label, DataFile befo
 			if (!safeChain) { return; }
 			if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
 			safeChain->restoreState(before.content().firstChildElement());
+			AutomationClip::resolveAllIDs();
 			if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
 		},
 		[safeChain, after]() mutable {
 			if (!safeChain) { return; }
 			if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
 			safeChain->restoreState(after.content().firstChildElement());
+			AutomationClip::resolveAllIDs();
 			if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
 		},
 		QStringLiteral("FX"));
@@ -151,22 +154,29 @@ void EffectRackView::clearViews()
 
 void EffectRackView::moveUp( EffectView* view )
 {
-	if( view == m_effectViews.first() )
+	if (!view || m_effectViews.isEmpty() || view == m_effectViews.first())
 	{
 		return;
 	}
-	DataFile before = snapshotEffectChain(fxChain());
-	const QString fxName = view->effect() ? view->effect()->displayName() : tr("Effect");
-	fxChain()->moveUp( view->effect() );
 	int i = 0;
-	for( QVector<EffectView *>::Iterator it = m_effectViews.begin();
-				it != m_effectViews.end(); it++, i++ )
+	for (QVector<EffectView *>::Iterator it = m_effectViews.begin();
+				it != m_effectViews.end(); it++, i++)
 	{
-		if( *it == view )
+		if (*it == view)
 		{
 			break;
 		}
 	}
+	if (i <= 0 || i >= m_effectViews.size())
+	{
+		return;
+	}
+
+	DataFile before = snapshotEffectChain(fxChain());
+	const QString fxName = view->effect() ? view->effect()->displayName() : tr("Effect");
+	if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
+	fxChain()->moveUp( view->effect() );
+	if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
 
 	EffectView * temp = m_effectViews[ i - 1 ];
 
@@ -182,10 +192,15 @@ void EffectRackView::moveUp( EffectView* view )
 
 void EffectRackView::moveDown( EffectView* view )
 {
-	if( view != m_effectViews.last() )
+	if (!view || m_effectViews.isEmpty() || view == m_effectViews.last())
+	{
+		return;
+	}
+	auto it = std::ranges::find(m_effectViews, view);
+	if (it != m_effectViews.end() && std::next(it) != m_effectViews.end())
 	{
 		// moving next effect up is the same
-		moveUp(*std::next(std::ranges::find(m_effectViews, view)));
+		moveUp(*std::next(it));
 	}
 }
 
@@ -194,14 +209,24 @@ void EffectRackView::moveDown( EffectView* view )
 
 void EffectRackView::deletePlugin( EffectView* view )
 {
+	if (!view) { return; }
+	auto it = std::ranges::find(m_effectViews, view);
+	if (it == m_effectViews.end()) { return; }
+
 	Effect * e = view->effect();
 	DataFile before = snapshotEffectChain(fxChain());
 	const QString fxName = e ? e->displayName() : tr("Effect");
-	m_effectViews.erase(std::ranges::find(m_effectViews, view));
+	auto* journal = Engine::projectJournal();
+	const bool wasJournalling = journal && journal->isJournalling();
+	if (journal) { journal->setJournalling(false); }
+
+	m_effectViews.erase(it);
 	delete view;
 	fxChain()->removeEffect( e );
-	e->deleteLater();
+	if (e) { e->deleteLater(); }
 	update();
+
+	if (journal) { journal->setJournalling(wasJournalling); }
 	pushEffectChainUndo(fxChain(), tr("Remove FX: %1").arg(fxName), std::move(before));
 }
 
@@ -300,11 +325,22 @@ void EffectRackView::addEffect()
 	}
 
 	DataFile before = snapshotEffectChain(fxChain());
+	auto* journal = Engine::projectJournal();
+	const bool wasJournalling = journal && journal->isJournalling();
+	if (journal) { journal->setJournalling(false); }
+
 	Effect * fx = esd.instantiateSelectedPlugin( fxChain() );
-	const QString fxName = fx ? fx->displayName() : tr("Effect");
+	if (!fx)
+	{
+		if (journal) { journal->setJournalling(wasJournalling); }
+		return;
+	}
+	const QString fxName = fx->displayName();
 
 	fxChain()->appendEffect( fx );
 	update();
+
+	if (journal) { journal->setJournalling(wasJournalling); }
 	pushEffectChainUndo(fxChain(), tr("Add FX: %1").arg(fxName), std::move(before));
 
 	// Find the effectView, and show the controls

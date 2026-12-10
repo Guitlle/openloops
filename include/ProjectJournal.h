@@ -22,6 +22,7 @@
 
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QTime>
 
@@ -57,17 +58,25 @@ public:
 		ScopedMacro(ProjectJournal* journal, const QString& label, const QString& category = QStringLiteral("Edit"))
 			: m_journal(journal)
 		{
-			if (m_journal) { m_journal->beginMacro(label, category); }
+			if (m_journal && !m_journal->isApplyingHistory())
+			{
+				m_journal->beginMacro(label, category);
+				m_active = true;
+			}
 		}
 		~ScopedMacro()
 		{
-			if (m_journal) { m_journal->endMacro(); }
+			if (m_active && m_journal)
+			{
+				m_journal->endMacro();
+			}
 		}
 		ScopedMacro(const ScopedMacro&) = delete;
 		ScopedMacro& operator=(const ScopedMacro&) = delete;
 
 	private:
-		ProjectJournal* m_journal;
+		QPointer<ProjectJournal> m_journal;
+		bool m_active = false;
 	};
 
 	void undo();
@@ -176,6 +185,8 @@ private:
 		std::vector<HistoryStep> steps;
 	};
 
+	bool applyEntryUndo(size_t entryIdx);
+	bool applyEntryRedo(size_t entryIdx);
 	void commitEntry(HistoryEntry&& entry);
 	static void inferLabelAndCategory(JournallingObject* jo, QString& outLabel, QString& outCategory);
 
@@ -190,6 +201,7 @@ private:
 
 	bool m_journalling = false;
 	bool m_applyingHistory = false;
+	bool m_clearDeferred = false;
 };
 
 } // namespace lmms

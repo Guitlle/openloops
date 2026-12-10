@@ -25,6 +25,8 @@
 #include "TrackContainerView.h"
 
 
+#include <algorithm>
+
 #include <QLayout>
 #include <QPointer>
 #include <QScrollBar>
@@ -32,6 +34,7 @@
 
 #include "TrackContainer.h"
 #include "AudioEngine.h"
+#include "AutomationClip.h"
 #include "DataFile.h"
 #include "MainWindow.h"
 #include "FileBrowser.h"
@@ -281,7 +284,15 @@ void TrackContainerView::realignTracks()
 
 TrackView * TrackContainerView::createTrackView( Track * _t )
 {
-	//m_tc->addJournalCheckPoint();
+	if (!_t || !m_tc) { return nullptr; }
+
+	// Guard against stale queued trackAdded(Track*) signals if the track was deleted
+	// before Qt delivered the queued event (e.g. rapid Undo -> Redo of track deletion).
+	const auto& tracks = m_tc->tracks();
+	if (std::find(tracks.begin(), tracks.end(), _t) == tracks.end())
+	{
+		return nullptr;
+	}
 
 	// Avoid duplicating track views
 	for (const auto& trackView : m_trackViews)
@@ -297,6 +308,7 @@ TrackView * TrackContainerView::createTrackView( Track * _t )
 
 void TrackContainerView::deleteTrackView( TrackView * _tv )
 {
+	if (!_tv) { return; }
 	Track * t = _tv->getTrack();
 	QPointer<TrackContainer> safeTc(m_tc);
 	QPointer<TrackContainerView> safeView(this);
@@ -315,9 +327,9 @@ void TrackContainerView::deleteTrackView( TrackView * _tv )
 	removeTrackView( _tv );
 	delete _tv;
 
-	Engine::audioEngine()->requestChangeInModel();
+	if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
 	delete t;
-	Engine::audioEngine()->doneChangeInModel();
+	if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
 
 	if (recordUndo)
 	{
@@ -332,6 +344,7 @@ void TrackContainerView::deleteTrackView( TrackView * _tv )
 				const QDomElement el = savedTrack.content().firstChildElement();
 				if (el.isNull()) { return; }
 				Track* recreated = Track::create(el, safeTc.data());
+				AutomationClip::resolveAllIDs();
 				*restoredPtr = recreated;
 			},
 			[safeTc, safeView, restoredPtr]() {
@@ -350,9 +363,9 @@ void TrackContainerView::deleteTrackView( TrackView * _tv )
 						}
 					}
 				}
-				Engine::audioEngine()->requestChangeInModel();
+				if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
 				delete trk;
-				Engine::audioEngine()->doneChangeInModel();
+				if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
 			},
 			QStringLiteral("Track"));
 	}
