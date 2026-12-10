@@ -480,6 +480,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_mfx_bake.add_argument("track", help="Instrument track name")
     p_mfx_bake.add_argument("--no-bypass", action="store_true", help="Keep MIDI FX enabled after baking")
 
+    # undo / redo / history (global 100-step undo/redo timeline)
+    p_undo = sub.add_parser("undo", help="Undo one or more global session actions (up to 100 steps)")
+    p_undo.add_argument("steps", nargs="?", type=int, default=1, help="Number of steps to undo (default 1)")
+
+    p_redo = sub.add_parser("redo", help="Redo one or more undone session actions")
+    p_redo.add_argument("steps", nargs="?", type=int, default=1, help="Number of steps to redo (default 1)")
+
+    p_hist = sub.add_parser("history", help="Inspect, jump to a step in, or clear the 100-step global undo history")
+    p_hist.add_argument("--jump", type=int, default=None, help="Jump directly to step index (0 = initial state)")
+    p_hist.add_argument("--clear", action="store_true", help="Clear undo history")
+
     # rpc (raw escape hatch)
     p_rpc = sub.add_parser("rpc", help="Send a raw JSON-RPC method call")
     p_rpc.add_argument("method", help="JSON-RPC method name")
@@ -1079,6 +1090,34 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     raise ValueError(f"Unknown midifx subcommand: {args.mfx_cmd}")
                 _emit(res, as_json=as_json, human_fn=_show_midifx)
+
+            elif args.cmd in ("undo", "redo", "history"):
+                def _show_history(d: dict) -> None:
+                    cur = d.get("current_index", 0)
+                    cnt = d.get("count", 0)
+                    max_s = d.get("max_steps", 100)
+                    print(f"Undo History: step {cur}/{cnt} (max {max_s})")
+                    if d.get("can_undo"):
+                        print(f"  Next Undo: {d.get('undo_text', '')}")
+                    if d.get("can_redo"):
+                        print(f"  Next Redo: {d.get('redo_text', '')}")
+                    if args.cmd == "history":
+                        marker0 = "▶" if cur == 0 else " "
+                        print(f"  {marker0} [ 0] Initial Session State")
+                        for e in d.get("entries", []):
+                            st = e.get("step", 0)
+                            marker = "▶" if st == cur else (" " if st < cur else "·")
+                            t_str = f"  {e['time']}" if e.get("time") else ""
+                            cat = f"[{e['category']}] " if e.get("category") else ""
+                            print(f"  {marker} [{st:>2}] {cat}{e.get('label', '')}{t_str}")
+
+                if args.cmd == "undo":
+                    res = studio.undo(steps=args.steps)
+                elif args.cmd == "redo":
+                    res = studio.redo(steps=args.steps)
+                else:
+                    res = studio.undo_history(jump_to=args.jump, clear=args.clear)
+                _emit(res, as_json=as_json, human_fn=_show_history)
 
             elif args.cmd == "rpc":
                 payload = json.loads(args.params_json)

@@ -15,6 +15,7 @@ set(LMMS_TESTS
 	src/core/ClapHostTest.cpp
 	src/core/ContentManagerTest.cpp
 	src/core/DrumRackTest.cpp
+	src/core/GlobalUndoTest.cpp
 	src/core/GrooveGeneratorTest.cpp
 	src/core/GrooveShaperTest.cpp
 	src/core/LoFiColorTest.cpp
@@ -78,6 +79,8 @@ add_dependencies(ClapHostTest openloops_test_clap)
 add_dependencies(ContentManagerTest openloops_test_clap)
 add_dependencies(DrumRackTest drumrack)
 set_target_properties(DrumRackTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(GlobalUndoTest tripleoscillator)
+set_target_properties(GlobalUndoTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(GrooveGeneratorTest audiofileprocessor)
 set_target_properties(GrooveGeneratorTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(GrooveShaperTest grooveshaper)

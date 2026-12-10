@@ -79,6 +79,7 @@
 #include "TextFloat.h"
 #include "ToolButton.h"
 #include "ToolPlugin.h"
+#include "UndoHistoryView.h"
 #include "VersionedSaveDialog.h"
 
 #include "lmmsversion.h"
@@ -370,6 +371,11 @@ void MainWindow::finalize()
 	m_undoAction->setShortcutContext(Qt::ApplicationShortcut);
 	m_redoAction->setShortcutContext(Qt::ApplicationShortcut);
 
+	auto* undoHistoryAct = edit_menu->addAction(
+		embed::getIconPixmap("edit_undo"), tr("Undo &History..."),
+		this, &MainWindow::toggleUndoHistoryWin);
+	undoHistoryAct->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_H));
+
 	edit_menu->addSeparator();
 	edit_menu->addAction(embed::getIconPixmap("microtuner"), tr("Scales and keymaps"),
 		this, SLOT(toggleMicrotunerWin()));
@@ -377,6 +383,10 @@ void MainWindow::finalize()
 		this, SLOT(showSettingsDialog()));
 
 	connect(edit_menu, SIGNAL(aboutToShow()), this, SLOT(updateUndoRedoButtons()));
+	if (auto* journal = Engine::projectJournal())
+	{
+		connect(journal, &ProjectJournal::historyChanged, this, &MainWindow::updateUndoRedoButtons);
+	}
 
 	m_viewMenu = new QMenu(tr("&View"), this);
 	menuBar()->addMenu(m_viewMenu);
@@ -584,17 +594,98 @@ void MainWindow::finalize()
 	connect(m_telemetryWidget, &SessionTelemetryWidget::pdcClicked, this, &MainWindow::toggleMixerWin);
 	connect(m_telemetryWidget, &SessionTelemetryWidget::recordClicked, this, [this]() { showAudioTools(nullptr); });
 
-	// Pack Row 0 (action buttons + layout switcher) & Row 1 (telemetry strip) cleanly into two toolbar columns
+	// Compact global 100-step Undo / Redo / History dropdown pill
+	auto* undoBar = new QFrame(m_toolBar);
+	undoBar->setObjectName(QStringLiteral("openloopsUndoBar"));
+	undoBar->setFixedHeight(26);
+	undoBar->setStyleSheet(QStringLiteral(
+		"QFrame#openloopsUndoBar { background: #0F131A; border: 1px solid #263042; border-radius: 4px; }"
+		"QFrame#openloopsUndoBar QPushButton { background: transparent; color: #E2E8F0; border: none;"
+		"  border-radius: 3px; padding: 1px 6px; font-size: 11px; font-weight: 700; }"
+		"QFrame#openloopsUndoBar QPushButton:hover { background: #1B2434; color: #38BDF8; }"
+		"QFrame#openloopsUndoBar QPushButton:disabled { color: #475569; }"
+		"QFrame#openloopsUndoBar QPushButton::menu-indicator { image: none; width: 0px; }"));
+	auto* undoBarHbox = new QHBoxLayout(undoBar);
+	undoBarHbox->setContentsMargins(2, 2, 2, 2);
+	undoBarHbox->setSpacing(1);
+
+	m_undoBtn = new QPushButton(QStringLiteral("↩"), undoBar);
+	m_undoBtn->setFixedSize(24, 20);
+	m_undoBtn->setToolTip(tr("Undo (Ctrl+Z)"));
+	connect(m_undoBtn, &QPushButton::clicked, this, &MainWindow::undo);
+
+	m_redoBtn = new QPushButton(QStringLiteral("↪"), undoBar);
+	m_redoBtn->setFixedSize(24, 20);
+	m_redoBtn->setToolTip(tr("Redo (Ctrl+Shift+Z)"));
+	connect(m_redoBtn, &QPushButton::clicked, this, &MainWindow::redo);
+
+	m_undoHistoryBtn = new QPushButton(QStringLiteral("▾"), undoBar);
+	m_undoHistoryBtn->setFixedSize(20, 20);
+	m_undoHistoryBtn->setToolTip(tr("Global 100-step Undo History (Ctrl+Shift+H)"));
+	m_undoHistoryMenu = new QMenu(m_undoHistoryBtn);
+	connect(m_undoHistoryMenu, &QMenu::aboutToShow, this, [this]() {
+		m_undoHistoryMenu->clear();
+		auto* journal = Engine::projectJournal();
+		if (!journal || journal->count() == 0)
+		{
+			auto* emptyAct = m_undoHistoryMenu->addAction(tr("No history recorded yet"));
+			emptyAct->setEnabled(false);
+		}
+		else
+		{
+			const int total = journal->count();
+			const int cur = journal->currentIndex();
+			const int startIdx = std::max(0, total - 20);
+			for (int step = total; step >= startIdx + 1; --step)
+			{
+				const UndoHistoryEntryInfo info = journal->entryInfo(step - 1);
+				const QString mark = (step == cur) ? QStringLiteral("▶ ") : (step > cur ? QStringLiteral("○ ") : QStringLiteral("✓ "));
+				const QString cat = info.category.isEmpty() ? QString() : QStringLiteral("[%1] ").arg(info.category);
+				auto* act = m_undoHistoryMenu->addAction(
+					QStringLiteral("%1#%2 %3%4").arg(mark).arg(step).arg(cat, info.label),
+					this, [journal, step]() { journal->jumpTo(step); });
+				if (step == cur)
+				{
+					QFont f = act->font();
+					f.setBold(true);
+					act->setFont(f);
+				}
+			}
+			if (startIdx == 0)
+			{
+				auto* baseAct = m_undoHistoryMenu->addAction(
+					cur == 0 ? tr("▶ Initial State") : tr("● Initial State"),
+					this, [journal]() { journal->jumpTo(0); });
+				if (cur == 0)
+				{
+					QFont f = baseAct->font();
+					f.setBold(true);
+					baseAct->setFont(f);
+				}
+			}
+		}
+		m_undoHistoryMenu->addSeparator();
+		m_undoHistoryMenu->addAction(tr("Open Undo History Panel...\tCtrl+Shift+H"), this, &MainWindow::toggleUndoHistoryWin);
+	});
+	m_undoHistoryBtn->setMenu(m_undoHistoryMenu);
+
+	undoBarHbox->addWidget(m_undoBtn);
+	undoBarHbox->addWidget(m_redoBtn);
+	undoBarHbox->addWidget(m_undoHistoryBtn);
+
+	// Pack Row 0 (undo pill + action buttons + layout switcher) & Row 1 (telemetry strip) cleanly into two toolbar columns
 	auto* topRowWidget = new QWidget(m_toolBar);
 	auto* topRowHbox = new QHBoxLayout(topRowWidget);
 	topRowHbox->setContentsMargins(0, 2, 0, 1);
 	topRowHbox->setSpacing(4);
+	topRowHbox->addWidget(undoBar);
 	topRowHbox->addWidget(cmdBtn);
 	topRowHbox->addWidget(grooveBtn);
 	topRowHbox->addWidget(audioToolsBtn);
 	topRowHbox->addWidget(contentBtn);
 	topRowHbox->addSpacing(4);
 	topRowHbox->addWidget(layoutBar);
+	updateUndoRedoButtons();
 
 	addSpacingToToolBar(8);
 	const int olStripCol = addWidgetToToolBar(topRowWidget, 0);
@@ -1266,6 +1357,11 @@ void MainWindow::toggleMicrotunerWin()
 	toggleWindow( getGUI()->getMicrotunerConfig() );
 }
 
+void MainWindow::toggleUndoHistoryWin()
+{
+	toggleWindow(getGUI()->getUndoHistoryView());
+}
+
 
 
 
@@ -1303,6 +1399,10 @@ void MainWindow::updateViewMenu()
 	m_viewMenu->addAction(embed::getIconPixmap( "project_notes" ),
 			      tr( "Project Notes" ) + "\tCtrl+7",
 			      this, SLOT(toggleProjectNotesWin())
+		);
+	m_viewMenu->addAction(embed::getIconPixmap("edit_undo"),
+			      tr("Undo History") + "\tCtrl+Shift+H",
+			      this, SLOT(toggleUndoHistoryWin())
 		);
 
 	m_viewMenu->addSeparator();
@@ -1478,10 +1578,32 @@ void MainWindow::updatePlayPauseIcons()
 
 void MainWindow::updateUndoRedoButtons()
 {
-	// when the edit menu is shown, grey out the undo/redo buttons if there's nothing to undo/redo
-	// else, un-grey them
-	m_undoAction->setEnabled(Engine::projectJournal()->canUndo());
-	m_redoAction->setEnabled(Engine::projectJournal()->canRedo());
+	auto* journal = Engine::projectJournal();
+	const bool canU = journal && journal->canUndo();
+	const bool canR = journal && journal->canRedo();
+	const QString uText = canU ? journal->undoText() : QString();
+	const QString rText = canR ? journal->redoText() : QString();
+
+	if (m_undoAction)
+	{
+		m_undoAction->setEnabled(canU);
+		m_undoAction->setText(canU ? tr("Undo: %1").arg(uText) : tr("Undo"));
+	}
+	if (m_redoAction)
+	{
+		m_redoAction->setEnabled(canR);
+		m_redoAction->setText(canR ? tr("Redo: %1").arg(rText) : tr("Redo"));
+	}
+	if (m_undoBtn)
+	{
+		m_undoBtn->setEnabled(canU);
+		m_undoBtn->setToolTip(canU ? tr("Undo: %1 (Ctrl+Z)").arg(uText) : tr("Nothing to undo (Ctrl+Z)"));
+	}
+	if (m_redoBtn)
+	{
+		m_redoBtn->setEnabled(canR);
+		m_redoBtn->setToolTip(canR ? tr("Redo: %1 (Ctrl+Shift+Z)").arg(rText) : tr("Nothing to redo (Ctrl+Shift+Z)"));
+	}
 }
 
 
@@ -2157,7 +2279,8 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 		{StudioDockWorkspace::PanelId::PatternEditor, gui->patternEditor(), tr("Pattern Editor"), QStringLiteral("dock_pattern_editor"), "pattern_track"},
 		{StudioDockWorkspace::PanelId::AutomationEditor, gui->automationEditor(), tr("Automation Editor"), QStringLiteral("dock_automation_editor"), "automation"},
 		{StudioDockWorkspace::PanelId::ControllerRack, gui->getControllerRackView(), tr("Controller Rack"), QStringLiteral("dock_controller_rack"), "controller"},
-		{StudioDockWorkspace::PanelId::ProjectNotes, gui->getProjectNotes(), tr("Project Notes"), QStringLiteral("dock_project_notes"), "project_notes"}
+		{StudioDockWorkspace::PanelId::ProjectNotes, gui->getProjectNotes(), tr("Project Notes"), QStringLiteral("dock_project_notes"), "project_notes"},
+		{StudioDockWorkspace::PanelId::UndoHistory, gui->getUndoHistoryView(), tr("Undo History"), QStringLiteral("dock_undo_history"), "edit_undo"}
 	};
 
 	if (enabled)

@@ -26,6 +26,7 @@
 
 
 #include <QLayout>
+#include <QPointer>
 #include <QScrollBar>
 #include <QWheelEvent>
 
@@ -38,6 +39,7 @@
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "PatternTrack.h"
+#include "ProjectJournal.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "TrackView.h"
@@ -295,15 +297,65 @@ TrackView * TrackContainerView::createTrackView( Track * _t )
 
 void TrackContainerView::deleteTrackView( TrackView * _tv )
 {
-	//m_tc->addJournalCheckPoint();
-
 	Track * t = _tv->getTrack();
+	QPointer<TrackContainer> safeTc(m_tc);
+	QPointer<TrackContainerView> safeView(this);
+
+	bool recordUndo = false;
+	DataFile savedTrack(DataFile::Type::JournalData);
+	QString trackName;
+	if (t && m_tc && Engine::projectJournal() && Engine::projectJournal()->isJournalling()
+		&& !Engine::projectJournal()->isApplyingHistory())
+	{
+		trackName = t->name();
+		t->saveState(savedTrack, savedTrack.content());
+		recordUndo = !savedTrack.content().firstChildElement().isNull();
+	}
+
 	removeTrackView( _tv );
 	delete _tv;
 
 	Engine::audioEngine()->requestChangeInModel();
 	delete t;
 	Engine::audioEngine()->doneChangeInModel();
+
+	if (recordUndo)
+	{
+		auto restoredPtr = std::make_shared<QPointer<Track>>();
+		const QString label = trackName.isEmpty()
+			? tr("Delete Track")
+			: tr("Delete Track — %1").arg(trackName);
+		Engine::projectJournal()->pushCommand(
+			label,
+			[safeTc, savedTrack, restoredPtr]() mutable {
+				if (!safeTc) { return; }
+				const QDomElement el = savedTrack.content().firstChildElement();
+				if (el.isNull()) { return; }
+				Track* recreated = Track::create(el, safeTc.data());
+				*restoredPtr = recreated;
+			},
+			[safeTc, safeView, restoredPtr]() {
+				if (!safeTc || !(*restoredPtr)) { return; }
+				Track* trk = restoredPtr->data();
+				*restoredPtr = nullptr;
+				if (safeView)
+				{
+					for (TrackView* tv : safeView->trackViews())
+					{
+						if (tv && tv->getTrack() == trk)
+						{
+							safeView->removeTrackView(tv);
+							delete tv;
+							break;
+						}
+					}
+				}
+				Engine::audioEngine()->requestChangeInModel();
+				delete trk;
+				Engine::audioEngine()->doneChangeInModel();
+			},
+			QStringLiteral("Track"));
+	}
 }
 
 

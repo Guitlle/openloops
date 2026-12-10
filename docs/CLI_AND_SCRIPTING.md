@@ -58,6 +58,8 @@ Pass `--json` before any subcommand for machine-readable output.
 | `plugins` | List built-in instruments & effects plus discovered CLAP instruments & effects |
 | `pdc` | Print full-graph DAG PDC latency breakdown (Master, mixer channels, audio buses) |
 | `save <path> [--with-resources]` | Save the current project to an OpenLoops project file (`.olp` / `.mpt`) |
+| `undo [steps]` / `redo [steps]` | Undo or redo one or more global session actions (up to 100 steps) |
+| `history [--jump N] [--clear]` | List global 100-step undo history, jump directly to step `N` (`0` = initial state), or clear history |
 
 ### Tracks, Patterns & Grooves
 | Command | Description |
@@ -173,7 +175,8 @@ Newline-delimited JSON-RPC 2.0 over a Unix domain stream socket (`AF_UNIX`, `SOC
 ```
 
 ### Supported RPC Methods (`OpenLoopsRpcServer`)
-* **Session:** `ping`, `get_state`, `set_bpm`, `play`, `stop`, `list_plugins`, `get_pdc`, `save_project`
+* **Session & Undo:** `ping`, `get_state`, `set_bpm`, `play`, `stop`, `list_plugins`, `get_pdc`, `save_project`, `undo`, `redo`, `undo_history`
 * **Tracks, Patterns & Automation:** `add_track`, `set_pattern`, `pattern_steps`, `list_params`, `set_param`, `set_track_mix`, `set_automation`, `list_groove_styles`, `generate_groove`, `freeze_track`, `unfreeze_track`
+* **MIDI FX Rack:** `list_midifx`, `add_midifx`, `set_midifx`, `remove_midifx`, `move_midifx`, `clear_midifx`, `bake_midifx`
 * **Mixer & FX Chains:** `create_mixer_channel`, `list_mixer`, `set_mixer_channel`, `add_send`, `remove_send`, `add_effect`, `list_effects`, `set_effect_param`, `remove_effect`
 * **Recording, Comping & Audio:** `record_status`, `record_start`, `record_stop`, `record_split_take`, `record_dump_retro`, `track_arm`, `track_take_lanes`, `track_comp_take`, `clip_audio_tools`, `consolidate`

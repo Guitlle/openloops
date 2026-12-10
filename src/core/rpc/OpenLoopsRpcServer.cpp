@@ -45,6 +45,7 @@
 #include "PatternStore.h"
 #include "Plugin.h"
 #include "PluginFactory.h"
+#include "ProjectJournal.h"
 #include "SampleClip.h"
 #include "SampleTrack.h"
 #include "Song.h"
@@ -433,6 +434,9 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
 		return makeResult(id, res);
 	}
+	if (method == "undo") { return makeResult(id, handleUndo(params)); }
+	if (method == "redo") { return makeResult(id, handleRedo(params)); }
+	if (method == "undo_history") { return makeResult(id, handleUndoHistory(params)); }
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }
@@ -3026,6 +3030,91 @@ QJsonObject OpenLoopsRpcServer::handleBakeMidiFx(const QJsonObject& params)
 	res["baked_notes"] = totalNotes;
 	res["bypassed"] = (bypass && bakedClips > 0);
 	return res;
+}
+
+namespace
+{
+
+QJsonObject serializeUndoHistory(const ProjectJournal* journal)
+{
+	QJsonObject res;
+	if (!journal)
+	{
+		res["count"] = 0;
+		res["current_index"] = 0;
+		res["can_undo"] = false;
+		res["can_redo"] = false;
+		res["max_steps"] = ProjectJournal::MAX_UNDO_STATES;
+		res["entries"] = QJsonArray{};
+		return res;
+	}
+	res["count"] = journal->count();
+	res["current_index"] = journal->currentIndex();
+	res["can_undo"] = journal->canUndo();
+	res["can_redo"] = journal->canRedo();
+	res["undo_text"] = journal->undoText();
+	res["redo_text"] = journal->redoText();
+	res["max_steps"] = ProjectJournal::MAX_UNDO_STATES;
+	QJsonArray entries;
+	for (int i = 0; i < journal->count(); ++i)
+	{
+		const UndoHistoryEntryInfo info = journal->entryInfo(i);
+		QJsonObject e;
+		e["step"] = i + 1;
+		e["label"] = info.label;
+		e["category"] = info.category;
+		e["time"] = info.timestamp.isValid() ? info.timestamp.toString(QStringLiteral("HH:mm:ss")) : QString();
+		entries.append(e);
+	}
+	res["entries"] = entries;
+	return res;
+}
+
+} // namespace
+
+QJsonObject OpenLoopsRpcServer::handleUndo(const QJsonObject& params)
+{
+	auto* journal = Engine::projectJournal();
+	const int steps = std::clamp(params.value("steps").toInt(1), 1, ProjectJournal::MAX_UNDO_STATES);
+	if (journal)
+	{
+		for (int i = 0; i < steps && journal->canUndo(); ++i)
+		{
+			journal->undo();
+		}
+	}
+	return serializeUndoHistory(journal);
+}
+
+QJsonObject OpenLoopsRpcServer::handleRedo(const QJsonObject& params)
+{
+	auto* journal = Engine::projectJournal();
+	const int steps = std::clamp(params.value("steps").toInt(1), 1, ProjectJournal::MAX_UNDO_STATES);
+	if (journal)
+	{
+		for (int i = 0; i < steps && journal->canRedo(); ++i)
+		{
+			journal->redo();
+		}
+	}
+	return serializeUndoHistory(journal);
+}
+
+QJsonObject OpenLoopsRpcServer::handleUndoHistory(const QJsonObject& params)
+{
+	auto* journal = Engine::projectJournal();
+	if (journal)
+	{
+		if (params.value("clear").toBool(false))
+		{
+			journal->clearJournal();
+		}
+		else if (params.contains("jump_to"))
+		{
+			journal->jumpTo(params.value("jump_to").toInt(journal->currentIndex()));
+		}
+	}
+	return serializeUndoHistory(journal);
 }
 
 } // namespace lmms

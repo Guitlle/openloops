@@ -326,6 +326,7 @@ private:
 	};
 
 	void syncConfigToRt(bool resetRuntime);
+	void recordUndo(const QString& label, std::vector<MidiFxDeviceConfig> before);
 	void processDevice(
 		DeviceRuntime& dev,
 		const MidiFxEvent* inBuf, size_t inCount,

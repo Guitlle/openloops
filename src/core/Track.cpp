@@ -41,6 +41,7 @@
 #include "InstrumentTrack.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
+#include "ProjectJournal.h"
 #include "SampleTrack.h"
 #include "Song.h"
 
@@ -85,6 +86,10 @@ Track * Track::create( Type tt, TrackContainer * tc )
 {
 	Engine::audioEngine()->requestChangeInModel();
 
+	auto* journal = Engine::projectJournal();
+	const bool wasJournalling = journal && journal->isJournalling();
+	if (journal) { journal->setJournalling(false); }
+
 	Track * t = nullptr;
 
 	switch( tt )
@@ -107,6 +112,8 @@ Track * Track::create( Type tt, TrackContainer * tc )
 
 	tc->updateAfterTrackAdd();
 
+	if (journal) { journal->setJournalling(wasJournalling); }
+
 	Engine::audioEngine()->doneChangeInModel();
 
 	return t;
@@ -119,6 +126,10 @@ Track * Track::create( const QDomElement & element, TrackContainer * tc )
 {
 	Engine::audioEngine()->requestChangeInModel();
 
+	auto* journal = Engine::projectJournal();
+	const bool wasJournalling = journal && journal->isJournalling();
+	if (journal) { journal->setJournalling(false); }
+
 	Track * t = create(
 		static_cast<Type>( element.attribute( "type" ).toInt() ),
 									tc );
@@ -126,6 +137,8 @@ Track * Track::create( const QDomElement & element, TrackContainer * tc )
 	{
 		t->restoreState( element );
 	}
+
+	if (journal) { journal->setJournalling(wasJournalling); }
 
 	Engine::audioEngine()->doneChangeInModel();
 

@@ -452,6 +452,9 @@ void CommandPalette::rebuildDefaultItems()
 		items.push_back({QStringLiteral("view.mixer"), tr("Toggle Mixer"), tr("Show or focus Mixer"), QStringLiteral("VIEW"), QStringLiteral("Ctrl+5"), [mw]() { mw->toggleMixerWin(); }});
 		items.push_back({QStringLiteral("view.ctrl"), tr("Toggle Controller Rack"), tr("Show or focus Controller Rack"), QStringLiteral("VIEW"), QStringLiteral("Ctrl+6"), [mw]() { mw->toggleControllerRack(); }});
 		items.push_back({QStringLiteral("view.notes"), tr("Toggle Project Notes"), tr("Show or focus Project Notes"), QStringLiteral("VIEW"), QStringLiteral("Ctrl+7"), [mw]() { mw->toggleProjectNotesWin(); }});
+		items.push_back({QStringLiteral("view.undo_history"), tr("Toggle Undo History"), tr("Show or focus Global 100-step Undo History"), QStringLiteral("VIEW"), QStringLiteral("Ctrl+Shift+H"), [mw]() { mw->toggleUndoHistoryWin(); }});
+		items.push_back({QStringLiteral("edit.undo"), tr("Undo"), tr("Undo the last global action"), QStringLiteral("EDIT"), QStringLiteral("Ctrl+Z"), [mw]() { mw->undo(); }});
+		items.push_back({QStringLiteral("edit.redo"), tr("Redo"), tr("Redo the last undone action"), QStringLiteral("EDIT"), QStringLiteral("Ctrl+Shift+Z"), [mw]() { mw->redo(); }});
 
 		items.push_back({
 			QStringLiteral("session.mixer_add"),

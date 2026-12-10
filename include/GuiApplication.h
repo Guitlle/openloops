@@ -45,6 +45,7 @@ class PatternEditorWindow;
 class PianoRollWindow;
 class ProjectNotes;
 class SongEditorWindow;
+class UndoHistoryView;
 
 class LMMS_EXPORT GuiApplication : public QObject
 {
@@ -80,6 +81,7 @@ public:
 	MicrotunerConfig* getMicrotunerConfig() { return m_microtunerConfig; }
 	AutomationEditorWindow* automationEditor() { return m_automationEditor; }
 	ControllerRackView* getControllerRackView() { return m_controllerRackView; }
+	UndoHistoryView* getUndoHistoryView() { return m_undoHistoryView; }
 
 	//! File descriptors for unix socketpair, used to receive SIGINT
 	static inline int s_sigintFd[2];
@@ -103,6 +105,7 @@ private:
 	ProjectNotes* m_projectNotes;
 	MicrotunerConfig* m_microtunerConfig;
 	ControllerRackView* m_controllerRackView;
+	UndoHistoryView* m_undoHistoryView = nullptr;
 	QLabel* m_loadingProgressLabel;
 	QSocketNotifier* m_sigintNotifier;
 };

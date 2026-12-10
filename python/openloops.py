@@ -1274,3 +1274,20 @@ class Studio:
         """Set global Pattern Editor swing percentage (0..100%)."""
         return self.call("pattern_steps", {"swing": float(percent)})
 
+    def undo(self, steps: int = 1) -> dict:
+        """Undo one or more global actions (up to 100 steps)."""
+        return self.call("undo", {"steps": int(steps)})
+
+    def redo(self, steps: int = 1) -> dict:
+        """Redo one or more undone global actions."""
+        return self.call("redo", {"steps": int(steps)})
+
+    def undo_history(self, *, jump_to: int | None = None, clear: bool = False) -> dict:
+        """Inspect global 100-step undo history, jump directly to a step, or clear it."""
+        payload: dict = {}
+        if jump_to is not None:
+            payload["jump_to"] = int(jump_to)
+        if clear:
+            payload["clear"] = True
+        return self.call("undo_history", payload)
+

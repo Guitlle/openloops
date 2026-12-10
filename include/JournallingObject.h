@@ -58,7 +58,7 @@ public:
 		}
 	}
 
-	void addJournalCheckPoint();
+	void addJournalCheckPoint(const QString& label = QString(), const QString& category = QString());
 
 	QDomElement saveState( QDomDocument & _doc,
 									QDomElement & _parent ) override;

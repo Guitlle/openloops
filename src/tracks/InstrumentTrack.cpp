@@ -40,6 +40,7 @@
 #include "PatternTrack.h"
 #include "PianoRoll.h"
 #include "Pitch.h"
+#include "ProjectJournal.h"
 #include "Song.h"
 
 namespace lmms
@@ -743,6 +744,12 @@ int InstrumentTrack::bakeMidiFxToClip(MidiClip* clip, bool bypassChainAfter)
 	const double sampleRate = static_cast<double>(Engine::audioEngine()->outputSampleRate());
 	const std::vector<Note> baked = m_midiFxChain.bakeClip(*clip, bpm, sampleRate);
 
+	ProjectJournal::ScopedMacro macro(
+		Engine::projectJournal(),
+		tr("Bake MIDI FX — %1").arg(name()),
+		QStringLiteral("MIDI FX"));
+	clip->addJournalCheckPoint(tr("Bake MIDI FX — %1").arg(name()), QStringLiteral("MIDI FX"));
+
 	Engine::audioEngine()->requestChangeInModel();
 	clip->clearNotes();
 	for (const Note& n : baked)
@@ -1329,6 +1336,10 @@ Instrument * InstrumentTrack::loadInstrument(const QString & _plugin_name,
 
 	silenceAllNotes( true );
 
+	auto* journal = Engine::projectJournal();
+	const bool wasJournalling = journal && journal->isJournalling();
+	if (journal) { journal->setJournalling(false); }
+
 	lock();
 	m_audioBusHandle.setInstrument(nullptr);
 	delete m_instrument;
@@ -1337,6 +1348,8 @@ Instrument * InstrumentTrack::loadInstrument(const QString & _plugin_name,
 	m_audioBusHandle.setInstrument(m_instrument);
 	unlock();
 	setName(m_instrument->displayName());
+
+	if (journal) { journal->setJournalling(wasJournalling); }
 
 	emit instrumentChanged();
 

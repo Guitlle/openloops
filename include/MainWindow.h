@@ -209,6 +209,7 @@ public slots:
 	void toggleMixerWin();
 	void togglePianoRollWin(bool forceShow = false);
 	void toggleControllerRack();
+	void toggleUndoHistoryWin();
 	void toggleFullscreen();
 	void toggleMetronome();
 
@@ -303,6 +304,10 @@ private:
 	QPointer<AudioToolsDialog> m_audioToolsDialog;
 	QPointer<CommandPalette> m_commandPalette;
 	SessionTelemetryWidget* m_telemetryWidget = nullptr;
+	QPushButton* m_undoBtn = nullptr;
+	QPushButton* m_redoBtn = nullptr;
+	QPushButton* m_undoHistoryBtn = nullptr;
+	QMenu* m_undoHistoryMenu = nullptr;
 	WorkspaceLayout m_activeLayout = WorkspaceLayout::Free;
 	std::array<QPushButton*, 4> m_layoutButtons{};
 	int m_telemetryTickCounter = 0;

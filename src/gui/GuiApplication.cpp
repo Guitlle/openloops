@@ -39,6 +39,8 @@
 #include "PianoRoll.h"
 #include "ProjectNotes.h"
 #include "SongEditor.h"
+#include "SubWindow.h"
+#include "UndoHistoryView.h"
 
 #include <cmath>
 
@@ -268,6 +270,13 @@ GuiApplication::GuiApplication()
 	m_automationEditor = new AutomationEditorWindow;
 	connect(m_automationEditor, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
 
+	m_undoHistoryView = new UndoHistoryView(Engine::projectJournal());
+	connect(m_undoHistoryView, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
+	if (auto* undoSub = m_mainWindow->addWindowedWidget(m_undoHistoryView))
+	{
+		undoSub->hide();
+	}
+
 	splashScreen.finish(m_mainWindow);
 	m_mainWindow->finalize();
 
@@ -329,6 +338,10 @@ void GuiApplication::childDestroyed(QObject *obj)
 	else if (obj == m_controllerRackView)
 	{
 		m_controllerRackView = nullptr;
+	}
+	else if (obj == m_undoHistoryView)
+	{
+		m_undoHistoryView = nullptr;
 	}
 }
 

@@ -1,36 +1,34 @@
 /*
- * ProjectJournal.cpp - implementation of ProjectJournal
+ * ProjectJournal.cpp - Global 100-step hybrid Undo/Redo engine (labeled XML
+ *                      checkpoints + reversible structural commands + macros)
  *
  * Copyright (c) 2006-2014 Tobias Doerffel <tobydox/at/users.sourceforge.net>
+ * Copyright (c) 2026 OpenLoops Studio Contributors
  *
- * This file is part of LMMS - https://lmms.io
+ * This file is part of OpenLoops Studio (forked from LMMS).
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public
  * License as published by the Free Software Foundation; either
  * version 2 of the License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
- * General Public License for more details.
- *
- * You should have received a copy of the GNU General Public
- * License along with this program (see COPYING); if not, write to the
- * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
- * Boston, MA 02110-1301 USA.
- *
  */
 
+#include "ProjectJournal.h"
+
+#include <algorithm>
 #include <cstdlib>
+
 #include <QDomElement>
 
-#include "ProjectJournal.h"
+#include "AutomatableModel.h"
+#include "AutomationClip.h"
 #include "Engine.h"
 #include "JournallingObject.h"
-#include "lmms_math.h"
+#include "MidiClip.h"
+#include "SampleClip.h"
 #include "Song.h"
-#include "AutomationClip.h"
+#include "Track.h"
+#include "lmms_math.h"
 
 namespace lmms
 {
@@ -39,102 +37,370 @@ namespace lmms
 //! and newly created IDs (have the bit set)
 static const int EO_ID_MSB = 1 << 23;
 
-const int ProjectJournal::MAX_UNDO_STATES = 100; // TODO: make this configurable in settings
+const int ProjectJournal::MAX_UNDO_STATES = 100;
 
-ProjectJournal::ProjectJournal() :
-	m_joIDs(),
-	m_undoCheckPoints(),
-	m_redoCheckPoints(),
-	m_journalling( false )
+ProjectJournal::ProjectJournal(QObject* parent)
+	: QObject(parent)
+	, m_joIDs()
+	, m_journalling(false)
 {
 }
 
-
-
-
-void ProjectJournal::undo()
+void ProjectJournal::inferLabelAndCategory(JournallingObject* jo, QString& outLabel, QString& outCategory)
 {
-	while( !m_undoCheckPoints.isEmpty() )
+	if (!jo)
 	{
-		CheckPoint c = m_undoCheckPoints.pop();
-		JournallingObject *jo = m_joIDs[c.joID];
+		if (outLabel.isEmpty()) { outLabel = tr("Edit"); }
+		if (outCategory.isEmpty()) { outCategory = QStringLiteral("Edit"); }
+		return;
+	}
 
-		if( jo )
+	if (auto* mc = dynamic_cast<MidiClip*>(jo))
+	{
+		const QString tname = mc->getTrack() ? mc->getTrack()->name() : QString();
+		if (outLabel.isEmpty())
 		{
-			DataFile curState( DataFile::Type::JournalData );
-			jo->saveState( curState, curState.content() );
-			m_redoCheckPoints.push( CheckPoint( c.joID, curState ) );
-
-			bool prev = isJournalling();
-			setJournalling( false );
-			jo->restoreState( c.data.content().firstChildElement() );
-			setJournalling( prev );
-			Engine::getSong()->setModified();
-
-			// loading AutomationClip connections correctly
-			if (!c.data.content().elementsByTagName("automationclip").isEmpty())
-			{
-				AutomationClip::resolveAllIDs();
-			}
-			break;
+			outLabel = tname.isEmpty() ? tr("Edit Notes") : tr("Edit Notes — %1").arg(tname);
 		}
+		if (outCategory.isEmpty()) { outCategory = QStringLiteral("Notes"); }
+		return;
+	}
+
+	if (auto* ac = dynamic_cast<AutomationClip*>(jo))
+	{
+		const QString aname = ac->name();
+		if (outLabel.isEmpty())
+		{
+			outLabel = aname.isEmpty() ? tr("Edit Automation") : tr("Edit Automation — %1").arg(aname);
+		}
+		if (outCategory.isEmpty()) { outCategory = QStringLiteral("Automation"); }
+		return;
+	}
+
+	if (auto* sc = dynamic_cast<SampleClip*>(jo))
+	{
+		const QString tname = sc->getTrack() ? sc->getTrack()->name() : QString();
+		if (outLabel.isEmpty())
+		{
+			outLabel = tname.isEmpty() ? tr("Edit Audio Clip") : tr("Edit Audio Clip — %1").arg(tname);
+		}
+		if (outCategory.isEmpty()) { outCategory = QStringLiteral("Clip"); }
+		return;
+	}
+
+	if (auto* m = dynamic_cast<AutomatableModel*>(jo))
+	{
+		const QString pname = m->displayName().trimmed();
+		QString parentName;
+		if (auto* parentModel = m->parentModel())
+		{
+			parentName = parentModel->displayName().trimmed();
+		}
+		if (outLabel.isEmpty())
+		{
+			if (!parentName.isEmpty() && !pname.isEmpty() && parentName != pname)
+			{
+				outLabel = QStringLiteral("%1: %2").arg(parentName, pname);
+			}
+			else
+			{
+				outLabel = pname.isEmpty() ? tr("Adjust Parameter") : pname;
+			}
+		}
+		if (outCategory.isEmpty()) { outCategory = QStringLiteral("Param"); }
+		return;
+	}
+
+	if (auto* trk = dynamic_cast<Track*>(jo))
+	{
+		const QString tname = trk->name();
+		if (outLabel.isEmpty())
+		{
+			outLabel = tname.isEmpty() ? tr("Edit Track") : tr("Edit Track — %1").arg(tname);
+		}
+		if (outCategory.isEmpty()) { outCategory = QStringLiteral("Track"); }
+		return;
+	}
+
+	if (outLabel.isEmpty())
+	{
+		const QString node = jo->nodeName();
+		outLabel = node.isEmpty() ? tr("Edit") : tr("Edit %1").arg(node);
+	}
+	if (outCategory.isEmpty())
+	{
+		outCategory = QStringLiteral("Edit");
 	}
 }
 
+void ProjectJournal::commitEntry(HistoryEntry&& entry)
+{
+	if (entry.steps.empty()) { return; }
 
+	// Discard any undone future branch when a new action is recorded
+	if (m_cursor < static_cast<int>(m_entries.size()))
+	{
+		m_entries.erase(m_entries.begin() + m_cursor, m_entries.end());
+	}
+
+	m_entries.push_back(std::move(entry));
+	if (static_cast<int>(m_entries.size()) > MAX_UNDO_STATES)
+	{
+		const int overflow = static_cast<int>(m_entries.size()) - MAX_UNDO_STATES;
+		m_entries.erase(m_entries.begin(), m_entries.begin() + overflow);
+	}
+	m_cursor = static_cast<int>(m_entries.size());
+	emit historyChanged();
+}
+
+void ProjectJournal::undo()
+{
+	if (m_cursor <= 0 || m_applyingHistory) { return; }
+
+	const bool prevJournalling = m_journalling;
+	m_applyingHistory = true;
+	m_journalling = false;
+
+	bool appliedAny = false;
+	while (m_cursor > 0 && !appliedAny)
+	{
+		--m_cursor;
+		HistoryEntry& entry = m_entries[static_cast<size_t>(m_cursor)];
+
+		// Apply steps in reverse order
+		for (int i = static_cast<int>(entry.steps.size()) - 1; i >= 0; --i)
+		{
+			HistoryStep& step = entry.steps[static_cast<size_t>(i)];
+			if (step.kind == HistoryStep::Kind::JournalCheckpoint)
+			{
+				JournallingObject* jo = m_joIDs.value(step.joID, nullptr);
+				if (!jo) { continue; }
+
+				DataFile curState(DataFile::Type::JournalData);
+				jo->saveState(curState, curState.content());
+				step.afterState = curState;
+				step.hasAfterState = true;
+
+				jo->restoreState(step.beforeState.content().firstChildElement());
+				if (!step.beforeState.content().elementsByTagName(QStringLiteral("automationclip")).isEmpty())
+				{
+					AutomationClip::resolveAllIDs();
+				}
+				appliedAny = true;
+			}
+			else if (step.kind == HistoryStep::Kind::Command)
+			{
+				if (step.undoFn)
+				{
+					step.undoFn();
+					appliedAny = true;
+				}
+			}
+		}
+	}
+
+	m_journalling = prevJournalling;
+	m_applyingHistory = false;
+
+	if (appliedAny && Engine::getSong())
+	{
+		Engine::getSong()->setModified();
+	}
+	emit historyChanged();
+}
 
 void ProjectJournal::redo()
 {
-	while( !m_redoCheckPoints.isEmpty() )
+	if (m_cursor >= static_cast<int>(m_entries.size()) || m_applyingHistory) { return; }
+
+	const bool prevJournalling = m_journalling;
+	m_applyingHistory = true;
+	m_journalling = false;
+
+	bool appliedAny = false;
+	while (m_cursor < static_cast<int>(m_entries.size()) && !appliedAny)
 	{
-		CheckPoint c = m_redoCheckPoints.pop();
-		JournallingObject *jo = m_joIDs[c.joID];
+		HistoryEntry& entry = m_entries[static_cast<size_t>(m_cursor)];
+		++m_cursor;
 
-		if( jo )
+		// Apply steps in forward order
+		for (auto& step : entry.steps)
 		{
-			DataFile curState( DataFile::Type::JournalData );
-			jo->saveState( curState, curState.content() );
-			m_undoCheckPoints.push( CheckPoint( c.joID, curState ) );
+			if (step.kind == HistoryStep::Kind::JournalCheckpoint)
+			{
+				JournallingObject* jo = m_joIDs.value(step.joID, nullptr);
+				if (!jo || !step.hasAfterState) { continue; }
 
-			bool prev = isJournalling();
-			setJournalling( false );
-			jo->restoreState( c.data.content().firstChildElement() );
-			setJournalling( prev );
-			Engine::getSong()->setModified();
-			break;
+				DataFile curState(DataFile::Type::JournalData);
+				jo->saveState(curState, curState.content());
+				step.beforeState = curState;
+
+				jo->restoreState(step.afterState.content().firstChildElement());
+				if (!step.afterState.content().elementsByTagName(QStringLiteral("automationclip")).isEmpty())
+				{
+					AutomationClip::resolveAllIDs();
+				}
+				appliedAny = true;
+			}
+			else if (step.kind == HistoryStep::Kind::Command)
+			{
+				if (step.redoFn)
+				{
+					step.redoFn();
+					appliedAny = true;
+				}
+			}
 		}
+	}
+
+	m_journalling = prevJournalling;
+	m_applyingHistory = false;
+
+	if (appliedAny && Engine::getSong())
+	{
+		Engine::getSong()->setModified();
+	}
+	emit historyChanged();
+}
+
+void ProjectJournal::jumpTo(int targetIndex)
+{
+	const int clamped = std::clamp(targetIndex, 0, count());
+	while (m_cursor > clamped && canUndo())
+	{
+		undo();
+	}
+	while (m_cursor < clamped && canRedo())
+	{
+		redo();
 	}
 }
 
 bool ProjectJournal::canUndo() const
 {
-	return !m_undoCheckPoints.isEmpty();
+	return m_cursor > 0;
 }
 
 bool ProjectJournal::canRedo() const
 {
-	return !m_redoCheckPoints.isEmpty();
+	return m_cursor < static_cast<int>(m_entries.size());
 }
 
-
-
-void ProjectJournal::addJournalCheckPoint( JournallingObject *jo )
+QString ProjectJournal::undoText() const
 {
-	if( isJournalling() )
+	if (m_cursor <= 0 || m_cursor > static_cast<int>(m_entries.size()))
 	{
-		m_redoCheckPoints.clear();
+		return QString();
+	}
+	return m_entries[static_cast<size_t>(m_cursor - 1)].label;
+}
 
-		DataFile dataFile( DataFile::Type::JournalData );
-		jo->saveState( dataFile, dataFile.content() );
+QString ProjectJournal::redoText() const
+{
+	if (m_cursor < 0 || m_cursor >= static_cast<int>(m_entries.size()))
+	{
+		return QString();
+	}
+	return m_entries[static_cast<size_t>(m_cursor)].label;
+}
 
-		m_undoCheckPoints.push( CheckPoint( jo->id(), dataFile ) );
-		if( m_undoCheckPoints.size() > MAX_UNDO_STATES )
+UndoHistoryEntryInfo ProjectJournal::entryInfo(int index) const
+{
+	if (index < 0 || index >= static_cast<int>(m_entries.size()))
+	{
+		return {};
+	}
+	const auto& e = m_entries[static_cast<size_t>(index)];
+	return UndoHistoryEntryInfo{e.label, e.category, e.timestamp};
+}
+
+void ProjectJournal::addJournalCheckPoint(
+	JournallingObject* jo, const QString& label, const QString& category)
+{
+	if (!isJournalling() || m_applyingHistory || !jo)
+	{
+		return;
+	}
+
+	DataFile dataFile(DataFile::Type::JournalData);
+	jo->saveState(dataFile, dataFile.content());
+
+	HistoryStep step;
+	step.kind = HistoryStep::Kind::JournalCheckpoint;
+	step.joID = jo->id();
+	step.beforeState = dataFile;
+
+	if (m_macroDepth > 0)
+	{
+		m_activeMacro.steps.push_back(std::move(step));
+		return;
+	}
+
+	HistoryEntry entry;
+	entry.label = label;
+	entry.category = category;
+	inferLabelAndCategory(jo, entry.label, entry.category);
+	entry.timestamp = QTime::currentTime();
+	entry.steps.push_back(std::move(step));
+	commitEntry(std::move(entry));
+}
+
+void ProjectJournal::pushCommand(
+	const QString& label,
+	std::function<void()> undoFn,
+	std::function<void()> redoFn,
+	const QString& category)
+{
+	if (!isJournalling() || m_applyingHistory)
+	{
+		return;
+	}
+
+	HistoryStep step;
+	step.kind = HistoryStep::Kind::Command;
+	step.undoFn = std::move(undoFn);
+	step.redoFn = std::move(redoFn);
+
+	if (m_macroDepth > 0)
+	{
+		m_activeMacro.steps.push_back(std::move(step));
+		return;
+	}
+
+	HistoryEntry entry;
+	entry.label = label.isEmpty() ? tr("Edit") : label;
+	entry.category = category.isEmpty() ? QStringLiteral("Edit") : category;
+	entry.timestamp = QTime::currentTime();
+	entry.steps.push_back(std::move(step));
+	commitEntry(std::move(entry));
+}
+
+void ProjectJournal::beginMacro(const QString& label, const QString& category)
+{
+	if (m_applyingHistory) { return; }
+	if (m_macroDepth == 0)
+	{
+		m_activeMacro = HistoryEntry{};
+		m_activeMacro.label = label.isEmpty() ? tr("Edit") : label;
+		m_activeMacro.category = category.isEmpty() ? QStringLiteral("Edit") : category;
+		m_activeMacro.timestamp = QTime::currentTime();
+	}
+	++m_macroDepth;
+}
+
+void ProjectJournal::endMacro()
+{
+	if (m_applyingHistory || m_macroDepth <= 0) { return; }
+	--m_macroDepth;
+	if (m_macroDepth == 0)
+	{
+		if (!m_activeMacro.steps.empty())
 		{
-			m_undoCheckPoints.remove( 0, m_undoCheckPoints.size() - MAX_UNDO_STATES );
+			commitEntry(std::move(m_activeMacro));
 		}
+		m_activeMacro = HistoryEntry{};
 	}
 }
-
 
 jo_id_t ProjectJournal::allocID(JournallingObject* obj)
 {
@@ -154,62 +420,53 @@ jo_id_t ProjectJournal::generateId()
 	return id;
 }
 
-void ProjectJournal::reallocID( const jo_id_t _id, JournallingObject * _obj )
+void ProjectJournal::reallocID(const jo_id_t _id, JournallingObject* _obj)
 {
-	//printf("realloc %d %d\n", _id, _obj );
-//	if( m_joIDs.contains( _id ) )
-	{
-		m_unregisteredIds.erase(_id);
-		m_joIDs[_id] = _obj;
-	}
+	m_unregisteredIds.erase(_id);
+	m_joIDs[_id] = _obj;
 }
 
-
-
-
-jo_id_t ProjectJournal::idToSave( jo_id_t id )
+jo_id_t ProjectJournal::idToSave(jo_id_t id)
 {
 	return id & ~EO_ID_MSB;
 }
 
-jo_id_t ProjectJournal::idFromSave( jo_id_t id )
+jo_id_t ProjectJournal::idFromSave(jo_id_t id)
 {
 	return id | EO_ID_MSB;
 }
 
-
-
-
 void ProjectJournal::clearJournal()
 {
-	m_undoCheckPoints.clear();
-	m_redoCheckPoints.clear();
+	m_entries.clear();
+	m_cursor = 0;
+	m_macroDepth = 0;
+	m_activeMacro = HistoryEntry{};
 
-	for( JoIdMap::Iterator it = m_joIDs.begin(); it != m_joIDs.end(); )
+	for (JoIdMap::Iterator it = m_joIDs.begin(); it != m_joIDs.end(); )
 	{
-		if( it.value() == nullptr )
+		if (it.value() == nullptr)
 		{
-			it = m_joIDs.erase( it );
+			it = m_joIDs.erase(it);
 		}
 		else
 		{
 			++it;
 		}
 	}
+	emit historyChanged();
 }
 
 void ProjectJournal::stopAllJournalling()
 {
-	for( JoIdMap::Iterator it = m_joIDs.begin(); it != m_joIDs.end(); ++it)
+	for (JoIdMap::Iterator it = m_joIDs.begin(); it != m_joIDs.end(); ++it)
 	{
-		if( it.value() != nullptr )
+		if (it.value() != nullptr)
 		{
 			it.value()->setJournalling(false);
 		}
 	}
 	setJournalling(false);
 }
-
-
 
 } // namespace lmms

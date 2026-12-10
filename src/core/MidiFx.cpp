@@ -22,10 +22,13 @@
 #include <limits>
 #include <unordered_map>
 
+#include <QPointer>
+
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
 #include "PatternStore.h"
+#include "ProjectJournal.h"
 #include "Song.h"
 
 namespace lmms
@@ -672,6 +675,43 @@ MidiFxChain::MidiFxChain(QObject* parent)
 	m_liveKeyTags.fill(0);
 }
 
+void MidiFxChain::recordUndo(const QString& label, std::vector<MidiFxDeviceConfig> before)
+{
+	if (!parent()) { return; }
+	auto* journal = Engine::projectJournal();
+	if (!journal || !journal->isJournalling() || journal->isApplyingHistory())
+	{
+		return;
+	}
+
+	QString fullLabel = label;
+	if (auto* trk = qobject_cast<InstrumentTrack*>(parent()))
+	{
+		if (!trk->name().isEmpty())
+		{
+			fullLabel = QStringLiteral("%1 — %2").arg(label, trk->name());
+		}
+	}
+
+	QPointer<MidiFxChain> self(this);
+	std::vector<MidiFxDeviceConfig> after = m_devices;
+	journal->pushCommand(
+		fullLabel,
+		[self, before = std::move(before)]() {
+			if (!self) { return; }
+			self->m_devices = before;
+			self->syncConfigToRt(false);
+			emit self->chainChanged();
+		},
+		[self, after = std::move(after)]() {
+			if (!self) { return; }
+			self->m_devices = after;
+			self->syncConfigToRt(false);
+			emit self->chainChanged();
+		},
+		QStringLiteral("MIDI FX"));
+}
+
 uint32_t MidiFxChain::addDevice(MidiFxType type)
 {
 	MidiFxDeviceConfig cfg;
@@ -683,6 +723,7 @@ uint32_t MidiFxChain::addDevice(MidiFxType type)
 uint32_t MidiFxChain::addDevice(const MidiFxDeviceConfig& config)
 {
 	if (m_devices.size() >= kMaxDevices) { return 0; }
+	auto before = m_devices;
 	MidiFxDeviceConfig sanitized = sanitizeConfig(config);
 	if (sanitized.type == MidiFxType::Follow && !sanitized.followTrackName.isEmpty() && sanitized.followTrackUid == 0)
 	{
@@ -691,6 +732,7 @@ uint32_t MidiFxChain::addDevice(const MidiFxDeviceConfig& config)
 	sanitized.id = m_nextDeviceId++;
 	m_devices.push_back(sanitized);
 	syncConfigToRt(false);
+	recordUndo(tr("Add MIDI FX: %1").arg(typeName(sanitized.type)), std::move(before));
 	emit chainChanged();
 	return sanitized.id;
 }
@@ -698,8 +740,11 @@ uint32_t MidiFxChain::addDevice(const MidiFxDeviceConfig& config)
 bool MidiFxChain::removeDevice(size_t index)
 {
 	if (index >= m_devices.size()) { return false; }
+	auto before = m_devices;
+	const QString devName = typeName(m_devices[index].type);
 	m_devices.erase(m_devices.begin() + static_cast<ptrdiff_t>(index));
 	syncConfigToRt(false);
+	recordUndo(tr("Remove MIDI FX: %1").arg(devName), std::move(before));
 	emit chainChanged();
 	return true;
 }
@@ -710,10 +755,12 @@ bool MidiFxChain::moveDevice(size_t fromIndex, size_t toIndex)
 	{
 		return false;
 	}
+	auto before = m_devices;
 	MidiFxDeviceConfig item = m_devices[fromIndex];
 	m_devices.erase(m_devices.begin() + static_cast<ptrdiff_t>(fromIndex));
 	m_devices.insert(m_devices.begin() + static_cast<ptrdiff_t>(toIndex), item);
 	syncConfigToRt(false);
+	recordUndo(tr("Reorder MIDI FX: %1").arg(typeName(item.type)), std::move(before));
 	emit chainChanged();
 	return true;
 }
@@ -739,8 +786,11 @@ bool MidiFxChain::setDeviceEnabled(size_t index, bool enabled)
 {
 	if (index >= m_devices.size()) { return false; }
 	if (m_devices[index].enabled == enabled) { return true; }
+	auto before = m_devices;
+	const QString devName = typeName(m_devices[index].type);
 	m_devices[index].enabled = enabled;
 	syncConfigToRt(false);
+	recordUndo(enabled ? tr("Enable MIDI FX: %1").arg(devName) : tr("Bypass MIDI FX: %1").arg(devName), std::move(before));
 	emit chainChanged();
 	return true;
 }
@@ -748,6 +798,7 @@ bool MidiFxChain::setDeviceEnabled(size_t index, bool enabled)
 void MidiFxChain::setAllEnabled(bool enabled)
 {
 	bool anyChanged = false;
+	auto before = m_devices;
 	for (auto& d : m_devices)
 	{
 		if (d.enabled != enabled)
@@ -759,6 +810,7 @@ void MidiFxChain::setAllEnabled(bool enabled)
 	if (anyChanged)
 	{
 		syncConfigToRt(false);
+		recordUndo(enabled ? tr("Enable All MIDI FX") : tr("Bypass All MIDI FX"), std::move(before));
 		emit chainChanged();
 	}
 }
@@ -766,8 +818,10 @@ void MidiFxChain::setAllEnabled(bool enabled)
 void MidiFxChain::clear()
 {
 	if (m_devices.empty()) { return; }
+	auto before = m_devices;
 	m_devices.clear();
 	syncConfigToRt(true);
+	recordUndo(tr("Clear MIDI FX"), std::move(before));
 	emit chainChanged();
 }
 

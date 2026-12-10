@@ -27,20 +27,66 @@
 
 #include <QApplication>
 #include <QAction>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QVBoxLayout>
 
 #include <algorithm>
 
+#include "AudioEngine.h"
+#include "DataFile.h"
 #include "DeprecationHelper.h"
 #include "EffectSelectDialog.h"
 #include "EffectView.h"
+#include "Engine.h"
 #include "GroupBox.h"
+#include "ProjectJournal.h"
 
 
 namespace lmms::gui
 {
+
+namespace
+{
+
+DataFile snapshotEffectChain(EffectChain* chain)
+{
+	DataFile df(DataFile::Type::JournalData);
+	if (chain)
+	{
+		chain->saveState(df, df.content());
+	}
+	return df;
+}
+
+void pushEffectChainUndo(EffectChain* chain, const QString& label, DataFile before)
+{
+	auto* journal = Engine::projectJournal();
+	if (!chain || !journal || !journal->isJournalling() || journal->isApplyingHistory())
+	{
+		return;
+	}
+	DataFile after = snapshotEffectChain(chain);
+	QPointer<EffectChain> safeChain(chain);
+	journal->pushCommand(
+		label,
+		[safeChain, before]() mutable {
+			if (!safeChain) { return; }
+			if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
+			safeChain->restoreState(before.content().firstChildElement());
+			if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
+		},
+		[safeChain, after]() mutable {
+			if (!safeChain) { return; }
+			if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
+			safeChain->restoreState(after.content().firstChildElement());
+			if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
+		},
+		QStringLiteral("FX"));
+}
+
+} // namespace
 
 EffectRackView::EffectRackView( EffectChain* model, QWidget* parent ) :
 	QWidget( parent ),
@@ -105,26 +151,30 @@ void EffectRackView::clearViews()
 
 void EffectRackView::moveUp( EffectView* view )
 {
-	fxChain()->moveUp( view->effect() );
-	if( view != m_effectViews.first() )
+	if( view == m_effectViews.first() )
 	{
-		int i = 0;
-		for( QVector<EffectView *>::Iterator it = m_effectViews.begin(); 
-					it != m_effectViews.end(); it++, i++ )
-		{
-			if( *it == view )
-			{
-				break;
-			}
-		}
-
-		EffectView * temp = m_effectViews[ i - 1 ];
-
-		m_effectViews[i - 1] = view;
-		m_effectViews[i] = temp;
-
-		update();
+		return;
 	}
+	DataFile before = snapshotEffectChain(fxChain());
+	const QString fxName = view->effect() ? view->effect()->displayName() : tr("Effect");
+	fxChain()->moveUp( view->effect() );
+	int i = 0;
+	for( QVector<EffectView *>::Iterator it = m_effectViews.begin();
+				it != m_effectViews.end(); it++, i++ )
+	{
+		if( *it == view )
+		{
+			break;
+		}
+	}
+
+	EffectView * temp = m_effectViews[ i - 1 ];
+
+	m_effectViews[i - 1] = view;
+	m_effectViews[i] = temp;
+
+	update();
+	pushEffectChainUndo(fxChain(), tr("Reorder FX: %1").arg(fxName), std::move(before));
 }
 
 
@@ -145,11 +195,14 @@ void EffectRackView::moveDown( EffectView* view )
 void EffectRackView::deletePlugin( EffectView* view )
 {
 	Effect * e = view->effect();
+	DataFile before = snapshotEffectChain(fxChain());
+	const QString fxName = e ? e->displayName() : tr("Effect");
 	m_effectViews.erase(std::ranges::find(m_effectViews, view));
 	delete view;
 	fxChain()->removeEffect( e );
 	e->deleteLater();
 	update();
+	pushEffectChainUndo(fxChain(), tr("Remove FX: %1").arg(fxName), std::move(before));
 }
 
 
@@ -246,10 +299,13 @@ void EffectRackView::addEffect()
 		return;
 	}
 
+	DataFile before = snapshotEffectChain(fxChain());
 	Effect * fx = esd.instantiateSelectedPlugin( fxChain() );
+	const QString fxName = fx ? fx->displayName() : tr("Effect");
 
 	fxChain()->appendEffect( fx );
 	update();
+	pushEffectChainUndo(fxChain(), tr("Add FX: %1").arg(fxName), std::move(before));
 
 	// Find the effectView, and show the controls
 	for (const auto& effectView : m_effectViews)

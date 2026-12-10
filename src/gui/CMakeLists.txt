@@ -44,6 +44,7 @@ SET(LMMS_SRCS
 	gui/StudioDockWorkspace.cpp
 	gui/SubWindow.cpp
 	gui/ToolPluginView.cpp
+	gui/UndoHistoryView.cpp
 
 	gui/clips/AutomationClipView.cpp
 	gui/clips/ClipView.cpp

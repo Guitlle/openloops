@@ -116,6 +116,7 @@ StudioDockWorkspace::Pane StudioDockWorkspace::defaultPaneForPanel(PanelId id)
 		case PanelId::PatternEditor:
 		case PanelId::AutomationEditor:
 		case PanelId::ProjectNotes:
+		case PanelId::UndoHistory:
 		case PanelId::Count:
 			return Pane::Right;
 	}

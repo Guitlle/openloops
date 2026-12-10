@@ -108,6 +108,9 @@ private:
 	QJsonObject handleMoveMidiFx(const QJsonObject& params);
 	QJsonObject handleClearMidiFx(const QJsonObject& params);
 	QJsonObject handleBakeMidiFx(const QJsonObject& params);
+	QJsonObject handleUndo(const QJsonObject& params);
+	QJsonObject handleRedo(const QJsonObject& params);
+	QJsonObject handleUndoHistory(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef,
 		bool preferPatternStore = false,

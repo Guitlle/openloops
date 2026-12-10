@@ -170,6 +170,9 @@ Open via **`Tools → Content & Plugin Manager...`**:
   * **`Mix` (`Alt+4`):** Compact Song timeline (top, 30%) + Full-height Mixer (bottom, 70%)
   * **`Free`:** Keep your current custom split/tab arrangement untouched
 * **Quick Command Palette (`Ctrl+K`):** Press `Ctrl+K` (or click **`Quick Ctrl+K`**) from anywhere to fuzzy-search and immediately add built-in or CLAP instruments, insert built-in or CLAP effects onto the active mixer channel, switch or reset workspace layouts, open tools, or trigger transport/session commands.
+* **Global 100-Step Undo/Redo & Dockable History Panel (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Shift+H`):**
+  * **Main Toolbar Pill (`↩` / `↪` / `▾`):** Always visible in the top toolbar with live action labels (`Undo: Bake MIDI FX — Lead`) and a quick 20-step History dropdown to jump back N steps in one click.
+  * **Dockable `Undo History` Panel (`View → Undo History` / `Edit → Undo History...` / `Ctrl+Shift+H`):** Full 100-step scrollable history with category badges (`Notes`, `Param`, `MIDI FX`, `FX`, `Track`, `Automation`), timestamps, click-any-step jump-to-state, and atomic macros (e.g., 1 `Ctrl+Z` undoes `Bake to MIDI` and re-enables the MIDI FX rack, or restores a deleted track or effect).
 * **Live Session Telemetry Bar:** Right inside the top toolbar:
   * **Position Pill:** Click to switch between `Bars:Beats:Ticks` and `Min:Sec.ms`.
   * **Master Peak / Clip Pill:** Shows live peak hold in dBFS and latches red on `CLIP`; click to reset.
