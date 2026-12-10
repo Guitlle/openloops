@@ -105,7 +105,7 @@ with Studio(socket_name=sys.argv[2]) as s:
 
     # Test GarageBand-style Rhythm & Groove Generator over RPC
     styles = s.groove_styles()
-    assert len(styles) == 5, styles
+    assert len(styles) == 8, styles
     drums = s.track("Drums", "tripleoscillator")
     g = drums.groove("hiphop", complexity=0.65, intensity=0.8, swing=0.25, bars=2)
     assert g["style"] == "hiphop" and g["note_count"] > 16, g
@@ -222,7 +222,7 @@ print("PYTHON_LIVE_CODING_OK")
 		// 3. groove styles + groove apply
 		auto [c7, o7] = runCli({"--json", "groove", "styles"});
 		QVERIFY2(c7 == 0, qPrintable(o7));
-		QCOMPARE(QJsonDocument::fromJson(o7.toUtf8()).array().size(), 5);
+		QCOMPARE(QJsonDocument::fromJson(o7.toUtf8()).array().size(), 8);
 
 		auto [c8, o8] = runCli({"--json", "track", "add", "CliDrums", "tripleoscillator"});
 		QVERIFY2(c8 == 0, qPrintable(o8));
