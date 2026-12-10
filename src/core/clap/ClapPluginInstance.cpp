@@ -257,6 +257,19 @@ ClapPluginInstance::InputEventList::InputEventList()
 	m_vtable.get = &InputEventList::getCb;
 }
 
+void ClapPluginInstance::InputEventList::clampTimes(uint32_t frames)
+{
+	if (frames == 0) { return; }
+	const uint32_t maxTime = frames - 1;
+	for (auto& ev : m_events)
+	{
+		if (ev.header.time > maxTime)
+		{
+			ev.header.time = maxTime;
+		}
+	}
+}
+
 void ClapPluginInstance::InputEventList::sortByTime()
 {
 	// Stable in-place insertion sort: O(n) for nearly-sorted audio buffers, 0 heap allocations.
@@ -421,16 +434,89 @@ void ClapPluginInstance::queryExtensions()
 	m_extPosixFdSupport = static_cast<const clap_plugin_posix_fd_support_t*>(
 		m_plugin->get_extension(m_plugin, CLAP_EXT_POSIX_FD_SUPPORT));
 
-	if (m_extAudioPorts && m_extAudioPorts->count)
+	queryAudioPortLayout();
+	queryParamCookies();
+}
+
+void ClapPluginInstance::queryAudioPortLayout()
+{
+	m_inPortChannels.clear();
+	m_outPortChannels.clear();
+
+	if (m_plugin && m_extAudioPorts && m_extAudioPorts->count)
 	{
 		m_audioInPorts = m_extAudioPorts->count(m_plugin, true);
 		m_audioOutPorts = m_extAudioPorts->count(m_plugin, false);
+
+		m_inPortChannels.reserve(m_audioInPorts);
+		for (uint32_t i = 0; i < m_audioInPorts; ++i)
+		{
+			uint32_t ch = 2;
+			if (m_extAudioPorts->get)
+			{
+				clap_audio_port_info_t info{};
+				if (m_extAudioPorts->get(m_plugin, i, true, &info) && info.channel_count > 0)
+				{
+					ch = std::clamp<uint32_t>(info.channel_count, 1u, 16u);
+				}
+			}
+			m_inPortChannels.push_back(ch);
+		}
+
+		m_outPortChannels.reserve(m_audioOutPorts);
+		for (uint32_t i = 0; i < m_audioOutPorts; ++i)
+		{
+			uint32_t ch = 2;
+			if (m_extAudioPorts->get)
+			{
+				clap_audio_port_info_t info{};
+				if (m_extAudioPorts->get(m_plugin, i, false, &info) && info.channel_count > 0)
+				{
+					ch = std::clamp<uint32_t>(info.channel_count, 1u, 16u);
+				}
+			}
+			m_outPortChannels.push_back(ch);
+		}
 	}
 	else
 	{
 		m_audioInPorts = 1;
 		m_audioOutPorts = 1;
+		m_inPortChannels.push_back(2);
+		m_outPortChannels.push_back(2);
 	}
+}
+
+void ClapPluginInstance::queryParamCookies()
+{
+	m_paramCookies.clear();
+	if (!m_plugin || !m_extParams || !m_extParams->count || !m_extParams->get_info)
+	{
+		return;
+	}
+	const uint32_t count = m_extParams->count(m_plugin);
+	m_paramCookies.reserve(count);
+	for (uint32_t i = 0; i < count; ++i)
+	{
+		clap_param_info_t info{};
+		if (m_extParams->get_info(m_plugin, i, &info))
+		{
+			m_paramCookies.emplace_back(info.id, info.cookie);
+		}
+	}
+	std::sort(m_paramCookies.begin(), m_paramCookies.end(),
+		[](const auto& a, const auto& b) { return a.first < b.first; });
+}
+
+void* ClapPluginInstance::cookieForParam(clap_id id) const
+{
+	auto it = std::lower_bound(m_paramCookies.begin(), m_paramCookies.end(), id,
+		[](const auto& entry, clap_id target) { return entry.first < target; });
+	if (it != m_paramCookies.end() && it->first == id)
+	{
+		return it->second;
+	}
+	return nullptr;
 }
 
 void ClapPluginInstance::updateLatency()
@@ -454,14 +540,41 @@ bool ClapPluginInstance::activate(double sampleRate, uint32_t minFrames, uint32_
 	stopProcessingLocked();
 	deactivateLocked();
 
+	// Re-query audio port counts & channel layouts while inactive
+	queryAudioPortLayout();
+
 	m_sampleRate = sampleRate;
 	m_maxFrames = maxFrames;
-	m_inLeft.assign(maxFrames, 0.0f);
-	m_inRight.assign(maxFrames, 0.0f);
-	m_sidechainLeft.assign(maxFrames, 0.0f);
-	m_sidechainRight.assign(maxFrames, 0.0f);
-	m_outLeft.assign(maxFrames, 0.0f);
-	m_outRight.assign(maxFrames, 0.0f);
+
+	auto allocPorts = [maxFrames](
+		const std::vector<uint32_t>& chCounts,
+		std::vector<AudioPortBuffers>& ports,
+		std::vector<clap_audio_buffer_t>& clapBufs) {
+		ports.clear();
+		clapBufs.clear();
+		ports.resize(chCounts.size());
+		clapBufs.resize(chCounts.size());
+		for (size_t p = 0; p < chCounts.size(); ++p)
+		{
+			const uint32_t ch = std::max<uint32_t>(chCounts[p], 1u);
+			ports[p].channelCount = ch;
+			ports[p].channels.assign(ch, std::vector<float>(maxFrames, 0.0f));
+			ports[p].ptrs.resize(ch);
+			for (uint32_t c = 0; c < ch; ++c)
+			{
+				ports[p].ptrs[c] = ports[p].channels[c].data();
+			}
+			clapBufs[p] = clap_audio_buffer_t{};
+			clapBufs[p].data32 = ports[p].ptrs.data();
+			clapBufs[p].data64 = nullptr;
+			clapBufs[p].channel_count = ch;
+			clapBufs[p].latency = 0;
+			clapBufs[p].constant_mask = 0;
+		}
+	};
+
+	allocPorts(m_inPortChannels, m_inPorts, m_inClapBufs);
+	allocPorts(m_outPortChannels, m_outPorts, m_outClapBufs);
 
 	if (m_plugin->activate && !m_plugin->activate(m_plugin, sampleRate, minFrames, maxFrames))
 	{
@@ -545,7 +658,7 @@ void ClapPluginInstance::process(
 	if (!output || frames == 0) { return; }
 
 	// Non-blocking try_lock guarantees zero RT stalls while preventing concurrent
-	// main-thread activate()/deactivate()/destroy() from racing with process().
+	// main-thread activate()/deactivate()/destroy()/loadState()/saveState() from racing with process().
 	std::unique_lock<std::mutex> lock(m_processMutex, std::try_to_lock);
 	if (!lock.owns_lock())
 	{
@@ -558,7 +671,8 @@ void ClapPluginInstance::process(
 	}
 
 	const auto cur = m_state.load(std::memory_order_acquire);
-	if (!m_plugin || !m_plugin->process || (cur != State::Processing && cur != State::Activated))
+	if (!m_plugin || !m_plugin->process || m_maxFrames == 0
+		|| (cur != State::Processing && cur != State::Activated))
 	{
 		for (uint32_t i = 0; i < frames; ++i)
 		{
@@ -583,65 +697,58 @@ void ClapPluginInstance::process(
 
 	const uint32_t n = std::min(frames, m_maxFrames);
 
-	// Deinterleave main input into pre-allocated planar buffers
-	if (input)
-	{
-		for (uint32_t i = 0; i < n; ++i)
+	auto fillPortFromStereo = [n](AudioPortBuffers& port, const SampleFrame* src) {
+		if (src && port.channelCount >= 2)
 		{
-			m_inLeft[i] = input[i][0];
-			m_inRight[i] = input[i][1];
-		}
-	}
-	else
-	{
-		std::fill_n(m_inLeft.begin(), n, 0.0f);
-		std::fill_n(m_inRight.begin(), n, 0.0f);
-	}
-
-	// Deinterleave optional sidechain / aux input bus (bus 1)
-	if (m_audioInPorts >= 2)
-	{
-		if (sidechainInput)
-		{
+			float* ch0 = port.channels[0].data();
+			float* ch1 = port.channels[1].data();
 			for (uint32_t i = 0; i < n; ++i)
 			{
-				m_sidechainLeft[i] = sidechainInput[i][0];
-				m_sidechainRight[i] = sidechainInput[i][1];
+				ch0[i] = src[i][0];
+				ch1[i] = src[i][1];
+			}
+			for (uint32_t c = 2; c < port.channelCount; ++c)
+			{
+				std::fill_n(port.channels[c].data(), n, 0.0f);
+			}
+		}
+		else if (src && port.channelCount == 1)
+		{
+			float* ch0 = port.channels[0].data();
+			for (uint32_t i = 0; i < n; ++i)
+			{
+				ch0[i] = 0.5f * (src[i][0] + src[i][1]);
 			}
 		}
 		else
 		{
-			std::fill_n(m_sidechainLeft.begin(), n, 0.0f);
-			std::fill_n(m_sidechainRight.begin(), n, 0.0f);
+			for (uint32_t c = 0; c < port.channelCount; ++c)
+			{
+				std::fill_n(port.channels[c].data(), n, 0.0f);
+			}
 		}
+	};
+
+	// Populate ALL declared input ports (port 0 = main, port 1 = sidechain/aux, 2+ = silent)
+	for (size_t p = 0; p < m_inPorts.size(); ++p)
+	{
+		if (p == 0) { fillPortFromStereo(m_inPorts[p], input); }
+		else if (p == 1) { fillPortFromStereo(m_inPorts[p], sidechainInput); }
+		else { fillPortFromStereo(m_inPorts[p], nullptr); }
+		m_inClapBufs[p].constant_mask = 0;
+		m_inClapBufs[p].latency = 0;
 	}
 
-	std::fill_n(m_outLeft.begin(), n, 0.0f);
-	std::fill_n(m_outRight.begin(), n, 0.0f);
-
-	float* inPtrs[2] = { m_inLeft.data(), m_inRight.data() };
-	float* scPtrs[2] = { m_sidechainLeft.data(), m_sidechainRight.data() };
-	float* outPtrs[2] = { m_outLeft.data(), m_outRight.data() };
-
-	clap_audio_buffer_t inBufs[2]{};
-	inBufs[0].data32 = inPtrs;
-	inBufs[0].data64 = nullptr;
-	inBufs[0].channel_count = 2;
-	inBufs[0].latency = 0;
-	inBufs[0].constant_mask = 0;
-
-	inBufs[1].data32 = scPtrs;
-	inBufs[1].data64 = nullptr;
-	inBufs[1].channel_count = 2;
-	inBufs[1].latency = 0;
-	inBufs[1].constant_mask = 0;
-
-	clap_audio_buffer_t outBuf{};
-	outBuf.data32 = outPtrs;
-	outBuf.data64 = nullptr;
-	outBuf.channel_count = 2;
-	outBuf.latency = 0;
-	outBuf.constant_mask = 0;
+	// Zero ALL declared output ports
+	for (size_t p = 0; p < m_outPorts.size(); ++p)
+	{
+		for (uint32_t c = 0; c < m_outPorts[p].channelCount; ++c)
+		{
+			std::fill_n(m_outPorts[p].channels[c].data(), n, 0.0f);
+		}
+		m_outClapBufs[p].constant_mask = 0;
+		m_outClapBufs[p].latency = 0;
+	}
 
 	clap_event_transport_t transport{};
 	transport.header.size = sizeof(clap_event_transport_t);
@@ -670,19 +777,18 @@ void ClapPluginInstance::process(
 	m_flushRequested.store(false, std::memory_order_relaxed);
 	m_inEvents.clear();
 	drainPendingEventsInto(m_inEvents);
+	m_inEvents.clampTimes(n);
 	m_inEvents.sortByTime();
 	m_outEvents.clear();
-
-	const uint32_t activeInPorts = std::min<uint32_t>(m_audioInPorts, 2);
 
 	clap_process_t proc{};
 	proc.steady_time = m_steadyTime;
 	proc.frames_count = n;
 	proc.transport = &transport;
-	proc.audio_inputs = activeInPorts > 0 ? inBufs : nullptr;
-	proc.audio_outputs = m_audioOutPorts > 0 ? &outBuf : nullptr;
-	proc.audio_inputs_count = activeInPorts;
-	proc.audio_outputs_count = m_audioOutPorts > 0 ? 1 : 0;
+	proc.audio_inputs = m_inClapBufs.empty() ? nullptr : m_inClapBufs.data();
+	proc.audio_outputs = m_outClapBufs.empty() ? nullptr : m_outClapBufs.data();
+	proc.audio_inputs_count = static_cast<uint32_t>(m_inClapBufs.size());
+	proc.audio_outputs_count = static_cast<uint32_t>(m_outClapBufs.size());
 	proc.in_events = m_inEvents.clapList();
 	proc.out_events = m_outEvents.clapList();
 
@@ -691,11 +797,33 @@ void ClapPluginInstance::process(
 
 	queueOutputParamEvents(m_outEvents);
 
-	// Interleave output back to SampleFrame
-	for (uint32_t i = 0; i < n; ++i)
+	// Interleave main output port (port 0) back to SampleFrame
+	if (!m_outPorts.empty() && m_outPorts[0].channelCount >= 2)
 	{
-		output[i][0] = m_outLeft[i];
-		output[i][1] = m_outRight[i];
+		const float* outL = m_outPorts[0].channels[0].data();
+		const float* outR = m_outPorts[0].channels[1].data();
+		for (uint32_t i = 0; i < n; ++i)
+		{
+			output[i][0] = outL[i];
+			output[i][1] = outR[i];
+		}
+	}
+	else if (!m_outPorts.empty() && m_outPorts[0].channelCount == 1)
+	{
+		const float* outM = m_outPorts[0].channels[0].data();
+		for (uint32_t i = 0; i < n; ++i)
+		{
+			output[i][0] = outM[i];
+			output[i][1] = outM[i];
+		}
+	}
+	else
+	{
+		for (uint32_t i = 0; i < n; ++i)
+		{
+			output[i][0] = 0.0f;
+			output[i][1] = 0.0f;
+		}
 	}
 	for (uint32_t i = n; i < frames; ++i)
 	{
@@ -859,7 +987,7 @@ void ClapPluginInstance::setParamValue(clap_id id, double value, uint32_t sample
 	ev.paramValue.header.type = CLAP_EVENT_PARAM_VALUE;
 	ev.paramValue.header.flags = 0;
 	ev.paramValue.param_id = id;
-	ev.paramValue.cookie = nullptr;
+	ev.paramValue.cookie = cookieForParam(id);
 	ev.paramValue.note_id = -1;
 	ev.paramValue.port_index = -1;
 	ev.paramValue.channel = -1;
@@ -891,7 +1019,7 @@ void ClapPluginInstance::pushParamMod(
 	ev.paramMod.header.type = CLAP_EVENT_PARAM_MOD;
 	ev.paramMod.header.flags = 0;
 	ev.paramMod.param_id = id;
-	ev.paramMod.cookie = nullptr;
+	ev.paramMod.cookie = cookieForParam(id);
 	ev.paramMod.note_id = noteId;
 	ev.paramMod.port_index = (channel >= 0 || key >= 0 || noteId >= 0) ? 0 : -1;
 	ev.paramMod.channel = channel;
@@ -981,6 +1109,9 @@ std::vector<uint8_t> ClapPluginInstance::saveState() const
 	std::vector<uint8_t> buffer;
 	if (!m_plugin || !m_extState || !m_extState->save) { return buffer; }
 
+	// Serialize against audio-thread process() (which uses non-blocking try_to_lock)
+	std::lock_guard<std::mutex> lock(m_processMutex);
+
 	clap_ostream_t stream{};
 	stream.ctx = &buffer;
 	stream.write = [](const clap_ostream_t* s, const void* data, uint64_t size) -> int64_t {
@@ -1000,6 +1131,10 @@ std::vector<uint8_t> ClapPluginInstance::saveState() const
 bool ClapPluginInstance::loadState(std::span<const uint8_t> data)
 {
 	if (!m_plugin || !m_extState || !m_extState->load || data.empty()) { return false; }
+
+	// Prevent concurrent audio-thread process() while plugin rebuilds internal state
+	// (critical for JUCE/clap-juce-extensions synths such as Odin 2).
+	std::lock_guard<std::mutex> lock(m_processMutex);
 
 	struct ReadCtx
 	{

@@ -192,6 +192,13 @@ private:
 
 	static constexpr size_t kMaxEventsPerBlock = 2048;
 
+	struct AudioPortBuffers
+	{
+		uint32_t channelCount = 0;
+		std::vector<std::vector<float>> channels;
+		std::vector<float*> ptrs;
+	};
+
 	class InputEventList
 	{
 	public:
@@ -204,6 +211,7 @@ private:
 				m_events.push_back(ev);
 			}
 		}
+		void clampTimes(uint32_t frames);
 		void sortByTime();
 		const clap_input_events_t* clapList() const { return &m_vtable; }
 
@@ -232,6 +240,9 @@ private:
 
 	void initHostStruct();
 	void queryExtensions();
+	void queryAudioPortLayout();
+	void queryParamCookies();
+	void* cookieForParam(clap_id id) const;
 	void updateLatency();
 	void ensureEventSupport();
 	void cleanupEventSupport();
@@ -293,23 +304,26 @@ private:
 	std::atomic<bool> m_latencyChangedRequested{false};
 	std::atomic<clap_param_rescan_flags> m_paramsRescanFlags{0};
 	std::atomic<uint32_t> m_latencySamples{0};
-	// Guards lifecycle transitions (activate/deactivate/destroy) against concurrent process().
+	// Guards lifecycle transitions (activate/deactivate/destroy/loadState/saveState) against concurrent process().
 	// Audio thread uses try_to_lock so it NEVER blocks.
 	mutable std::mutex m_processMutex;
 	std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(true);
 
-	// Audio buffers (pre-allocated on activate)
+	// Parameter cookie lookup (populated on main thread during init/queryExtensions, read-only during RT)
+	std::vector<std::pair<clap_id, void*>> m_paramCookies;
+
+	// Audio buffers (pre-allocated on activate for ALL declared input/output ports & channel counts)
 	double m_sampleRate = 44100.0;
 	uint32_t m_maxFrames = 0;
 	int64_t m_steadyTime = 0;
 	uint32_t m_audioInPorts = 0;
 	uint32_t m_audioOutPorts = 0;
-	std::vector<float> m_inLeft;
-	std::vector<float> m_inRight;
-	std::vector<float> m_sidechainLeft;
-	std::vector<float> m_sidechainRight;
-	std::vector<float> m_outLeft;
-	std::vector<float> m_outRight;
+	std::vector<uint32_t> m_inPortChannels;
+	std::vector<uint32_t> m_outPortChannels;
+	std::vector<AudioPortBuffers> m_inPorts;
+	std::vector<AudioPortBuffers> m_outPorts;
+	std::vector<clap_audio_buffer_t> m_inClapBufs;
+	std::vector<clap_audio_buffer_t> m_outClapBufs;
 
 	// Lock-free RT event queues (zero mutexes / zero allocations on the RT audio thread)
 	LockFreeRingQueue<QueuedEvent, kMaxEventsPerBlock> m_pendingEvents;

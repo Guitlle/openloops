@@ -384,8 +384,13 @@ private slots:
 			}
 		});
 
+		const auto saved = synth->saveState();
+		QVERIFY(!saved.empty());
+
 		for (int i = 0; i < 20; ++i)
 		{
+			QVERIFY(synth->loadState(saved));
+			synth->pushNoteOn(0, 69, 0.8, -1, 9999); // Out-of-range offset must be clamped safely
 			synth->deactivate();
 			QVERIFY(synth->activate(48000.0, 1, 128));
 			synth->processMainThreadCallbacks();
