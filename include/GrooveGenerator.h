@@ -34,7 +34,28 @@ enum class GrooveStyle
 	HipHop = 1,
 	Trap = 2,
 	Rock = 3,
-	Breakbeat = 4
+	Breakbeat = 4,
+	Blues = 5,
+	Funk = 6,
+	Reggaeton = 7
+};
+
+enum class GrooveSection
+{
+	Main = 0,
+	Intro = 1,
+	Chorus = 2,
+	Bridge = 3,
+	Breakdown = 4,
+	Transition = 5
+};
+
+struct LMMS_EXPORT GrooveSectionInfo
+{
+	GrooveSection section;
+	QString id;
+	QString displayName;
+	QString description;
 };
 
 enum class DrumRole
@@ -115,6 +136,7 @@ struct LMMS_EXPORT GrooveStyleInfo
 struct LMMS_EXPORT GrooveParams
 {
 	GrooveStyle style = GrooveStyle::House;
+	GrooveSection section = GrooveSection::Main;
 	float complexity = 0.5f;  //!< 0.0 (Simple) .. 1.0 (Complex)  [X-axis]
 	float intensity = 0.7f;   //!< 0.0 (Soft)   .. 1.0 (Loud)     [Y-axis]
 	float swing = 0.0f;       //!< 0.0 (Straight) .. 0.6 (Heavy shuffle)
@@ -127,6 +149,7 @@ struct LMMS_EXPORT GrooveParams
 	bool enableSnare = true;
 	bool enableHats = true;
 	bool enablePerc = true;
+	bool drumRackMapping = false; //!< Remap GM drum keys to DrumRack's 16-pad layout (36..51)
 };
 
 struct LMMS_EXPORT GrooveNote
@@ -145,12 +168,16 @@ constexpr int Kick = 36;
 constexpr int Rim = 37;
 constexpr int Snare = 38;
 constexpr int Clap = 39;
+constexpr int GhostSnare = 40;
 constexpr int ClosedHat = 42;
+constexpr int PedalHat = 44;
 constexpr int LowTom = 45;
 constexpr int OpenHat = 46;
 constexpr int MidTom = 47;
 constexpr int Crash = 49;
 constexpr int HighTom = 50;
+constexpr int Ride = 51;
+constexpr int Shaker = 70;
 } // namespace GmDrumKey
 
 class LMMS_EXPORT GrooveGenerator
@@ -159,6 +186,30 @@ public:
 	static std::vector<GrooveStyleInfo> styles();
 	static GrooveStyleInfo styleInfo(GrooveStyle style);
 	static GrooveStyle styleFromId(const QString& id, bool* found = nullptr);
+
+	static std::vector<GrooveSectionInfo> sections();
+	static GrooveSectionInfo sectionInfo(GrooveSection section);
+	static GrooveSection sectionFromId(const QString& id, bool* found = nullptr);
+
+	//! Map a GM drum key to OpenLoops DrumRack's 16-pad MIDI layout (36..51).
+	static int remapKeyForDrumRack(int gmKey);
+
+	//! Starter kit index for DrumRack (0 = Electronic, 1 = Acoustic, 2 = Hip-Hop / Lo-Fi).
+	static int starterKitIndexForStyle(GrooveStyle style);
+
+	//! Create a Pattern Editor InstrumentTrack loaded with DrumRack + style-matched starter kit.
+	static InstrumentTrack* createPatternDrumRackTrack(PatternStore* patternStore, GrooveStyle style);
+
+	//! Create a Song Editor InstrumentTrack loaded with DrumRack + style-matched starter kit.
+	static InstrumentTrack* createDrumRackTrack(GrooveStyle style);
+
+	//! Write full-kit DrumRack/GM MIDI notes into a single Pattern Editor track for `patternIndex`.
+	//! Returns the number of notes written.
+	static int applyToPatternDrumRack(
+		PatternStore* patternStore,
+		int patternIndex,
+		InstrumentTrack* track,
+		const GrooveParams& params);
 
 	//! Return the style-appropriate bundled drum kit preset (Electronic, Hip-Hop, Natural Acoustic).
 	static DrumKitPreset kitPresetForStyle(GrooveStyle style);

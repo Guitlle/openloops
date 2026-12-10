@@ -18,9 +18,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QFileInfo>
 #include <QFormLayout>
-#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -29,36 +27,19 @@
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSlider>
-#include <QSpinBox>
 #include <QVBoxLayout>
 
-#include "ConfigManager.h"
 #include "Engine.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "PatternStore.h"
+#include "PatternTrack.h"
+#include "Plugin.h"
 #include "Song.h"
 #include "Track.h"
 
 namespace lmms::gui
 {
-
-namespace
-{
-
-const char* roleDisplayLabel(DrumRole role)
-{
-	switch (role)
-	{
-		case DrumRole::Kick:      return "Kick:";
-		case DrumRole::Snare:     return "Snare / Clap:";
-		case DrumRole::ClosedHat: return "Closed Hat:";
-		case DrumRole::OpenHat:   return "Open Hat:";
-		case DrumRole::Perc:      return "Perc / Tom:";
-	}
-	return "Track:";
-}
-
-} // namespace
 
 // ============================================================================
 // GrooveXYPad
@@ -230,8 +211,9 @@ void GroovePreviewStrip::paintEvent(QPaintEvent*)
 	{
 		int row = 1;
 		if (n.key == GmDrumKey::Kick) { row = 3; }
-		else if (n.key == GmDrumKey::Snare || n.key == GmDrumKey::Clap) { row = 2; }
-		else if (n.key == GmDrumKey::ClosedHat || n.key == GmDrumKey::OpenHat || n.key == GmDrumKey::Crash) { row = 0; }
+		else if (n.key == GmDrumKey::Snare || n.key == GmDrumKey::Clap || n.key == GmDrumKey::GhostSnare) { row = 2; }
+		else if (n.key == GmDrumKey::ClosedHat || n.key == GmDrumKey::OpenHat
+			|| n.key == GmDrumKey::PedalHat || n.key == GmDrumKey::Crash || n.key == GmDrumKey::Ride) { row = 0; }
 
 		const qreal x = grid.left() + (grid.width() * n.startTick) / std::max(1, totalTicks);
 		const qreal w = std::max<qreal>(3.0, (grid.width() * n.lengthTicks) / std::max(1, totalTicks) - 1.5);
@@ -255,18 +237,44 @@ GrooveDesignerDialog::GrooveDesignerDialog(QWidget* parent)
 	: QDialog(parent)
 {
 	setWindowTitle(tr("OpenLoops Rhythm & Groove Designer"));
-	resize(640, 580);
+	resize(640, 520);
 
 	auto* root = new QVBoxLayout(this);
 	root->setSpacing(9);
 
-	// Top row: Target Mode + Style
-	auto* topRow = new QHBoxLayout();
-	m_targetModeCombo = new QComboBox(this);
-	m_targetModeCombo->addItem(tr("Pattern Editor (Multi-Track Steps)"), static_cast<int>(TargetMode::PatternEditor));
-	m_targetModeCombo->addItem(tr("Song Editor (Single GM Drum Track)"), static_cast<int>(TargetMode::SongEditorGmTrack));
-	topRow->addWidget(new QLabel(tr("Target:"), this));
-	topRow->addWidget(m_targetModeCombo, 1);
+	const QString accentBtnStyle = QStringLiteral(
+		"QPushButton { background: #1E3A5F; color: #E2E8F0; border: 1px solid #38BDF8; border-radius: 4px; padding: 3px 10px; font-weight: 600; }"
+		"QPushButton:hover { background: #264B7A; color: #FFFFFF; }");
+
+	// Row 1: Pattern selector + New Pattern + DrumRack track selector + New DrumRack
+	auto* targetRow = new QHBoxLayout();
+	targetRow->setSpacing(6);
+
+	m_patternCombo = new QComboBox(this);
+	m_patternCombo->setToolTip(tr("Active Pattern in the Pattern Editor (repeatable in Song Editor)"));
+	m_newPatternBtn = new QPushButton(tr("+ New Pattern"), this);
+	m_newPatternBtn->setStyleSheet(accentBtnStyle);
+	m_newPatternBtn->setToolTip(tr("Create a new Pattern for the current section and apply this groove"));
+
+	targetRow->addWidget(new QLabel(tr("Pattern:"), this));
+	targetRow->addWidget(m_patternCombo, 1);
+	targetRow->addWidget(m_newPatternBtn);
+
+	m_drumTrackCombo = new QComboBox(this);
+	m_drumTrackCombo->setToolTip(tr("DrumRack instrument track inside the Pattern Editor"));
+	m_newDrumRackBtn = new QPushButton(tr("+ New DrumRack"), this);
+	m_newDrumRackBtn->setStyleSheet(accentBtnStyle);
+	m_newDrumRackBtn->setToolTip(tr("Add a new DrumRack with a style-matched kit to the Pattern Editor"));
+
+	targetRow->addSpacing(8);
+	targetRow->addWidget(new QLabel(tr("DrumRack:"), this));
+	targetRow->addWidget(m_drumTrackCombo, 1);
+	targetRow->addWidget(m_newDrumRackBtn);
+	root->addLayout(targetRow);
+
+	// Row 2: Style + Section
+	auto* styleRow = new QHBoxLayout();
+	styleRow->setSpacing(6);
 
 	m_styleCombo = new QComboBox(this);
 	for (const auto& info : GrooveGenerator::styles())
@@ -275,67 +283,23 @@ GrooveDesignerDialog::GrooveDesignerDialog(QWidget* parent)
 			QStringLiteral("%1 (%2 BPM)").arg(info.displayName).arg(info.suggestedBpm),
 			static_cast<int>(info.style));
 	}
-	topRow->addWidget(new QLabel(tr("Style:"), this));
-	topRow->addWidget(m_styleCombo, 1);
-	root->addLayout(topRow);
+	styleRow->addWidget(new QLabel(tr("Style:"), this));
+	styleRow->addWidget(m_styleCombo, 1);
+
+	m_sectionCombo = new QComboBox(this);
+	for (const auto& sinfo : GrooveGenerator::sections())
+	{
+		m_sectionCombo->addItem(sinfo.displayName, static_cast<int>(sinfo.section));
+	}
+	m_sectionCombo->setToolTip(tr("Song section feel: Verse/Main, Intro, Chorus, Bridge, Breakdown, or Transition/Build"));
+	styleRow->addSpacing(8);
+	styleRow->addWidget(new QLabel(tr("Section:"), this));
+	styleRow->addWidget(m_sectionCombo, 1);
+	root->addLayout(styleRow);
 
 	m_styleDescLabel = new QLabel(this);
 	m_styleDescLabel->setStyleSheet(QStringLiteral("color: #9aa4b6; font-size: 11px;"));
 	root->addWidget(m_styleDescLabel);
-
-	// Pattern Editor Multi-Track Mapping Box (default visible)
-	m_patternMapBox = new QGroupBox(tr("Pattern Editor Drum Tracks"), this);
-	auto* mapOuter = new QVBoxLayout(m_patternMapBox);
-	mapOuter->setSpacing(6);
-
-	auto* mapHeader = new QHBoxLayout();
-	m_patternInfoLabel = new QLabel(this);
-	m_patternInfoLabel->setStyleSheet(QStringLiteral("color: #38BDF8; font-weight: 600;"));
-	mapHeader->addWidget(m_patternInfoLabel, 1);
-
-	m_autoMapBtn = new QPushButton(tr("Auto-Map Tracks"), this);
-	m_autoMapBtn->setToolTip(tr("Auto-detect Kick, Snare, Hi-Hat, and Perc tracks currently in the Pattern Editor"));
-	mapHeader->addWidget(m_autoMapBtn);
-
-	m_loadKitBtn = new QPushButton(tr("Load Style Drum Kit"), this);
-	m_loadKitBtn->setStyleSheet(QStringLiteral(
-		"QPushButton { background: #1E3A5F; color: #E2E8F0; border: 1px solid #38BDF8; border-radius: 4px; padding: 3px 10px; font-weight: 600; }"
-		"QPushButton:hover { background: #264B7A; color: #FFFFFF; }"));
-	mapHeader->addWidget(m_loadKitBtn);
-	mapOuter->addLayout(mapHeader);
-
-	auto* mapGrid = new QGridLayout();
-	mapGrid->setHorizontalSpacing(10);
-	mapGrid->setVerticalSpacing(4);
-	for (int i = 0; i < kDrumRoleCount; ++i)
-	{
-		const auto role = static_cast<DrumRole>(i);
-		const int row = i / 2;
-		const int col = (i % 2) * 2;
-		auto* lbl = new QLabel(tr(roleDisplayLabel(role)), this);
-		auto* combo = new QComboBox(this);
-		m_roleCombos[i] = combo;
-		mapGrid->addWidget(lbl, row, col);
-		mapGrid->addWidget(combo, row, col + 1);
-		connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-			this, &GrooveDesignerDialog::onParamsEdited);
-	}
-	mapGrid->setColumnStretch(1, 1);
-	mapGrid->setColumnStretch(3, 1);
-	mapOuter->addLayout(mapGrid);
-	root->addWidget(m_patternMapBox);
-
-	// Optional Song Editor single GM track bar (hidden in Pattern Editor mode)
-	m_songTargetWidget = new QWidget(this);
-	auto* songRow = new QHBoxLayout(m_songTargetWidget);
-	songRow->setContentsMargins(0, 0, 0, 0);
-	m_songTrackCombo = new QComboBox(this);
-	m_newGmTrackBtn = new QPushButton(tr("New GM Track + Apply"), this);
-	songRow->addWidget(new QLabel(tr("Song Track:"), this));
-	songRow->addWidget(m_songTrackCombo, 1);
-	songRow->addWidget(m_newGmTrackBtn);
-	m_songTargetWidget->setVisible(false);
-	root->addWidget(m_songTargetWidget);
 
 	// Middle area: X/Y Pad on left, Feel controls + Lane toggles on right
 	auto* midRow = new QHBoxLayout();
@@ -369,22 +333,13 @@ GrooveDesignerDialog::GrooveDesignerDialog(QWidget* parent)
 	m_fillSlider->setValue(50);
 	feelForm->addRow(tr("Fills:"), m_fillSlider);
 
-	auto* barRow = new QHBoxLayout();
 	m_barsCombo = new QComboBox(this);
-	m_barsCombo->addItem(QStringLiteral("1 bar (16 steps)"), 1);
-	m_barsCombo->addItem(QStringLiteral("2 bars (32 steps)"), 2);
-	m_barsCombo->addItem(QStringLiteral("4 bars (64 steps)"), 4);
-	m_barsCombo->addItem(QStringLiteral("8 bars (128 steps)"), 8);
-	m_barsCombo->setCurrentIndex(0);
-	barRow->addWidget(m_barsCombo);
-
-	m_startBarSpin = new QSpinBox(this);
-	m_startBarSpin->setRange(1, 128);
-	m_startBarSpin->setValue(1);
-	m_startBarSpin->setPrefix(tr("At bar "));
-	m_startBarSpin->setVisible(false);
-	barRow->addWidget(m_startBarSpin);
-	feelForm->addRow(tr("Length:"), barRow);
+	m_barsCombo->addItem(QStringLiteral("1 bar"), 1);
+	m_barsCombo->addItem(QStringLiteral("2 bars"), 2);
+	m_barsCombo->addItem(QStringLiteral("4 bars"), 4);
+	m_barsCombo->addItem(QStringLiteral("8 bars"), 8);
+	m_barsCombo->setCurrentIndex(1); // Default 2 bars for A/B phrasing
+	feelForm->addRow(tr("Length:"), m_barsCombo);
 
 	auto* mutateBtn = new QPushButton(tr("Variation (Seed #1)"), this);
 	connect(mutateBtn, &QPushButton::clicked, this, [this, mutateBtn]() {
@@ -410,7 +365,7 @@ GrooveDesignerDialog::GrooveDesignerDialog(QWidget* parent)
 	kitRow->addWidget(m_percCheck);
 	ctrlCol->addWidget(kitBox);
 
-	m_liveApplyCheck = new QCheckBox(tr("Live-update Pattern steps while dragging"), this);
+	m_liveApplyCheck = new QCheckBox(tr("Live-update Pattern while dragging"), this);
 	m_liveApplyCheck->setChecked(true);
 	ctrlCol->addWidget(m_liveApplyCheck);
 	ctrlCol->addStretch(1);
@@ -439,10 +394,14 @@ GrooveDesignerDialog::GrooveDesignerDialog(QWidget* parent)
 	root->addLayout(bottomRow);
 
 	// Wire signals
-	connect(m_targetModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-		this, &GrooveDesignerDialog::onTargetModeChanged);
+	connect(m_patternCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+		this, &GrooveDesignerDialog::onPatternChanged);
+	connect(m_newPatternBtn, &QPushButton::clicked, this, &GrooveDesignerDialog::onNewPatternClicked);
+	connect(m_newDrumRackBtn, &QPushButton::clicked, this, &GrooveDesignerDialog::onNewDrumRackClicked);
 	connect(m_styleCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
 		this, &GrooveDesignerDialog::onStyleChanged);
+	connect(m_sectionCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+		this, &GrooveDesignerDialog::onParamsEdited);
 	connect(m_xyPad, &GrooveXYPad::feelChanged, this, [this](float, float) { onParamsEdited(); });
 	connect(m_swingSlider, &QSlider::valueChanged, this, &GrooveDesignerDialog::onParamsEdited);
 	connect(m_humanizeSlider, &QSlider::valueChanged, this, &GrooveDesignerDialog::onParamsEdited);
@@ -453,11 +412,8 @@ GrooveDesignerDialog::GrooveDesignerDialog(QWidget* parent)
 	connect(m_snareCheck, &QCheckBox::toggled, this, &GrooveDesignerDialog::onParamsEdited);
 	connect(m_hatsCheck, &QCheckBox::toggled, this, &GrooveDesignerDialog::onParamsEdited);
 	connect(m_percCheck, &QCheckBox::toggled, this, &GrooveDesignerDialog::onParamsEdited);
-	connect(m_loadKitBtn, &QPushButton::clicked, this, &GrooveDesignerDialog::onLoadStyleKitClicked);
-	connect(m_autoMapBtn, &QPushButton::clicked, this, &GrooveDesignerDialog::onAutoMapClicked);
 	connect(m_playBtn, &QPushButton::clicked, this, &GrooveDesignerDialog::onPlayToggleClicked);
 	connect(m_applyBtn, &QPushButton::clicked, this, &GrooveDesignerDialog::onApplyClicked);
-	connect(m_newGmTrackBtn, &QPushButton::clicked, this, &GrooveDesignerDialog::onNewSongGmTrackClicked);
 	connect(closeBtn, &QPushButton::clicked, this, &QDialog::close);
 
 	if (auto* song = Engine::getSong())
@@ -467,13 +423,29 @@ GrooveDesignerDialog::GrooveDesignerDialog(QWidget* parent)
 	if (auto* ps = Engine::patternStore())
 	{
 		connect(ps, &PatternStore::trackUpdated, this, [this]() {
-			if (isVisible() && !m_updatingUi) { refreshPatternTrackCombos(); }
+			if (isVisible() && !m_updatingUi) { refreshSources(); }
 		});
 	}
 
 	refreshSources();
-	onStyleChanged(0);
+
+	// Initialize style readout & preview without writing to any track on open
+	{
+		const auto style = static_cast<GrooveStyle>(m_styleCombo->currentData().toInt());
+		const auto info = GrooveGenerator::styleInfo(style);
+		m_styleDescLabel->setText(info.description);
+		m_updatingUi = true;
+		m_swingSlider->setValue(static_cast<int>(std::lround(info.defaultSwing * 100.0f)));
+		m_updatingUi = false;
+		refreshPreview();
+	}
 	updatePlayButtonState();
+}
+
+void GrooveDesignerDialog::selectDrumTrack(InstrumentTrack* track)
+{
+	refreshPatternList();
+	refreshDrumTrackList(track);
 }
 
 void GrooveDesignerDialog::showEvent(QShowEvent* event)
@@ -483,15 +455,11 @@ void GrooveDesignerDialog::showEvent(QShowEvent* event)
 	updatePlayButtonState();
 }
 
-GrooveDesignerDialog::TargetMode GrooveDesignerDialog::currentTargetMode() const
-{
-	return static_cast<TargetMode>(m_targetModeCombo->currentData().toInt());
-}
-
 GrooveParams GrooveDesignerDialog::currentParams() const
 {
 	GrooveParams p;
 	p.style = static_cast<GrooveStyle>(m_styleCombo->currentData().toInt());
+	p.section = static_cast<GrooveSection>(m_sectionCombo->currentData().toInt());
 	p.complexity = m_xyPad->complexity();
 	p.intensity = m_xyPad->intensity();
 	p.swing = static_cast<float>(m_swingSlider->value()) / 100.0f;
@@ -506,145 +474,123 @@ GrooveParams GrooveDesignerDialog::currentParams() const
 	return p;
 }
 
-PatternDrumMapping GrooveDesignerDialog::currentPatternMapping() const
-{
-	PatternDrumMapping mapping;
-	auto* ps = Engine::patternStore();
-	if (!ps) { return mapping; }
-
-	const auto& tracks = ps->tracks();
-	for (int i = 0; i < kDrumRoleCount; ++i)
-	{
-		QComboBox* combo = m_roleCombos[i];
-		if (!combo || combo->count() == 0) { continue; }
-		const quintptr ptr = combo->currentData().value<quintptr>();
-		auto* candidate = reinterpret_cast<InstrumentTrack*>(ptr);
-		if (candidate && std::ranges::find(tracks, static_cast<Track*>(candidate)) != tracks.end())
-		{
-			mapping.setTrackForRole(static_cast<DrumRole>(i), candidate);
-		}
-	}
-	return mapping;
-}
-
 void GrooveDesignerDialog::refreshSources()
 {
-	refreshPatternTrackCombos();
-	refreshSongTrackList();
+	refreshPatternList();
+	refreshDrumTrackList(selectedDrumTrack());
 }
 
-void GrooveDesignerDialog::refreshPatternTrackCombos(const PatternDrumMapping* overrideMapping)
+void GrooveDesignerDialog::refreshPatternList(int selectPattern)
 {
+	m_updatingUi = true;
+	m_patternCombo->clear();
+
 	auto* ps = Engine::patternStore();
-	if (!ps) { return; }
-
-	m_updatingUi = true;
-
-	const int curPat = std::max(0, ps->currentPattern());
-	m_patternInfoLabel->setText(tr("Active Pattern: Pattern %1").arg(curPat));
-
-	// Preserve current selections unless an explicit overrideMapping is supplied or nothing is mapped yet
-	PatternDrumMapping desired = overrideMapping ? *overrideMapping : currentPatternMapping();
-	if (!overrideMapping && !desired.hasAnyTrack())
+	if (ps)
 	{
-		desired = GrooveGenerator::autoDetectPatternTracks(ps);
-	}
-
-	std::vector<InstrumentTrack*> patternTracks;
-	for (Track* t : ps->tracks())
-	{
-		if (t && t->type() == Track::Type::Instrument)
+		const int count = std::max(1, ps->numOfPatterns());
+		const int current = (selectPattern >= 0) ? selectPattern : std::clamp(ps->currentPattern(), 0, count - 1);
+		for (int i = 0; i < count; ++i)
 		{
-			patternTracks.push_back(static_cast<InstrumentTrack*>(t));
-		}
-	}
-
-	for (int i = 0; i < kDrumRoleCount; ++i)
-	{
-		QComboBox* combo = m_roleCombos[i];
-		if (!combo) { continue; }
-		combo->clear();
-		combo->addItem(tr("(None / Skip)"), QVariant::fromValue<quintptr>(0));
-
-		InstrumentTrack* target = desired.trackForRole(static_cast<DrumRole>(i));
-		int selectIdx = 0;
-		for (InstrumentTrack* it : patternTracks)
-		{
-			const int row = combo->count();
-			combo->addItem(it->name(), QVariant::fromValue(reinterpret_cast<quintptr>(it)));
-			if (target && it == target)
+			QString label = tr("Pattern %1").arg(i);
+			if (auto* pt = PatternTrack::findPatternTrack(i); pt && !pt->name().isEmpty())
 			{
-				selectIdx = row;
+				label = pt->name();
 			}
+			m_patternCombo->addItem(label, i);
 		}
-		combo->setCurrentIndex(selectIdx);
+		m_patternCombo->setCurrentIndex(std::clamp(current, 0, m_patternCombo->count() - 1));
 	}
-
 	m_updatingUi = false;
 }
 
-void GrooveDesignerDialog::refreshSongTrackList(InstrumentTrack* selectTrack)
+void GrooveDesignerDialog::refreshDrumTrackList(InstrumentTrack* selectTrack)
 {
 	m_updatingUi = true;
-	m_songTrackCombo->clear();
-	auto* song = Engine::getSong();
-	if (song)
+	m_drumTrackCombo->clear();
+
+	if (auto* ps = Engine::patternStore())
 	{
-		int selectIdx = 0;
-		for (Track* t : song->tracks())
+		int selectIdx = -1;
+		for (Track* t : ps->tracks())
 		{
-			if (t && t->type() == Track::Type::Instrument)
-			{
-				auto* it = static_cast<InstrumentTrack*>(t);
-				const int row = m_songTrackCombo->count();
-				m_songTrackCombo->addItem(it->name(), QVariant::fromValue(reinterpret_cast<quintptr>(it)));
-				if (selectTrack && it == selectTrack) { selectIdx = row; }
-			}
+			if (!t || t->type() != Track::Type::Instrument) { continue; }
+			auto* it = static_cast<InstrumentTrack*>(t);
+			const bool isDrumRack = it->instrument()
+				&& it->instrument()->descriptor()
+				&& it->instrument()->descriptor()->name
+				&& QLatin1String(it->instrument()->descriptor()->name) == QLatin1String("drumrack");
+			if (!isDrumRack) { continue; }
+
+			const int row = m_drumTrackCombo->count();
+			m_drumTrackCombo->addItem(it->name(), QVariant::fromValue(reinterpret_cast<quintptr>(it)));
+			if (selectTrack && it == selectTrack) { selectIdx = row; }
 		}
-		if (m_songTrackCombo->count() > 0)
+		if (m_drumTrackCombo->count() == 0)
 		{
-			m_songTrackCombo->setCurrentIndex(selectIdx);
+			m_drumTrackCombo->addItem(tr("(No DrumRack — click + New DrumRack)"), QVariant::fromValue(quintptr{0}));
+		}
+		else
+		{
+			m_drumTrackCombo->setCurrentIndex(selectIdx >= 0 ? selectIdx : 0);
 		}
 	}
 	m_updatingUi = false;
 }
 
-InstrumentTrack* GrooveDesignerDialog::selectedSongTrack() const
+InstrumentTrack* GrooveDesignerDialog::selectedDrumTrack() const
 {
-	if (m_songTrackCombo->count() == 0) { return nullptr; }
-	const quintptr ptr = m_songTrackCombo->currentData().value<quintptr>();
+	if (!m_drumTrackCombo || m_drumTrackCombo->count() == 0) { return nullptr; }
+	const quintptr ptr = m_drumTrackCombo->currentData().value<quintptr>();
+	if (ptr == 0) { return nullptr; }
 	auto* target = reinterpret_cast<InstrumentTrack*>(ptr);
-	auto* song = Engine::getSong();
-	if (!song) { return nullptr; }
-	for (Track* t : song->tracks())
+	auto* ps = Engine::patternStore();
+	if (!ps) { return nullptr; }
+	for (Track* t : ps->tracks())
 	{
 		if (t == target) { return target; }
 	}
 	return nullptr;
 }
 
-void GrooveDesignerDialog::updateStyleKitButtonLabel()
+void GrooveDesignerDialog::onPatternChanged(int)
 {
-	const auto style = static_cast<GrooveStyle>(m_styleCombo->currentData().toInt());
-	const auto preset = GrooveGenerator::kitPresetForStyle(style);
-	m_loadKitBtn->setText(tr("Load %1").arg(preset.kitName));
-	m_loadKitBtn->setToolTip(
-		tr("Load 5 bundled %1 drum samples into the Pattern Editor and map all Groove Designer lanes")
-			.arg(preset.category));
+	if (m_updatingUi) { return; }
+	auto* ps = Engine::patternStore();
+	if (!ps || m_patternCombo->count() == 0) { return; }
+	const int pat = std::max(0, m_patternCombo->currentData().toInt());
+	ps->setCurrentPattern(pat);
 }
 
-void GrooveDesignerDialog::onTargetModeChanged(int)
+void GrooveDesignerDialog::onNewPatternClicked()
 {
-	const bool isPattern = (currentTargetMode() == TargetMode::PatternEditor);
-	m_patternMapBox->setVisible(isPattern);
-	m_songTargetWidget->setVisible(!isPattern);
-	m_startBarSpin->setVisible(!isPattern);
-	m_playBtn->setVisible(isPattern);
-	m_applyBtn->setText(isPattern ? tr("Apply to Pattern") : tr("Apply to Track"));
-	m_liveApplyCheck->setText(isPattern
-		? tr("Live-update Pattern steps while dragging")
-		: tr("Live-update selected Song track while dragging"));
-	refreshSources();
+	auto* song = Engine::getSong();
+	auto* ps = Engine::patternStore();
+	if (!song || !ps) { return; }
+
+	song->addPatternTrack();
+	const int newPat = std::max(0, ps->numOfPatterns() - 1);
+	const GrooveParams params = currentParams();
+	const auto secInfo = GrooveGenerator::sectionInfo(params.section);
+	if (auto* pt = PatternTrack::findPatternTrack(newPat))
+	{
+		pt->setName(QStringLiteral("Pattern %1 - %2").arg(newPat).arg(secInfo.displayName));
+	}
+	ps->setCurrentPattern(newPat);
+	refreshPatternList(newPat);
+
+	InstrumentTrack* track = selectedDrumTrack();
+	if (!track)
+	{
+		track = GrooveGenerator::createPatternDrumRackTrack(ps, params.style);
+		refreshDrumTrackList(track);
+	}
+	if (track)
+	{
+		const int count = GrooveGenerator::applyToPatternDrumRack(ps, newPat, track, params);
+		m_statusLabel->setText(tr("Created Pattern %1 (%2) with %3 hits")
+			.arg(newPat).arg(secInfo.displayName).arg(count));
+	}
 }
 
 void GrooveDesignerDialog::onStyleChanged(int)
@@ -652,7 +598,6 @@ void GrooveDesignerDialog::onStyleChanged(int)
 	const auto style = static_cast<GrooveStyle>(m_styleCombo->currentData().toInt());
 	const auto info = GrooveGenerator::styleInfo(style);
 	m_styleDescLabel->setText(info.description);
-	updateStyleKitButtonLabel();
 
 	m_updatingUi = true;
 	m_swingSlider->setValue(static_cast<int>(std::lround(info.defaultSwing * 100.0f)));
@@ -668,25 +613,20 @@ void GrooveDesignerDialog::onParamsEdited()
 
 	if (m_liveApplyCheck && m_liveApplyCheck->isChecked())
 	{
-		if (currentTargetMode() == TargetMode::PatternEditor)
+		auto* ps = Engine::patternStore();
+		if (ps)
 		{
-			auto* ps = Engine::patternStore();
-			const PatternDrumMapping mapping = currentPatternMapping();
-			if (ps && mapping.hasAnyTrack())
+			if (InstrumentTrack* track = selectedDrumTrack())
 			{
 				const int pat = std::max(0, ps->currentPattern());
-				const int hits = GrooveGenerator::applyToPattern(ps, pat, currentParams(), mapping);
-				m_statusLabel->setText(tr("Live-updated Pattern %1 (%2 step hits)").arg(pat).arg(hits));
+				const int count = GrooveGenerator::applyToPatternDrumRack(ps, pat, track, currentParams());
+				m_statusLabel->setText(tr("Live-updated Pattern %1 on '%2' (%3 hits)")
+					.arg(pat).arg(track->name()).arg(count));
 			}
 			else
 			{
-				m_statusLabel->setText(tr("Map Pattern tracks above or click '%1'").arg(m_loadKitBtn->text()));
+				m_statusLabel->setText(tr("Click '+ New DrumRack' or 'Apply to Pattern' to create a DrumRack"));
 			}
-		}
-		else if (InstrumentTrack* track = selectedSongTrack())
-		{
-			const int count = GrooveGenerator::applyToTrack(track, currentParams(), m_startBarSpin->value() - 1);
-			m_statusLabel->setText(tr("Live-updated '%1' (%2 hits)").arg(track->name()).arg(count));
 		}
 	}
 }
@@ -694,39 +634,6 @@ void GrooveDesignerDialog::onParamsEdited()
 void GrooveDesignerDialog::onMutateClicked()
 {
 	++m_seed;
-	onParamsEdited();
-}
-
-void GrooveDesignerDialog::onLoadStyleKitClicked()
-{
-	auto* ps = Engine::patternStore();
-	if (!ps) { return; }
-
-	const GrooveParams params = currentParams();
-	const auto preset = GrooveGenerator::kitPresetForStyle(params.style);
-	const PatternDrumMapping mapping = GrooveGenerator::loadStyleDrumKit(ps, params.style, false);
-	refreshPatternTrackCombos(&mapping);
-
-	const int pat = std::max(0, ps->currentPattern());
-	const int hits = GrooveGenerator::applyToPattern(ps, pat, params, mapping);
-	m_statusLabel->setText(
-		tr("Loaded %1 into Pattern %2 (%3 step hits)").arg(preset.kitName).arg(pat).arg(hits));
-}
-
-void GrooveDesignerDialog::onAutoMapClicked()
-{
-	auto* ps = Engine::patternStore();
-	if (!ps) { return; }
-
-	const PatternDrumMapping detected = GrooveGenerator::autoDetectPatternTracks(ps);
-	refreshPatternTrackCombos(&detected);
-
-	int mappedCount = 0;
-	for (int i = 0; i < kDrumRoleCount; ++i)
-	{
-		if (detected.trackForRole(static_cast<DrumRole>(i)) != nullptr) { ++mappedCount; }
-	}
-	m_statusLabel->setText(tr("Auto-mapped %1 Pattern track(s)").arg(mappedCount));
 	onParamsEdited();
 }
 
@@ -741,14 +648,12 @@ void GrooveDesignerDialog::onPlayToggleClicked()
 	}
 	else
 	{
-		// Ensure Pattern Editor has the current groove applied before starting audition
-		if (currentTargetMode() == TargetMode::PatternEditor)
+		auto* ps = Engine::patternStore();
+		if (ps)
 		{
-			auto* ps = Engine::patternStore();
-			const PatternDrumMapping mapping = currentPatternMapping();
-			if (ps && mapping.hasAnyTrack())
+			if (InstrumentTrack* track = selectedDrumTrack())
 			{
-				GrooveGenerator::applyToPattern(ps, std::max(0, ps->currentPattern()), currentParams(), mapping);
+				GrooveGenerator::applyToPatternDrumRack(ps, std::max(0, ps->currentPattern()), track, currentParams());
 			}
 		}
 		song->playPattern();
@@ -766,59 +671,35 @@ void GrooveDesignerDialog::updatePlayButtonState()
 
 void GrooveDesignerDialog::onApplyClicked()
 {
-	if (currentTargetMode() == TargetMode::PatternEditor)
-	{
-		auto* ps = Engine::patternStore();
-		if (!ps) { return; }
+	auto* ps = Engine::patternStore();
+	if (!ps) { return; }
 
-		PatternDrumMapping mapping = currentPatternMapping();
-		if (!mapping.hasAnyTrack())
-		{
-			onLoadStyleKitClicked();
-			return;
-		}
-		const int pat = std::max(0, ps->currentPattern());
-		const int hits = GrooveGenerator::applyToPattern(ps, pat, currentParams(), mapping);
-		m_statusLabel->setText(tr("Applied %1 step hits to Pattern %2").arg(hits).arg(pat));
-	}
-	else
+	InstrumentTrack* track = selectedDrumTrack();
+	if (!track)
 	{
-		InstrumentTrack* track = selectedSongTrack();
-		if (!track)
-		{
-			onNewSongGmTrackClicked();
-			return;
-		}
-		const int count = GrooveGenerator::applyToTrack(track, currentParams(), m_startBarSpin->value() - 1);
-		m_statusLabel->setText(tr("Applied %1 hits to '%2'").arg(count).arg(track->name()));
+		onNewDrumRackClicked();
+		return;
 	}
+	const int pat = std::max(0, ps->currentPattern());
+	const int count = GrooveGenerator::applyToPatternDrumRack(ps, pat, track, currentParams());
+	m_statusLabel->setText(tr("Applied %1 hits to Pattern %2 on '%3'").arg(count).arg(pat).arg(track->name()));
 }
 
-void GrooveDesignerDialog::onNewSongGmTrackClicked()
+void GrooveDesignerDialog::onNewDrumRackClicked()
 {
-	auto* song = Engine::getSong();
-	if (!song) { return; }
-
-	auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
-	if (!track) { return; }
+	auto* ps = Engine::patternStore();
+	if (!ps) { return; }
 
 	const GrooveParams params = currentParams();
-	const auto info = GrooveGenerator::styleInfo(params.style);
+	InstrumentTrack* track = GrooveGenerator::createPatternDrumRackTrack(ps, params.style);
+	if (!track) { return; }
 
-	const QString sf2 = ConfigManager::inst()->sf2File();
-	if (!sf2.isEmpty() && QFileInfo::exists(sf2))
-	{
-		track->loadInstrument(QStringLiteral("sf2player"));
-	}
-	else
-	{
-		track->loadInstrument(QStringLiteral("kicker"));
-	}
-	track->setName(tr("%1 Drums").arg(info.displayName));
-
-	const int count = GrooveGenerator::applyToTrack(track, params, m_startBarSpin->value() - 1);
-	refreshSongTrackList(track);
-	m_statusLabel->setText(tr("Created '%1' with %2 hits").arg(track->name()).arg(count));
+	const int pat = std::max(0, ps->currentPattern());
+	const int count = GrooveGenerator::applyToPatternDrumRack(ps, pat, track, params);
+	refreshPatternList(pat);
+	refreshDrumTrackList(track);
+	m_statusLabel->setText(tr("Created '%1' in Pattern Editor (%2 hits on Pattern %3)")
+		.arg(track->name()).arg(count).arg(pat));
 }
 
 void GrooveDesignerDialog::refreshPreview()

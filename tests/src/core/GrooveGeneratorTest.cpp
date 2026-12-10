@@ -48,7 +48,7 @@ private slots:
 	void allFiveStylesGenerateValidNotes()
 	{
 		const auto allStyles = GrooveGenerator::styles();
-		QCOMPARE(allStyles.size(), size_t{5});
+		QCOMPARE(allStyles.size(), size_t{8});
 
 		for (const auto& info : allStyles)
 		{
@@ -274,6 +274,131 @@ private slots:
 		const int hits1Bar = GrooveGenerator::applyToPattern(ps, 0, gp, completed);
 		QVERIFY(hits1Bar >= 8);
 		QCOMPARE(static_cast<MidiClip*>(completed.kick->getClip(0))->stepCount(), 16);
+
+		Engine::getSong()->clearProject();
+	}
+
+	void bluesTripletGridAndSeedMutationsDiffer()
+	{
+		// Blues uses native 12/8 triplet steps (16-tick intervals: 0, 16, 32, 48, ...)
+		GrooveParams blues;
+		blues.style = GrooveStyle::Blues;
+		blues.complexity = 0.6f;
+		blues.intensity = 0.75f;
+		blues.humanize = 0.0f;
+		blues.fillAmount = 0.0f;
+		blues.bars = 2;
+		blues.seed = 1;
+
+		const auto bluesNotes = GrooveGenerator::generate(blues);
+		QVERIFY(bluesNotes.size() >= 16);
+		bool hasTripletOffbeat = false;
+		for (const auto& n : bluesNotes)
+		{
+			if ((n.startTick % 192) == 32 || (n.startTick % 192) == 80 || (n.startTick % 192) == 128)
+			{
+				hasTripletOffbeat = true;
+			}
+		}
+		QVERIFY(hasTripletOffbeat);
+
+		// Mutate (seed 1 vs 2 vs 3) must produce genuinely distinct patterns
+		auto signature = [](const std::vector<GrooveNote>& notes) {
+			QString out;
+			for (const auto& n : notes)
+			{
+				out += QStringLiteral("%1:%2,").arg(n.key).arg(n.startTick);
+			}
+			return out;
+		};
+
+		GrooveParams s1 = blues;
+		s1.style = GrooveStyle::Rock;
+		s1.seed = 1;
+		GrooveParams s2 = s1; s2.seed = 2;
+		GrooveParams s3 = s1; s3.seed = 3;
+
+		const QString sig1 = signature(GrooveGenerator::generate(s1));
+		const QString sig2 = signature(GrooveGenerator::generate(s2));
+		const QString sig3 = signature(GrooveGenerator::generate(s3));
+		QVERIFY(sig1 != sig2);
+		QVERIFY(sig2 != sig3);
+		QVERIFY(sig1 != sig3);
+	}
+
+	void sectionsTransitionsAndDrumRackMapping()
+	{
+		QCOMPARE(GrooveGenerator::sections().size(), size_t{6});
+		bool found = false;
+		QCOMPARE(GrooveGenerator::sectionFromId(QStringLiteral("transition"), &found), GrooveSection::Transition);
+		QVERIFY(found);
+		QCOMPARE(GrooveGenerator::sectionFromId(QStringLiteral("bridge"), &found), GrooveSection::Bridge);
+		QVERIFY(found);
+
+		GrooveParams base;
+		base.style = GrooveStyle::House;
+		base.complexity = 0.6f;
+		base.intensity = 0.75f;
+		base.humanize = 0.0f;
+		base.bars = 2;
+		base.drumRackMapping = true;
+
+		for (const auto& sinfo : GrooveGenerator::sections())
+		{
+			GrooveParams p = base;
+			p.section = sinfo.section;
+			const auto notes = GrooveGenerator::generate(p);
+			QVERIFY(!notes.empty());
+			for (const auto& n : notes)
+			{
+				// All DrumRack-mapped notes must land cleanly on DrumRack's 16 pads (36..51)
+				QVERIFY(n.key >= 36 && n.key <= 51);
+			}
+		}
+
+		// Breakdown drops kick on bar 0; Chorus emits downbeat crash (DrumRack pad 48)
+		GrooveParams chorus = base;
+		chorus.section = GrooveSection::Chorus;
+		const auto chorusNotes = GrooveGenerator::generate(chorus);
+		bool hasDrumRackCrash = false;
+		for (const auto& n : chorusNotes)
+		{
+			if (n.startTick == 0 && n.key == 48) { hasDrumRackCrash = true; }
+		}
+		QVERIFY(hasDrumRackCrash);
+
+		GrooveParams breakdown = base;
+		breakdown.section = GrooveSection::Breakdown;
+		const auto bdNotes = GrooveGenerator::generate(breakdown);
+		bool hasBar0Kick = false;
+		for (const auto& n : bdNotes)
+		{
+			if (n.startTick < 192 && n.key == 36) { hasBar0Kick = true; }
+		}
+		QVERIFY(!hasBar0Kick);
+
+		// Pattern Editor DrumRack track: applying Verse (2 bars) to Pattern 0 and Chorus (4 bars) to Pattern 1
+		Engine::getSong()->clearProject();
+		auto* ps = Engine::patternStore();
+		QVERIFY(ps != nullptr);
+		auto* drTrack = GrooveGenerator::createPatternDrumRackTrack(ps, GrooveStyle::Blues);
+		QVERIFY(drTrack != nullptr);
+
+		GrooveParams verse;
+		verse.style = GrooveStyle::Blues;
+		verse.section = GrooveSection::Main;
+		verse.bars = 2;
+		const int verseHits = GrooveGenerator::applyToPatternDrumRack(ps, 0, drTrack, verse);
+		QVERIFY(verseHits >= 12);
+		QCOMPARE(ps->lengthOfPattern(0), bar_t{2});
+
+		GrooveParams chorusPat;
+		chorusPat.style = GrooveStyle::Blues;
+		chorusPat.section = GrooveSection::Chorus;
+		chorusPat.bars = 4;
+		const int chorusHits = GrooveGenerator::applyToPatternDrumRack(ps, 1, drTrack, chorusPat);
+		QVERIFY(chorusHits >= 24);
+		QCOMPARE(ps->lengthOfPattern(1), bar_t{4});
 
 		Engine::getSong()->clearProject();
 	}

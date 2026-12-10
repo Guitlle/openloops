@@ -85,57 +85,41 @@ class GrooveDesignerDialog : public QDialog
 {
 	Q_OBJECT
 public:
-	enum class TargetMode
-	{
-		PatternEditor = 0,
-		SongEditorGmTrack = 1
-	};
-
 	explicit GrooveDesignerDialog(QWidget* parent = nullptr);
 
 	GrooveParams currentParams() const;
-	PatternDrumMapping currentPatternMapping() const;
 
 	void refreshSources();
+	void selectDrumTrack(InstrumentTrack* track);
 
 protected:
 	void showEvent(QShowEvent* event) override;
 
 private slots:
-	void onTargetModeChanged(int idx);
+	void onPatternChanged(int idx);
+	void onNewPatternClicked();
 	void onStyleChanged(int idx);
 	void onParamsEdited();
 	void onMutateClicked();
-	void onLoadStyleKitClicked();
-	void onAutoMapClicked();
 	void onPlayToggleClicked();
 	void onApplyClicked();
-	void onNewSongGmTrackClicked();
+	void onNewDrumRackClicked();
 	void updatePlayButtonState();
 
 private:
-	TargetMode currentTargetMode() const;
-	void refreshPatternTrackCombos(const PatternDrumMapping* overrideMapping = nullptr);
-	void refreshSongTrackList(InstrumentTrack* selectTrack = nullptr);
-	InstrumentTrack* selectedSongTrack() const;
+	void refreshPatternList(int selectPattern = -1);
+	void refreshDrumTrackList(InstrumentTrack* selectTrack = nullptr);
+	InstrumentTrack* selectedDrumTrack() const;
 	void refreshPreview();
-	void updateStyleKitButtonLabel();
 
-	QComboBox* m_targetModeCombo = nullptr;
+	QComboBox* m_patternCombo = nullptr;
+	QPushButton* m_newPatternBtn = nullptr;
+	QComboBox* m_drumTrackCombo = nullptr;
+	QPushButton* m_newDrumRackBtn = nullptr;
+
 	QComboBox* m_styleCombo = nullptr;
+	QComboBox* m_sectionCombo = nullptr;
 	QLabel* m_styleDescLabel = nullptr;
-
-	// Pattern Editor multi-track target UI
-	QGroupBox* m_patternMapBox = nullptr;
-	QLabel* m_patternInfoLabel = nullptr;
-	QPushButton* m_loadKitBtn = nullptr;
-	QPushButton* m_autoMapBtn = nullptr;
-	std::array<QComboBox*, kDrumRoleCount> m_roleCombos{};
-
-	// Song Editor single GM track target UI (optional mode)
-	QWidget* m_songTargetWidget = nullptr;
-	QComboBox* m_songTrackCombo = nullptr;
-	QPushButton* m_newGmTrackBtn = nullptr;
 
 	GrooveXYPad* m_xyPad = nullptr;
 	GroovePreviewStrip* m_previewStrip = nullptr;
@@ -145,7 +129,6 @@ private:
 	QSlider* m_humanizeSlider = nullptr;
 	QSlider* m_fillSlider = nullptr;
 	QComboBox* m_barsCombo = nullptr;
-	QSpinBox* m_startBarSpin = nullptr;
 
 	QCheckBox* m_kickCheck = nullptr;
 	QCheckBox* m_snareCheck = nullptr;
