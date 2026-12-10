@@ -42,7 +42,7 @@
 namespace lmms
 {
 
-float Engine::s_framesPerTick;
+std::atomic<float> Engine::s_framesPerTick{44100.0f * 60.0f * 4.0f / DefaultTicksPerBar / DefaultTempo};
 AudioEngine* Engine::s_audioEngine = nullptr;
 Mixer * Engine::s_mixer = nullptr;
 PatternStore * Engine::s_patternStore = nullptr;
@@ -143,8 +143,9 @@ void Engine::destroy()
 
 float Engine::framesPerTick(sample_rate_t sampleRate)
 {
-	return sampleRate * 60.0f * 4 /
-			DefaultTicksPerBar / s_song->getTempo();
+	const float sr = static_cast<float>(std::max<sample_rate_t>(1, sampleRate));
+	const float bpm = static_cast<float>(std::max<bpm_t>(1, s_song ? s_song->getTempo() : DefaultTempo));
+	return sr * 60.0f * 4.0f / DefaultTicksPerBar / bpm;
 }
 
 
@@ -152,7 +153,8 @@ float Engine::framesPerTick(sample_rate_t sampleRate)
 
 void Engine::updateFramesPerTick()
 {
-	s_framesPerTick = s_audioEngine->outputSampleRate() * 60.0f * 4 / DefaultTicksPerBar / s_song->getTempo();
+	const sample_rate_t sr = s_audioEngine ? s_audioEngine->outputSampleRate() : 44100;
+	s_framesPerTick.store(framesPerTick(sr), std::memory_order_relaxed);
 }
 
 

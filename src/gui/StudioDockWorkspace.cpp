@@ -867,26 +867,28 @@ void StudioDockWorkspace::showPaneContextMenu(Pane pane, const QPoint& globalPos
 		}
 	}
 
+	QPointer<StudioDockWorkspace> self(this);
+
 	if (targetId != PanelId::Count)
 	{
-		auto* moveLeft = menu.addAction(tr("Move to Left Pane"), [this, targetId]() {
-			movePanelToPane(targetId, Pane::Left);
+		auto* moveLeft = menu.addAction(tr("Move to Left Pane"), [self, targetId]() {
+			if (self) { self->movePanelToPane(targetId, Pane::Left); }
 		});
 		moveLeft->setEnabled(pane != Pane::Left);
 
-		auto* moveRight = menu.addAction(tr("Move to Right Pane"), [this, targetId]() {
-			movePanelToPane(targetId, Pane::Right);
+		auto* moveRight = menu.addAction(tr("Move to Right Pane"), [self, targetId]() {
+			if (self) { self->movePanelToPane(targetId, Pane::Right); }
 		});
 		moveRight->setEnabled(pane != Pane::Right);
 
-		auto* moveBottom = menu.addAction(tr("Move to Bottom Pane"), [this, targetId]() {
-			movePanelToPane(targetId, Pane::Bottom);
+		auto* moveBottom = menu.addAction(tr("Move to Bottom Pane"), [self, targetId]() {
+			if (self) { self->movePanelToPane(targetId, Pane::Bottom); }
 		});
 		moveBottom->setEnabled(pane != Pane::Bottom);
 
 		menu.addSeparator();
-		menu.addAction(tr("Hide Panel"), [this, targetId]() {
-			movePanelToPane(targetId, Pane::Hidden);
+		menu.addAction(tr("Hide Panel"), [self, targetId]() {
+			if (self) { self->movePanelToPane(targetId, Pane::Hidden); }
 		});
 		menu.addSeparator();
 	}
@@ -929,8 +931,8 @@ void StudioDockWorkspace::showPaneContextMenu(Pane pane, const QPoint& globalPos
 		const auto id = static_cast<PanelId>(i);
 		const PanelEntry& entry = m_panels[static_cast<size_t>(i)];
 		if (!entry.widget || isVisiblePane(entry.pane)) { continue; }
-		openMenu->addAction(entry.icon, entry.title, [this, id, pane]() {
-			movePanelToPane(id, pane);
+		openMenu->addAction(entry.icon, entry.title, [self, id, pane]() {
+			if (self) { self->movePanelToPane(id, pane); }
 		});
 		++hiddenCount;
 	}

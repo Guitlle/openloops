@@ -74,6 +74,9 @@ public:
 	//! Hot-switch the active capture device/source without restarting the app.
 	virtual bool setCaptureDevice(const QString& deviceName, QString* errorOut = nullptr);
 
+	//! Lazily initialize and start audio capture if the backend defers opening the microphone until needed.
+	virtual bool ensureCaptureReady() { return m_supportsCapture; }
+
 	inline sample_rate_t sampleRate() const
 	{
 		return m_sampleRate;

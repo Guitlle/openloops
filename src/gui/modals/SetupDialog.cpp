@@ -557,14 +557,21 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 
 	// If no preferred audio device is saved, save the current one.
 	QString audioDevName = ConfigManager::inst()->value("audioengine", "audiodev");
-	if (m_audioInterfaces->findText(audioDevName) < 0)
+	if (!m_audioIfaceSetupWidgets.contains(audioDevName))
 	{
 		audioDevName = Engine::audioEngine()->audioDevName();
 		ConfigManager::inst()->setValue("audioengine", "audiodev", audioDevName);
 	}
-	m_audioInterfaces->
-		setCurrentIndex(m_audioInterfaces->findText(audioDevName));
-	m_audioIfaceSetupWidgets[audioDevName]->show();
+	const QString translatedAudioDev = AudioDeviceSetupWidget::tr(audioDevName.toUtf8());
+	const int audioIdx = m_audioInterfaces->findText(translatedAudioDev);
+	if (audioIdx >= 0)
+	{
+		m_audioInterfaces->setCurrentIndex(audioIdx);
+	}
+	if (auto* w = m_audioIfaceSetupWidgets.value(audioDevName, nullptr))
+	{
+		w->show();
+	}
 
 	connect(m_audioInterfaces, &QComboBox::textActivated, this, &SetupDialog::audioInterfaceChanged);
 
@@ -729,13 +736,21 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	}
 
 	QString midiDevName = ConfigManager::inst()->value("audioengine", "mididev");
-	if (m_midiInterfaces->findText(midiDevName) < 0)
+	if (!m_midiIfaceSetupWidgets.contains(midiDevName))
 	{
 		midiDevName = Engine::audioEngine()->midiClientName();
 		ConfigManager::inst()->setValue("audioengine", "mididev", midiDevName);
 	}
-	m_midiInterfaces->setCurrentIndex(m_midiInterfaces->findText(midiDevName));
-	m_midiIfaceSetupWidgets[midiDevName]->show();
+	const QString translatedMidiDev = MidiSetupWidget::tr(midiDevName.toUtf8());
+	const int midiIdx = m_midiInterfaces->findText(translatedMidiDev);
+	if (midiIdx >= 0)
+	{
+		m_midiInterfaces->setCurrentIndex(midiIdx);
+	}
+	if (auto* w = m_midiIfaceSetupWidgets.value(midiDevName, nullptr))
+	{
+		w->show();
+	}
 
 	connect(m_midiInterfaces, &QComboBox::textActivated, this, &SetupDialog::midiInterfaceChanged);
 
@@ -1234,10 +1249,13 @@ void SetupDialog::audioInterfaceChanged(const QString & iface)
 	for(AswMap::iterator it = m_audioIfaceSetupWidgets.begin();
 		it != m_audioIfaceSetupWidgets.end(); ++it)
 	{
-		it.value()->hide();
+		if (it.value()) { it.value()->hide(); }
 	}
 
-	m_audioIfaceSetupWidgets[m_audioIfaceNames[iface]]->show();
+	if (auto* w = m_audioIfaceSetupWidgets.value(m_audioIfaceNames.value(iface), nullptr))
+	{
+		w->show();
+	}
 }
 
 
@@ -1305,10 +1323,13 @@ void SetupDialog::midiInterfaceChanged(const QString & iface)
 	for(MswMap::iterator it = m_midiIfaceSetupWidgets.begin();
 		it != m_midiIfaceSetupWidgets.end(); ++it)
 	{
-		it.value()->hide();
+		if (it.value()) { it.value()->hide(); }
 	}
 
-	m_midiIfaceSetupWidgets[m_midiIfaceNames[iface]]->show();
+	if (auto* w = m_midiIfaceSetupWidgets.value(m_midiIfaceNames.value(iface), nullptr))
+	{
+		w->show();
+	}
 }
 
 void SetupDialog::toggleMidiAutoQuantization(bool enabled)

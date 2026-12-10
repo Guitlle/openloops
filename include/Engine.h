@@ -25,6 +25,7 @@
 #ifndef LMMS_ENGINE_H
 #define LMMS_ENGINE_H
 
+#include <atomic>
 #include <QString>
 #include <QObject>
 
@@ -105,7 +106,7 @@ public:
 
 	static float framesPerTick()
 	{
-		return s_framesPerTick;
+		return s_framesPerTick.load(std::memory_order_relaxed);
 	}
 
 	static float framesPerTick(sample_rate_t sample_rate);
@@ -139,7 +140,7 @@ private:
 		delete tmp;
 	}
 
-	static float s_framesPerTick;
+	static std::atomic<float> s_framesPerTick;
 
 	// core
 	static AudioEngine *s_audioEngine;

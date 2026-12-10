@@ -83,6 +83,7 @@ public:
 	QStringList availableCaptureDevices() const override;
 	QString currentCaptureDevice() const override;
 	bool setCaptureDevice(const QString& deviceName, QString* errorOut = nullptr) override;
+	bool ensureCaptureReady() override;
 	f_cnt_t estimatedRoundTripLatencyFrames() const override
 	{
 		return static_cast<f_cnt_t>(m_bufferSize + m_capturePeriodSize * 2)
@@ -121,6 +122,7 @@ private:
 
 	snd_pcm_uframes_t m_bufferSize;
 	snd_pcm_uframes_t m_periodSize;
+	bool m_playbackIsFloat = true;
 
 	snd_pcm_hw_params_t * m_hwParams;
 	snd_pcm_sw_params_t * m_swParams;

@@ -39,6 +39,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPainter>
+#include <QPointer>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QVBoxLayout>
@@ -189,10 +190,15 @@ void MidiClipView::resetName() { m_clip->setName(""); }
 
 void MidiClipView::changeName()
 {
+	if (!m_clip) { return; }
 	QString s = m_clip->name();
+	QPointer<MidiClip> clipGuard(m_clip);
 	RenameDialog rename_dlg( s );
 	rename_dlg.exec();
-	m_clip->setName( s );
+	if (clipGuard)
+	{
+		clipGuard->setName( s );
+	}
 }
 
 
@@ -592,18 +598,21 @@ void MidiClipView::openEuclideanDialog()
 	connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
 	root->addWidget(buttons);
 
-	if (dlg.exec() == QDialog::Accepted)
+	QPointer<MidiClipView> self(this);
+	QPointer<MidiClip> clipGuard(m_clip);
+	if (dlg.exec() == QDialog::Accepted && clipGuard)
 	{
-		m_clip->applyEuclidean(hitsSpin->value(), stepsSpin->value(), rotSpin->value(),
+		clipGuard->applyEuclidean(hitsSpin->value(), stepsSpin->value(), rotSpin->value(),
 			static_cast<volume_t>(velSpin->value()));
 		Engine::getSong()->setModified();
-		update();
+		if (self) { self->update(); }
 	}
 }
 
 
 void MidiClipView::copyStepsAsAscii()
 {
+	if (!m_clip) { return; }
 	if (QClipboard* cb = QApplication::clipboard())
 	{
 		cb->setText(m_clip->toAsciiPattern(true));
@@ -613,6 +622,7 @@ void MidiClipView::copyStepsAsAscii()
 
 void MidiClipView::openPasteAsciiDialog()
 {
+	if (!m_clip) { return; }
 	QDialog dlg(this);
 	dlg.setWindowTitle(tr("Edit Steps as ASCII Pattern"));
 	dlg.setMinimumWidth(420);
@@ -656,12 +666,14 @@ void MidiClipView::openPasteAsciiDialog()
 	connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
 	root->addWidget(buttons);
 
-	if (dlg.exec() == QDialog::Accepted)
+	QPointer<MidiClipView> self(this);
+	QPointer<MidiClip> clipGuard(m_clip);
+	if (dlg.exec() == QDialog::Accepted && clipGuard)
 	{
-		if (m_clip->applyAsciiPattern(edit->text()))
+		if (clipGuard->applyAsciiPattern(edit->text()))
 		{
 			Engine::getSong()->setModified();
-			update();
+			if (self) { self->update(); }
 		}
 	}
 }
@@ -1046,6 +1058,46 @@ static int computeNoteRange(int minKey, int maxKey)
 	return (maxKey - minKey) + 1;
 }
 
+void MidiClipView::paintPlayheadOverlay(QPainter& painter)
+{
+	if (!m_clip || m_clip->m_clipType != MidiClip::Type::BeatClip) { return; }
+	const bool displayPattern = fixedClips() || (pixelsPerBar() >= 96 && m_legacySEPattern);
+	if (!displayPattern) { return; }
+
+	Song* song = Engine::getSong();
+	if (!song || song->playMode() != Song::PlayMode::Pattern || !song->isPlaying())
+	{
+		return;
+	}
+
+	const int steps = std::max(1, m_clip->m_steps);
+	const int gridW = stepGridWidth();
+	const tick_t rawTick = song->getPlayPos(Song::PlayMode::Pattern).getTicks();
+	const tick_t loopTicks = std::max<tick_t>(1, m_clip->stepLoopTicks());
+	const tick_t wrappedTick = ((rawTick % loopTicks) + loopTicks) % loopTicks;
+	const int activePlayStep = std::clamp(
+		static_cast<int>((static_cast<int64_t>(wrappedTick) * steps) / loopTicks),
+		0, steps - 1);
+
+	const int x0 = BORDER_WIDTH + static_cast<int>(std::llround(static_cast<double>(activePlayStep) * gridW / steps));
+	const int x1 = BORDER_WIDTH + static_cast<int>(std::llround(static_cast<double>(activePlayStep + 1) * gridW / steps));
+	const double cellW = static_cast<double>(std::max(3, x1 - x0));
+	const double hGap = (cellW >= 14.0) ? 1.5 : 0.75;
+	const int padTop = 3;
+	const int padH = std::max(12, height() - 6);
+	const QRectF padRect(x0 + hGap, padTop, std::max(2.0, cellW - 2.0 * hGap), padH);
+	const double radius = std::min(4.0, padRect.width() * 0.25);
+
+	const bool hasNote = (m_clip->noteAtStep(activePlayStep) != nullptr);
+	painter.save();
+	painter.setRenderHint(QPainter::Antialiasing, true);
+	painter.setBrush(QColor(255, 255, 255, hasNote ? 70 : 40));
+	painter.setPen(QPen(hasNote ? QColor(255, 255, 255, 240) : QColor(0x38, 0xBD, 0xF8, 225), 1.5));
+	painter.drawRoundedRect(padRect, radius, radius);
+	painter.restore();
+}
+
+
 void MidiClipView::paintEvent( QPaintEvent * )
 {
 	QPainter painter( this );
@@ -1053,6 +1105,7 @@ void MidiClipView::paintEvent( QPaintEvent * )
 	if( !needsUpdate() )
 	{
 		painter.drawPixmap( 0, 0, m_paintPixmap );
+		paintPlayheadOverlay(painter);
 		paintHoverHandles(painter);
 		return;
 	}
@@ -1144,18 +1197,6 @@ void MidiClipView::paintEvent( QPaintEvent * )
 		const int padTop = 3;
 		const int padH = std::max(12, height() - 6);
 
-		// Compute per-track wrapped playhead step for polymeter/polyrhythm accuracy
-		int activePlayStep = -1;
-		if (Engine::getSong()->playMode() == Song::PlayMode::Pattern && Engine::getSong()->isPlaying())
-		{
-			const tick_t rawTick = Engine::getSong()->getPlayPos(Song::PlayMode::Pattern).getTicks();
-			const tick_t loopTicks = std::max<tick_t>(1, m_clip->stepLoopTicks());
-			const tick_t wrappedTick = ((rawTick % loopTicks) + loopTicks) % loopTicks;
-			activePlayStep = std::clamp(
-				static_cast<int>((static_cast<int64_t>(wrappedTick) * steps) / loopTicks),
-				0, steps - 1);
-		}
-
 		// Optional track/clip accent color
 		const auto customCol = m_clip->color().has_value()
 			? m_clip->color()
@@ -1180,7 +1221,6 @@ void MidiClipView::paintEvent( QPaintEvent * )
 
 			const bool oddGroup = ((it / groupSize) % 2) == 1;
 			const bool isHovered = (it == m_hoverStep);
-			const bool isAtPlayPos = (it == activePlayStep);
 			const Note* n = m_clip->noteAtStep(it);
 
 			if (n)
@@ -1218,7 +1258,7 @@ void MidiClipView::paintEvent( QPaintEvent * )
 				padGrad.setColorAt(0.0, fillTop);
 				padGrad.setColorAt(1.0, fillBot);
 				p.setBrush(padGrad);
-				p.setPen(QPen(isAtPlayPos ? QColor(255, 255, 255, 235) : fillTop.lighter(125), isAtPlayPos ? 1.5 : 0.9));
+				p.setPen(QPen(fillTop.lighter(125), 0.9));
 				p.drawRoundedRect(padRect, radius, radius);
 
 				// Bottom velocity bar inside the pad
@@ -1251,15 +1291,7 @@ void MidiClipView::paintEvent( QPaintEvent * )
 				}
 
 				p.setBrush(offFill);
-				p.setPen(QPen(isAtPlayPos ? QColor(0x38, 0xBD, 0xF8, 220) : offBorder, isAtPlayPos ? 1.4 : 0.9));
-				p.drawRoundedRect(padRect, radius, radius);
-			}
-
-			// Playhead active-step highlight overlay
-			if (isAtPlayPos)
-			{
-				p.setPen(Qt::NoPen);
-				p.setBrush(QColor(255, 255, 255, n ? 65 : 38));
+				p.setPen(QPen(offBorder, 0.9));
 				p.drawRoundedRect(padRect, radius, radius);
 			}
 		}
@@ -1484,6 +1516,7 @@ void MidiClipView::paintEvent( QPaintEvent * )
 	}
 
 	painter.drawPixmap( 0, 0, m_paintPixmap );
+	paintPlayheadOverlay(painter);
 	paintHoverHandles(painter);
 }
 

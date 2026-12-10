@@ -27,6 +27,9 @@
 
 #ifdef LMMS_HAVE_PULSEAUDIO
 
+#include <algorithm>
+#include <chrono>
+#include <thread>
 #include <QFormLayout>
 #include <QLineEdit>
 
@@ -204,9 +207,19 @@ void AudioPulseAudio::run()
 	}
 	else
 	{
+		const auto periodUs = std::max<int64_t>(1000,
+			static_cast<int64_t>(audioEngine()->framesPerPeriod()) * 1000000LL
+			/ std::max<int64_t>(1, static_cast<int64_t>(sampleRate())));
 		while (AudioDevice::isRunning())
 		{
+			const auto t0 = std::chrono::steady_clock::now();
 			audioEngine()->renderNextPeriod();
+			const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - t0).count();
+			if (elapsedUs < periodUs)
+			{
+				std::this_thread::sleep_for(std::chrono::microseconds(periodUs - elapsedUs));
+			}
 		}
 	}
 

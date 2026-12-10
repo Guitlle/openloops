@@ -107,6 +107,7 @@ protected:
 private:
 	void showStepConfigPopup(const QPoint& globalPos);
 	void notifyPatternEditorActiveClip();
+	void paintPlayheadOverlay(QPainter& painter);
 
 	QPixmap m_stepBtnOn0 = embed::getIconPixmap("step_btn_on_0");
 	QPixmap m_stepBtnOn200 = embed::getIconPixmap("step_btn_on_200");

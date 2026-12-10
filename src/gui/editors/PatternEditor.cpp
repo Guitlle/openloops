@@ -88,7 +88,7 @@ QString compactActionBtnStyle()
 
 
 // ============================================================================
-// StepGraphDrawer — Inline FL-style per-step Velocity / Pan / Pitch / Shift
+// StepGraphDrawer — Inline per-step Velocity / Pan / Pitch / Shift editor
 // ============================================================================
 
 StepGraphDrawer::StepGraphDrawer(PatternEditor* editor, QWidget* parent) :
@@ -844,13 +844,16 @@ void PatternEditor::cloneSteps()
 void PatternEditor::removeSteps()
 {
 	const TrackContainer::TrackList& tl = model()->tracks();
+	const int curPat = m_ps->currentPattern();
 
 	for (const auto& track : tl)
 	{
-		if (track->type() == Track::Type::Instrument)
+		if (track->type() == Track::Type::Instrument && curPat >= 0 && curPat < track->numOfClips())
 		{
-			auto p = static_cast<MidiClip*>(track->getClip(m_ps->currentPattern()));
-			p->removeSteps();
+			if (auto* p = dynamic_cast<MidiClip*>(track->getClip(curPat)))
+			{
+				p->removeSteps();
+			}
 		}
 	}
 	updateMaxSteps();
@@ -972,6 +975,16 @@ void PatternEditor::updatePosition()
 	for (const auto& trackView : trackViews())
 	{
 		trackView->update();
+		if (auto* tcw = trackView->getTrackContentWidget())
+		{
+			for (QObject* child : tcw->children())
+			{
+				if (auto* w = qobject_cast<QWidget*>(child); w && w->isVisible())
+				{
+					w->update();
+				}
+			}
+		}
 	}
 	if (m_stepGraphDrawer && m_stepGraphDrawer->isVisible())
 	{
@@ -1050,18 +1063,22 @@ void PatternEditor::updateMaxSteps()
 void PatternEditor::makeSteps( bool clone )
 {
 	const TrackContainer::TrackList& tl = model()->tracks();
+	const int curPat = m_ps->currentPattern();
 
 	for (const auto& track : tl)
 	{
-		if (track->type() == Track::Type::Instrument)
+		if (track->type() == Track::Type::Instrument && curPat >= 0 && curPat < track->numOfClips())
 		{
-			auto p = static_cast<MidiClip*>(track->getClip(m_ps->currentPattern()));
-			if( clone )
+			if (auto* p = dynamic_cast<MidiClip*>(track->getClip(curPat)))
 			{
-				p->cloneSteps();
-			} else
-			{
-				p->addSteps();
+				if (clone)
+				{
+					p->cloneSteps();
+				}
+				else
+				{
+					p->addSteps();
+				}
 			}
 		}
 	}

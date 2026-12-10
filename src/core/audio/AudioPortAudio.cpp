@@ -118,7 +118,9 @@ AudioPortAudio::AudioPortAudio(bool& successful, AudioEngine* engine)
 	for (auto i = 0; i < numDevices && (inputDeviceIndex == paNoDevice || outputDeviceIndex == paNoDevice); ++i)
 	{
 		const auto deviceInfo = Pa_GetDeviceInfo(i);
+		if (!deviceInfo) { continue; }
 		const auto hostApiInfo = Pa_GetHostApiInfo(deviceInfo->hostApi);
+		if (!hostApiInfo) { continue; }
 		if (deviceInfo->name == inputDeviceName && hostApiInfo->name == backend) { inputDeviceIndex = i; }
 		if (deviceInfo->name == outputDeviceName && hostApiInfo->name == backend) { outputDeviceIndex = i; }
 	}
@@ -127,39 +129,36 @@ AudioPortAudio::AudioPortAudio(bool& successful, AudioEngine* engine)
 	{
 		outputDeviceIndex = Pa_GetDefaultOutputDevice();
 	}
-	if (outputDeviceIndex == paNoDevice)
+	const PaDeviceInfo* outInfo = (outputDeviceIndex != paNoDevice) ? Pa_GetDeviceInfo(outputDeviceIndex) : nullptr;
+	if (!outInfo || outInfo->maxOutputChannels <= 0)
 	{
 		successful = false;
 		return;
 	}
-	if (outputDeviceChannels <= 0)
+	if (outputDeviceChannels <= 0 || outputDeviceChannels > outInfo->maxOutputChannels)
 	{
-		outputDeviceChannels = std::min<int>(DEFAULT_CHANNELS, Pa_GetDeviceInfo(outputDeviceIndex)->maxOutputChannels);
+		outputDeviceChannels = std::min<int>(DEFAULT_CHANNELS, outInfo->maxOutputChannels);
 	}
 
 	if (inputDeviceIndex == paNoDevice && inputDeviceName.isEmpty())
 	{
 		inputDeviceIndex = Pa_GetDefaultInputDevice();
 	}
-	if (inputDeviceIndex != paNoDevice)
+	const PaDeviceInfo* inInfo = (inputDeviceIndex != paNoDevice) ? Pa_GetDeviceInfo(inputDeviceIndex) : nullptr;
+	if (!inInfo || inInfo->maxInputChannels <= 0)
 	{
-		const int maxIn = Pa_GetDeviceInfo(inputDeviceIndex)->maxInputChannels;
-		if (maxIn <= 0)
-		{
-			inputDeviceIndex = paNoDevice;
-		}
-		else if (inputDeviceChannels <= 0 || inputDeviceChannels > maxIn)
-		{
-			inputDeviceChannels = std::min<int>(DEFAULT_CHANNELS, maxIn);
-		}
+		inputDeviceIndex = paNoDevice;
+		inInfo = nullptr;
+	}
+	else if (inputDeviceChannels <= 0 || inputDeviceChannels > inInfo->maxInputChannels)
+	{
+		inputDeviceChannels = std::min<int>(DEFAULT_CHANNELS, inInfo->maxInputChannels);
 	}
 
 	const auto sampleRate = engine->baseSampleRate();
 	const auto framesPerBuffer = engine->framesPerPeriod();
-	const auto inputLatency
-		= inputDeviceIndex == paNoDevice ? 0. : Pa_GetDeviceInfo(inputDeviceIndex)->defaultLowInputLatency;
-	const auto outputLatency
-		= outputDeviceIndex == paNoDevice ? 0. : Pa_GetDeviceInfo(outputDeviceIndex)->defaultLowOutputLatency;
+	const auto inputLatency = inInfo ? inInfo->defaultLowInputLatency : 0.;
+	const auto outputLatency = outInfo->defaultLowOutputLatency;
 
 	const auto inputParameters = PaStreamParameters {
 		.device = inputDeviceIndex,
@@ -204,7 +203,17 @@ AudioPortAudio::AudioPortAudio(bool& successful, AudioEngine* engine)
 
 	err = Pa_OpenStream(&m_paStream, inputParametersPtr, &outputParameters, sampleRate, framesPerBuffer, paNoFlag,
 		&AudioPortAudio::processCallback, this);
-	
+	if (err != paNoError && inputParametersPtr != nullptr)
+	{
+		// Many Linux ALSA/PortAudio devices pass Pa_IsFormatSupported but fail duplex Pa_OpenStream;
+		// fall back cleanly to output-only so playback never fails.
+		m_inputChannels = 0;
+		m_supportsCapture = false;
+		m_currentInputDevice.clear();
+		err = Pa_OpenStream(&m_paStream, nullptr, &outputParameters, sampleRate, framesPerBuffer, paNoFlag,
+			&AudioPortAudio::processCallback, this);
+	}
+
 	if (err != paNoError)
 	{
 		std::cerr << "Pa_OpenStream() failed: " << Pa_GetErrorText(err) << '\n';
@@ -365,7 +374,7 @@ void AudioPortAudio::startProcessingImpl()
 
 void AudioPortAudio::stopProcessingImpl()
 {
-	Pa_StopStream(m_paStream);
+	if (m_paStream) { Pa_StopStream(m_paStream); }
 }
 
 int AudioPortAudio::processCallback(const void* input, void* output, unsigned long frameCount,
@@ -426,7 +435,9 @@ public:
 		layout->addRow(tr("Channels"), m_channelSpinBox);
 
 		connect(m_deviceComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this,
-			[this](int index) { refreshChannels(m_deviceComboBox->itemData(index).toInt()); });
+			[this](int index) {
+				if (index >= 0) { refreshChannels(m_deviceComboBox->itemData(index).toInt()); }
+			});
 	}
 
 	void refreshFromConfig(PaHostApiIndex backendIndex)
@@ -438,6 +449,7 @@ public:
 		for (auto i = 0, deviceCount = Pa_GetDeviceCount(); i < deviceCount; ++i)
 		{
 			const auto deviceInfo = Pa_GetDeviceInfo(i);
+			if (!deviceInfo) { continue; }
 
 			if (maxChannels(deviceInfo, m_direction) > 0 && deviceInfo->hostApi == backendIndex)
 			{
@@ -445,14 +457,19 @@ public:
 			}
 		}
 
-		const auto selectedDeviceName = ConfigManager::inst()->value(tag(), deviceNameAttribute(m_direction));
-		const auto selectedDeviceIndex = std::max(0, m_deviceComboBox->findText(selectedDeviceName));
-		m_deviceComboBox->setCurrentIndex(selectedDeviceIndex);
+		if (m_deviceComboBox->count() > 0)
+		{
+			const auto selectedDeviceName = ConfigManager::inst()->value(tag(), deviceNameAttribute(m_direction));
+			const auto selectedDeviceIndex = std::max(0, m_deviceComboBox->findText(selectedDeviceName));
+			m_deviceComboBox->setCurrentIndex(selectedDeviceIndex);
+		}
 	}
 
 	void refreshChannels(PaDeviceIndex deviceIndex)
 	{
-		const auto maxChannelCount = maxChannels(Pa_GetDeviceInfo(deviceIndex), m_direction);
+		const auto* info = Pa_GetDeviceInfo(deviceIndex);
+		if (!info) { return; }
+		const auto maxChannelCount = std::max(1, maxChannels(info, m_direction));
 		const auto channelCount = ConfigManager::inst()->value(tag(), channelsAttribute(m_direction)).toInt();
 		m_channelModel.setRange(1, maxChannelCount);
 		m_channelModel.setValue(channelCount == 0 ? DEFAULT_CHANNELS : channelCount);
@@ -488,6 +505,7 @@ AudioPortAudioSetupWidget::AudioPortAudioSetupWidget(QWidget* parent)
 	form->addRow(m_inputDevice);
 
 	connect(m_backendComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+		if (index < 0) { return; }
 		m_inputDevice->refreshFromConfig(m_backendComboBox->itemData(index).toInt());
 		m_outputDevice->refreshFromConfig(m_backendComboBox->itemData(index).toInt());
 	});
@@ -502,12 +520,18 @@ void AudioPortAudioSetupWidget::show()
 	{
 		for (auto i = 0, backendCount = Pa_GetHostApiCount(); i < backendCount; ++i)
 		{
-			m_backendComboBox->addItem(Pa_GetHostApiInfo(i)->name, i);
+			if (const auto* info = Pa_GetHostApiInfo(i))
+			{
+				m_backendComboBox->addItem(info->name, i);
+			}
 		}
 
-		const auto selectedBackendName = ConfigManager::inst()->value(tag(), backendAttribute());
-		const auto selectedBackendIndex = std::max(0, m_backendComboBox->findText(selectedBackendName));
-		m_backendComboBox->setCurrentIndex(selectedBackendIndex);
+		if (m_backendComboBox->count() > 0)
+		{
+			const auto selectedBackendName = ConfigManager::inst()->value(tag(), backendAttribute());
+			const auto selectedBackendIndex = std::max(0, m_backendComboBox->findText(selectedBackendName));
+			m_backendComboBox->setCurrentIndex(selectedBackendIndex);
+		}
 	}
 
 	AudioDeviceSetupWidget::show();

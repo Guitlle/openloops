@@ -471,6 +471,14 @@ bool AudioRecorder::startRecordingInternal(
 	if (isRecording()) { return false; }
 	if (m_writerThread.joinable()) { m_writerThread.join(); }
 
+	if (AudioEngine* ae = Engine::audioEngine())
+	{
+		if (AudioDevice* dev = ae->audioDev(); dev && !dev->supportsCapture())
+		{
+			dev->ensureCaptureReady();
+		}
+	}
+
 	QString dir = outputDir;
 	if (dir.isEmpty())
 	{

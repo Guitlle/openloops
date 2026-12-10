@@ -84,42 +84,20 @@ AudioSdl::AudioSdl(bool& _success_ful, AudioEngine* _audioEngine)
 		return;
 	}
 
+	if (actual.freq > 0 && static_cast<sample_rate_t>(actual.freq) != sampleRate())
+	{
+		setSampleRate(static_cast<sample_rate_t>(actual.freq));
+	}
+
 	_success_ful = true;
 
-	// Workaround for a race condition that causes SDL to segfault
-	SDL_Delay(50);
-
+	// Prepare input audio spec; defer opening the microphone until capture is actually requested
+	// (avoids triggering Bluetooth A2DP->HFP profile switches or desktop mic indicators on startup).
 	m_inputAudioHandle = m_audioHandle;
 	m_inputAudioHandle.callback = sdlInputAudioCallback;
-
-	const QString inputDeviceQStr = ConfigManager::inst()->value(SectionSDL, InputDeviceSDL);
-	const auto inputDevice = inputDeviceQStr.toStdString();
-	const bool isDefaultInput = inputDevice.empty();
-
-	// Try with the configured device
-	const auto inputDeviceCStr = isDefaultInput ? nullptr : inputDevice.c_str();
-	m_inputDevice = SDL_OpenAudioDevice (inputDeviceCStr, 1, &m_inputAudioHandle, &actual, 0);
-
-	// If we did not get a device ID try again with the default device if we did not try that before
-	if (m_inputDevice == 0 && !isDefaultInput)
-	{
-		m_inputDevice = SDL_OpenAudioDevice(nullptr, 1, &m_inputAudioHandle, &actual, 0);
-		if (m_inputDevice != 0)
-		{
-			m_currentInputDevice.clear();
-		}
-	}
-	else if (m_inputDevice != 0)
-	{
-		m_currentInputDevice = inputDeviceQStr;
-	}
-
-	if (m_inputDevice != 0) {
-		m_supportsCapture = true;
-	} else {
-		m_supportsCapture = false;
-		qWarning ( "Couldn't open SDL capture device: %s\n", SDL_GetError ());
-	}
+	m_inputDevice = 0;
+	m_currentInputDevice = ConfigManager::inst()->value(SectionSDL, InputDeviceSDL);
+	m_supportsCapture = false;
 }
 
 
@@ -191,12 +169,38 @@ bool AudioSdl::setCaptureDevice(const QString& deviceName, QString* errorOut)
 	return true;
 }
 
+bool AudioSdl::ensureCaptureReady()
+{
+	if (m_inputDevice != 0)
+	{
+		if (isRunning())
+		{
+			SDL_PauseAudioDevice(m_inputDevice, 0);
+		}
+		return true;
+	}
+
+	const QString savedInput = ConfigManager::inst()->value(SectionSDL, InputDeviceSDL);
+	if (setCaptureDevice(savedInput, nullptr))
+	{
+		return true;
+	}
+	if (!savedInput.isEmpty())
+	{
+		return setCaptureDevice(QString(), nullptr);
+	}
+	return false;
+}
+
 
 
 
 void AudioSdl::startProcessingImpl()
 {
-	SDL_PauseAudioDevice (m_outputDevice, 0);
+	if (m_outputDevice != 0)
+	{
+		SDL_PauseAudioDevice (m_outputDevice, 0);
+	}
 	if (m_inputDevice != 0)
 	{
 		SDL_PauseAudioDevice (m_inputDevice, 0);
@@ -208,7 +212,7 @@ void AudioSdl::startProcessingImpl()
 
 void AudioSdl::stopProcessingImpl()
 {
-	if( SDL_GetAudioDeviceStatus(m_outputDevice) == SDL_AUDIO_PLAYING )
+	if (m_outputDevice != 0 && SDL_GetAudioDeviceStatus(m_outputDevice) == SDL_AUDIO_PLAYING)
 	{
 		if (m_inputDevice != 0) { SDL_LockAudioDevice (m_inputDevice); }
 		SDL_LockAudioDevice (m_outputDevice);
@@ -251,6 +255,7 @@ void AudioSdl::sdlInputAudioCallback(void* _udata, Uint8* _buf, int _len) noexce
 }
 
 void AudioSdl::sdlInputAudioCallback(Uint8 *_buf, int _len) {
+	if (!isRunning() || !_buf || _len <= 0) { return; }
 	auto samples_buffer = (SampleFrame*)_buf;
 	f_cnt_t frames = _len / sizeof ( SampleFrame );
 

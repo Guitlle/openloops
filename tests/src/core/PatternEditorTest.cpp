@@ -20,11 +20,13 @@
 
 #include "AudioEngine.h"
 #include "Engine.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
 #include "Note.h"
 #include "OpenLoopsRpcServer.h"
 #include "PatternStore.h"
+#include "PluginFactory.h"
 #include "Song.h"
 #include "Track.h"
 
@@ -56,7 +58,9 @@ private slots:
 	void initTestCase()
 	{
 		qputenv("OPENLOOPS_DISABLE_RPC", "1");
+		QDir::addSearchPath("plugins", QCoreApplication::applicationDirPath() + "/../plugins");
 		Engine::init(true);
+		getPluginFactory()->discoverPlugins();
 		Engine::getSong()->createNewProject();
 		// Clear default tracks so each test controls PatternStore cleanly
 		Engine::patternStore()->clearAllTracks();
@@ -386,6 +390,113 @@ private slots:
 		clip->removeNote(n4);
 		QCOMPARE(clip->length().getTicks(), barTicks);
 		QCOMPARE(Engine::patternStore()->lengthOfPattern(0), bar_t{1});
+	}
+
+	void kickerAndTripleOscillatorStepPlaybackProducesAudio()
+	{
+		auto* song = Engine::getSong();
+		auto* ae = Engine::audioEngine();
+		QVERIFY(song != nullptr);
+		QVERIFY(ae != nullptr);
+
+		auto measureInstrumentPeak = [&](const QString& pluginName, const QString& asciiPattern) -> float {
+			Engine::patternStore()->clearAllTracks();
+			if (Engine::patternStore()->numOfPatterns() == 0)
+			{
+				song->addPatternTrack();
+			}
+
+			auto* tr = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::patternStore()));
+			auto* inst = tr->loadInstrument(pluginName);
+			if (!inst || inst->nodeName() != pluginName)
+			{
+				return -2.0f;
+			}
+			tr->setName(pluginName);
+			if (tr->numOfClips() == 0) { tr->createClipsForPattern(0); }
+
+			auto* clip = static_cast<MidiClip*>(tr->getClip(0));
+			if (!clip || !clip->applyAsciiPattern(asciiPattern))
+			{
+				return -1.0f;
+			}
+
+			song->setPlayPos(0, Song::PlayMode::Pattern);
+			song->playPattern();
+
+			float peak = 0.0f;
+			for (int p = 0; p < 40; ++p)
+			{
+				const auto buf = ae->renderNextPeriod();
+				for (const auto& frame : buf)
+				{
+					peak = std::max(peak, std::max(std::abs(frame[0]), std::abs(frame[1])));
+				}
+			}
+
+			song->stop();
+			ae->clear();
+			ae->renderNextPeriod();
+			return peak;
+		};
+
+		const float kickerPeak = measureInstrumentPeak(QStringLiteral("kicker"), QStringLiteral("X...x...x...x..."));
+		QVERIFY2(kickerPeak > 0.01f, qPrintable(QStringLiteral("Expected audible Kicker step playback, got peak=%1").arg(kickerPeak)));
+
+		const float toPeak = measureInstrumentPeak(QStringLiteral("tripleoscillator"), QStringLiteral("x...x...x...x..."));
+		QVERIFY2(toPeak > 0.01f, qPrintable(QStringLiteral("Expected audible TripleOscillator step playback, got peak=%1").arg(toPeak)));
+	}
+
+	void tempoChange140To80UpdatesPlaybackRateInPatternMode()
+	{
+		auto* song = Engine::getSong();
+		auto* ae = Engine::audioEngine();
+		QVERIFY(song != nullptr);
+		QVERIFY(ae != nullptr);
+
+		auto* tr = addPatternTrack(QStringLiteral("TempoTestKick"));
+		auto* clip = static_cast<MidiClip*>(tr->getClip(0));
+		QVERIFY(clip != nullptr);
+		clip->fillEveryNSteps(4);
+
+		// Start at 140 BPM and verify framesPerTick and rendered advance rate
+		song->tempoModel().setValue(140);
+		const float fpt140 = Engine::framesPerTick();
+		QVERIFY(fpt140 > 1.0f);
+
+		song->setPlayPos(0, Song::PlayMode::Pattern);
+		song->playPattern();
+		const int periodsToRender = 80;
+		for (int i = 0; i < periodsToRender; ++i)
+		{
+			ae->renderNextPeriod();
+		}
+		const tick_t ticksAt140 = song->getPlayPos(Song::PlayMode::Pattern).getTicks();
+
+		// Reduce tempo live from 140 -> 80 BPM without stopping playback
+		song->tempoModel().setValue(80);
+		const float fpt80 = Engine::framesPerTick();
+		QVERIFY2(std::abs((fpt80 / fpt140) - (140.0f / 80.0f)) < 0.01f,
+			qPrintable(QStringLiteral("Expected framesPerTick ratio ~1.75, got %1").arg(fpt80 / fpt140)));
+
+		song->setPlayPos(0, Song::PlayMode::Pattern);
+		for (int i = 0; i < periodsToRender; ++i)
+		{
+			ae->renderNextPeriod();
+		}
+		const tick_t ticksAt80 = song->getPlayPos(Song::PlayMode::Pattern).getTicks();
+
+		song->stop();
+		ae->clear();
+		ae->renderNextPeriod();
+
+		QVERIFY(ticksAt140 > 0);
+		QVERIFY(ticksAt80 > 0);
+		QVERIFY2(ticksAt80 < ticksAt140,
+			qPrintable(QStringLiteral("Expected 80 BPM (%1 ticks) to advance slower than 140 BPM (%2 ticks)").arg(ticksAt80).arg(ticksAt140)));
+		const double speedRatio = static_cast<double>(ticksAt140) / static_cast<double>(ticksAt80);
+		QVERIFY2(std::abs(speedRatio - (140.0 / 80.0)) < 0.15,
+			qPrintable(QStringLiteral("Expected playback speed ratio ~1.75 (140/80), got %1").arg(speedRatio)));
 	}
 };
 

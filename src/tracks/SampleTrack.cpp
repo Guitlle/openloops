@@ -92,6 +92,7 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 	class PatternTrack * pattern_track = nullptr;
 	if( _clip_num >= 0 )
 	{
+		if (_clip_num >= numOfClips()) { return false; }
 		auto sClip = dynamic_cast<SampleClip*>(getClip(_clip_num));
 		if (!sClip) { return false; }
 
@@ -339,6 +340,16 @@ void SampleTrack::updateLiveInputMonitoring()
 {
 	const bool armed = m_recordArmedModel.value();
 	const bool monitor = m_monitorInputModel.value();
+	if (armed || monitor)
+	{
+		if (AudioEngine* ae = Engine::audioEngine())
+		{
+			if (AudioDevice* dev = ae->audioDev(); dev && !dev->supportsCapture())
+			{
+				dev->ensureCaptureReady();
+			}
+		}
+	}
 	m_audioBusHandle.setLiveInputMonitor(armed && monitor);
 	emit recordArmedChanged(armed);
 	emit monitorInputChanged(monitor);

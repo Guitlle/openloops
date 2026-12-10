@@ -49,12 +49,6 @@ AudioAlsa::AudioAlsa( bool & _success_ful, AudioEngine*  _audioEngine ) :
 {
 	_success_ful = false;
 
-	if( setenv( "PULSE_ALSA_HOOK_CONF", "/dev/null", 0 ) )
-	{
-		fprintf( stderr,
-		"Could not avoid possible interception by PulseAudio\n" );
-	}
-
 	if (int err = snd_pcm_open(&m_handle, probeDevice().toLatin1().constData(), SND_PCM_STREAM_PLAYBACK, 0); err < 0)
 	{
 		printf( "Playback open error: %s\n", snd_strerror( err ) );
@@ -79,27 +73,23 @@ AudioAlsa::AudioAlsa( bool & _success_ful, AudioEngine*  _audioEngine ) :
 
 	// set FD_CLOEXEC flag for all file descriptors so forked processes
 	// do not inherit them
-	int count = snd_pcm_poll_descriptors_count( m_handle );
-	auto ufds = new pollfd[count];
-	snd_pcm_poll_descriptors( m_handle, ufds, count );
-	for (int i = 0; i < std::max(3, count); ++i)
+	const int count = snd_pcm_poll_descriptors_count( m_handle );
+	if (count > 0)
 	{
-		const int fd = ( i >= count ) ? ufds[0].fd+i : ufds[i].fd;
-		int oldflags = fcntl( fd, F_GETFD, 0 );
-		if( oldflags < 0 )
-			continue;
-		oldflags |= FD_CLOEXEC;
-		fcntl( fd, F_SETFD, oldflags );
+		auto ufds = std::vector<pollfd>(static_cast<size_t>(count));
+		if (snd_pcm_poll_descriptors( m_handle, ufds.data(), count ) > 0)
+		{
+			for (int i = 0; i < count; ++i)
+			{
+				const int fd = ufds[static_cast<size_t>(i)].fd;
+				const int oldflags = fcntl( fd, F_GETFD, 0 );
+				if (oldflags < 0) { continue; }
+				fcntl( fd, F_SETFD, oldflags | FD_CLOEXEC );
+			}
+		}
 	}
-	delete[] ufds;
+	m_currentInputDevice = ConfigManager::inst()->value("audioalsa", "inputdevice");
 	_success_ful = true;
-
-	// Best-effort live audio capture setup (independent of playback)
-	const QString savedInput = ConfigManager::inst()->value("audioalsa", "inputdevice");
-	if (!openCaptureDevice(savedInput, nullptr) && !savedInput.isEmpty())
-	{
-		openCaptureDevice(QString(), nullptr);
-	}
 }
 
 
@@ -186,6 +176,31 @@ bool AudioAlsa::setCaptureDevice(const QString& deviceName, QString* errorOut)
 		startCaptureThread();
 	}
 	return true;
+}
+
+bool AudioAlsa::ensureCaptureReady()
+{
+	std::lock_guard<std::mutex> lock(m_captureMutex);
+	if (m_captureHandle != nullptr)
+	{
+		if (AudioDevice::isRunning())
+		{
+			startCaptureThread();
+		}
+		return true;
+	}
+
+	const QString savedInput = ConfigManager::inst()->value("audioalsa", "inputdevice");
+	bool ok = openCaptureDevice(savedInput, nullptr);
+	if (!ok && !savedInput.isEmpty())
+	{
+		ok = openCaptureDevice(QString(), nullptr);
+	}
+	if (ok && AudioDevice::isRunning())
+	{
+		startCaptureThread();
+	}
+	return ok;
 }
 
 bool AudioAlsa::openCaptureDevice(const QString& deviceName, QString* errorOut)
@@ -304,6 +319,7 @@ void AudioAlsa::captureThreadLoop()
 	std::vector<float> floatBuf(m_captureIsFloat ? period * ch : 0);
 	std::vector<int16_t> s16Buf(m_captureIsFloat ? 0 : period * ch);
 	std::vector<SampleFrame> frameBuf(period);
+	int consecutiveErrors = 0;
 
 	while (m_captureRunning.load(std::memory_order_acquire))
 	{
@@ -319,14 +335,16 @@ void AudioAlsa::captureThreadLoop()
 				continue;
 			}
 			if (waitRc == -EINTR) { continue; }
-			break;
+			if (++consecutiveErrors >= 10) { break; }
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			continue;
 		}
 
 		snd_pcm_sframes_t readFrames = m_captureIsFloat
 			? snd_pcm_readi(m_captureHandle, floatBuf.data(), period)
 			: snd_pcm_readi(m_captureHandle, s16Buf.data(), period);
 
-		if (readFrames == -EAGAIN) { continue; }
+		if (readFrames == -EAGAIN || readFrames == -EINTR) { continue; }
 		if (readFrames == -EPIPE)
 		{
 			snd_pcm_prepare(m_captureHandle);
@@ -346,7 +364,21 @@ void AudioAlsa::captureThreadLoop()
 			continue;
 		}
 #endif
-		if (readFrames <= 0) { continue; }
+		if (readFrames <= 0)
+		{
+			if (readFrames < 0)
+			{
+				if (snd_pcm_recover(m_captureHandle, static_cast<int>(readFrames), 1) == 0)
+				{
+					snd_pcm_start(m_captureHandle);
+					continue;
+				}
+				if (++consecutiveErrors >= 10) { break; }
+				std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			}
+			continue;
+		}
+		consecutiveErrors = 0;
 
 		const auto n = static_cast<size_t>(std::min<snd_pcm_sframes_t>(readFrames, static_cast<snd_pcm_sframes_t>(period)));
 		if (m_captureIsFloat)
@@ -462,15 +494,14 @@ int AudioAlsa::handleError( int _err )
 		if( _err < 0 )
 			printf( "Can't recover from underrun, prepare "
 					"failed: %s\n", snd_strerror( _err ) );
-		return ( 0 );
+		return _err;
 	}
 #ifdef ESTRPIPE
 	else if( _err == -ESTRPIPE )
 	{
-		while( ( _err = snd_pcm_resume( m_handle ) ) == -EAGAIN )
+		while( AudioDevice::isRunning() && ( _err = snd_pcm_resume( m_handle ) ) == -EAGAIN )
 		{
-			sleep( 1 );	// wait until the suspend flag
-					// is released
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
 		}
 
 		if( _err < 0 )
@@ -480,10 +511,10 @@ int AudioAlsa::handleError( int _err )
 				printf( "Can't recover from suspend, prepare "
 					"failed: %s\n", snd_strerror( _err ) );
 		}
-		return ( 0 );
+		return _err;
 	}
 #endif
-	return _err;
+	return snd_pcm_recover(m_handle, _err, 1);
 }
 
 
@@ -511,15 +542,80 @@ void AudioAlsa::stopProcessingImpl()
 void AudioAlsa::run() noexcept LMMS_NONBLOCKING
 {
 	const auto framesPerAudioBuffer = audioEngine()->framesPerAudioBuffer();
-	auto buf = std::vector<float>(framesPerAudioBuffer * channels());
+	const auto ch = channels();
+	auto buf = std::vector<float>(framesPerAudioBuffer * ch);
+	auto s16Buf = std::vector<int16_t>(m_playbackIsFloat ? 0 : framesPerAudioBuffer * ch);
+	const auto periodUs = std::max<int64_t>(1000,
+		static_cast<int64_t>(framesPerAudioBuffer) * 1000000LL
+		/ std::max<int64_t>(1, static_cast<int64_t>(sampleRate())));
+	int consecutiveErrors = 0;
+
 	while (AudioDevice::isRunning())
 	{
-		audioEngine()->renderNextBuffer({buf.data(), channels(), framesPerAudioBuffer});
+		const auto t0 = std::chrono::steady_clock::now();
+		audioEngine()->renderNextBuffer({buf.data(), ch, framesPerAudioBuffer});
 
-		if (const auto framesWritten = snd_pcm_writei(m_handle, buf.data(), framesPerAudioBuffer); framesWritten < 0)
+		if (!m_playbackIsFloat)
 		{
-			handleError(framesWritten);
-			continue;
+			const size_t totalSamples = static_cast<size_t>(framesPerAudioBuffer) * ch;
+			for (size_t i = 0; i < totalSamples; ++i)
+			{
+				const float clamped = std::clamp(buf[i], -1.0f, 1.0f);
+				s16Buf[i] = static_cast<int16_t>(clamped * 32767.0f);
+			}
+		}
+
+		snd_pcm_uframes_t writtenTotal = 0;
+		bool writeFailed = false;
+		while (writtenTotal < framesPerAudioBuffer && AudioDevice::isRunning())
+		{
+			const snd_pcm_uframes_t remaining = framesPerAudioBuffer - writtenTotal;
+			const snd_pcm_sframes_t framesWritten = m_playbackIsFloat
+				? snd_pcm_writei(m_handle, buf.data() + writtenTotal * ch, remaining)
+				: snd_pcm_writei(m_handle, s16Buf.data() + writtenTotal * ch, remaining);
+
+			if (framesWritten == -EINTR)
+			{
+				continue;
+			}
+			if (framesWritten < 0)
+			{
+				if (handleError(static_cast<int>(framesWritten)) < 0)
+				{
+					writeFailed = true;
+					break;
+				}
+				// Recovered from xrun/suspend; retry writing remaining frames once
+				if (++consecutiveErrors > 4)
+				{
+					writeFailed = true;
+					break;
+				}
+				continue;
+			}
+			if (framesWritten == 0)
+			{
+				writeFailed = true;
+				break;
+			}
+			writtenTotal += static_cast<snd_pcm_uframes_t>(framesWritten);
+			consecutiveErrors = 0;
+		}
+
+		if (writeFailed)
+		{
+			// Never spin unthrottled on ALSA disconnect/error: pace the engine to real time so
+			// playback tempo never runs away and CPU stays low while retrying ALSA recovery.
+			const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - t0).count();
+			if (elapsedUs < periodUs)
+			{
+				std::this_thread::sleep_for(std::chrono::microseconds(periodUs - elapsedUs));
+			}
+			if ((++consecutiveErrors % 40) == 0)
+			{
+				snd_pcm_prepare(m_handle);
+			}
 		}
 	}
 }
@@ -545,11 +641,16 @@ int AudioAlsa::setHWParams( const ch_cnt_t _channels, snd_pcm_access_t _access )
 		return err;
 	}
 
-	// set the sample format
+	// set the sample format (prefer 32-bit float, fall back to S16_LE for hardware/dmix devices)
+	m_playbackIsFloat = true;
 	if (int err = snd_pcm_hw_params_set_format(m_handle, m_hwParams, SND_PCM_FORMAT_FLOAT); err < 0)
 	{
-		printf("Failed to set PCM format: %s", snd_strerror(err));
-		return err;
+		m_playbackIsFloat = false;
+		if (int err16 = snd_pcm_hw_params_set_format(m_handle, m_hwParams, SND_PCM_FORMAT_S16_LE); err16 < 0)
+		{
+			printf("Failed to set PCM format (float: %s, s16: %s)\n", snd_strerror(err), snd_strerror(err16));
+			return err16;
+		}
 	}
 
 	// set the count of channels
@@ -561,20 +662,26 @@ int AudioAlsa::setHWParams( const ch_cnt_t _channels, snd_pcm_access_t _access )
 		return err;
 	}
 
-	// set the sample rate
-	if (int err = snd_pcm_hw_params_set_rate(m_handle, m_hwParams, sampleRate(), 0); err < 0)
+	// set the sample rate (use nearest supported rate so 48 kHz-only / PipeWire devices work cleanly)
+	unsigned int actualRate = static_cast<unsigned int>(sampleRate());
+	if (int err = snd_pcm_hw_params_set_rate_near(m_handle, m_hwParams, &actualRate, nullptr); err < 0)
 	{
-		if (int err = snd_pcm_hw_params_set_rate(m_handle, m_hwParams, audioEngine()->baseSampleRate(), 0); err < 0)
+		actualRate = static_cast<unsigned int>(audioEngine()->baseSampleRate());
+		if (int err2 = snd_pcm_hw_params_set_rate_near(m_handle, m_hwParams, &actualRate, nullptr); err2 < 0)
 		{
 			printf( "Could not set sample rate: %s\n",
-							snd_strerror( err ) );
-			return err;
+							snd_strerror( err2 ) );
+			return err2;
 		}
+	}
+	if (actualRate > 0 && static_cast<sample_rate_t>(actualRate) != sampleRate())
+	{
+		setSampleRate(static_cast<sample_rate_t>(actualRate));
 	}
 
 	m_periodSize = audioEngine()->framesPerPeriod();
 	m_bufferSize = m_periodSize * 8;
-	int dir;
+	int dir = 0;
 	if (int err = snd_pcm_hw_params_set_period_size_near(m_handle, m_hwParams, &m_periodSize, &dir); err < 0)
 	{
 		printf( "Unable to set period size %lu for playback: %s\n",
@@ -596,10 +703,10 @@ int AudioAlsa::setHWParams( const ch_cnt_t _channels, snd_pcm_access_t _access )
 		return ( err );
 	}
 
-	if (int err = snd_pcm_hw_params_get_buffer_size(m_hwParams, &m_bufferSize); 2 * m_periodSize > m_bufferSize)
+	if (int err = snd_pcm_hw_params_get_buffer_size(m_hwParams, &m_bufferSize); err < 0 || 2 * m_periodSize > m_bufferSize)
 	{
 		printf( "buffer to small, could not use\n" );
-		return ( err );
+		return ( err < 0 ) ? err : -EINVAL;
 	}
 
 

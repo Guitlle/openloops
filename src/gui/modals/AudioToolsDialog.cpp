@@ -1264,6 +1264,11 @@ void AudioToolsDialog::refreshInputDevices()
 		return;
 	}
 
+	if (!dev->supportsCapture())
+	{
+		dev->ensureCaptureReady();
+	}
+
 	const QStringList devices = dev->availableCaptureDevices();
 	const bool capReady = dev->supportsCapture();
 	const bool canSwitch = capReady || !devices.isEmpty();

@@ -231,7 +231,10 @@ void Song::processNextBuffer()
 			if (Engine::patternStore()->numOfPatterns() > 0)
 			{
 				clipNum = Engine::patternStore()->currentPattern();
-				trackList.push_back(PatternTrack::findPatternTrack(clipNum));
+				if (PatternTrack* pt = PatternTrack::findPatternTrack(clipNum))
+				{
+					trackList.push_back(pt);
+				}
 			}
 			break;
 
@@ -262,7 +265,7 @@ void Song::processNextBuffer()
 		return false;
 	};
 
-	const auto framesPerTick = Engine::framesPerTick();
+	const auto framesPerTick = std::max(1.0f, Engine::framesPerTick());
 	const auto framesPerPeriod = Engine::audioEngine()->framesPerPeriod();
 
 	f_cnt_t frameOffsetInPeriod = 0;
@@ -384,10 +387,10 @@ void Song::processNextBuffer()
 		}
 
 		const f_cnt_t framesUntilNextPeriod = framesPerPeriod - frameOffsetInPeriod;
-		const auto framesUntilNextTick = static_cast<f_cnt_t>(std::ceil(framesPerTick - frameOffsetInTick));
+		const auto framesUntilNextTick = static_cast<f_cnt_t>(std::ceil(std::max(0.0f, framesPerTick - frameOffsetInTick)));
 
-		// We want to proceed to the next buffer or tick, whichever is closer
-		const auto framesToPlay = std::min(framesUntilNextPeriod, framesUntilNextTick);
+		// We want to proceed to the next buffer or tick, whichever is closer (always >= 1 frame)
+		const auto framesToPlay = std::min(framesUntilNextPeriod, std::max<f_cnt_t>(1, framesUntilNextTick));
 
 		if (frameOffsetInPeriod == 0)
 		{
@@ -407,7 +410,10 @@ void Song::processNextBuffer()
 
 			for (const auto track : trackList)
 			{
-				track->play(getPlayPos(), framesToPlay, frameOffsetInPeriod, clipNum);
+				if (track)
+				{
+					track->play(getPlayPos(), framesToPlay, frameOffsetInPeriod, clipNum);
+				}
 			}
 		}
 
@@ -443,8 +449,8 @@ void Song::processAutomations(const TrackList &tracklist, TimePos timeStart, f_c
 	case PlayMode::Pattern:
 	{
 		if (tracklist.empty()) { return; }
-		Q_ASSERT(tracklist.at(0)->type() == Track::Type::Pattern);
 		auto patternTrack = dynamic_cast<PatternTrack*>(tracklist.at(0));
+		if (!patternTrack) { return; }
 		container = Engine::patternStore();
 		clipNum = patternTrack->patternIndex();
 	}

@@ -46,6 +46,8 @@ jobs:
             lv2-dev \
             libasound2-dev \
             libjack-jackd2-dev \
+            libpulse-dev \
+            libsdl2-dev \
             portaudio19-dev \
             libvorbis-dev \
             libmp3lame-dev \
