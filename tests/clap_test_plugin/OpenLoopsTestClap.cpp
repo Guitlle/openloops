@@ -196,7 +196,27 @@ void synthApplyEvents(TestSynth* s, const clap_input_events_t* in)
 }
 void synthParamsFlush(const clap_plugin_t* p, const clap_input_events_t* in, const clap_output_events_t*)
 {
-	synthApplyEvents(static_cast<TestSynth*>(p->plugin_data), in);
+	auto* s = static_cast<TestSynth*>(p->plugin_data);
+	// Strictly enforce CLAP spec: clap_plugin_params.flush is [active ? audio-thread : main-thread]
+	// (mirrors clap-helpers CheckingLevel::Maximal plugins such as Odin 2).
+	if (s && s->hostThreadCheck)
+	{
+		if (s->activated)
+		{
+			if (s->hostThreadCheck->is_audio_thread && !s->hostThreadCheck->is_audio_thread(s->host))
+			{
+				std::abort();
+			}
+		}
+		else
+		{
+			if (s->hostThreadCheck->is_main_thread && !s->hostThreadCheck->is_main_thread(s->host))
+			{
+				std::abort();
+			}
+		}
+	}
+	synthApplyEvents(s, in);
 }
 const clap_plugin_params_t kSynthParams = {
 	&synthParamsCount, &synthParamsGetInfo, &synthParamsGetValue,

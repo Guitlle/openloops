@@ -634,6 +634,7 @@ void ClapPluginInstance::process(
 	transport.tsig_num = transportInfo.tsigNum;
 	transport.tsig_denom = transportInfo.tsigDenom;
 
+	m_flushRequested.store(false, std::memory_order_relaxed);
 	m_inEvents.clear();
 	drainPendingEventsInto(m_inEvents);
 	m_inEvents.sortByTime();
@@ -834,7 +835,12 @@ void ClapPluginInstance::setParamValue(clap_id id, double value, uint32_t sample
 
 	m_pendingEvents.tryPush(ev);
 
-	if (m_state.load(std::memory_order_acquire) != State::Processing)
+	// Per CLAP spec (clap_plugin_params.flush: [active ? audio-thread : main-thread]):
+	// - When Initialized (inactive), flush() is valid on the main thread.
+	// - When Activated or Processing (active), flush() may ONLY run on the audio thread
+	//   and must never run concurrently with process(). Leave the event queued in
+	//   m_pendingEvents so the audio thread delivers it in process() (preserving sampleOffset).
+	if (m_state.load(std::memory_order_acquire) == State::Initialized)
 	{
 		flushParams();
 	}
@@ -865,15 +871,46 @@ void ClapPluginInstance::pushParamMod(
 void ClapPluginInstance::flushParams()
 {
 	if (!m_plugin || !m_extParams || !m_extParams->flush) { return; }
-	if (m_state.load(std::memory_order_acquire) == State::Processing) { return; }
 
-	InputEventList in;
-	OutputEventList out;
-	drainPendingEventsInto(in);
-	in.sortByTime();
-	m_extParams->flush(m_plugin, in.clapList(), out.clapList());
-	queueOutputParamEvents(out);
-	drainOutputParamCallbacks();
+	const auto st = m_state.load(std::memory_order_acquire);
+	if (st == State::Processing) { return; }
+
+	if (st == State::Activated)
+	{
+		// Active plugin: CLAP spec requires audio-thread only and forbids calling
+		// concurrently with process(). Never invoke flush() from the main thread while active.
+		if (!t_inClapAudioCallback)
+		{
+			const auto audioTid = m_audioThreadId.load(std::memory_order_relaxed);
+			if (audioTid == std::thread::id{} || std::this_thread::get_id() != audioTid)
+			{
+				return;
+			}
+		}
+
+		AudioThreadScope audioScope;
+		InputEventList in;
+		OutputEventList out;
+		drainPendingEventsInto(in);
+		in.sortByTime();
+		m_extParams->flush(m_plugin, in.clapList(), out.clapList());
+		queueOutputParamEvents(out);
+		return;
+	}
+
+	if (st == State::Initialized)
+	{
+		// Inactive plugin: CLAP spec requires main-thread.
+		if (!hostIsMainThread(&m_host)) { return; }
+
+		InputEventList in;
+		OutputEventList out;
+		drainPendingEventsInto(in);
+		in.sortByTime();
+		m_extParams->flush(m_plugin, in.clapList(), out.clapList());
+		queueOutputParamEvents(out);
+		drainOutputParamCallbacks();
+	}
 }
 
 std::string ClapPluginInstance::paramValueToText(clap_id id, double value) const
@@ -1320,9 +1357,21 @@ void ClapPluginInstance::processMainThreadCallbacks()
 	{
 		if (m_plugin->on_main_thread) { m_plugin->on_main_thread(m_plugin); }
 	}
-	if (m_flushRequested.exchange(false, std::memory_order_acq_rel))
+	if (m_flushRequested.load(std::memory_order_acquire))
 	{
-		flushParams();
+		const auto st = m_state.load(std::memory_order_acquire);
+		if (st == State::Initialized)
+		{
+			m_flushRequested.store(false, std::memory_order_release);
+			flushParams();
+		}
+		else if (st == State::Processing)
+		{
+			// process() already flushes in/out parameter events on every audio block.
+			m_flushRequested.store(false, std::memory_order_release);
+		}
+		// When State::Activated (active, not yet processing), leave the flush to the
+		// audio thread's process() call per CLAP spec [active ? audio-thread : main-thread].
 	}
 	drainOutputParamCallbacks();
 	pumpXWaylandEvents();

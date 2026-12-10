@@ -328,6 +328,40 @@ private slots:
 		QVERIFY2(peakL < 1e-5f, qPrintable(QString("peakL=%1").arg(peakL)));
 		QVERIFY2(peakR > 0.20f && peakR <= 0.251f, qPrintable(QString("peakR=%1").arg(peakR)));
 	}
+
+	void strictFlushThreadCheckWhenActivated()
+	{
+		// Regression test for CLAP spec [active ? audio-thread : main-thread] on
+		// clap_plugin_params.flush() (mirrors Odin 2 / clap-helpers project load crash).
+		ClapManager mgr;
+		mgr.clear();
+		mgr.scanDirectory(testClapDir());
+
+		auto synth = mgr.createInstance("org.openloops.test.sine_synth");
+		QVERIFY(synth != nullptr);
+		const auto params = synth->queryParams();
+		QVERIFY(!params.empty());
+
+		// 1. Inactive (State::Initialized): main-thread setParamValue() may flush immediately.
+		synth->setParamValue(params[0].id, 0.35);
+		double val = 0.0;
+		QVERIFY(synth->getParamValue(params[0].id, val));
+		QVERIFY(std::fabs(val - 0.35) < 1e-6);
+
+		// 2. Activated (State::Activated, before first process()): simulating loadClapSettings()
+		//    on the Qt main thread. Must NOT invoke clap_plugin_params.flush() on the main thread
+		//    (OpenLoopsTestClap calls std::abort() if violated).
+		QVERIFY(synth->activate(48000.0, 1, 128));
+		synth->setParamValue(params[0].id, 0.75);
+		synth->flushParams();
+		synth->processMainThreadCallbacks();
+
+		// Value is queued and delivered cleanly on the first audio-thread process() block.
+		std::vector<SampleFrame> out(128);
+		synth->process(nullptr, out.data(), 128);
+		QVERIFY(synth->getParamValue(params[0].id, val));
+		QVERIFY(std::fabs(val - 0.75) < 1e-6);
+	}
 };
 
 QTEST_GUILESS_MAIN(ClapHostTest)
