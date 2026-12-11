@@ -84,7 +84,7 @@ void ClapInstrument::onSampleRateChanged()
 {
 	auto* ae = Engine::audioEngine();
 	if (!ae) { return; }
-	reload(static_cast<double>(ae->outputSampleRate()),
+	reconfigureAudio(static_cast<double>(ae->outputSampleRate()),
 		static_cast<uint32_t>(ae->framesPerPeriod()));
 }
 

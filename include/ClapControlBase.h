@@ -88,6 +88,7 @@ public:
 	void setPresetChangedCallback(PresetChangedCallback cb) { m_presetChangedCb = std::move(cb); }
 
 	void reload(double sampleRate, uint32_t framesPerPeriod);
+	void reconfigureAudio(double sampleRate, uint32_t framesPerPeriod);
 	void syncModelsToClap(f_cnt_t frames = 0);
 	void syncClapToModels();
 	ClapTransportInfo currentTransport() const;

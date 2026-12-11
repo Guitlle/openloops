@@ -1078,7 +1078,7 @@ void SetupDialog::accept()
 	const QString newAlsaDev = ConfigManager::inst()->value("audioalsa", "device");
 	if (auto* ae = Engine::audioEngine())
 	{
-		const bool driverChanged = (newAudioDev != prevAudioDev) || (ae->audioDevName() != newAudioDev);
+		const bool driverChanged = (ae->audioDevName() != newAudioDev);
 		const bool alsaDevChanged = (newAudioDev == AudioAlsa::name() && newAlsaDev != prevAlsaDev);
 		if (driverChanged || alsaDevChanged)
 		{

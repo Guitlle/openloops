@@ -129,6 +129,37 @@ void ClapControlBase::reload(double sampleRate, uint32_t framesPerPeriod)
 	}
 }
 
+void ClapControlBase::reconfigureAudio(double sampleRate, uint32_t framesPerPeriod)
+{
+	if (QCoreApplication* app = QCoreApplication::instance();
+		app && QThread::currentThread() != app->thread())
+	{
+		QMetaObject::invokeMethod(app, [this, sampleRate, framesPerPeriod]() {
+			reconfigureAudio(sampleRate, framesPerPeriod);
+		}, Qt::BlockingQueuedConnection);
+		return;
+	}
+
+	if (!m_instance || !m_instance->isValid())
+	{
+		reload(sampleRate, framesPerPeriod);
+		return;
+	}
+
+	const uint32_t maxFrames = std::max(framesPerPeriod, 64u);
+	if (std::fabs(m_instance->sampleRate() - sampleRate) < 0.5
+		&& maxFrames <= m_instance->maxFrames())
+	{
+		// Sample rate and buffer capacity already satisfy the request; keep instance,
+		// loaded preset state, GUI, and FloatModels completely intact.
+		return;
+	}
+
+	// Per CLAP spec, deactivate -> activate in place without destroying the plugin instance,
+	// preserving preset/state, open plugin GUI, and all FloatModel/Automation/Modulator links.
+	m_instance->activate(sampleRate, 1, maxFrames);
+}
+
 FloatModel* ClapControlBase::lastTweakedModel() const
 {
 	if (m_lastTweakedIndex && *m_lastTweakedIndex < m_params.size())
@@ -187,7 +218,7 @@ void ClapControlBase::buildParamModels()
 		binding.model = std::make_unique<FloatModel>(
 			initV, minV, maxV, step,
 			m_ownerModel, QString::fromStdString(info.name));
-		binding.lastSentValue = initV;
+		binding.lastSentValue = binding.model->baseValue();
 
 		const size_t idx = m_params.size();
 		m_paramIndexById[info.id] = idx;
@@ -213,10 +244,17 @@ void ClapControlBase::buildParamModels()
 		if (std::fabs(fv - binding.lastSentValue) > 1e-6f)
 		{
 			m_updatingFromPlugin = true;
-			binding.lastSentValue = fv;
 			// Pass isAutomated=true so plugin-originated parameter bursts (e.g. preset changes
 			// in native GUIs with 500+ params) do not flood ProjectJournal with individual checkpoints.
-			if (binding.model) { binding.model->setValue(fv, true); }
+			if (binding.model)
+			{
+				binding.model->setValue(fv, true);
+				binding.lastSentValue = binding.model->baseValue();
+			}
+			else
+			{
+				binding.lastSentValue = fv;
+			}
 			m_updatingFromPlugin = false;
 			recordLastTweaked(idx);
 		}
@@ -414,8 +452,8 @@ void ClapControlBase::syncClapToModels()
 			const float fv = static_cast<float>(val);
 			if (std::fabs(fv - p.lastSentValue) > 1e-6f)
 			{
-				p.lastSentValue = fv;
 				p.model->setValue(fv, true);
+				p.lastSentValue = p.model->baseValue();
 			}
 		}
 	}
@@ -533,8 +571,8 @@ void ClapControlBase::loadClapSettings(const QDomElement& parent)
 			if (m_instance->getParamValue(p.info.id, curVal))
 			{
 				const float fv = static_cast<float>(curVal);
-				p.lastSentValue = fv;
 				p.model->setValue(fv, true);
+				p.lastSentValue = p.model->baseValue();
 			}
 			else
 			{

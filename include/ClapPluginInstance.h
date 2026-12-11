@@ -110,6 +110,8 @@ public:
 
 	// Lifecycle [main-thread]
 	bool activate(double sampleRate, uint32_t minFrames, uint32_t maxFrames);
+	double sampleRate() const { return m_sampleRate; }
+	uint32_t maxFrames() const { return m_maxFrames; }
 	void deactivate();
 	bool startProcessing();
 	void stopProcessing();
