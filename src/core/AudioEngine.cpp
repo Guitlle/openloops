@@ -33,6 +33,7 @@
 #include "AudioRecorder.h"
 #include "Hardware.h"
 #include "InstrumentTrack.h"
+#include "LoopDeck.h"
 #include "Mixer.h"
 #include "PatternStore.h"
 #include "Song.h"
@@ -85,6 +86,7 @@ AudioEngine::AudioEngine(bool renderOnly)
 	, m_currentInputPeriod(MAXIMUM_BUFFER_SIZE, SampleFrame{0.0f, 0.0f})
 	, m_currentInputPeriodFrames(0)
 	, m_audioRecorder(std::make_unique<AudioRecorder>())
+	, m_loopDeck(std::make_unique<LoopDeckEngine>())
 	, m_outputBufferRead(nullptr)
 	, m_outputBufferWrite(nullptr)
 	, m_outputBufferReadIndex(0)
@@ -115,15 +117,19 @@ AudioEngine::AudioEngine(bool renderOnly)
 		m_workers.push_back( wt );
 	}
 
-	// Periodically drain PlayHandles retired on the RT audio thread from the main event loop
+	// Periodically drain PlayHandles retired on the RT audio thread and LoopDeck main-thread commits
 	if (QCoreApplication::instance() != nullptr)
 	{
 		auto* reclaimTimer = new QTimer(this);
-		reclaimTimer->setInterval(100);
+		reclaimTimer->setInterval(50);
 		connect(reclaimTimer, &QTimer::timeout, this, [this]() {
 			if (m_hasRetiredPlayHandles.exchange(false, std::memory_order_acq_rel))
 			{
 				reclaimRetiredPlayHandles();
+			}
+			if (m_loopDeck)
+			{
+				m_loopDeck->processPendingMainThreadEvents();
 			}
 		});
 		reclaimTimer->start();
@@ -252,6 +258,13 @@ void AudioEngine::renderStageNoteSetup()
 	// create play-handles for new notes, samples etc.
 	Engine::getSong()->processNextBuffer();
 
+	// Advance Loop Deck clock and inject MIDI loop notes before MIDI FX & modulators (zero latency)
+	const double blockBpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
+	if (m_loopDeck && m_loopDeck->isActiveRT())
+	{
+		m_loopDeck->processMidiBlockRT(framesPerPeriod(), blockBpm, outputSampleRate());
+	}
+
 	// process RT-safe MIDI FX chains before draining m_newPlayHandles (zero latency)
 	auto processTrackContainerMidiFx = [this](TrackContainer* container) {
 		if (!container) { return; }
@@ -272,8 +285,7 @@ void AudioEngine::renderStageNoteSetup()
 
 	// Update all inline per-track modulators (LFO, Macro, EnvFollower, StepSeq, Random)
 	// before instruments, effects, and CLAP plugins render this block.
-	const double bpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
-	ModulationRouter::instance()->processAllPeriods(framesPerPeriod(), bpm, outputSampleRate());
+	ModulationRouter::instance()->processAllPeriods(framesPerPeriod(), blockBpm, outputSampleRate());
 
 	// add all play-handles that have to be added
 	for( LocklessListElement * e = m_newPlayHandles.popList(); e; )
@@ -341,6 +353,15 @@ void AudioEngine::renderStageEffects()
 void AudioEngine::renderStageMix()
 {
 	AudioEngineProfiler::Probe profilerProbe(m_profiler, AudioEngineProfiler::DetailType::Mixing);
+
+	// Capture live audio into armed Loop Deck layers and mix active audio loops into target Mixer channels
+	if (m_loopDeck && m_loopDeck->isActiveRT())
+	{
+		const SampleFrame* monIn = (m_audioRecorder && m_audioRecorder->monitorFrames() >= m_framesPerPeriod)
+			? m_audioRecorder->monitorBuffer()
+			: m_currentInputPeriod.data();
+		m_loopDeck->processAudioBlockRT(monIn, m_framesPerPeriod, outputSampleRate());
+	}
 
 	Mixer *mixer = Engine::mixer();
 	mixer->masterMix(m_outputBufferWrite.get());

@@ -38,6 +38,7 @@ namespace lmms::gui
 
 class AutomationEditorWindow;
 class ControllerRackView;
+class LoopDeckView;
 class MixerView;
 class MainWindow;
 class MicrotunerConfig;
@@ -84,6 +85,7 @@ public:
 	ControllerRackView* getControllerRackView() { return m_controllerRackView; }
 	UndoHistoryView* getUndoHistoryView() { return m_undoHistoryView; }
 	ScriptsPanel* getScriptsPanel() { return m_scriptsPanel; }
+	LoopDeckView* getLoopDeckView() { return m_loopDeckView; }
 
 	//! File descriptors for unix socketpair, used to receive SIGINT
 	static inline int s_sigintFd[2];
@@ -109,6 +111,7 @@ private:
 	ControllerRackView* m_controllerRackView;
 	UndoHistoryView* m_undoHistoryView = nullptr;
 	ScriptsPanel* m_scriptsPanel = nullptr;
+	LoopDeckView* m_loopDeckView = nullptr;
 	QLabel* m_loadingProgressLabel;
 	QSocketNotifier* m_sigintNotifier;
 };

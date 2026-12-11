@@ -49,6 +49,7 @@ class MidiClient;
 class AudioBusHandle;  // IWYU pragma: keep
 class AudioEngineWorkerThread;
 class AudioRecorder;
+class LoopDeckEngine;
 
 constexpr f_cnt_t MINIMUM_BUFFER_SIZE = 32;
 constexpr f_cnt_t DEFAULT_BUFFER_SIZE = 256;
@@ -242,6 +243,11 @@ public:
 		return m_audioRecorder.get();
 	}
 
+	LoopDeckEngine* loopDeck() const
+	{
+		return m_loopDeck.get();
+	}
+
 	/**
 	 * @returns The internal buffer size used by audio plugins and other processing done within the audio engine.
 	 * Its value is @ref DEFAULT_BUFFER_SIZE or @ref framesPerAudioBuffer(), whichever is lower.
@@ -384,6 +390,7 @@ private:
 	std::vector<SampleFrame> m_currentInputPeriod;
 	f_cnt_t m_currentInputPeriodFrames{0};
 	std::unique_ptr<AudioRecorder> m_audioRecorder;
+	std::unique_ptr<LoopDeckEngine> m_loopDeck;
 
 	std::unique_ptr<SampleFrame[]> m_outputBufferRead;
 	std::unique_ptr<SampleFrame[]> m_outputBufferWrite;

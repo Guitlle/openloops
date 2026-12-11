@@ -311,6 +311,42 @@ void AudioRecorder::notifyLoopWrapRT(tick_t loopBeginTick) noexcept
 	}
 }
 
+bool AudioRecorder::copyRetrospectiveFrames(
+	std::vector<SampleFrame>& out,
+	f_cnt_t requestedFrames,
+	sample_rate_t* outSampleRate) const
+{
+	out.clear();
+	AudioEngine* ae = Engine::audioEngine();
+	const sample_rate_t sr = (ae && ae->inputSampleRate() > 0)
+		? ae->inputSampleRate()
+		: (m_sampleRate > 0 ? m_sampleRate : 44100);
+	if (outSampleRate) { *outSampleRate = sr; }
+
+	if (requestedFrames <= 0) { return false; }
+
+	const uint64_t w = m_retroWritePos.load(std::memory_order_acquire);
+	const uint64_t maxSafe = static_cast<uint64_t>(kRetroRingCapacity - 16384);
+	const uint64_t avail = std::min<uint64_t>(w, maxSafe);
+	if (avail == 0) { return false; }
+
+	const uint64_t latencyShift = static_cast<uint64_t>(effectiveLatencyCompFrames(sr));
+	const uint64_t endPos = (avail > latencyShift) ? (w - latencyShift) : w;
+	const uint64_t usableAvail = (avail > latencyShift) ? (avail - latencyShift) : avail;
+	const uint64_t want = std::min<uint64_t>(usableAvail, static_cast<uint64_t>(requestedFrames));
+	if (want == 0) { return false; }
+
+	out.resize(static_cast<size_t>(requestedFrames));
+	const uint64_t startIdx = endPos - want;
+	const size_t padLead = static_cast<size_t>(requestedFrames) - static_cast<size_t>(want);
+	for (uint64_t i = 0; i < want; ++i)
+	{
+		out[padLead + static_cast<size_t>(i)] =
+			m_retroRing[static_cast<size_t>((startIdx + i) & kRetroRingMask)];
+	}
+	return true;
+}
+
 RecordingResult AudioRecorder::dumpRetrospectiveCapture(
 	SampleTrack* targetTrack,
 	double maxSeconds,

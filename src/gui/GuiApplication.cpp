@@ -29,9 +29,11 @@
 #include "LmmsStyle.h"
 #include "LmmsPalette.h"
 
+#include "AudioEngine.h"
 #include "AutomationEditor.h"
 #include "ConfigManager.h"
 #include "ControllerRackView.h"
+#include "LoopDeckView.h"
 #include "MixerView.h"
 #include "MainWindow.h"
 #include "MicrotunerConfig.h"
@@ -286,6 +288,13 @@ GuiApplication::GuiApplication()
 		scriptsSub->hide();
 	}
 
+	m_loopDeckView = new LoopDeckView(Engine::audioEngine() ? Engine::audioEngine()->loopDeck() : nullptr);
+	connect(m_loopDeckView, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
+	if (auto* loopSub = m_mainWindow->addWindowedWidget(m_loopDeckView))
+	{
+		loopSub->hide();
+	}
+
 	splashScreen.finish(m_mainWindow);
 	m_mainWindow->finalize();
 
@@ -355,6 +364,10 @@ void GuiApplication::childDestroyed(QObject *obj)
 	else if (obj == m_scriptsPanel)
 	{
 		m_scriptsPanel = nullptr;
+	}
+	else if (obj == m_loopDeckView)
+	{
+		m_loopDeckView = nullptr;
 	}
 }
 

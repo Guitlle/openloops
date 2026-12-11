@@ -60,6 +60,7 @@ public:
 		ProjectNotes,
 		UndoHistory,
 		Scripts,
+		LoopDeck,
 		Count
 	};
 
@@ -72,7 +73,7 @@ public:
 	};
 
 	static constexpr quint32 kStateMagic = 0x4F4C5753u; // "OLWS"
-	static constexpr int kStateVersion = 6;
+	static constexpr int kStateVersion = 7;
 
 	explicit StudioDockWorkspace(QWidget* parent = nullptr);
 	~StudioDockWorkspace() override = default;

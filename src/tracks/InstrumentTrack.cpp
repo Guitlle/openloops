@@ -38,6 +38,7 @@
 #include "InstrumentTrackView.h"
 #include "Instrument.h"
 #include "Keymap.h"
+#include "LoopDeck.h"
 #include "MidiClient.h"
 #include "MidiClip.h"
 #include "MixHelpers.h"
@@ -323,6 +324,11 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 	if (Engine::getSong()->isExporting() && event.source() == MidiEvent::Source::External)
 	{
 		return;
+	}
+
+	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck() && ae->loopDeck()->isActiveRT())
+	{
+		ae->loopDeck()->captureLiveMidiRT(this, event);
 	}
 
 	bool eventHandled = false;

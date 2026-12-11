@@ -128,6 +128,13 @@ public:
 		const TimePos& startPos = TimePos(0),
 		const QString& outputDir = {});
 
+	//! Copy up to `requestedFrames` of recent audio from the rolling retrospective ring buffer into memory
+	//! (used by Loop Deck's Commit -2b/-4b/-8b without intermediate disk I/O).
+	bool copyRetrospectiveFrames(
+		std::vector<SampleFrame>& out,
+		f_cnt_t requestedFrames,
+		sample_rate_t* outSampleRate = nullptr) const;
+
 	// ---- Recording lifecycle (call from main/control thread) ----
 	bool startRecording(
 		SampleTrack* targetTrack,

@@ -276,6 +276,7 @@ StudioDockWorkspace::Pane StudioDockWorkspace::defaultPaneForPanel(PanelId id)
 			return Pane::Left;
 		case PanelId::Mixer:
 		case PanelId::ControllerRack:
+		case PanelId::LoopDeck:
 			return Pane::Bottom;
 		case PanelId::PianoRoll:
 		case PanelId::PatternEditor:

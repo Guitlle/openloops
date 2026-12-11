@@ -124,6 +124,13 @@ private:
 	QJsonObject handleEnsurePattern(const QJsonObject& params);
 	QJsonObject handleQueuePattern(const QJsonObject& params);
 	QJsonObject handleCancelQueuedPattern(const QJsonObject& params);
+	QJsonObject handleLoopDeckStatus(const QJsonObject& params);
+	QJsonObject handleLoopDeckAdd(const QJsonObject& params);
+	QJsonObject handleLoopDeckRemove(const QJsonObject& params);
+	QJsonObject handleLoopDeckAction(const QJsonObject& params);
+	QJsonObject handleLoopDeckCommitRetro(const QJsonObject& params);
+	QJsonObject handleLoopDeckSetLayer(const QJsonObject& params);
+	QJsonObject handleLoopDeckExportSong(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef,
 		bool preferPatternStore = false,

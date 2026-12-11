@@ -1704,3 +1704,80 @@ class Studio:
             payload["name"] = name
         return self.call("add_modulator", payload)
 
+    @property
+    def loopdeck(self) -> "LoopDeckHandle":
+        """Live Phase-Ring Loop Deck controller (Audio & MIDI loops, peelable layers, Retro Commit, Print to Song)."""
+        return LoopDeckHandle(self)
+
+
+class LoopDeckHandle:
+    """Fluent helper for controlling OpenLoops' opt-in live Loop Deck over RPC."""
+
+    def __init__(self, studio: Studio):
+        self._studio = studio
+
+    def status(self) -> dict:
+        return self._studio.call("loopdeck_status", {})
+
+    def add(
+        self,
+        kind: str = "audio",
+        name: str = "",
+        bars: float | None = 4.0,
+        length_beats: float | None = None,
+        mixer_channel: int = 0,
+        track: str | None = None,
+    ) -> dict:
+        params: dict = {"kind": kind, "mixer_channel": int(mixer_channel)}
+        if name:
+            params["name"] = name
+        if length_beats is not None:
+            params["length_beats"] = float(length_beats)
+        elif bars is not None:
+            params["bars"] = float(bars)
+        if track is not None:
+            params["track"] = track
+        return self._studio.call("loopdeck_add", params)
+
+    def remove(self, loop: int | str) -> dict:
+        return self._studio.call("loopdeck_remove", {"loop": loop})
+
+    def clear(self) -> dict:
+        return self._studio.call("loopdeck_remove", {"all": True})
+
+    def trigger(self, loop: int | str) -> dict:
+        return self._studio.call("loopdeck_action", {"loop": loop, "action": "primary"})
+
+    def mute(self, loop: int | str) -> dict:
+        return self._studio.call("loopdeck_action", {"loop": loop, "action": "mute"})
+
+    def stop(self, loop: int | str) -> dict:
+        return self._studio.call("loopdeck_action", {"loop": loop, "action": "stop"})
+
+    def undo_layer(self, loop: int | str) -> dict:
+        return self._studio.call("loopdeck_action", {"loop": loop, "action": "undo_layer"})
+
+    def configure(self, loop: int | str, **kwargs) -> dict:
+        return self._studio.call("loopdeck_action", dict({"loop": loop, "action": "config"}, **kwargs))
+
+    def set_quantize(self, quantize: str = "bar") -> dict:
+        return self._studio.call("loopdeck_action", {"action": "set_quantize", "quantize": quantize})
+
+    def set_clock(self, clock: str = "locked") -> dict:
+        return self._studio.call("loopdeck_action", {"action": "set_clock", "clock": clock})
+
+    def commit_retro(self, loop: int | str, bars: float = 4.0) -> dict:
+        return self._studio.call("loopdeck_commit_retro", {"loop": loop, "bars": float(bars)})
+
+    def set_layer(self, loop: int | str, layer_id: int, **kwargs) -> dict:
+        return self._studio.call("loopdeck_set_layer", dict({"loop": loop, "layer_id": int(layer_id)}, **kwargs))
+
+    def export_song(self, loop: int | str, start_bar: int = 0, take_lanes: bool = False, repeats: int = 1) -> dict:
+        return self._studio.call("loopdeck_export_song", {
+            "loop": loop,
+            "start_bar": int(start_bar),
+            "take_lanes": bool(take_lanes),
+            "repeats": int(repeats),
+        })
+
+

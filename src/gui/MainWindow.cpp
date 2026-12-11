@@ -59,6 +59,7 @@
 #include "InstrumentTrackWindow.h"
 #include "MicrotunerConfig.h"
 #include "PathUtil.h"
+#include "LoopDeckView.h"
 #include "PatternEditor.h"
 #include "PianoRoll.h"
 #include "PianoView.h"
@@ -289,6 +290,7 @@ MainWindow::~MainWindow()
 	}
 	delete getGUI()->getUndoHistoryView();
 	delete getGUI()->getScriptsPanel();
+	delete getGUI()->getLoopDeckView();
 	delete getGUI()->automationEditor();
 	delete getGUI()->pianoRoll();
 	delete getGUI()->songEditor();
@@ -560,6 +562,10 @@ void MainWindow::finalize()
 	audioToolsBtn->setStyleSheet(quickBtnStyle);
 	audioToolsBtn->setFixedHeight(26);
 	connect(audioToolsBtn, &QPushButton::clicked, this, [this]() { showAudioTools(nullptr); });
+
+	// Opt-in Loop Deck keyboard shortcut (kept off default track/toolbar clutter for classic LMMS UX)
+	auto* loopDeckShortcut = new QShortcut(keySequence(Qt::CTRL, Qt::Key_9), this);
+	connect(loopDeckShortcut, &QShortcut::activated, this, &MainWindow::toggleLoopDeckWin);
 
 	auto* cmdBtn = new QPushButton(tr("Quick  Ctrl+K"), m_toolBar);
 	cmdBtn->setToolTip(tr("Open Command Palette & Quick Plugin Launcher (Ctrl+K)"));
@@ -1394,6 +1400,11 @@ void MainWindow::toggleScriptsPanel()
 	toggleWindow(getGUI()->getScriptsPanel());
 }
 
+void MainWindow::toggleLoopDeckWin()
+{
+	toggleWindow(getGUI()->getLoopDeckView());
+}
+
 
 
 
@@ -1439,6 +1450,10 @@ void MainWindow::updateViewMenu()
 	m_viewMenu->addAction(embed::getIconPixmap("project_notes"),
 			      tr("Project Scripts") + "\tCtrl+8",
 			      this, SLOT(toggleScriptsPanel())
+		);
+	m_viewMenu->addAction(embed::getIconPixmap("loop_points"),
+			      tr("Loop Deck") + "\tCtrl+9",
+			      this, SLOT(toggleLoopDeckWin())
 		);
 
 	m_viewMenu->addSeparator();
@@ -2317,7 +2332,8 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 		{StudioDockWorkspace::PanelId::ControllerRack, gui->getControllerRackView(), tr("Controller Rack"), QStringLiteral("dock_controller_rack"), "controller"},
 		{StudioDockWorkspace::PanelId::ProjectNotes, gui->getProjectNotes(), tr("Project Notes"), QStringLiteral("dock_project_notes"), "project_notes"},
 		{StudioDockWorkspace::PanelId::UndoHistory, gui->getUndoHistoryView(), tr("Undo History"), QStringLiteral("dock_undo_history"), "edit_undo"},
-		{StudioDockWorkspace::PanelId::Scripts, gui->getScriptsPanel(), tr("Scripts"), QStringLiteral("dock_scripts"), "project_notes"}
+		{StudioDockWorkspace::PanelId::Scripts, gui->getScriptsPanel(), tr("Scripts"), QStringLiteral("dock_scripts"), "project_notes"},
+		{StudioDockWorkspace::PanelId::LoopDeck, gui->getLoopDeckView(), tr("Loop Deck"), QStringLiteral("dock_loop_deck"), "loop_points"}
 	};
 
 	if (enabled)

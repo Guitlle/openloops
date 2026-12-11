@@ -38,6 +38,7 @@
 #include "GrooveGenerator.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
+#include "LoopDeck.h"
 #include "MidiClip.h"
 #include "MidiFx.h"
 #include "Mixer.h"
@@ -456,6 +457,13 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "ensure_pattern") { return dispatchMod(&OpenLoopsRpcServer::handleEnsurePattern); }
 	if (method == "queue_pattern") { return dispatchMod(&OpenLoopsRpcServer::handleQueuePattern); }
 	if (method == "cancel_queued_pattern") { return dispatchMod(&OpenLoopsRpcServer::handleCancelQueuedPattern); }
+	if (method == "loopdeck_status") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckStatus); }
+	if (method == "loopdeck_add") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckAdd); }
+	if (method == "loopdeck_remove") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckRemove); }
+	if (method == "loopdeck_action") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckAction); }
+	if (method == "loopdeck_commit_retro") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckCommitRetro); }
+	if (method == "loopdeck_set_layer") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckSetLayer); }
+	if (method == "loopdeck_export_song") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckExportSong); }
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }
@@ -3739,6 +3747,310 @@ QJsonObject OpenLoopsRpcServer::handleCancelQueuedPattern(const QJsonObject&)
 	out["current"] = ps->currentPattern();
 	out["queued"] = song->queuedPattern();
 	return out;
+}
+
+namespace
+{
+
+QString loopStateName(LoopTransportState st)
+{
+	switch (st)
+	{
+		case LoopTransportState::Empty: return QStringLiteral("empty");
+		case LoopTransportState::ArmedRecord: return QStringLiteral("armed");
+		case LoopTransportState::Recording: return QStringLiteral("recording");
+		case LoopTransportState::Playing: return QStringLiteral("playing");
+		case LoopTransportState::Overdubbing: return QStringLiteral("overdubbing");
+		case LoopTransportState::Muted: return QStringLiteral("muted");
+		case LoopTransportState::Stopped: return QStringLiteral("stopped");
+	}
+	return QStringLiteral("empty");
+}
+
+uint32_t resolveLoopId(LoopDeckEngine* deck, const QJsonValue& ref)
+{
+	if (!deck) { return 0; }
+	if (ref.isDouble())
+	{
+		return static_cast<uint32_t>(ref.toInt(0));
+	}
+	const QString name = ref.toString();
+	if (name.isEmpty()) { return 0; }
+	for (uint32_t id : deck->loopIds())
+	{
+		LoopSlotConfig cfg;
+		if (deck->getLoopConfig(id, cfg) && cfg.name.compare(name, Qt::CaseInsensitive) == 0)
+		{
+			return id;
+		}
+	}
+	return 0;
+}
+
+} // namespace
+
+QJsonObject OpenLoopsRpcServer::handleLoopDeckStatus(const QJsonObject&)
+{
+	auto* ae = Engine::audioEngine();
+	auto* deck = ae ? ae->loopDeck() : nullptr;
+	if (!deck) { return QJsonObject{{"_error", QStringLiteral("LoopDeckEngine unavailable")}}; }
+
+	QJsonArray loopsArr;
+	for (uint32_t id : deck->loopIds())
+	{
+		LoopSlotConfig cfg;
+		if (!deck->getLoopConfig(id, cfg)) { continue; }
+		const auto tel = deck->telemetry(id);
+		QJsonObject lo;
+		lo["id"] = static_cast<int>(cfg.id);
+		lo["name"] = cfg.name;
+		lo["kind"] = (cfg.kind == LoopKind::Audio) ? QStringLiteral("audio") : QStringLiteral("midi");
+		lo["state"] = loopStateName(tel.state);
+		lo["phase"] = static_cast<double>(tel.phase);
+		lo["length_beats"] = cfg.lengthBeats;
+		lo["steps"] = cfg.stepsPerCycle;
+		lo["mixer_channel"] = cfg.mixerChannel;
+		lo["track"] = cfg.instrumentTrack ? cfg.instrumentTrack->name() : cfg.instrumentTrackName;
+		lo["speed"] = static_cast<double>(cfg.speedRatio);
+		lo["reversed"] = cfg.reversed;
+		lo["gate_enabled"] = cfg.gateEnabled;
+		lo["gate_steps"] = cfg.gateSteps;
+		lo["gate_pulses"] = cfg.gatePulses;
+
+		QJsonArray layersArr;
+		if (cfg.kind == LoopKind::Audio)
+		{
+			std::vector<AudioLoopLayer> layers;
+			deck->getAudioLayers(id, layers);
+			for (const auto& l : layers)
+			{
+				layersArr.append(QJsonObject{
+					{"id", static_cast<int>(l.id)},
+					{"name", l.name},
+					{"muted", l.muted},
+					{"gain", static_cast<double>(l.gain)},
+					{"reversed", l.reversed},
+					{"speed", static_cast<double>(l.speedRatio)},
+					{"frames", l.samples ? static_cast<int>(l.samples->size()) : 0}
+				});
+			}
+		}
+		else
+		{
+			std::vector<MidiLoopLayer> layers;
+			deck->getMidiLayers(id, layers);
+			for (const auto& l : layers)
+			{
+				layersArr.append(QJsonObject{
+					{"id", static_cast<int>(l.id)},
+					{"name", l.name},
+					{"muted", l.muted},
+					{"notes", static_cast<int>(l.notes.size())}
+				});
+			}
+		}
+		lo["layers"] = layersArr;
+		loopsArr.append(lo);
+	}
+
+	QJsonObject out;
+	out["active"] = deck->isActiveRT();
+	out["quantize"] = static_cast<int>(deck->quantizeMode());
+	out["clock_mode"] = static_cast<int>(deck->clockMode());
+	out["printing_to_song"] = deck->isPrintToSongEnabled();
+	out["master_beat"] = deck->masterBeat();
+	out["loops"] = loopsArr;
+	return out;
+}
+
+QJsonObject OpenLoopsRpcServer::handleLoopDeckAdd(const QJsonObject& params)
+{
+	auto* ae = Engine::audioEngine();
+	auto* deck = ae ? ae->loopDeck() : nullptr;
+	if (!deck) { return QJsonObject{{"_error", QStringLiteral("LoopDeckEngine unavailable")}}; }
+
+	const QString kindStr = params.value("kind").toString(QStringLiteral("audio")).toLower();
+	const LoopKind kind = (kindStr == QStringLiteral("midi")) ? LoopKind::Midi : LoopKind::Audio;
+	const QString name = params.value("name").toString();
+	const int mixerCh = params.value("mixer_channel").toInt(0);
+
+	double lenBeats = params.value("length_beats").toDouble(-1.0);
+	if (lenBeats <= 0.0)
+	{
+		const double bars = params.value("bars").toDouble(4.0);
+		lenBeats = bars * static_cast<double>(deck->beatsPerBar());
+	}
+
+	InstrumentTrack* targetTrack = nullptr;
+	if (kind == LoopKind::Midi && params.contains("track"))
+	{
+		targetTrack = findInstrumentTrack(params.value("track"));
+	}
+
+	const uint32_t id = deck->addLoop(kind, name, lenBeats, mixerCh, targetTrack);
+	if (id == 0) { return QJsonObject{{"_error", QStringLiteral("Failed to add loop (deck full)")}}; }
+
+	LoopSlotConfig cfg;
+	deck->getLoopConfig(id, cfg);
+	QJsonObject out;
+	out["id"] = static_cast<int>(id);
+	out["name"] = cfg.name;
+	out["kind"] = (cfg.kind == LoopKind::Audio) ? QStringLiteral("audio") : QStringLiteral("midi");
+	out["length_beats"] = cfg.lengthBeats;
+	return out;
+}
+
+QJsonObject OpenLoopsRpcServer::handleLoopDeckRemove(const QJsonObject& params)
+{
+	auto* ae = Engine::audioEngine();
+	auto* deck = ae ? ae->loopDeck() : nullptr;
+	if (!deck) { return QJsonObject{{"_error", QStringLiteral("LoopDeckEngine unavailable")}}; }
+
+	if (params.value("all").toBool(false))
+	{
+		deck->clearAll();
+		return QJsonObject{{"cleared", true}};
+	}
+
+	const uint32_t id = resolveLoopId(deck, params.value("loop"));
+	if (id == 0 || !deck->removeLoop(id))
+	{
+		return QJsonObject{{"_error", QStringLiteral("Loop not found")}};
+	}
+	return QJsonObject{{"removed", static_cast<int>(id)}};
+}
+
+QJsonObject OpenLoopsRpcServer::handleLoopDeckAction(const QJsonObject& params)
+{
+	auto* ae = Engine::audioEngine();
+	auto* deck = ae ? ae->loopDeck() : nullptr;
+	if (!deck) { return QJsonObject{{"_error", QStringLiteral("LoopDeckEngine unavailable")}}; }
+
+	const QString act = params.value("action").toString().toLower();
+	if (act == QStringLiteral("set_quantize"))
+	{
+		const QString q = params.value("quantize").toString().toLower();
+		LoopQuantizeMode mode = LoopQuantizeMode::Bar;
+		if (q == QStringLiteral("free")) { mode = LoopQuantizeMode::Free; }
+		else if (q == QStringLiteral("beat")) { mode = LoopQuantizeMode::Beat; }
+		else if (q == QStringLiteral("cycle")) { mode = LoopQuantizeMode::Cycle; }
+		deck->setQuantizeMode(mode);
+		return QJsonObject{{"quantize", static_cast<int>(mode)}};
+	}
+	if (act == QStringLiteral("set_clock"))
+	{
+		const QString c = params.value("clock").toString().toLower();
+		const LoopClockMode mode = (c == QStringLiteral("free") || c == QStringLiteral("auto"))
+			? LoopClockMode::FreeFirstLoopSetsBpm
+			: LoopClockMode::LockedToSong;
+		deck->setClockMode(mode);
+		return QJsonObject{{"clock_mode", static_cast<int>(mode)}};
+	}
+	if (act == QStringLiteral("print_start"))
+	{
+		deck->setPrintToSongEnabled(true);
+		return QJsonObject{{"printing_to_song", true}};
+	}
+	if (act == QStringLiteral("print_stop"))
+	{
+		auto res = deck->finishPrintToSong();
+		return QJsonObject{{"printing_to_song", false}, {"ok", res.ok}, {"clips_created", res.clipsCreated}, {"message", res.message}};
+	}
+
+	const uint32_t id = resolveLoopId(deck, params.value("loop"));
+	if (id == 0) { return QJsonObject{{"_error", QStringLiteral("Loop not found")}}; }
+
+	bool ok = false;
+	if (act == QStringLiteral("primary") || act == QStringLiteral("trigger") || act == QStringLiteral("record") || act == QStringLiteral("overdub"))
+	{
+		ok = deck->triggerPrimaryAction(id);
+	}
+	else if (act == QStringLiteral("mute")) { ok = deck->toggleMute(id); }
+	else if (act == QStringLiteral("stop")) { ok = deck->stopLoop(id); }
+	else if (act == QStringLiteral("clear")) { ok = deck->clearLoop(id); }
+	else if (act == QStringLiteral("undo_layer")) { ok = deck->undoLastLayer(id); }
+	else if (act == QStringLiteral("config"))
+	{
+		LoopSlotConfig cfg;
+		if (deck->getLoopConfig(id, cfg))
+		{
+			if (params.contains("speed")) { cfg.speedRatio = static_cast<float>(params.value("speed").toDouble(1.0)); }
+			if (params.contains("reversed")) { cfg.reversed = params.value("reversed").toBool(); }
+			if (params.contains("gate_enabled")) { cfg.gateEnabled = params.value("gate_enabled").toBool(); }
+			if (params.contains("gate_steps")) { cfg.gateSteps = params.value("gate_steps").toInt(8); }
+			if (params.contains("gate_pulses")) { cfg.gatePulses = params.value("gate_pulses").toInt(5); }
+			if (params.contains("length_beats")) { cfg.lengthBeats = params.value("length_beats").toDouble(cfg.lengthBeats); }
+			ok = deck->updateLoopConfig(id, cfg);
+		}
+	}
+	else
+	{
+		return QJsonObject{{"_error", QStringLiteral("Unknown loopdeck action: %1").arg(act)}};
+	}
+
+	const auto tel = deck->telemetry(id);
+	return QJsonObject{{"ok", ok}, {"id", static_cast<int>(id)}, {"state", loopStateName(tel.state)}};
+}
+
+QJsonObject OpenLoopsRpcServer::handleLoopDeckCommitRetro(const QJsonObject& params)
+{
+	auto* ae = Engine::audioEngine();
+	auto* deck = ae ? ae->loopDeck() : nullptr;
+	if (!deck) { return QJsonObject{{"_error", QStringLiteral("LoopDeckEngine unavailable")}}; }
+
+	const uint32_t id = resolveLoopId(deck, params.value("loop"));
+	if (id == 0) { return QJsonObject{{"_error", QStringLiteral("Loop not found")}}; }
+
+	const double bars = params.value("bars").toDouble(4.0);
+	const bool ok = deck->commitRetrospective(id, bars);
+	return QJsonObject{{"ok", ok}, {"id", static_cast<int>(id)}, {"bars", bars}};
+}
+
+QJsonObject OpenLoopsRpcServer::handleLoopDeckSetLayer(const QJsonObject& params)
+{
+	auto* ae = Engine::audioEngine();
+	auto* deck = ae ? ae->loopDeck() : nullptr;
+	if (!deck) { return QJsonObject{{"_error", QStringLiteral("LoopDeckEngine unavailable")}}; }
+
+	const uint32_t id = resolveLoopId(deck, params.value("loop"));
+	const uint32_t layerId = static_cast<uint32_t>(params.value("layer_id").toInt(0));
+	if (id == 0 || layerId == 0) { return QJsonObject{{"_error", QStringLiteral("Loop or layer_id missing")}}; }
+
+	bool ok = true;
+	if (params.value("remove").toBool(false))
+	{
+		ok = deck->removeLayer(id, layerId);
+	}
+	else
+	{
+		if (params.contains("muted")) { ok = ok && deck->setLayerMuted(id, layerId, params.value("muted").toBool()); }
+		if (params.contains("gain")) { ok = ok && deck->setLayerGain(id, layerId, static_cast<float>(params.value("gain").toDouble(1.0))); }
+		if (params.contains("reversed")) { ok = ok && deck->setLayerReversed(id, layerId, params.value("reversed").toBool()); }
+		if (params.contains("speed")) { ok = ok && deck->setLayerSpeed(id, layerId, static_cast<float>(params.value("speed").toDouble(1.0))); }
+	}
+	return QJsonObject{{"ok", ok}, {"id", static_cast<int>(id)}, {"layer_id", static_cast<int>(layerId)}};
+}
+
+QJsonObject OpenLoopsRpcServer::handleLoopDeckExportSong(const QJsonObject& params)
+{
+	auto* ae = Engine::audioEngine();
+	auto* deck = ae ? ae->loopDeck() : nullptr;
+	if (!deck) { return QJsonObject{{"_error", QStringLiteral("LoopDeckEngine unavailable")}}; }
+
+	const uint32_t id = resolveLoopId(deck, params.value("loop"));
+	if (id == 0) { return QJsonObject{{"_error", QStringLiteral("Loop not found")}}; }
+
+	const int startBar = params.value("start_bar").toInt(0);
+	const bool takeLanes = params.value("take_lanes").toBool(false);
+	const int repeats = params.value("repeats").toInt(1);
+	const TimePos pos(std::max(0, startBar) * DefaultTicksPerBar);
+
+	const auto res = deck->exportLoopToSong(id, pos, takeLanes, repeats);
+	return QJsonObject{
+		{"ok", res.ok},
+		{"clips_created", res.clipsCreated},
+		{"message", res.message}
+	};
 }
 
 } // namespace lmms

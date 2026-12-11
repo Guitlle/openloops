@@ -1,0 +1,62 @@
+/*
+ * PhaseRingWidget.h - Circular phase-ring centerpiece widget for Loop Deck cards
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#ifndef OPENLOOPS_GUI_PHASE_RING_WIDGET_H
+#define OPENLOOPS_GUI_PHASE_RING_WIDGET_H
+
+#include <QWidget>
+#include <array>
+
+#include "LoopDeck.h"
+#include "lmms_export.h"
+
+namespace lmms::gui
+{
+
+class LMMS_EXPORT PhaseRingWidget : public QWidget
+{
+	Q_OBJECT
+public:
+	explicit PhaseRingWidget(QWidget* parent = nullptr);
+	~PhaseRingWidget() override = default;
+
+	void setLoopKind(LoopKind kind);
+	void setStepsPerCycle(int steps);
+	void setAudioOverview(const std::array<float, 64>& overview);
+	void updateTelemetry(const LoopSlotTelemetry& tel);
+
+	QSize sizeHint() const override { return {126, 126}; }
+	QSize minimumSizeHint() const override { return {108, 108}; }
+
+signals:
+	void primaryClicked();
+	void contextMenuRequested(const QPoint& globalPos);
+
+protected:
+	void paintEvent(QPaintEvent* event) override;
+	void mousePressEvent(QMouseEvent* event) override;
+	void enterEvent(QEnterEvent* event) override;
+	void leaveEvent(QEvent* event) override;
+
+private:
+	LoopKind m_kind = LoopKind::Audio;
+	int m_steps = 16;
+	std::array<float, 64> m_overview{};
+	LoopSlotTelemetry m_tel{};
+	bool m_hovered = false;
+	float m_pulsePhase = 0.0f;
+};
+
+} // namespace lmms::gui
+
+#endif // OPENLOOPS_GUI_PHASE_RING_WIDGET_H

@@ -211,6 +211,7 @@ public slots:
 	void toggleControllerRack();
 	void toggleUndoHistoryWin();
 	void toggleScriptsPanel();
+	void toggleLoopDeckWin();
 	void toggleFullscreen();
 	void toggleMetronome();
 

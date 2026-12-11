@@ -45,6 +45,7 @@
 #include "ExportFilter.h"
 #include "InstrumentTrack.h"
 #include "Keymap.h"
+#include "LoopDeck.h"
 #include "NotePlayHandle.h"
 #include "MidiClip.h"
 #include "ModulatorRack.h"
@@ -1251,6 +1252,10 @@ void Song::clearProject()
 	Engine::patternStore()->setSwingPercent(0.0f);
 	clearAllTracks();
 	ModulationRouter::instance()->clearAllModulationStates();
+	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+	{
+		ae->loopDeck()->clearAll();
+	}
 	m_scriptStore.clear();
 	m_activePatternOverride.store(-1, std::memory_order_release);
 	if (m_queuedPatternIndex.exchange(-1, std::memory_order_acq_rel) >= 0)
@@ -1513,6 +1518,13 @@ void Song::loadProject( const QString & fileName )
 			{
 				m_scriptStore.loadSettings(node.toElement());
 			}
+			else if (node.nodeName() == "loopdeck")
+			{
+				if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+				{
+					ae->loopDeck()->loadSettings(node.toElement());
+				}
+			}
 			else if( getGUI() != nullptr )
 			{
 				if( node.nodeName() == getGUI()->getControllerRackView()->nodeName() )
@@ -1554,6 +1566,10 @@ void Song::loadProject( const QString & fileName )
 	// resolve all IDs so that autoModels are automated and modulated
 	AutomationClip::resolveAllIDs();
 	ModulationRouter::instance()->resolveAllTargets();
+	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+	{
+		ae->loopDeck()->resolveInstrumentTargets();
+	}
 
 
 	Engine::audioEngine()->doneChangeInModel();
@@ -1628,6 +1644,10 @@ bool Song::saveProjectFile(const QString & filename, bool withResources)
 	saveScaleStates(dataFile, dataFile.content());
 	saveKeymapStates(dataFile, dataFile.content());
 	m_scriptStore.saveSettings(dataFile, dataFile.content());
+	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck() && ae->loopDeck()->hasPersistentState())
+	{
+		ae->loopDeck()->saveSettings(dataFile, dataFile.content());
+	}
 
 	m_savingProject = false;
 
