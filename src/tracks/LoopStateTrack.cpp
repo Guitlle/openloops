@@ -1,5 +1,5 @@
 /*
- * LoopStateTrack.cpp - Song Editor track hosting live-linked Loop Deck State blocks
+ * LoopStateTrack.cpp - Song Editor Virtual Pattern track mapped 1:1 to a Loop Deck State
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -15,7 +15,7 @@
 
 #include <QDomElement>
 #include <algorithm>
-#include <cmath>
+#include <vector>
 
 #include "AudioEngine.h"
 #include "Engine.h"
@@ -30,7 +30,7 @@ namespace lmms
 LoopStateTrack::LoopStateTrack(TrackContainer* tc)
 	: Track(Track::Type::LoopState, tc)
 {
-	setName(tr("Loop Deck"));
+	setName(tr("Loop State"));
 	if (auto* song = dynamic_cast<Song*>(tc))
 	{
 		song->registerLoopStateTrack();
@@ -48,6 +48,45 @@ LoopStateTrack::~LoopStateTrack()
 		}
 		m_registeredWithSong = false;
 	}
+}
+
+void LoopStateTrack::bindState(uint32_t stateId, const QString& stateName)
+{
+	m_stateId = stateId;
+	if (!stateName.trimmed().isEmpty())
+	{
+		m_stateName = stateName.trimmed();
+	}
+	else if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+	{
+		for (const auto& st : ae->loopDeck()->states())
+		{
+			if (st.id == stateId)
+			{
+				m_stateName = st.name;
+				break;
+			}
+		}
+	}
+
+	const QString display = m_stateName.isEmpty() ? tr("Loop State") : m_stateName;
+	if (name() != display)
+	{
+		setName(display);
+	}
+	if (!color().has_value() && stateId != 0)
+	{
+		setColor(LoopStateClip::defaultColorForState(stateId));
+	}
+
+	for (Clip* c : getClips())
+	{
+		if (auto* lsc = dynamic_cast<LoopStateClip*>(c))
+		{
+			lsc->setState(m_stateId, m_stateName);
+		}
+	}
+	emit dataChanged();
 }
 
 bool LoopStateTrack::play(const TimePos& /*start*/, const f_cnt_t /*frames*/,
@@ -70,69 +109,96 @@ Clip* LoopStateTrack::createClip(const TimePos& pos)
 	clip->saveJournallingState(false);
 	clip->movePosition(pos);
 
-	uint32_t defaultStateId = 0;
-	QString defaultStateName;
+	uint32_t targetId = m_stateId;
+	QString targetName = m_stateName;
+	int defaultBars = 4;
+
 	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
 	{
 		auto* deck = ae->loopDeck();
-		defaultStateId = deck->activeStateId();
-		const auto stList = deck->states();
-		if (defaultStateId == 0 && !stList.empty())
+		if (targetId == 0)
 		{
-			defaultStateId = stList.front().id;
-		}
-		for (const auto& st : stList)
-		{
-			if (st.id == defaultStateId)
+			targetId = deck->activeStateId();
+			const auto stList = deck->states();
+			if (targetId == 0 && !stList.empty())
 			{
-				defaultStateName = st.name;
-				break;
+				targetId = stList.front().id;
 			}
 		}
-	}
-	int defaultBars = 4;
-	if (defaultStateId != 0)
-	{
-		clip->setState(defaultStateId, defaultStateName);
-		if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+		if (targetName.isEmpty() && targetId != 0)
 		{
-			defaultBars = ae->loopDeck()->recommendedBarsForState(defaultStateId);
+			for (const auto& st : deck->states())
+			{
+				if (st.id == targetId)
+				{
+					targetName = st.name;
+					break;
+				}
+			}
 		}
+		if (targetId != 0)
+		{
+			defaultBars = deck->recommendedBarsForState(targetId);
+		}
+	}
+
+	if (targetId != 0)
+	{
+		clip->setState(targetId, targetName);
 	}
 	clip->changeLength(TimePos(std::max(1, defaultBars), 0));
 	clip->restoreJournallingState();
 	return clip;
 }
 
-void LoopStateTrack::saveTrackSpecificSettings(QDomDocument& /*doc*/, QDomElement& /*parent*/, bool /*presetMode*/)
+void LoopStateTrack::saveTrackSpecificSettings(QDomDocument& /*doc*/, QDomElement& parent, bool /*presetMode*/)
 {
-	// Track-specific metadata is carried by individual <loopstateclip> children.
+	parent.setAttribute(QStringLiteral("stateid"), static_cast<qulonglong>(m_stateId));
+	parent.setAttribute(QStringLiteral("statename"), m_stateName);
 }
 
-void LoopStateTrack::loadTrackSpecificSettings(const QDomElement& /*element*/)
+void LoopStateTrack::loadTrackSpecificSettings(const QDomElement& element)
 {
+	m_stateId = static_cast<uint32_t>(element.attribute(QStringLiteral("stateid"), QStringLiteral("0")).toULongLong());
+	m_stateName = element.attribute(QStringLiteral("statename"), name());
+	if (!m_stateName.isEmpty() && name() != m_stateName)
+	{
+		setName(m_stateName);
+	}
 }
 
 LoopStateClip* LoopStateTrack::addStateClip(uint32_t stateId, const TimePos& pos, int bars)
 {
+	const uint32_t effId = (stateId != 0) ? stateId : m_stateId;
+	QString stName = (effId == m_stateId) ? m_stateName : QString();
+	int effBars = bars;
+
+	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+	{
+		auto* deck = ae->loopDeck();
+		if (stName.isEmpty())
+		{
+			for (const auto& st : deck->states())
+			{
+				if (st.id == effId)
+				{
+					stName = st.name;
+					break;
+				}
+			}
+		}
+		if (effBars <= 0 && effId != 0)
+		{
+			effBars = deck->recommendedBarsForState(effId);
+		}
+	}
+	if (effBars <= 0) { effBars = 4; }
+
 	auto* clip = new LoopStateClip(this);
 	clip->saveJournallingState(false);
 	clip->movePosition(pos);
-	clip->changeLength(TimePos(std::max(1, bars), 0));
-
-	QString stName;
-	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
-	{
-		for (const auto& st : ae->loopDeck()->states())
-		{
-			if (st.id == stateId)
-			{
-				stName = st.name;
-				break;
-			}
-		}
-	}
-	clip->setState(stateId, stName);
+	clip->changeLength(TimePos(std::clamp(effBars, 1, 64), 0));
+	clip->setState(effId, stName);
 	clip->restoreJournallingState();
 	return clip;
 }
@@ -152,17 +218,106 @@ TimePos LoopStateTrack::nextFreeBarPos() const
 	return TimePos(nextBar, 0);
 }
 
-LoopStateTrack* LoopStateTrack::findOrCreate(Song* song)
+LoopStateTrack* LoopStateTrack::findForState(Song* song, uint32_t stateId)
 {
-	if (!song) { return nullptr; }
+	if (!song || stateId == 0) { return nullptr; }
 	for (Track* t : song->tracks())
 	{
 		if (t && t->type() == Track::Type::LoopState)
 		{
-			return static_cast<LoopStateTrack*>(t);
+			auto* lst = static_cast<LoopStateTrack*>(t);
+			if (lst->stateId() == stateId)
+			{
+				return lst;
+			}
 		}
 	}
-	return dynamic_cast<LoopStateTrack*>(Track::create(Track::Type::LoopState, song));
+	return nullptr;
+}
+
+LoopStateTrack* LoopStateTrack::findOrCreateForState(Song* song, uint32_t stateId, const QString& stateName)
+{
+	if (!song || stateId == 0) { return nullptr; }
+	if (LoopStateTrack* existing = findForState(song, stateId))
+	{
+		if (!stateName.trimmed().isEmpty() && existing->stateName() != stateName.trimmed())
+		{
+			existing->bindState(stateId, stateName);
+		}
+		return existing;
+	}
+	auto* created = dynamic_cast<LoopStateTrack*>(Track::create(Track::Type::LoopState, song));
+	if (created)
+	{
+		created->bindState(stateId, stateName);
+	}
+	return created;
+}
+
+void LoopStateTrack::removeForState(Song* song, uint32_t stateId)
+{
+	if (!song || stateId == 0 || !song->hasLoopStateTracks()) { return; }
+	std::vector<LoopStateTrack*> toDelete;
+	for (Track* t : song->tracks())
+	{
+		if (t && t->type() == Track::Type::LoopState)
+		{
+			auto* lst = static_cast<LoopStateTrack*>(t);
+			if (lst->stateId() == stateId)
+			{
+				toDelete.push_back(lst);
+			}
+		}
+	}
+	if (toDelete.empty()) { return; }
+	if (AudioEngine* ae = Engine::audioEngine())
+	{
+		auto guard = ae->requestChangesGuard();
+		for (LoopStateTrack* lst : toDelete)
+		{
+			song->removeTrack(lst);
+			delete lst;
+		}
+	}
+	else
+	{
+		for (LoopStateTrack* lst : toDelete)
+		{
+			song->removeTrack(lst);
+			delete lst;
+		}
+	}
+}
+
+void LoopStateTrack::removeAllFromSong(Song* song)
+{
+	if (!song || !song->hasLoopStateTracks()) { return; }
+	std::vector<LoopStateTrack*> toDelete;
+	for (Track* t : song->tracks())
+	{
+		if (t && t->type() == Track::Type::LoopState)
+		{
+			toDelete.push_back(static_cast<LoopStateTrack*>(t));
+		}
+	}
+	if (toDelete.empty()) { return; }
+	if (AudioEngine* ae = Engine::audioEngine())
+	{
+		auto guard = ae->requestChangesGuard();
+		for (LoopStateTrack* lst : toDelete)
+		{
+			song->removeTrack(lst);
+			delete lst;
+		}
+	}
+	else
+	{
+		for (LoopStateTrack* lst : toDelete)
+		{
+			song->removeTrack(lst);
+			delete lst;
+		}
+	}
 }
 
 } // namespace lmms

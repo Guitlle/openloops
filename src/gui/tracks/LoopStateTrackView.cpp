@@ -1,5 +1,5 @@
 /*
- * LoopStateTrackView.cpp - Song Editor track view for LoopStateTrack
+ * LoopStateTrackView.cpp - Song Editor Virtual Pattern track view for LoopStateTrack
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -17,7 +17,10 @@
 #include <QSpacerItem>
 #include <QVBoxLayout>
 
+#include "AudioEngine.h"
+#include "Engine.h"
 #include "GuiApplication.h"
+#include "LoopDeck.h"
 #include "LoopStateTrack.h"
 #include "MainWindow.h"
 #include "TrackLabelButton.h"
@@ -35,7 +38,7 @@ LoopStateTrackView::LoopStateTrackView(LoopStateTrack* track, TrackContainerView
 
 	m_trackLabel = new TrackLabelButton(this, getTrackSettingsWidget());
 	m_trackLabel->setIcon(embed::getIconPixmap("loop_point"));
-	m_trackLabel->setToolTip(tr("Loop Deck Arrangement Track — click to open Loop Deck"));
+	m_trackLabel->setToolTip(tr("Virtual Pattern linked to Loop Deck State — click to recall and edit in Loop Deck"));
 	m_trackLabel->show();
 
 	auto* masterLayout = new QVBoxLayout(getTrackSettingsWidget());
@@ -53,6 +56,13 @@ LoopStateTrackView::LoopStateTrackView(LoopStateTrack* track, TrackContainerView
 
 void LoopStateTrackView::onTrackLabelClicked()
 {
+	if (m_loopStateTrack && m_loopStateTrack->stateId() != 0)
+	{
+		if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+		{
+			ae->loopDeck()->recallState(m_loopStateTrack->stateId());
+		}
+	}
 	if (getGUI() && getGUI()->mainWindow())
 	{
 		getGUI()->mainWindow()->showLoopDeckWin();

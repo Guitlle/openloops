@@ -14,7 +14,6 @@
 
 #include "LoopDeckView.h"
 
-#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFrame>
@@ -49,7 +48,6 @@
 #include "PatternStore.h"
 #include "PhaseRingWidget.h"
 #include "Song.h"
-#include "StringPairDrag.h"
 
 namespace lmms::gui
 {
@@ -58,56 +56,6 @@ namespace
 {
 
 constexpr const char* kLoopCardProp = "loopDeckCard";
-
-class DraggableStateButton : public QPushButton
-{
-public:
-	DraggableStateButton(LoopDeckEngine* engine, uint32_t stateId, const QString& text, QWidget* parent = nullptr)
-		: QPushButton(text, parent)
-		, m_engine(engine)
-		, m_stateId(stateId)
-	{
-	}
-
-protected:
-	void mousePressEvent(QMouseEvent* e) override
-	{
-		if (e->button() == Qt::LeftButton)
-		{
-			m_dragStart = e->pos();
-			m_dragging = false;
-		}
-		QPushButton::mousePressEvent(e);
-	}
-
-	void mouseMoveEvent(QMouseEvent* e) override
-	{
-		if ((e->buttons() & Qt::LeftButton) && !m_dragging
-			&& !(m_engine && m_engine->isMidiLearning()))
-		{
-			if ((e->pos() - m_dragStart).manhattanLength() >= QApplication::startDragDistance())
-			{
-				m_dragging = true;
-				setDown(false);
-				auto* drag = new StringPairDrag(
-					QStringLiteral("loopstate"),
-					QString::number(m_stateId),
-					grab(),
-					this);
-				drag->deleteLater();
-				m_dragging = false;
-				return;
-			}
-		}
-		QPushButton::mouseMoveEvent(e);
-	}
-
-private:
-	QPointer<LoopDeckEngine> m_engine;
-	uint32_t m_stateId = 0;
-	QPoint m_dragStart;
-	bool m_dragging = false;
-};
 
 QString formatCycleBadge(double lengthBeats, int beatsPerBar)
 {
@@ -1646,11 +1594,11 @@ void LoopDeckView::rebuildStatesStrip()
 			if (isQueued) { text = QStringLiteral("◌ %1").arg(st.name); }
 			else if (isActive) { text = activeDirty ? QStringLiteral("● %1*").arg(st.name) : QStringLiteral("● %1").arg(st.name); }
 
-			auto* btn = new DraggableStateButton(m_engine.data(), stId, text, m_statesBar);
+			auto* btn = new QPushButton(text, m_statesBar);
 			btn->setObjectName(QStringLiteral("loopStatePill"));
 			btn->setFixedHeight(m_stageMode ? 30 : 22);
 			btn->setContextMenuPolicy(Qt::CustomContextMenu);
-			btn->setToolTip(tr("Click to recall · Drag onto Song Editor to place a live-linked block · Right-click for options"));
+			btn->setToolTip(tr("Click to recall · Virtual Pattern row is live-linked in Song Editor · Right-click for options"));
 			if (isQueued)
 			{
 				btn->setStyleSheet(QStringLiteral(
@@ -1699,7 +1647,7 @@ void LoopDeckView::rebuildStatesStrip()
 			saveBtn->setFixedHeight(22);
 			saveBtn->setEnabled(activeDirty);
 			saveBtn->setToolTip(activeDirty
-				? tr("Save current loop mutes, layer toggles, and transforms into \"%1\" (updates all linked Song blocks)").arg(activeName)
+				? tr("Save current loop mutes, layer toggles, and transforms into \"%1\" (updates its Song Editor Virtual Pattern live)").arg(activeName)
 				: tr("\"%1\" already matches the current loops").arg(activeName));
 			if (activeDirty)
 			{
@@ -1711,23 +1659,11 @@ void LoopDeckView::rebuildStatesStrip()
 				if (m_engine) { m_engine->updateStateFromCurrent(activeId); }
 			});
 			m_statesRow->addWidget(saveBtn);
-
-			auto* placeBtn = new QPushButton(tr("→ Song"), m_statesBar);
-			placeBtn->setObjectName(QStringLiteral("placeActiveStateBtn"));
-			placeBtn->setFixedHeight(22);
-			placeBtn->setToolTip(tr("Place a live-linked \"%1\" block on the Song Editor timeline (you can also drag any State pill)").arg(activeName));
-			placeBtn->setStyleSheet(QStringLiteral(
-				"QPushButton { background: #0C3654; color: #7DD3FC; border: 1px solid #0284C7; font-size: 10px; font-weight: 700; padding: 2px 8px; }"
-				"QPushButton:hover { background: #075985; color: #FFFFFF; }"));
-			connect(placeBtn, &QPushButton::clicked, this, [this, activeId]() {
-				if (m_engine) { m_engine->placeStateOnSong(activeId, TimePos(-1), 0); }
-			});
-			m_statesRow->addWidget(placeBtn);
 		}
 
 		auto* addStBtn = new QPushButton(tr("+ New State"), m_statesBar);
 		addStBtn->setFixedHeight(22);
-		addStBtn->setToolTip(tr("Create a new named State (Intro / Verse / Chorus / Bridge) from the current loops & layers"));
+		addStBtn->setToolTip(tr("Create a new named State (Intro / Verse / Chorus / Bridge) and add its Virtual Pattern row to the Song Editor"));
 		connect(addStBtn, &QPushButton::clicked, this, [this]() {
 			if (m_engine) { m_engine->captureState(); }
 		});
@@ -1740,13 +1676,6 @@ void LoopDeckView::showStateContextMenu(uint32_t stateId, const QPoint& globalPo
 {
 	if (!m_engine) { return; }
 	QMenu menu(this);
-	menu.addAction(tr("Place on Song Timeline (Linked 4 Bars)"), this, [this, stateId]() {
-		m_engine->placeStateOnSong(stateId, TimePos(-1), 4);
-	});
-	menu.addAction(tr("Place on Song Timeline (Linked 8 Bars)"), this, [this, stateId]() {
-		m_engine->placeStateOnSong(stateId, TimePos(-1), 8);
-	});
-	menu.addSeparator();
 	menu.addAction(tr("Update State from Current Loops"), this, [this, stateId]() {
 		m_engine->updateStateFromCurrent(stateId);
 	});

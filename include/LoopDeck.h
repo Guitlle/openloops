@@ -429,6 +429,8 @@ public:
 	//! Place a live-linked LoopStateClip on the Song Editor timeline (auto-creates "Loop Deck" track if needed).
 	//! If startPos < 0, appends at the next unoccupied bar; if bars <= 0, uses recommendedBarsForState().
 	LoopStateClip* placeStateOnSong(uint32_t stateId, const TimePos& startPos = TimePos(-1), int bars = 0);
+	//! Ensure every Loop Deck State has a 1:1 Virtual Pattern track row in the Song Editor (safe to call after loadProject).
+	void syncVirtualPatternTracks();
 	int recommendedBarsForState(uint32_t stateId) const;
 	LoopStateSummary describeStateForClip(uint32_t stateId, const QString& fallbackName = QString()) const;
 	uint32_t findStateIdByName(const QString& name) const;

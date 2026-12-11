@@ -527,6 +527,7 @@ void LoopDeckEngine::clearAll()
 		m_pendingMidiControlEvents.clear();
 		m_hasPendingMainEvents.store(false, std::memory_order_release);
 	}
+	LoopStateTrack::removeAllFromSong(Engine::getSong());
 	emit flowPreviewChanged(false);
 	emit metronomeChanged(false);
 	emit statesChanged();
@@ -4168,6 +4169,7 @@ double LoopDeckEngine::nextGlobalQuantizeBoundaryLocked(double nowBeat) const no
 uint32_t LoopDeckEngine::captureState(const QString& name)
 {
 	uint32_t id = 0;
+	QString resolvedName;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		id = m_nextStateId++;
@@ -4175,13 +4177,17 @@ uint32_t LoopDeckEngine::captureState(const QString& name)
 			QStringLiteral("Intro"), QStringLiteral("Verse"),
 			QStringLiteral("Chorus"), QStringLiteral("Bridge")
 		};
-		const QString resolvedName = !name.isEmpty()
+		resolvedName = !name.isEmpty()
 			? name
 			: (m_states.size() < static_cast<size_t>(kDefaultNames.size())
 				? kDefaultNames[static_cast<int>(m_states.size())]
 				: QStringLiteral("State %1").arg(m_states.size() + 1));
 		m_states.push_back(buildStateSnapshotLocked(id, resolvedName));
 		m_activeStateId.store(id, std::memory_order_relaxed);
+	}
+	if (Song* song = Engine::getSong())
+	{
+		LoopStateTrack::findOrCreateForState(song, id, resolvedName);
 	}
 	emit statesChanged();
 	return id;
@@ -4240,12 +4246,20 @@ bool LoopDeckEngine::isActiveStateDirty() const
 
 bool LoopDeckEngine::renameState(uint32_t stateId, const QString& name)
 {
-	if (name.trimmed().isEmpty()) { return false; }
+	const QString trimmed = name.trimmed();
+	if (trimmed.isEmpty()) { return false; }
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		LoopDeckState* st = findStateLocked(stateId);
 		if (!st) { return false; }
-		st->name = name.trimmed();
+		st->name = trimmed;
+	}
+	if (Song* song = Engine::getSong())
+	{
+		if (LoopStateTrack* lst = LoopStateTrack::findForState(song, stateId))
+		{
+			lst->bindState(stateId, trimmed);
+		}
 	}
 	emit statesChanged();
 	return true;
@@ -4281,7 +4295,11 @@ bool LoopDeckEngine::removeState(uint32_t stateId)
 			}
 		}
 	}
-	if (removed) { emit statesChanged(); }
+	if (removed)
+	{
+		LoopStateTrack::removeForState(Engine::getSong(), stateId);
+		emit statesChanged();
+	}
 	return removed;
 }
 
@@ -4414,7 +4432,7 @@ LoopStateClip* LoopDeckEngine::placeStateOnSong(uint32_t stateId, const TimePos&
 	Song* song = Engine::getSong();
 	if (!song) { return nullptr; }
 
-	LoopStateTrack* track = LoopStateTrack::findOrCreate(song);
+	LoopStateTrack* track = LoopStateTrack::findOrCreateForState(song, stateId, stName);
 	if (!track) { return nullptr; }
 
 	const TimePos placePos = (startPos.getTicks() < 0) ? track->nextFreeBarPos() : startPos;
@@ -4434,9 +4452,55 @@ LoopStateClip* LoopDeckEngine::placeStateOnSong(uint32_t stateId, const TimePos&
 	}
 	if (clip)
 	{
-		emit statusMessage(tr("Placed linked '%1' (%2 bars) on Song Editor.").arg(stName).arg(clampedBars));
+		emit statusMessage(tr("Placed '%1' (%2 bars) on Song Editor.").arg(stName).arg(clampedBars));
 	}
 	return clip;
+}
+
+void LoopDeckEngine::syncVirtualPatternTracks()
+{
+	Song* song = Engine::getSong();
+	if (!song) { return; }
+
+	const auto stList = states();
+	// 1. Resolve any loaded LoopStateTrack IDs (by ID or name fallback)
+	for (Track* t : song->tracks())
+	{
+		if (!t || t->type() != Track::Type::LoopState) { continue; }
+		auto* lst = static_cast<LoopStateTrack*>(t);
+		uint32_t resolvedId = lst->stateId();
+		QString resolvedName = lst->stateName();
+
+		bool matched = false;
+		for (const auto& st : stList)
+		{
+			if (st.id == resolvedId)
+			{
+				resolvedName = st.name;
+				matched = true;
+				break;
+			}
+		}
+		if (!matched && !resolvedName.isEmpty())
+		{
+			const uint32_t byName = findStateIdByName(resolvedName);
+			if (byName != 0)
+			{
+				resolvedId = byName;
+				matched = true;
+			}
+		}
+		if (matched && resolvedId != 0)
+		{
+			lst->bindState(resolvedId, resolvedName);
+		}
+	}
+
+	// 2. Ensure every loaded Loop Deck State has its 1:1 Virtual Pattern row in the Song Editor
+	for (const auto& st : stList)
+	{
+		LoopStateTrack::findOrCreateForState(song, st.id, st.name);
+	}
 }
 
 uint32_t LoopDeckEngine::findStateIdByName(const QString& name) const

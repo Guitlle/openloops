@@ -31,15 +31,12 @@
 
 #include <algorithm>
 
-#include "AudioEngine.h"
 #include "AutomationClip.h"
 #include "Clipboard.h"
 #include "DataFile.h"
 #include "DeprecationHelper.h"
 #include "Engine.h"
 #include "GuiApplication.h"
-#include "LoopDeck.h"
-#include "LoopStateTrack.h"
 #include "PatternEditor.h"
 #include "PatternStore.h"
 #include "SampleClip.h"
@@ -321,12 +318,6 @@ TimePos TrackContentWidget::getPosition( int mouseX )
 
 void TrackContentWidget::dragEnterEvent( QDragEnterEvent * dee )
 {
-	if (getTrack()->type() == Track::Type::LoopState
-		&& StringPairDrag::decodeKey(dee) == QLatin1String("loopstate"))
-	{
-		StringPairDrag::processDragEnterEvent(dee, QStringLiteral("loopstate"));
-		return;
-	}
 	TimePos clipPos = getPosition(position(dee).x());
 	if( canPasteSelection( clipPos, dee ) == false )
 	{
@@ -553,39 +544,6 @@ bool TrackContentWidget::pasteSelection( TimePos clipPos, const QMimeData * md, 
 void TrackContentWidget::dropEvent( QDropEvent * de )
 {
 	const auto pos = position(de);
-
-	if (getTrack()->type() == Track::Type::LoopState
-		&& StringPairDrag::decodeKey(de) == QLatin1String("loopstate"))
-	{
-		const uint32_t stateId = static_cast<uint32_t>(StringPairDrag::decodeValue(de).toULongLong());
-		if (stateId != 0)
-		{
-			if (auto* lst = dynamic_cast<LoopStateTrack*>(getTrack()))
-			{
-				const float snapSize = (getGUI() && getGUI()->songEditor() && getGUI()->songEditor()->m_editor)
-					? getGUI()->songEditor()->m_editor->getSnapSize()
-					: 1.0f;
-				const TimePos snappedPos = TimePos(getPosition(pos.x())).quantize(snapSize, true);
-				int bars = 4;
-				if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
-				{
-					bars = ae->loopDeck()->recommendedBarsForState(stateId);
-				}
-				lst->addJournalCheckPoint();
-				if (auto* ae = Engine::audioEngine())
-				{
-					auto guard = ae->requestChangesGuard();
-					lst->addStateClip(stateId, snappedPos, bars);
-				}
-				else
-				{
-					lst->addStateClip(stateId, snappedPos, bars);
-				}
-				de->accept();
-				return;
-			}
-		}
-	}
 
 	TimePos clipPos = TimePos(getPosition(pos.x()));
 	if( pasteSelection( clipPos, de ) == true )

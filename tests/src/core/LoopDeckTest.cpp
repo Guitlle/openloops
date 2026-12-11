@@ -1399,14 +1399,29 @@ private slots:
 		const uint32_t chorusId = deck->captureState(QStringLiteral("Chorus"));
 		QVERIFY(chorusId != 0);
 
-		// 2. Place live-linked State blocks on the Song Editor timeline
-		LoopStateClip* introClip = deck->placeStateOnSong(introId, TimePos(0), 4);
-		LoopStateClip* verseClip = deck->placeStateOnSong(verseId, TimePos(-1), 4); // auto-appends at Bar 4
-		LoopStateClip* chorusClip = deck->placeStateOnSong(chorusId, TimePos(-1), 4); // auto-appends at Bar 8
+		// 2. Each captured State automatically gets its own 1:1 Virtual Pattern row in the Song Editor
+		auto* introTrack = LoopStateTrack::findForState(song, introId);
+		auto* verseTrack = LoopStateTrack::findForState(song, verseId);
+		auto* chorusTrack = LoopStateTrack::findForState(song, chorusId);
+		QVERIFY(introTrack != nullptr);
+		QVERIFY(verseTrack != nullptr);
+		QVERIFY(chorusTrack != nullptr);
+		QVERIFY(introTrack != verseTrack && verseTrack != chorusTrack && introTrack != chorusTrack);
+		QCOMPARE(introTrack->name(), QStringLiteral("Intro"));
+		QCOMPARE(verseTrack->name(), QStringLiteral("Verse"));
+		QCOMPARE(chorusTrack->name(), QStringLiteral("Chorus"));
+		QVERIFY(song->hasLoopStateTracks());
+
+		// Place live-linked State blocks across their own Virtual Pattern rows
+		LoopStateClip* introClip = deck->placeStateOnSong(introId, TimePos(0, 0), 4);
+		LoopStateClip* verseClip = deck->placeStateOnSong(verseId, TimePos(4, 0), 4);
+		LoopStateClip* chorusClip = deck->placeStateOnSong(chorusId, TimePos(8, 0), 4);
 		QVERIFY(introClip != nullptr);
 		QVERIFY(verseClip != nullptr);
 		QVERIFY(chorusClip != nullptr);
-		QVERIFY(song->hasLoopStateTracks());
+		QCOMPARE(introClip->getTrack(), introTrack);
+		QCOMPARE(verseClip->getTrack(), verseTrack);
+		QCOMPARE(chorusClip->getTrack(), chorusTrack);
 		QCOMPARE(introClip->startPosition(), TimePos(0, 0));
 		QCOMPARE(verseClip->startPosition(), TimePos(4, 0));
 		QCOMPARE(chorusClip->startPosition(), TimePos(8, 0));
@@ -1494,32 +1509,33 @@ private slots:
 		QCOMPARE(deck->hasTimelineWorkRT(), false);
 		song->stop();
 
-		// 6. XML persistence round-trip for LoopStateTrack + LoopStateClip
-		auto* stateTrack = LoopStateTrack::findOrCreate(song);
-		QVERIFY(stateTrack != nullptr);
+		// 6. XML persistence round-trip for 1:1 Virtual Pattern LoopStateTrack + LoopStateClip
 		QDomDocument doc(QStringLiteral("test"));
 		QDomElement root = doc.createElement(QStringLiteral("root"));
 		doc.appendChild(root);
-		stateTrack->saveState(doc, root);
+		verseTrack->saveState(doc, root);
 		const QDomElement savedTrackEl = root.firstChildElement(QStringLiteral("track"));
 		QVERIFY(!savedTrackEl.isNull());
 
 		Track* reloadedTrack = Track::create(savedTrackEl, song);
 		auto* reloadedStateTrack = dynamic_cast<LoopStateTrack*>(reloadedTrack);
 		QVERIFY(reloadedStateTrack != nullptr);
-		QCOMPARE(reloadedStateTrack->numOfClips(), 3);
-		auto* reloadedClip1 = dynamic_cast<LoopStateClip*>(reloadedStateTrack->getClip(1));
-		QVERIFY(reloadedClip1 != nullptr);
-		QCOMPARE(reloadedClip1->stateId(), verseId);
-		QCOMPARE(reloadedClip1->stateName(), QStringLiteral("Verse"));
-		QCOMPARE(reloadedClip1->startPosition(), TimePos(4, 0));
-		QCOMPARE(reloadedClip1->length(), TimePos(4, 0));
+		QCOMPARE(reloadedStateTrack->stateId(), verseId);
+		QCOMPARE(reloadedStateTrack->stateName(), QStringLiteral("Verse"));
+		QCOMPARE(reloadedStateTrack->name(), QStringLiteral("Verse"));
+		QCOMPARE(reloadedStateTrack->numOfClips(), 1);
+		auto* reloadedClip = dynamic_cast<LoopStateClip*>(reloadedStateTrack->getClip(0));
+		QVERIFY(reloadedClip != nullptr);
+		QCOMPARE(reloadedClip->stateId(), verseId);
+		QCOMPARE(reloadedClip->stateName(), QStringLiteral("Verse"));
+		QCOMPARE(reloadedClip->startPosition(), TimePos(4, 0));
+		QCOMPARE(reloadedClip->length(), TimePos(4, 0));
 		song->removeTrack(reloadedStateTrack);
 		delete reloadedStateTrack;
 
-		// 7. Verify name-fallback resolution and unpack (stampStateToSong) at clip's exact bar position
+		// 7. Verify name-fallback resolution, unpack, live rename sync, and state-delete row cleanup
 		{
-			auto* orphanClip = stateTrack->addStateClip(999999, TimePos(12, 0), 2);
+			auto* orphanClip = verseTrack->addStateClip(999999, TimePos(12, 0), 2);
 			orphanClip->setState(999999, QStringLiteral("Verse"));
 			QCOMPARE(orphanClip->resolvedStateId(), verseId);
 			delete orphanClip;
@@ -1527,14 +1543,18 @@ private slots:
 			const LoopExportResult unpackRes = deck->stampStateToSong(verseId, verseClip->startPosition(), 4);
 			QVERIFY(unpackRes.ok);
 			QVERIFY(unpackRes.clipsCreated >= 2);
+
+			QVERIFY(deck->renameState(chorusId, QStringLiteral("Big Chorus")));
+			QCOMPARE(chorusTrack->name(), QStringLiteral("Big Chorus"));
+			QCOMPARE(chorusClip->stateName(), QStringLiteral("Big Chorus"));
+
+			QVERIFY(deck->removeState(chorusId));
+			QCOMPARE(LoopStateTrack::findForState(song, chorusId), nullptr);
 		}
 
-		// 8. Cleanup: deleting LoopStateTrack resets Song::hasLoopStateTracks() to false (zero overhead)
-		song->removeTrack(stateTrack);
-		delete stateTrack;
-		QCOMPARE(song->hasLoopStateTracks(), false);
-
+		// 8. Cleanup: deck->clearAll() removes all Virtual Pattern rows and resets Song::hasLoopStateTracks() to false
 		deck->clearAll();
+		QCOMPARE(song->hasLoopStateTracks(), false);
 		song->removeTrack(bassInst);
 		delete bassInst;
 	}
@@ -1597,14 +1617,10 @@ private slots:
 		LoopStateClip* autoSizedClip = deck->placeStateOnSong(longStateId, TimePos(0, 0), 0);
 		QVERIFY(autoSizedClip != nullptr);
 		QCOMPARE(autoSizedClip->length(), TimePos(8, 0));
-		if (auto* st = LoopStateTrack::findOrCreate(song))
-		{
-			song->removeTrack(st);
-			delete st;
-		}
 
 		// 3. Bug #1: Negative startTimeOffset (left-trim / knife split) advances clip-internal audio position
 		deck->clearAll();
+		QCOMPARE(song->hasLoopStateTracks(), false);
 		std::vector<SampleFrame> beat1Burst(fourBeatFrames, SampleFrame{0.0f, 0.0f});
 		const size_t q1 = fourBeatFrames / 4; // beat 1 of a 4-beat loop
 		for (size_t i = 0; i < static_cast<size_t>(block) * 4 && (q1 + i) < fourBeatFrames; ++i)
@@ -1636,13 +1652,8 @@ private slots:
 		QVERIFY2(trimPeak > 0.20f,
 			qPrintable(QStringLiteral("Left-trimmed LoopStateClip (startTimeOffset=-48) missed beat 1 burst: peak=%1").arg(trimPeak)));
 		song->stop();
-		if (auto* st = LoopStateTrack::findOrCreate(song))
-		{
-			song->removeTrack(st);
-			delete st;
-		}
 
-		// 4. Bug #2: Two simultaneous LoopStateTracks keep BOTH clips' MIDI notes alive without note-stealing
+		// 4. Bug #2: Two simultaneous Virtual Pattern rows keep BOTH clips' MIDI notes alive without note-stealing
 		deck->clearAll();
 		const uint32_t m1 = deck->addLoop(LoopKind::Midi, QStringLiteral("MidiA"), 4.0, 0, midiInst);
 		deck->addMidiLayerDirect(m1, {{0.0, 2.0, 60, 100}}, QStringLiteral("LA"));
@@ -1653,9 +1664,9 @@ private slots:
 		const uint32_t stB = deck->captureState(QStringLiteral("StateB"));
 		deck->stopAllLoops();
 
-		auto* lst1 = dynamic_cast<LoopStateTrack*>(Track::create(Track::Type::LoopState, song));
-		auto* lst2 = dynamic_cast<LoopStateTrack*>(Track::create(Track::Type::LoopState, song));
-		QVERIFY(lst1 && lst2);
+		auto* lst1 = LoopStateTrack::findForState(song, stA);
+		auto* lst2 = LoopStateTrack::findForState(song, stB);
+		QVERIFY(lst1 && lst2 && lst1 != lst2);
 		lst1->addStateClip(stA, TimePos(0, 0), 4);
 		lst2->addStateClip(stB, TimePos(0, 0), 4);
 
@@ -1682,10 +1693,6 @@ private slots:
 		deck->processTimelineMidiBlockRT(block, 120.0, sr);
 		QCOMPARE(deck->hasTimelineWorkRT(), false);
 		song->stop();
-		song->removeTrack(lst1);
-		delete lst1;
-		song->removeTrack(lst2);
-		delete lst2;
 
 		// 5. Bug #7: AudioToolsDialog cleanly detaches if its target Loop Deck layer is deleted mid-edit
 		deck->clearAll();

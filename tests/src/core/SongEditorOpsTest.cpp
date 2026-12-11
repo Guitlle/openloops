@@ -21,6 +21,7 @@
  */
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -92,6 +93,12 @@ private slots:
 		ConfigManager::inst()->setValue("audioengine", "audiodev", "Dummy (no sound output)");
 		ConfigManager::inst()->setValue("mixer", "mididev", "Dummy (no MIDI input)");
 		ConfigManager::inst()->setValue("ui", "displaywaveform", "0");
+
+		const QString themeDir = QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)).filePath(QStringLiteral("../data/themes/default"));
+		if (QDir(themeDir).exists())
+		{
+			QDir::addSearchPath(QStringLiteral("resources"), themeDir);
+		}
 
 		m_gui = new GuiApplication();
 		QVERIFY(m_gui != nullptr);
@@ -311,22 +318,54 @@ private slots:
 		QVERIFY(deck->setLayerMuted(gId, gL1, false));
 		const uint32_t chorusId = deck->captureState(QStringLiteral("Chorus"));
 
-		// Place linked blocks onto the real Song Editor timeline: [Intro 4b][Verse 4b][Chorus 8b]
+		// Each captured State automatically spawns its own 1:1 Virtual Pattern row in the Song Editor
+		auto* introTrack = LoopStateTrack::findForState(song, introId);
+		auto* verseTrack = LoopStateTrack::findForState(song, verseId);
+		auto* chorusTrack = LoopStateTrack::findForState(song, chorusId);
+		QVERIFY(introTrack && verseTrack && chorusTrack);
+		QCOMPARE(introTrack->name(), QStringLiteral("Intro"));
+		QCOMPARE(verseTrack->name(), QStringLiteral("Verse"));
+		QCOMPARE(chorusTrack->name(), QStringLiteral("Chorus"));
+
+		// Arrange blocks directly on each State's Virtual Pattern row (just like classic Patterns):
+		//   Intro  @ Bar 0 (4b)
+		//   Verse  @ Bar 4 (4b), Bar 12 (4b via click-to-create createClip)
+		//   Chorus @ Bar 8 (4b), Bar 16 (4b)
 		LoopStateClip* cIntro = deck->placeStateOnSong(introId, TimePos(0, 0), 4);
-		LoopStateClip* cVerse = deck->placeStateOnSong(verseId, TimePos(-1), 4);
-		LoopStateClip* cChorus = deck->placeStateOnSong(chorusId, TimePos(-1), 8);
-		QVERIFY(cIntro && cVerse && cChorus);
+		LoopStateClip* cVerse1 = deck->placeStateOnSong(verseId, TimePos(4, 0), 4);
+		auto* cVerse2 = dynamic_cast<LoopStateClip*>(verseTrack->createClip(TimePos(12, 0)));
+		LoopStateClip* cChorus1 = deck->placeStateOnSong(chorusId, TimePos(8, 0), 4);
+		LoopStateClip* cChorus2 = deck->placeStateOnSong(chorusId, TimePos(16, 0), 4);
+		QVERIFY(cIntro && cVerse1 && cVerse2 && cChorus1 && cChorus2);
+		QCOMPARE(cVerse2->stateId(), verseId);
+		QCOMPARE(cVerse2->stateName(), QStringLiteral("Verse"));
 		QCoreApplication::processEvents();
 
-		auto* stateTrack = LoopStateTrack::findOrCreate(song);
-		QVERIFY(stateTrack != nullptr);
-		const auto views = clipViewsForTrack(editor, stateTrack);
-		QCOMPARE(views.size(), 3);
+		const auto introViews = clipViewsForTrack(editor, introTrack);
+		const auto verseViews = clipViewsForTrack(editor, verseTrack);
+		const auto chorusViews = clipViewsForTrack(editor, chorusTrack);
+		QCOMPARE(introViews.size(), 1);
+		QCOMPARE(verseViews.size(), 2);
+		QCOMPARE(chorusViews.size(), 2);
 
-		m_gui->songEditor()->resize(1040, 240);
+		if (QWidget* subWin = m_gui->songEditor()->parentWidget())
+		{
+			subWin->resize(1160, 290);
+			subWin->show();
+		}
+		else
+		{
+			m_gui->songEditor()->resize(1160, 290);
+		}
 		m_gui->songEditor()->show();
-		editor->setPixelsPerBar(28.0f);
-		editor->realignTracks();
+		for (auto* m : editor->findChildren<IntModel*>())
+		{
+			if (m->displayName() == QLatin1String("Zoom"))
+			{
+				m->setValue(96); // ~36 px/bar via real zoomingChanged() path (updates ruler + clips + grid)
+				break;
+			}
+		}
 		QCoreApplication::processEvents();
 
 		const QByteArray songDump = qgetenv("OPENLOOPS_DUMP_LOOPSTATE_SONG_PNG");
@@ -336,10 +375,10 @@ private slots:
 		}
 
 		// Right-click "Unpack to Editable Tracks" on Verse block creates standard clips and mutes the virtual block
-		QCOMPARE(cVerse->isMuted(), false);
-		QVERIFY(QMetaObject::invokeMethod(views[1], "unpackToEditableTracks", Qt::DirectConnection));
+		QCOMPARE(cVerse1->isMuted(), false);
+		QVERIFY(QMetaObject::invokeMethod(verseViews[0], "unpackToEditableTracks", Qt::DirectConnection));
 		QCoreApplication::processEvents();
-		QCOMPARE(cVerse->isMuted(), true);
+		QCOMPARE(cVerse1->isMuted(), true);
 
 		m_gui->songEditor()->hide();
 		deck->clearAll();

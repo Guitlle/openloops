@@ -1,5 +1,5 @@
 /*
- * LoopStateClipView.cpp - Visual Song Editor block for a live-linked Loop Deck State
+ * LoopStateClipView.cpp - Clean Pattern-style Song Editor block for a Loop Deck State
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -49,7 +49,7 @@ LoopStateClipView::LoopStateClipView(Clip* clip, TrackView* tv)
 		connect(clip, &Clip::dataChanged, this, &LoopStateClipView::onLoopDeckChanged);
 	}
 	setStyle(QApplication::style());
-	setToolTip(tr("Live-linked Loop Deck State block — double-click to edit in Loop Deck, right-click to switch state or unpack to tracks"));
+	setToolTip(tr("Virtual Pattern linked to Loop Deck State — double-click to edit in Loop Deck, right-click to unpack to editable tracks"));
 }
 
 void LoopStateClipView::onLoopDeckChanged()
@@ -99,7 +99,7 @@ void LoopStateClipView::unpackToEditableTracks()
 	const LoopExportResult res = deck->stampStateToSong(sid, m_loopStateClip->startPosition(), bars);
 	if (res.ok && !m_loopStateClip->isMuted())
 	{
-		// Mute the virtual state block so the unpacked standard tracks don't double-play.
+		// Mute the virtual pattern block so the unpacked standard tracks don't double-play.
 		m_loopStateClip->addJournalCheckPoint();
 		m_loopStateClip->toggleMute();
 		setNeedsUpdate(true);
@@ -116,32 +116,6 @@ void LoopStateClipView::constructContextMenu(QMenu* cm)
 	auto* editAct = new QAction(embed::getIconPixmap("loop_point"), tr("Edit State in Loop Deck"), cm);
 	connect(editAct, &QAction::triggered, this, &LoopStateClipView::openStateInLoopDeck);
 	cm->insertAction(firstAction, editAct);
-
-	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
-	{
-		const auto stList = ae->loopDeck()->states();
-		if (!stList.empty())
-		{
-			auto* switchMenu = new QMenu(tr("Switch Linked State"), cm);
-			const uint32_t curSid = m_loopStateClip->resolvedStateId();
-			for (const auto& st : stList)
-			{
-				const uint32_t stId = st.id;
-				const QString stName = st.name;
-				auto* stAct = switchMenu->addAction(stName, this, [this, stId, stName]() {
-					if (!m_loopStateClip) { return; }
-					m_loopStateClip->addJournalCheckPoint();
-					m_loopStateClip->setColor(LoopStateClip::defaultColorForState(stId));
-					m_loopStateClip->setState(stId, stName);
-					setNeedsUpdate(true);
-					update();
-				});
-				stAct->setCheckable(true);
-				stAct->setChecked(stId == curSid);
-			}
-			cm->insertMenu(firstAction, switchMenu);
-		}
-	}
 
 	auto* unpackAct = new QAction(embed::getIconPixmap("sample_track"), tr("Unpack to Editable Tracks (Sample / MIDI Clips)"), cm);
 	connect(unpackAct, &QAction::triggered, this, &LoopStateClipView::unpackToEditableTracks);
@@ -191,134 +165,109 @@ void LoopStateClipView::paintEvent(QPaintEvent* /*pe*/)
 		}
 	}
 
-	QColor accent = m_loopStateClip && m_loopStateClip->color().has_value()
+	QColor baseColor = m_loopStateClip && m_loopStateClip->color().has_value()
 		? *m_loopStateClip->color()
 		: LoopStateClip::defaultColorForState(summary.stateId);
 	if (!summary.found)
 	{
-		accent = QColor(QStringLiteral("#B45309"));
+		baseColor = QColor(QStringLiteral("#92400E"));
 	}
 	if (muted)
 	{
-		accent = QColor(QStringLiteral("#475569"));
+		baseColor = QColor(QStringLiteral("#334155"));
 	}
 
-	// Base slate body
-	const QColor bodyBg = muted ? QColor(QStringLiteral("#131722")) : QColor(QStringLiteral("#161D2C"));
-	p.fillRect(rect(), bodyBg);
-
-	// Header strip
-	const int headerH = std::min(14, std::max(10, h / 2));
-	QLinearGradient hdrGrad(0, 0, 0, headerH);
-	hdrGrad.setColorAt(0.0, accent.lighter(115));
-	hdrGrad.setColorAt(1.0, accent.darker(115));
-	p.fillRect(QRect(0, 0, w, headerH), hdrGrad);
-
-	// Header text: ⟲ StateName + bar badge
-	QFont f = font();
-	f.setPixelSize(10);
-	f.setBold(true);
-	p.setFont(f);
+	// Clean native Pattern-block gradient fill matching OpenLoops clip weight
+	QLinearGradient grad(0, 0, 0, h);
+	grad.setColorAt(0.0, baseColor.lighter(115));
+	grad.setColorAt(1.0, baseColor.darker(135));
+	p.fillRect(rect(), grad);
 
 	const tick_t tpb = std::max<tick_t>(1, TimePos::ticksPerBar());
 	const double clipBars = m_loopStateClip
 		? static_cast<double>(m_loopStateClip->length().getTicks()) / static_cast<double>(tpb)
 		: 4.0;
+
+	// Subtle bar divider ticks across the block (honoring startTimeOffset)
+	if (clipBars > 1.01 && w > 28)
+	{
+		const double offBars = m_loopStateClip
+			? static_cast<double>(-m_loopStateClip->startTimeOffset().getTicks()) / static_cast<double>(tpb)
+			: 0.0;
+		const double rem = std::fmod(std::fmod(offBars, 1.0) + 1.0, 1.0);
+		const double firstBar = (rem > 1e-4) ? (1.0 - rem) : 1.0;
+		p.setPen(QColor(255, 255, 255, 42));
+		for (double b = firstBar; b < clipBars - 0.01; b += 1.0)
+		{
+			const int bx = static_cast<int>(std::llround((b / clipBars) * static_cast<double>(w)));
+			p.drawLine(bx, 1, bx, h - 4);
+		}
+	}
+
+	// Sleek 3px bottom accent strip showing active audio/MIDI loops cleanly (no squished mini-stripes)
+	if (!muted && summary.found && !summary.activeLanes.empty() && h >= 16)
+	{
+		const int n = static_cast<int>(summary.activeLanes.size());
+		const int stripW = std::max(2, w - 4);
+		for (int i = 0; i < n; ++i)
+		{
+			const int x0 = 2 + (i * stripW) / n;
+			const int x1 = 2 + ((i + 1) * stripW) / n;
+			const QColor segCol = (summary.activeLanes[static_cast<size_t>(i)].kind == LoopKind::Audio)
+				? QColor(QStringLiteral("#34D399"))
+				: QColor(QStringLiteral("#C4B5FD"));
+			p.fillRect(QRect(x0, h - 4, std::max(1, x1 - x0 - (i + 1 < n ? 1 : 0)), 2), segCol);
+		}
+	}
+
+	// Clean readable single-line Pattern label + compact summary badge
+	QFont f = font();
+	f.setPixelSize(11);
+	f.setBold(true);
+	p.setFont(f);
+
 	const QString barTxt = (std::abs(clipBars - std::round(clipBars)) < 0.05)
 		? QStringLiteral("%1b").arg(static_cast<int>(std::llround(clipBars)))
 		: QStringLiteral("%1b").arg(clipBars, 0, 'f', 1);
 
+	const int activeCount = static_cast<int>(summary.activeLanes.size());
+	const QString rightBadge = (!summary.found)
+		? tr("Unlinked")
+		: (muted
+			? tr("Muted")
+			: (w >= 130 && activeCount > 0
+				? QStringLiteral("%1L · %2").arg(activeCount).arg(barTxt)
+				: barTxt));
+
 	const QString title = summary.found
-		? QStringLiteral("⟲ %1%2").arg(summary.name, muted ? QStringLiteral(" (Muted)") : QString())
-		: QStringLiteral("⚠ %1").arg(summary.name.isEmpty() ? tr("Missing State") : summary.name);
+		? QStringLiteral("⟲ %1").arg(summary.name)
+		: QStringLiteral("⚠ %1").arg(summary.name.isEmpty() ? tr("Missing") : summary.name);
 
 	const QFontMetrics fm(f);
-	const int barTxtW = fm.horizontalAdvance(barTxt) + 8;
+	const int badgeW = fm.horizontalAdvance(rightBadge) + 10;
+	const int textH = std::max(12, h - 4);
+
 	p.setPen(muted ? QColor(QStringLiteral("#CBD5E1")) : QColor(QStringLiteral("#F8FAFC")));
-	if (w > barTxtW + 24)
+	if (w > badgeW + 28)
 	{
-		const QString elided = fm.elidedText(title, Qt::ElideRight, w - barTxtW - 8);
-		p.drawText(QRect(5, 0, w - barTxtW - 6, headerH), Qt::AlignVCenter | Qt::AlignLeft, elided);
+		const QString elided = fm.elidedText(title, Qt::ElideRight, w - badgeW - 10);
+		p.drawText(QRect(7, 1, w - badgeW - 8, textH), Qt::AlignVCenter | Qt::AlignLeft, elided);
+
+		QFont bf = font();
+		bf.setPixelSize(10);
+		bf.setBold(false);
+		p.setFont(bf);
 		p.setPen(QColor(248, 250, 252, 200));
-		p.drawText(QRect(w - barTxtW - 2, 0, barTxtW, headerH), Qt::AlignVCenter | Qt::AlignRight, barTxt);
+		p.drawText(QRect(w - badgeW - 4, 1, badgeW, textH), Qt::AlignVCenter | Qt::AlignRight, rightBadge);
 	}
 	else
 	{
-		const QString elided = fm.elidedText(title, Qt::ElideRight, std::max(4, w - 6));
-		p.drawText(QRect(4, 0, std::max(4, w - 6), headerH), Qt::AlignVCenter | Qt::AlignLeft, elided);
-	}
-
-	// Active-loop lane preview bars inside clip body
-	const int bodyY = headerH + 2;
-	const int bodyH = std::max(0, h - bodyY - 2);
-	if (bodyH >= 4 && !summary.activeLanes.empty())
-	{
-		const int laneCount = static_cast<int>(std::min<size_t>(summary.activeLanes.size(), 4));
-		const int gap = 1;
-		const int laneH = std::max(2, (bodyH - gap * (laneCount - 1)) / laneCount);
-		const int beatsPerBar = (Engine::audioEngine() && Engine::audioEngine()->loopDeck())
-			? Engine::audioEngine()->loopDeck()->beatsPerBar()
-			: 4;
-		const double clipBeats = std::max(0.25, clipBars * static_cast<double>(beatsPerBar));
-
-		for (int i = 0; i < laneCount; ++i)
-		{
-			const auto& lane = summary.activeLanes[static_cast<size_t>(i)];
-			const int y = bodyY + i * (laneH + gap);
-			QColor laneCol = (lane.kind == LoopKind::Audio)
-				? QColor(QStringLiteral("#10B981"))
-				: QColor(QStringLiteral("#A78BFA"));
-			if (muted)
-			{
-				laneCol = QColor(QStringLiteral("#475569"));
-			}
-			else
-			{
-				laneCol.setAlpha(185);
-			}
-			p.fillRect(QRect(3, y, std::max(2, w - 6), laneH), laneCol);
-
-			// Cycle repeat boundary notches inside the lane (honoring left-trim/knife-split startTimeOffset)
-			const double loopBeats = std::max(0.25, lane.lengthBeats);
-			if (loopBeats < clipBeats && w > 24)
-			{
-				const double offTicks = m_loopStateClip
-					? static_cast<double>(-m_loopStateClip->startTimeOffset().getTicks())
-					: 0.0;
-				const double offBeats = (offTicks / static_cast<double>(tpb)) * static_cast<double>(beatsPerBar);
-				const double rem = std::fmod(std::fmod(offBeats, loopBeats) + loopBeats, loopBeats);
-				const double firstTickBeat = (rem > 1e-4) ? (loopBeats - rem) : loopBeats;
-				p.setPen(QColor(15, 23, 42, 180));
-				for (double b = firstTickBeat; b < clipBeats - 0.01; b += loopBeats)
-				{
-					const int tx = 3 + static_cast<int>(std::llround((b / clipBeats) * static_cast<double>(w - 6)));
-					p.drawLine(tx, y, tx, y + laneH);
-				}
-			}
-		}
-	}
-	else if (bodyH >= 8 && !summary.found)
-	{
-		QFont smallF = font();
-		smallF.setPixelSize(9);
-		p.setFont(smallF);
-		p.setPen(QColor(QStringLiteral("#FBBF24")));
-		p.drawText(QRect(5, bodyY, std::max(4, w - 10), bodyH), Qt::AlignVCenter | Qt::AlignLeft, tr("Unlinked"));
-	}
-
-	// Subtle bar grid ticks across clip body
-	if (clipBars > 1.01 && w > 28)
-	{
-		p.setPen(QColor(255, 255, 255, 32));
-		for (int b = 1; b < static_cast<int>(std::ceil(clipBars)); ++b)
-		{
-			const int bx = static_cast<int>(std::llround((static_cast<double>(b) / clipBars) * static_cast<double>(w)));
-			p.drawLine(bx, headerH, bx, h - 1);
-		}
+		const QString elided = fm.elidedText(title, Qt::ElideRight, std::max(4, w - 8));
+		p.drawText(QRect(5, 1, std::max(4, w - 8), textH), Qt::AlignVCenter | Qt::AlignLeft, elided);
 	}
 
 	// Crisp border (bright cyan when selected)
-	p.setPen(QPen(selected ? QColor(QStringLiteral("#38BDF8")) : accent.lighter(125), selected ? 2 : 1));
+	p.setPen(QPen(selected ? QColor(QStringLiteral("#38BDF8")) : baseColor.lighter(135), selected ? 2 : 1));
 	p.setBrush(Qt::NoBrush);
 	p.drawRect(QRect(0, 0, w - 1, h - 1));
 

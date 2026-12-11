@@ -1653,25 +1653,15 @@ void Song::loadProject( const QString & fileName )
 	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
 	{
 		ae->loopDeck()->resolveInstrumentTargets();
-		for (Track* t : tracks())
-		{
-			if (!t || t->type() != Track::Type::LoopState) { continue; }
-			for (Clip* c : t->getClips())
-			{
-				if (auto* lsc = dynamic_cast<LoopStateClip*>(c))
-				{
-					const uint32_t rid = lsc->resolvedStateId();
-					if (rid != 0 && rid != lsc->stateId())
-					{
-						lsc->setState(rid, lsc->stateName());
-					}
-				}
-			}
-		}
 	}
 
 
 	Engine::audioEngine()->doneChangeInModel();
+
+	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+	{
+		ae->loopDeck()->syncVirtualPatternTracks();
+	}
 
 	ConfigManager::inst()->addRecentlyOpenedProject( fileName );
 
