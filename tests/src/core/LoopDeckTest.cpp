@@ -27,12 +27,14 @@
 #include <numbers>
 #include <vector>
 
+#include "AudioDevice.h"
 #include "AudioEngine.h"
 #include "AudioRecorder.h"
 #include "AudioToolsDialog.h"
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "FlowRibbonWidget.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "LoopDeck.h"
 #include "LoopDeckView.h"
@@ -42,6 +44,7 @@
 #include "Mixer.h"
 #include "OpenLoopsRpcServer.h"
 #include "PhaseRingWidget.h"
+#include "PluginFactory.h"
 #include "ProjectJournal.h"
 #include "SampleClip.h"
 #include "SampleTrack.h"
@@ -72,8 +75,11 @@ class LoopDeckTest : public QObject
 private slots:
 	void initTestCase()
 	{
+		QDir::addSearchPath(QStringLiteral("plugins"),
+			QCoreApplication::applicationDirPath() + QStringLiteral("/../plugins"));
 		ConfigManager::inst()->loadConfigFile();
 		Engine::init(false);
+		PluginFactory::instance()->discoverPlugins();
 		QVERIFY(Engine::audioEngine() != nullptr);
 		QVERIFY(Engine::audioEngine()->loopDeck() != nullptr);
 	}
@@ -1703,6 +1709,122 @@ private slots:
 		QVERIFY(deck->removeLayer(delLoopId, delLayId));
 		QVERIFY(QMetaObject::invokeMethod(&dlg, "onToolNormalize", Qt::DirectConnection));
 		QVERIFY(!dlg.windowTitle().contains(QStringLiteral("Loop Layer:")));
+
+		// 6. Virtual Pattern Solo semantics (real TripleOscillator rendering via renderNextBuffer):
+		//    - Soloing Verse plays Verse's MIDI loops on Synth Bass while muting Synth Bass's own Song clips & Chorus!
+		//    - Explicitly muting Synth Bass BEFORE soloing Verse keeps Synth Bass silent!
+		//    - Un-soloing Verse clears solo bypass and restores Synth Bass's pre-solo mute state!
+		deck->clearAll();
+		if (auto* dev = ae->audioDev()) { dev->stopProcessing(); }
+		QVERIFY(midiInst->loadInstrument(QStringLiteral("tripleoscillator")) != nullptr);
+		QVERIFY2(midiInst->instrument() && midiInst->instrument()->descriptor()->name != QStringLiteral("dummy"),
+			"Expected real TripleOscillator plugin, not DummyInstrument");
+		midiInst->setMuted(false);
+		auto* ownSongClip = dynamic_cast<MidiClip*>(midiInst->createClip(TimePos(0, 0)));
+		QVERIFY(ownSongClip != nullptr);
+		ownSongClip->addNote(Note(TimePos(DefaultTicksPerBar * 2), TimePos(0), 60, 115), false);
+		ownSongClip->changeLength(TimePos(2, 0));
+		ownSongClip->setAutoResize(false);
+
+		const uint32_t soloMidiLoop = deck->addLoop(LoopKind::Midi, QStringLiteral("SoloBassLoop"), 4.0, 0, midiInst);
+		deck->addMidiLayerDirect(soloMidiLoop, {{0.0, 2.0, 48, 115}}, QStringLiteral("Root"));
+		const uint32_t soloVerseId = deck->captureState(QStringLiteral("SoloVerse"));
+		const uint32_t soloChorusId = deck->captureState(QStringLiteral("SoloChorus"));
+		auto* soloVerseTrack = LoopStateTrack::findForState(song, soloVerseId);
+		auto* soloChorusTrack = LoopStateTrack::findForState(song, soloChorusId);
+		QVERIFY(soloVerseTrack && soloChorusTrack);
+		auto* soloVerseClip = deck->placeStateOnSong(soloVerseId, TimePos(4, 0), 4);
+		deck->placeStateOnSong(soloChorusId, TimePos(8, 0), 4);
+		QVERIFY(soloVerseClip != nullptr);
+		deck->stopAllLoops();
+		deck->setDeckOpen(false);
+
+		std::vector<SampleFrame> soloScratch(static_cast<size_t>(block));
+		auto renderRealPeak = [&](int numBlocks) -> float {
+			float pk = 0.0f;
+			for (int i = 0; i < numBlocks; ++i)
+			{
+				ae->renderNextBuffer(InterleavedBufferView<float>(
+					reinterpret_cast<float*>(soloScratch.data()), 2, soloScratch.size()));
+				for (f_cnt_t f = 0; f < block; ++f)
+				{
+					pk = std::max(pk, std::max(std::abs(soloScratch[static_cast<size_t>(f)].left()),
+						std::abs(soloScratch[static_cast<size_t>(f)].right())));
+				}
+			}
+			return pk;
+		};
+		// Flush 2 silent periods to clear any residual output buffer from earlier subtests
+		renderRealPeak(2);
+
+		// 6a. Solo Verse (Synth Bass was unmuted before solo)
+		soloVerseTrack->setSolo(true);
+		soloVerseTrack->toggleSolo();
+		QCOMPARE(song->hasSoloedLoopStateTrack(), true);
+		QCOMPARE(midiInst->isMuted(), true);
+		QCOMPARE(midiInst->isMutedBeforeSolo(), false);
+		QCOMPARE(soloChorusTrack->isMuted(), true);
+
+		// Bar 0: Synth Bass's OWN Song Editor clip MUST be silent!
+		song->setPlayPos(TimePos(0, 0), Song::PlayMode::Song);
+		song->playSong();
+		const float ownClipWhileSoloPeak = renderRealPeak(6);
+		QVERIFY2(ownClipWhileSoloPeak < 1e-4f,
+			qPrintable(QStringLiteral("Muted InstrumentTrack's own Song clip bled during LoopState solo: %1").arg(ownClipWhileSoloPeak)));
+
+		// Bar 4: Soloed Verse's MIDI loop on Synth Bass MUST sound!
+		song->setPlayPos(TimePos(4, 0), Song::PlayMode::Song);
+		const float soloVerseMidiPeak = renderRealPeak(8);
+		QVERIFY2(soloVerseMidiPeak > 0.03f,
+			qPrintable(QStringLiteral("Soloed LoopStateTrack MIDI loop did not sound: peak=%1 bypass=%2 driving=%3 work=%4 busPeak=%5 tick=%6 soloFlag=%7")
+				.arg(soloVerseMidiPeak)
+				.arg(midiInst->isLoopStateSoloBypass())
+				.arg(deck->isTimelineDrivingRT())
+				.arg(deck->hasTimelineWorkRT())
+				.arg(midiInst->lastModAudioPeak())
+				.arg(song->getPlayPos(Song::PlayMode::Song).getTicks())
+				.arg(song->hasSoloedLoopStateTrack())));
+		QCOMPARE(midiInst->isLoopStateSoloBypass(), true);
+
+		// Bar 8: Muted Chorus MUST be silent (and bypass clears)!
+		song->setPlayPos(TimePos(8, 0), Song::PlayMode::Song);
+		renderRealPeak(2); // settle note-off & clear bypass
+		const float mutedChorusPeak = renderRealPeak(6);
+		QVERIFY2(mutedChorusPeak < 1e-4f,
+			qPrintable(QStringLiteral("Muted LoopStateTrack (Chorus) bled during Verse solo: %1").arg(mutedChorusPeak)));
+		QCOMPARE(midiInst->isLoopStateSoloBypass(), false);
+		song->stop();
+
+		// 6b. Un-solo Verse -> Explicitly mute Synth Bass -> Re-solo Verse: Synth Bass MUST stay silent!
+		soloVerseTrack->setSolo(false);
+		soloVerseTrack->toggleSolo();
+		QCOMPARE(song->hasSoloedLoopStateTrack(), false);
+		QCOMPARE(midiInst->isMuted(), false);
+
+		midiInst->setMuted(true);
+		soloVerseTrack->setSolo(true);
+		soloVerseTrack->toggleSolo();
+		QCOMPARE(midiInst->isMutedBeforeSolo(), true);
+
+		song->setPlayPos(TimePos(4, 0), Song::PlayMode::Song);
+		song->playSong();
+		const float explicitlyMutedPeak = renderRealPeak(8);
+		QVERIFY2(explicitlyMutedPeak < 1e-4f,
+			qPrintable(QStringLiteral("Explicitly muted InstrumentTrack sounded during LoopState solo: %1").arg(explicitlyMutedPeak)));
+		QCOMPARE(midiInst->isLoopStateSoloBypass(), false);
+		song->stop();
+
+		// Un-solo restores Synth Bass's explicit mute state cleanly
+		soloVerseTrack->setSolo(false);
+		soloVerseTrack->toggleSolo();
+		QCOMPARE(song->hasSoloedLoopStateTrack(), false);
+		QCOMPARE(midiInst->isMuted(), true);
+
+		// 7. Two-way rename sync: renaming Virtual Pattern row updates Loop Deck State & clips
+		soloVerseTrack->setName(QStringLiteral("Main Verse"));
+		QCOMPARE(soloVerseTrack->stateName(), QStringLiteral("Main Verse"));
+		QCOMPARE(soloVerseClip->stateName(), QStringLiteral("Main Verse"));
+		QCOMPARE(deck->findStateIdByName(QStringLiteral("Main Verse")), soloVerseId);
 
 		deck->clearAll();
 		song->removeTrack(midiInst);

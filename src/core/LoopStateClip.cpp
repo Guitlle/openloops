@@ -80,10 +80,6 @@ void LoopStateClip::setState(uint32_t stateId, const QString& stateName)
 		}
 	}
 	setName(m_stateName.isEmpty() ? tr("Loop State") : m_stateName);
-	if (!color().has_value())
-	{
-		setColor(defaultColorForState(stateId));
-	}
 	emit dataChanged();
 }
 

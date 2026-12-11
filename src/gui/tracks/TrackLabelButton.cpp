@@ -263,7 +263,10 @@ QString TrackLabelButton::elideName( const QString &name )
 		setToolTip( m_trackView->getTrack()->displayName() );
 		return QString( " " );
 	}
-	setToolTip( "" );
+	if (m_trackView->getTrack()->type() != Track::Type::LoopState)
+	{
+		setToolTip( "" );
+	}
 	QFontMetrics metrics( font() );
 	QString elidedName = metrics.elidedText( name, Qt::ElideRight, maxTextWidth );
 	return elidedName;

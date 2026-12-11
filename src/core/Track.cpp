@@ -529,6 +529,11 @@ void Track::toggleSolo()
 			}
 		}
 	}
+
+	if (auto* song = dynamic_cast<Song*>(m_trackContainer))
+	{
+		song->updateLoopStateSoloState();
+	}
 }
 
 void Track::setColor(const std::optional<QColor>& color)

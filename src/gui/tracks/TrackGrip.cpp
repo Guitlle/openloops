@@ -67,10 +67,11 @@ TrackGrip::TrackGrip(TrackView* trackView, QWidget* parent) :
 
 void TrackGrip::mousePressEvent(QMouseEvent* m)
 {
-	// Allow the user to Ctrl-drag copy the track if it is not a pattern track
+	// Allow the user to Ctrl-drag copy the track if it is not a pattern or LoopState virtual pattern track
 	if (m->button() == Qt::LeftButton
 		&& m->modifiers() & KBD_COPY_MODIFIER
-		&& m_trackView->getTrack()->type() != Track::Type::Pattern)
+		&& m_trackView->getTrack()->type() != Track::Type::Pattern
+		&& m_trackView->getTrack()->type() != Track::Type::LoopState)
 	{
 		m->accept();
 		DataFile dataFile(DataFile::Type::DragNDropData);

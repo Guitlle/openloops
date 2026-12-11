@@ -45,8 +45,36 @@ LoopStateTrack::~LoopStateTrack()
 		if (auto* song = dynamic_cast<Song*>(trackContainer()))
 		{
 			song->unregisterLoopStateTrack();
+			song->updateLoopStateSoloState();
 		}
 		m_registeredWithSong = false;
+	}
+}
+
+void LoopStateTrack::setName(const QString& newName)
+{
+	const QString trimmed = newName.trimmed();
+	if (trimmed.isEmpty())
+	{
+		return;
+	}
+	Track::setName(trimmed);
+	if (!m_syncingFromDeck && m_stateId != 0 && trimmed != m_stateName)
+	{
+		m_stateName = trimmed;
+		for (Clip* c : getClips())
+		{
+			if (auto* lsc = dynamic_cast<LoopStateClip*>(c))
+			{
+				lsc->setState(m_stateId, m_stateName);
+			}
+		}
+		if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+		{
+			m_syncingFromDeck = true;
+			ae->loopDeck()->renameState(m_stateId, trimmed);
+			m_syncingFromDeck = false;
+		}
 	}
 }
 
@@ -72,7 +100,9 @@ void LoopStateTrack::bindState(uint32_t stateId, const QString& stateName)
 	const QString display = m_stateName.isEmpty() ? tr("Loop State") : m_stateName;
 	if (name() != display)
 	{
-		setName(display);
+		m_syncingFromDeck = true;
+		Track::setName(display);
+		m_syncingFromDeck = false;
 	}
 	if (!color().has_value() && stateId != 0)
 	{

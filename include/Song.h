@@ -486,8 +486,9 @@ private:
 	std::atomic<int> m_queuedPatternRemainingTicks{0};
 	std::atomic<int> m_activePatternOverride{-1};
 
-	// Lock-free RT counter for active LoopStateTracks (zero overhead when 0)
+	// Lock-free RT counters for active / soloed LoopStateTracks (zero overhead when 0)
 	std::atomic<int> m_loopStateTrackCount{0};
+	std::atomic<bool> m_hasSoloedLoopStateTrack{false};
 	void collectLoopStateSlicesRT(
 		const TrackList& tracks,
 		tick_t tickPos,
@@ -505,6 +506,8 @@ public:
 	void registerLoopStateTrack() noexcept { m_loopStateTrackCount.fetch_add(1, std::memory_order_relaxed); }
 	void unregisterLoopStateTrack() noexcept { m_loopStateTrackCount.fetch_sub(1, std::memory_order_relaxed); }
 	bool hasLoopStateTracks() const noexcept { return m_loopStateTrackCount.load(std::memory_order_relaxed) > 0; }
+	bool hasSoloedLoopStateTrack() const noexcept { return m_hasSoloedLoopStateTrack.load(std::memory_order_relaxed); }
+	void updateLoopStateSoloState();
 
 signals:
 	void projectLoaded();

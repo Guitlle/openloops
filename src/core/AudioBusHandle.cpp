@@ -113,7 +113,7 @@ bool AudioBusHandle::processEffects()
 
 void AudioBusHandle::doProcessing()
 {
-	if (m_mutedModel && m_mutedModel->value())
+	if (m_mutedModel && m_mutedModel->value() && !m_muteBypass.load(std::memory_order_relaxed))
 	{
 		return;
 	}
@@ -299,7 +299,7 @@ void AudioBusHandle::doProcessing()
 
 f_cnt_t AudioBusHandle::latencySamples() const
 {
-	if (m_mutedModel && m_mutedModel->value()) { return 0; }
+	if (m_mutedModel && m_mutedModel->value() && !m_muteBypass.load(std::memory_order_relaxed)) { return 0; }
 	f_cnt_t total = m_staticSourceLatency.load(std::memory_order_relaxed);
 	if (const Instrument* inst = m_instrument.load(std::memory_order_acquire))
 	{

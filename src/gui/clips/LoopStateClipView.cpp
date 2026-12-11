@@ -47,6 +47,10 @@ LoopStateClipView::LoopStateClipView(Clip* clip, TrackView* tv)
 	if (clip)
 	{
 		connect(clip, &Clip::dataChanged, this, &LoopStateClipView::onLoopDeckChanged);
+		if (Track* tr = clip->getTrack())
+		{
+			connect(tr, &Track::colorChanged, this, &LoopStateClipView::onLoopDeckChanged);
+		}
 	}
 	setStyle(QApplication::style());
 	setToolTip(tr("Virtual Pattern linked to Loop Deck State — double-click to edit in Loop Deck, right-click to unpack to editable tracks"));
@@ -165,9 +169,19 @@ void LoopStateClipView::paintEvent(QPaintEvent* /*pe*/)
 		}
 	}
 
-	QColor baseColor = m_loopStateClip && m_loopStateClip->color().has_value()
-		? *m_loopStateClip->color()
-		: LoopStateClip::defaultColorForState(summary.stateId);
+	QColor baseColor;
+	if (m_loopStateClip && m_loopStateClip->color().has_value())
+	{
+		baseColor = *m_loopStateClip->color();
+	}
+	else if (m_loopStateClip && m_loopStateClip->getTrack() && m_loopStateClip->getTrack()->color().has_value())
+	{
+		baseColor = *m_loopStateClip->getTrack()->color();
+	}
+	else
+	{
+		baseColor = LoopStateClip::defaultColorForState(summary.stateId);
+	}
 	if (!summary.found)
 	{
 		baseColor = QColor(QStringLiteral("#92400E"));

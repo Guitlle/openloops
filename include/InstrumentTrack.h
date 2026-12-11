@@ -258,6 +258,16 @@ public:
 	int bakeMidiFxToClip(MidiClip* clip, bool bypassChainAfter = true);
 	void clearActiveFxNoteHandle(NotePlayHandle* nph);
 
+	void setLoopStateSoloBypass(bool enabled) noexcept
+	{
+		m_loopStateSoloBypass.store(enabled, std::memory_order_relaxed);
+		m_audioBusHandle.setMuteBypass(enabled);
+	}
+	bool isLoopStateSoloBypass() const noexcept
+	{
+		return m_loopStateSoloBypass.load(std::memory_order_relaxed);
+	}
+
 	// simple helper for removing midiport-XML-node when loading presets
 	static void removeMidiPortNode( DataFile& dataFile );
 
@@ -388,6 +398,7 @@ private:
 	};
 	std::array<ActiveFxNote, 128> m_activeFxNotes{};
 	std::atomic<bool> m_hasActiveFxNotes{false};
+	std::atomic<bool> m_loopStateSoloBypass{false};
 	PatternTrack* m_midiFxPatternTrack = nullptr;
 	uint32_t m_livePitchUid = 0;
 

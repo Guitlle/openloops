@@ -227,8 +227,13 @@ InstrumentTrack::~InstrumentTrack()
 
 void InstrumentTrack::processAudioBuffer( SampleFrame* buf, const f_cnt_t frames, NotePlayHandle* n )
 {
-	// we must not play the sound if this InstrumentTrack is muted...
-	if( isMuted() || ( Engine::getSong()->playMode() != Song::PlayMode::MidiClip &&
+	// we must not play the sound if this InstrumentTrack is muted —
+	// except when a soloed LoopStateTrack (Virtual Pattern) is borrowing this
+	// InstrumentTrack for its own MIDI loops (and NOT for this track's own Song/Pattern clips).
+	const bool soloBypass = m_loopStateSoloBypass.load(std::memory_order_relaxed);
+	const bool mutedForHandle = isMuted()
+		&& (!soloBypass || (n && n->origin() != NotePlayHandle::Origin::MidiInput));
+	if( mutedForHandle || ( Engine::getSong()->playMode() != Song::PlayMode::MidiClip &&
 				n && n->isPatternTrackMuted() ) || ! m_instrument )
 	{
 		return;
@@ -934,6 +939,17 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 {
 	if( ! m_instrument || ! tryLock() )
 	{
+		return false;
+	}
+	if (isMuted()
+		&& Engine::getSong()
+		&& Engine::getSong()->playMode() != Song::PlayMode::MidiClip
+		&& Engine::getSong()->hasSoloedLoopStateTrack())
+	{
+		// When a Virtual Pattern (LoopStateTrack) is soloed, this InstrumentTrack
+		// may have solo-bypass enabled to render the LoopState's MIDI loops; never
+		// let this track's own Song Editor / Pattern clips fire notes into it.
+		unlock();
 		return false;
 	}
 	const float frames_per_tick = Engine::framesPerTick();

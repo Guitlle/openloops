@@ -48,6 +48,9 @@ public:
 	//! Bind this Virtual Pattern track row to a Loop Deck State (syncs name, color, and clips).
 	void bindState(uint32_t stateId, const QString& stateName);
 
+	//! Sync Song Editor inline renames back to the linked Loop Deck State.
+	void setName(const QString& newName) override;
+
 	bool play(const TimePos& start, const f_cnt_t frames,
 		const f_cnt_t frameBase, int clipNum = -1) override;
 
@@ -85,6 +88,7 @@ private:
 	uint32_t m_stateId = 0;
 	QString m_stateName;
 	bool m_registeredWithSong = false;
+	bool m_syncingFromDeck = false;
 
 	friend class gui::LoopStateTrackView;
 };

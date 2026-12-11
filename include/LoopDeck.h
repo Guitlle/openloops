@@ -441,7 +441,8 @@ public:
 	bool hasTimelineWorkRT() const noexcept
 	{
 		return m_timelineSliceCount.load(std::memory_order_relaxed) > 0
-			|| m_timelineHasActiveMidi.load(std::memory_order_relaxed);
+			|| m_timelineHasActiveMidi.load(std::memory_order_relaxed)
+			|| m_soloBypassedCount.load(std::memory_order_relaxed) > 0;
 	}
 	bool hasTimelineAudioRT() const noexcept
 	{
@@ -767,6 +768,11 @@ private:
 	size_t m_prevTimelineCursorCount = 0;
 	std::vector<TimelinePlayingNote> m_timelinePlayingNotes;
 	void silenceTimelineMidiRT(uint32_t onlyClipTag = 0) noexcept;
+
+	static constexpr size_t kMaxSoloBypassTracks = 32;
+	std::array<InstrumentTrack*, kMaxSoloBypassTracks> m_soloBypassedTracks{};
+	std::atomic<size_t> m_soloBypassedCount{0};
+	void clearSoloBypassedTracksRT() noexcept;
 
 	// Pre-allocated RT mix scratch buffer (no heap allocation during normal processAudioBlockRT)
 	std::unique_ptr<AudioBuffer> m_rtMixScratch;

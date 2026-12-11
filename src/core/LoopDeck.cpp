@@ -166,6 +166,22 @@ void LoopDeckEngine::detachInstrumentTrack(InstrumentTrack* rawTrack)
 				[rawTrack](const TimelinePlayingNote& n) { return n.track == rawTrack; }),
 			m_timelinePlayingNotes.end());
 		m_timelineHasActiveMidi.store(!m_timelinePlayingNotes.empty(), std::memory_order_relaxed);
+		size_t bypassCount = m_soloBypassedCount.load(std::memory_order_relaxed);
+		for (size_t i = 0; i < bypassCount; )
+		{
+			if (m_soloBypassedTracks[i] == rawTrack)
+			{
+				m_soloBypassedTracks[i] = m_soloBypassedTracks[bypassCount - 1];
+				m_soloBypassedTracks[bypassCount - 1] = nullptr;
+				--bypassCount;
+			}
+			else
+			{
+				++i;
+			}
+		}
+		m_soloBypassedCount.store(bypassCount, std::memory_order_relaxed);
+		rawTrack->setLoopStateSoloBypass(false);
 	}
 	if (touched) { emit deckChanged(); }
 }
@@ -508,6 +524,7 @@ void LoopDeckEngine::clearAll()
 		m_beatFlash.store(0.0f, std::memory_order_relaxed);
 		silenceFlowPreviewMidiRT();
 		silenceTimelineMidiRT();
+		clearSoloBypassedTracksRT();
 		m_timelineSliceCount.store(0, std::memory_order_relaxed);
 		m_timelineDriving.store(false, std::memory_order_relaxed);
 		m_prevTimelineCursorCount = 0;
@@ -4663,6 +4680,20 @@ void LoopDeckEngine::silenceTimelineMidiRT(uint32_t onlyClipTag) noexcept
 	m_timelineHasActiveMidi.store(!m_timelinePlayingNotes.empty(), std::memory_order_relaxed);
 }
 
+void LoopDeckEngine::clearSoloBypassedTracksRT() noexcept
+{
+	const size_t count = m_soloBypassedCount.load(std::memory_order_relaxed);
+	for (size_t i = 0; i < count; ++i)
+	{
+		if (m_soloBypassedTracks[i])
+		{
+			m_soloBypassedTracks[i]->setLoopStateSoloBypass(false);
+			m_soloBypassedTracks[i] = nullptr;
+		}
+	}
+	m_soloBypassedCount.store(0, std::memory_order_relaxed);
+}
+
 void LoopDeckEngine::processTimelineMidiBlockRT(f_cnt_t frames, double /*bpm*/, sample_rate_t /*sampleRate*/) noexcept
 {
 	const size_t sliceCount = m_timelineSliceCount.load(std::memory_order_relaxed);
@@ -4677,9 +4708,25 @@ void LoopDeckEngine::processTimelineMidiBlockRT(f_cnt_t frames, double /*bpm*/, 
 		{
 			silenceTimelineMidiRT(0);
 		}
+		clearSoloBypassedTracksRT();
 		m_prevTimelineCursorCount = 0;
 		return;
 	}
+
+	const Song* song = Engine::getSong();
+	const bool anyLoopStateSolo = song && song->hasSoloedLoopStateTrack();
+	std::array<InstrumentTrack*, kMaxSoloBypassTracks> nextBypassed{};
+	size_t nextBypassedCount = 0;
+	auto recordSoloBypass = [&](InstrumentTrack* tr) {
+		for (size_t i = 0; i < nextBypassedCount; ++i)
+		{
+			if (nextBypassed[i] == tr) { return; }
+		}
+		if (nextBypassedCount < kMaxSoloBypassTracks)
+		{
+			nextBypassed[nextBypassedCount++] = tr;
+		}
+	};
 
 	// 1. Silence notes belonging to any clipTag that vanished since the previous block
 	for (size_t pi = 0; pi < m_prevTimelineCursorCount; ++pi)
@@ -4784,6 +4831,19 @@ void LoopDeckEngine::processTimelineMidiBlockRT(f_cnt_t frames, double /*bpm*/, 
 				InstrumentTrack* tr = s->cfg.instrumentTrack.data();
 				if (!tr) { continue; }
 
+				if (tr->isMuted())
+				{
+					// Respect explicit mute on the target InstrumentTrack: only bypass
+					// when a Virtual Pattern (LoopStateTrack) is soloed AND the instrument
+					// was NOT itself muted before solo.
+					if (!anyLoopStateSolo || tr->isMutedBeforeSolo())
+					{
+						continue;
+					}
+					tr->setLoopStateSoloBypass(true);
+					recordSoloBypass(tr);
+				}
+
 				const double lenBeats = std::max(kMinLoopBeats, s->cfg.lengthBeats);
 				const double spd = std::clamp(static_cast<double>(entry.speedRatio), 0.25, 4.0);
 				const double b0 = slice.startBeat * spd;
@@ -4853,6 +4913,29 @@ void LoopDeckEngine::processTimelineMidiBlockRT(f_cnt_t frames, double /*bpm*/, 
 
 		recordNextCursor(slice.clipTag, slice.stateId, slice.endBeat);
 	}
+
+	// Clear solo-bypass on any InstrumentTrack no longer borrowed by an active soloed Virtual Pattern
+	const size_t prevBypassCount = m_soloBypassedCount.load(std::memory_order_relaxed);
+	for (size_t i = 0; i < prevBypassCount; ++i)
+	{
+		InstrumentTrack* prevTr = m_soloBypassedTracks[i];
+		if (!prevTr) { continue; }
+		bool stillBypassed = false;
+		for (size_t j = 0; j < nextBypassedCount; ++j)
+		{
+			if (nextBypassed[j] == prevTr)
+			{
+				stillBypassed = true;
+				break;
+			}
+		}
+		if (!stillBypassed)
+		{
+			prevTr->setLoopStateSoloBypass(false);
+		}
+	}
+	m_soloBypassedTracks = nextBypassed;
+	m_soloBypassedCount.store(nextBypassedCount, std::memory_order_relaxed);
 
 	m_prevTimelineCursors = nextCursors;
 	m_prevTimelineCursorCount = nextCursorCount;

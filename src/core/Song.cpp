@@ -480,6 +480,23 @@ void Song::processNextBuffer()
 	m_vstSyncController.setPlaybackJumped(false);
 }
 
+void Song::updateLoopStateSoloState()
+{
+	bool anySolo = false;
+	if (m_loopStateTrackCount.load(std::memory_order_relaxed) > 0)
+	{
+		for (const Track* t : tracks())
+		{
+			if (t && t->type() == Track::Type::LoopState && t->isSolo())
+			{
+				anySolo = true;
+				break;
+			}
+		}
+	}
+	m_hasSoloedLoopStateTrack.store(anySolo, std::memory_order_relaxed);
+}
+
 void Song::collectLoopStateSlicesRT(
 	const TrackList& tracks,
 	tick_t tickPos,

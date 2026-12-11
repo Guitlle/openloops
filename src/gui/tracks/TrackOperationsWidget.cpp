@@ -43,6 +43,7 @@
 #include "InstrumentTrackView.h"
 #include "lmms_math.h"
 #include "KeyboardShortcuts.h"
+#include "LoopStateTrackView.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "Track.h"
@@ -160,6 +161,11 @@ bool TrackOperationsWidget::confirmRemoval()
 
 void TrackOperationsWidget::cloneTrack()
 {
+	if (m_trackView->getTrack()->type() == Track::Type::LoopState)
+	{
+		return;
+	}
+
 	TrackContainerView *tcView = m_trackView->trackContainerView();
 
 	Track *newTrack = m_trackView->getTrack()->clone();
@@ -193,6 +199,11 @@ void TrackOperationsWidget::clearTrack()
 
 void TrackOperationsWidget::removeTrack()
 {
+	if (m_trackView->getTrack()->type() == Track::Type::LoopState)
+	{
+		return;
+	}
+
 	if (confirmRemoval())
 	{
 		emit trackRemovalScheduled(m_trackView);
@@ -246,12 +257,25 @@ void TrackOperationsWidget::updateMenu()
 {
 	QMenu * toMenu = m_trackOps->menu();
 	toMenu->clear();
-	toMenu->addAction( embed::getIconPixmap( "edit_copy", 16, 16 ),
-						tr( "Clone this track" ),
-						this, SLOT(cloneTrack()));
-	toMenu->addAction( embed::getIconPixmap( "cancel", 16, 16 ),
-						tr( "Remove this track" ),
-						this, SLOT(removeTrack()));
+	const bool isLoopState = (m_trackView->getTrack()->type() == Track::Type::LoopState);
+	if (isLoopState)
+	{
+		if (auto* lstv = dynamic_cast<LoopStateTrackView*>(m_trackView))
+		{
+			toMenu->addAction(embed::getIconPixmap("loop_point", 16, 16),
+				tr("Edit State in Loop Deck"),
+				lstv, SLOT(onTrackLabelClicked()));
+		}
+	}
+	else
+	{
+		toMenu->addAction( embed::getIconPixmap( "edit_copy", 16, 16 ),
+							tr( "Clone this track" ),
+							this, SLOT(cloneTrack()));
+		toMenu->addAction( embed::getIconPixmap( "cancel", 16, 16 ),
+							tr( "Remove this track" ),
+							this, SLOT(removeTrack()));
+	}
 
 	if( ! m_trackView->trackContainerView()->fixedClips() )
 	{

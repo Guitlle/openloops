@@ -22,6 +22,8 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QMenu>
+#include <QPushButton>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -42,6 +44,7 @@
 #include "TimePos.h"
 #include "Track.h"
 #include "TrackContentWidget.h"
+#include "TrackOperationsWidget.h"
 #include "TrackView.h"
 
 using namespace lmms;
@@ -373,6 +376,45 @@ private slots:
 		{
 			m_gui->songEditor()->grab().save(QString::fromUtf8(songDump));
 		}
+
+		// Virtual Pattern clips inherit track color by default (no per-clip override)
+		QCOMPARE(cVerse1->color().has_value(), false);
+		QCOMPARE(verseTrack->color().has_value(), true);
+
+		// Gear menu on a Virtual Pattern row must NOT offer Clone or Remove, and cloneTrack/removeTrack must be no-ops
+		TrackView* verseTv = nullptr;
+		for (TrackView* tv : editor->trackViews())
+		{
+			if (tv->getTrack() == verseTrack) { verseTv = tv; break; }
+		}
+		QVERIFY(verseTv != nullptr);
+		auto* opsWidget = verseTv->findChild<TrackOperationsWidget*>();
+		QVERIFY(opsWidget != nullptr);
+		QVERIFY(QMetaObject::invokeMethod(opsWidget, "updateMenu", Qt::DirectConnection));
+		QMenu* gearMenu = opsWidget->findChild<QMenu*>();
+		QVERIFY(gearMenu != nullptr);
+		bool hasClone = false;
+		bool hasRemove = false;
+		bool hasEditInDeck = false;
+		bool hasClear = false;
+		for (QAction* act : gearMenu->actions())
+		{
+			const QString t = act->text();
+			if (t.contains(QStringLiteral("Clone"), Qt::CaseInsensitive)) { hasClone = true; }
+			if (t.contains(QStringLiteral("Remove"), Qt::CaseInsensitive)) { hasRemove = true; }
+			if (t.contains(QStringLiteral("Edit State in Loop Deck"), Qt::CaseInsensitive)) { hasEditInDeck = true; }
+			if (t.contains(QStringLiteral("Clear this track"), Qt::CaseInsensitive)) { hasClear = true; }
+		}
+		QCOMPARE(hasClone, false);
+		QCOMPARE(hasRemove, false);
+		QCOMPARE(hasEditInDeck, true);
+		QCOMPARE(hasClear, true);
+
+		const size_t trackCountBefore = song->tracks().size();
+		QVERIFY(QMetaObject::invokeMethod(opsWidget, "cloneTrack", Qt::DirectConnection));
+		QVERIFY(QMetaObject::invokeMethod(opsWidget, "removeTrack", Qt::DirectConnection));
+		QCoreApplication::processEvents();
+		QCOMPARE(song->tracks().size(), trackCountBefore);
 
 		// Right-click "Unpack to Editable Tracks" on Verse block creates standard clips and mutes the virtual block
 		QCOMPARE(cVerse1->isMuted(), false);

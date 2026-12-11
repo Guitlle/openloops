@@ -113,6 +113,10 @@ public:
 	//! Lock-free peak amplitude of the most recent processed period (used by track Envelope Follower modulators).
 	float lastPeak() const noexcept { return m_lastPeak.load(std::memory_order_relaxed); }
 
+	//! Temporarily bypass m_mutedModel (used when a soloed LoopStateTrack borrows a Song InstrumentTrack).
+	void setMuteBypass(bool enabled) noexcept { m_muteBypass.store(enabled, std::memory_order_relaxed); }
+	bool muteBypass() const noexcept { return m_muteBypass.load(std::memory_order_relaxed); }
+
 private:
 	volatile bool m_bufferUsage;
 
@@ -136,6 +140,7 @@ private:
 	std::atomic<f_cnt_t> m_staticSourceLatency{0};
 	DelayLine m_pdcDelay;
 	std::atomic<bool> m_liveInputMonitor{false};
+	std::atomic<bool> m_muteBypass{false};
 	std::atomic<float> m_lastPeak{0.0f};
 
 	std::atomic<bool> m_corrupted = false;

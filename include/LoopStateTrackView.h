@@ -34,7 +34,7 @@ public:
 
 	LoopStateTrack* loopStateTrack() const { return m_loopStateTrack; }
 
-private slots:
+public slots:
 	void onTrackLabelClicked();
 
 private:
