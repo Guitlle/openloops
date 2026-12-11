@@ -488,7 +488,7 @@ void TrackContainerView::dropEvent( QDropEvent * _de )
 		{
 			if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
 			{
-				ae->loopDeck()->placeStateOnSong(stateId, TimePos(-1), 4);
+				ae->loopDeck()->placeStateOnSong(stateId, TimePos(-1), 0);
 				_de->accept();
 				return;
 			}

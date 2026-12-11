@@ -206,6 +206,13 @@ InstrumentTrack::~InstrumentTrack()
 		s_autoAssignedTrack = nullptr;
 	}
 
+	// Detach from LoopDeckEngine BEFORE silenceAllNotes() so the RT audio thread
+	// cannot spawn new NotePlayHandles on this track mid-destruction.
+	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+	{
+		ae->loopDeck()->detachInstrumentTrack(this);
+	}
+
 	// kill all running notes and the iph
 	silenceAllNotes( true );
 	MidiLivePitchBus::unregisterTrack(m_livePitchUid);

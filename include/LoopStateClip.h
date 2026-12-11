@@ -16,6 +16,7 @@
 
 #include <QColor>
 #include <QString>
+#include <atomic>
 #include <cstdint>
 
 #include "Clip.h"
@@ -42,7 +43,7 @@ public:
 	LoopStateClip(const LoopStateClip& other);
 	~LoopStateClip() override = default;
 
-	uint32_t stateId() const noexcept { return m_stateId; }
+	uint32_t stateId() const noexcept { return m_stateId.load(std::memory_order_relaxed); }
 	QString stateName() const { return m_stateName; }
 
 	//! Point this clip at a Loop Deck State (updates display name and default color).
@@ -73,7 +74,7 @@ public:
 	}
 
 private:
-	uint32_t m_stateId = 0;
+	std::atomic<uint32_t> m_stateId{0};
 	QString m_stateName;
 	uint32_t m_clipTag = 0;
 

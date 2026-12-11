@@ -31,12 +31,14 @@
 
 #include <algorithm>
 
+#include "AudioEngine.h"
 #include "AutomationClip.h"
 #include "Clipboard.h"
 #include "DataFile.h"
 #include "DeprecationHelper.h"
 #include "Engine.h"
 #include "GuiApplication.h"
+#include "LoopDeck.h"
 #include "LoopStateTrack.h"
 #include "PatternEditor.h"
 #include "PatternStore.h"
@@ -564,8 +566,21 @@ void TrackContentWidget::dropEvent( QDropEvent * de )
 					? getGUI()->songEditor()->m_editor->getSnapSize()
 					: 1.0f;
 				const TimePos snappedPos = TimePos(getPosition(pos.x())).quantize(snapSize, true);
+				int bars = 4;
+				if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+				{
+					bars = ae->loopDeck()->recommendedBarsForState(stateId);
+				}
 				lst->addJournalCheckPoint();
-				lst->addStateClip(stateId, snappedPos, 4);
+				if (auto* ae = Engine::audioEngine())
+				{
+					auto guard = ae->requestChangesGuard();
+					lst->addStateClip(stateId, snappedPos, bars);
+				}
+				else
+				{
+					lst->addStateClip(stateId, snappedPos, bars);
+				}
 				de->accept();
 				return;
 			}

@@ -278,12 +278,18 @@ void LoopStateClipView::paintEvent(QPaintEvent* /*pe*/)
 			}
 			p.fillRect(QRect(3, y, std::max(2, w - 6), laneH), laneCol);
 
-			// Cycle repeat boundary notches inside the lane
+			// Cycle repeat boundary notches inside the lane (honoring left-trim/knife-split startTimeOffset)
 			const double loopBeats = std::max(0.25, lane.lengthBeats);
 			if (loopBeats < clipBeats && w > 24)
 			{
+				const double offTicks = m_loopStateClip
+					? static_cast<double>(-m_loopStateClip->startTimeOffset().getTicks())
+					: 0.0;
+				const double offBeats = (offTicks / static_cast<double>(tpb)) * static_cast<double>(beatsPerBar);
+				const double rem = std::fmod(std::fmod(offBeats, loopBeats) + loopBeats, loopBeats);
+				const double firstTickBeat = (rem > 1e-4) ? (loopBeats - rem) : loopBeats;
 				p.setPen(QColor(15, 23, 42, 180));
-				for (double b = loopBeats; b < clipBeats - 0.01; b += loopBeats)
+				for (double b = firstTickBeat; b < clipBeats - 0.01; b += loopBeats)
 				{
 					const int tx = 3 + static_cast<int>(std::llround((b / clipBeats) * static_cast<double>(w - 6)));
 					p.drawLine(tx, y, tx, y + laneH);

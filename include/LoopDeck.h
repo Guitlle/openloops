@@ -276,8 +276,8 @@ struct TimelineSlice
 	double endBeat = 0.0;
 	f_cnt_t frameStart = 0;
 	f_cnt_t frameCount = 0;
-	bool clipStartEdge = false;
-	bool clipEndEdge = false;
+	double clipStartAgeFrames = 1000.0; // Frames elapsed since clip start at frameStart
+	double clipEndRemFrames = 1000.0;   // Frames remaining until clip end after frameStart + frameCount
 };
 
 class LMMS_EXPORT LoopDeckEngine : public QObject
@@ -427,8 +427,9 @@ public:
 	bool isActiveStateDirty() const;
 	LoopExportResult stampStateToSong(uint32_t stateId, const TimePos& startPos = TimePos(0), int bars = 4);
 	//! Place a live-linked LoopStateClip on the Song Editor timeline (auto-creates "Loop Deck" track if needed).
-	//! If startPos < 0, appends at the next unoccupied bar on the track.
-	LoopStateClip* placeStateOnSong(uint32_t stateId, const TimePos& startPos = TimePos(-1), int bars = 4);
+	//! If startPos < 0, appends at the next unoccupied bar; if bars <= 0, uses recommendedBarsForState().
+	LoopStateClip* placeStateOnSong(uint32_t stateId, const TimePos& startPos = TimePos(-1), int bars = 0);
+	int recommendedBarsForState(uint32_t stateId) const;
 	LoopStateSummary describeStateForClip(uint32_t stateId, const QString& fallbackName = QString()) const;
 	uint32_t findStateIdByName(const QString& name) const;
 
@@ -481,6 +482,8 @@ public:
 	void saveSettings(QDomDocument& doc, QDomElement& parent) const;
 	void loadSettings(const QDomElement& elem);
 	void resolveInstrumentTargets();
+	//! Detach an InstrumentTrack cleanly before its destructor runs silenceAllNotes() (prevents zombie NotePlayHandles).
+	void detachInstrumentTrack(InstrumentTrack* track);
 
 	// ---- Pure helpers (also unit-tested) ----
 	static void applySeamCrossfade(std::vector<SampleFrame>& buf, f_cnt_t fadeFrames = kSeamCrossfadeFrames);
@@ -747,16 +750,21 @@ private:
 		int key = 60;
 		double endClipBeat = 0.0;
 	};
+	struct TimelineClipCursor
+	{
+		uint32_t clipTag = 0;
+		uint32_t stateId = 0;
+		double endBeat = -1.0;
+	};
 	static constexpr size_t kMaxTimelineSlices = 8;
 	std::array<TimelineSlice, kMaxTimelineSlices> m_timelineSlices{};
 	std::atomic<size_t> m_timelineSliceCount{0};
 	std::atomic<bool> m_timelineDriving{false};
 	std::atomic<bool> m_timelineHasActiveMidi{false};
-	uint32_t m_lastTimelineStateId = 0;
-	uint32_t m_lastTimelineClipTag = 0;
-	double m_lastTimelineEndBeat = -1.0;
+	std::array<TimelineClipCursor, kMaxTimelineSlices> m_prevTimelineCursors{};
+	size_t m_prevTimelineCursorCount = 0;
 	std::vector<TimelinePlayingNote> m_timelinePlayingNotes;
-	void silenceTimelineMidiRT() noexcept;
+	void silenceTimelineMidiRT(uint32_t onlyClipTag = 0) noexcept;
 
 	// Pre-allocated RT mix scratch buffer (no heap allocation during normal processAudioBlockRT)
 	std::unique_ptr<AudioBuffer> m_rtMixScratch;

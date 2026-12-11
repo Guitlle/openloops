@@ -141,35 +141,41 @@ void LoopDeckEngine::setFramesPerPeriod(f_cnt_t framesPerPeriod)
 	}
 }
 
+void LoopDeckEngine::detachInstrumentTrack(InstrumentTrack* rawTrack)
+{
+	if (!rawTrack) { return; }
+	bool touched = false;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		for (auto& s : m_slots)
+		{
+			if (s && s->cfg.instrumentTrack.data() == rawTrack)
+			{
+				s->cfg.instrumentTrack.clear();
+				s->playingMidiNotes.clear();
+				touched = true;
+			}
+		}
+		if (m_flowPreviewTrack.data() == rawTrack)
+		{
+			m_flowPreviewTrack.clear();
+			m_flowPreviewPlayingNotes.clear();
+		}
+		m_timelinePlayingNotes.erase(
+			std::remove_if(m_timelinePlayingNotes.begin(), m_timelinePlayingNotes.end(),
+				[rawTrack](const TimelinePlayingNote& n) { return n.track == rawTrack; }),
+			m_timelinePlayingNotes.end());
+		m_timelineHasActiveMidi.store(!m_timelinePlayingNotes.empty(), std::memory_order_relaxed);
+	}
+	if (touched) { emit deckChanged(); }
+}
+
 void LoopDeckEngine::watchInstrumentTrack(InstrumentTrack* track)
 {
 	if (!track) { return; }
 	disconnect(track, &QObject::destroyed, this, nullptr);
 	connect(track, &QObject::destroyed, this, [this, rawTrack = track]() {
-		bool touched = false;
-		{
-			std::lock_guard<std::mutex> lock(m_mutex);
-			for (auto& s : m_slots)
-			{
-				if (s && s->cfg.instrumentTrack.data() == rawTrack)
-				{
-					s->cfg.instrumentTrack.clear();
-					s->playingMidiNotes.clear();
-					touched = true;
-				}
-			}
-			if (m_flowPreviewTrack.data() == rawTrack)
-			{
-				m_flowPreviewTrack.clear();
-				m_flowPreviewPlayingNotes.clear();
-			}
-			m_timelinePlayingNotes.erase(
-				std::remove_if(m_timelinePlayingNotes.begin(), m_timelinePlayingNotes.end(),
-					[rawTrack](const TimelinePlayingNote& n) { return n.track == rawTrack; }),
-				m_timelinePlayingNotes.end());
-			m_timelineHasActiveMidi.store(!m_timelinePlayingNotes.empty(), std::memory_order_relaxed);
-		}
-		if (touched) { emit deckChanged(); }
+		detachInstrumentTrack(rawTrack);
 	}, Qt::DirectConnection);
 }
 
@@ -504,9 +510,7 @@ void LoopDeckEngine::clearAll()
 		silenceTimelineMidiRT();
 		m_timelineSliceCount.store(0, std::memory_order_relaxed);
 		m_timelineDriving.store(false, std::memory_order_relaxed);
-		m_lastTimelineStateId = 0;
-		m_lastTimelineClipTag = 0;
-		m_lastTimelineEndBeat = -1.0;
+		m_prevTimelineCursorCount = 0;
 		m_flowPreviewActive.store(false, std::memory_order_release);
 		m_flowPreviewPhaseTel.store(0.0f, std::memory_order_relaxed);
 		m_flowPreviewAudio.reset();
@@ -2471,14 +2475,17 @@ void LoopDeckEngine::finalizeMidiRecordingRT(LoopSlot& slot, double bpm) noexcep
 	const bool isInitial = slot.midiLayers.empty();
 	const bool detectTempo = isInitial && (clockMode() == LoopClockMode::FreeFirstLoopSetsBpm);
 
-	const double lenBeats = std::max(kMinLoopBeats, slot.cfg.lengthBeats);
+	const double recordedBeats = std::max(kMinLoopBeats, slot.recElapsedSeconds * (bpm / 60.0));
+	const double effectiveEndBeats = (isInitial && slot.cfg.autoLength)
+		? std::clamp(recordedBeats, kMinLoopBeats, kMaxLoopBeats)
+		: std::max(kMinLoopBeats, slot.cfg.lengthBeats);
 	for (const auto& active : slot.recActiveNotes)
 	{
 		MidiLoopNote n;
 		n.key = active.key;
 		n.velocity = active.velocity;
-		n.startBeat = std::clamp(active.startBeat, 0.0, lenBeats - 1e-4);
-		n.lengthBeats = std::max(0.0625, lenBeats - n.startBeat);
+		n.startBeat = std::clamp(active.startBeat, 0.0, std::max(0.0, effectiveEndBeats - 1e-4));
+		n.lengthBeats = std::max(0.0625, effectiveEndBeats - n.startBeat);
 		slot.recFinishedNotes.push_back(n);
 	}
 	slot.recActiveNotes.clear();
@@ -2487,7 +2494,7 @@ void LoopDeckEngine::finalizeMidiRecordingRT(LoopSlot& slot, double bpm) noexcep
 	commit.loopId = slot.cfg.id;
 	commit.isInitialLoop = isInitial;
 	commit.detectTempo = detectTempo;
-	commit.recordedBeats = std::max(kMinLoopBeats, slot.recElapsedSeconds * (bpm / 60.0));
+	commit.recordedBeats = recordedBeats;
 	commit.recordedSeconds = slot.recElapsedSeconds;
 	commit.notes = std::move(slot.recFinishedNotes);
 	slot.recFinishedNotes.clear();
@@ -3258,8 +3265,14 @@ void LoopDeckEngine::captureLiveMidiRT(InstrumentTrack* track, const MidiEvent& 
 		if (s.state != LoopTransportState::Recording && s.state != LoopTransportState::Overdubbing) { continue; }
 		if (s.cfg.instrumentTrack && s.cfg.instrumentTrack.data() != track) { continue; }
 
-		const double lenBeats = std::max(kMinLoopBeats, s.cfg.lengthBeats);
-		const double curPhase = std::clamp(s.phaseBeats, 0.0, lenBeats - 1e-4);
+		const bool openEndedRec = (s.state == LoopTransportState::Recording && s.cfg.autoLength);
+		const double lenBeats = openEndedRec
+			? kMaxLoopBeats
+			: std::max(kMinLoopBeats, s.cfg.lengthBeats);
+		const double curBpm = std::max(20.0, m_lastBpm.load(std::memory_order_relaxed));
+		const double curPhase = openEndedRec
+			? std::clamp(s.recElapsedSeconds * (curBpm / 60.0), 0.0, kMaxLoopBeats - 1e-4)
+			: std::clamp(s.phaseBeats, 0.0, lenBeats - 1e-4);
 
 		if (isNoteOn)
 		{
@@ -3275,7 +3288,7 @@ void LoopDeckEngine::captureLiveMidiRT(InstrumentTrack* track, const MidiEvent& 
 				if (it->key == ev.key())
 				{
 					double dur = curPhase - it->startBeat;
-					if (dur <= 0.0) { dur += lenBeats; }
+					if (dur <= 0.0) { dur = openEndedRec ? 0.0625 : (dur + lenBeats); }
 					MidiLoopNote n;
 					n.key = it->key;
 					n.velocity = it->velocity;
@@ -4259,6 +4272,13 @@ bool LoopDeckEngine::removeState(uint32_t stateId)
 				m_queuedStateTriggerBeat = -1.0;
 				m_beatsUntilQueuedState.store(0.0f, std::memory_order_relaxed);
 			}
+			for (size_t ci = 0; ci < m_prevTimelineCursorCount; ++ci)
+			{
+				if (m_prevTimelineCursors[ci].stateId == stateId)
+				{
+					silenceTimelineMidiRT(m_prevTimelineCursors[ci].clipTag);
+				}
+			}
 		}
 	}
 	if (removed) { emit statesChanged(); }
@@ -4355,6 +4375,32 @@ LoopExportResult LoopDeckEngine::stampStateToSong(uint32_t stateId, const TimePo
 	return res;
 }
 
+int LoopDeckEngine::recommendedBarsForState(uint32_t stateId) const
+{
+	const int bpb = std::max(1, beatsPerBar());
+	double maxBeats = 0.0;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		const LoopDeckState* st = findStateLocked(stateId);
+		if (st)
+		{
+			for (const auto& entry : st->loops)
+			{
+				if (!entry.active || entry.stopped) { continue; }
+				const LoopSlot* s = findSlotLocked(entry.loopId);
+				if (!s) { continue; }
+				if (!s->audioLayers.empty() || !s->midiLayers.empty())
+				{
+					maxBeats = std::max(maxBeats, s->cfg.lengthBeats);
+				}
+			}
+		}
+	}
+	if (maxBeats <= 0.0) { return 4; }
+	const int bars = static_cast<int>(std::ceil(maxBeats / static_cast<double>(bpb) - 1e-4));
+	return std::clamp(bars, 1, 64);
+}
+
 LoopStateClip* LoopDeckEngine::placeStateOnSong(uint32_t stateId, const TimePos& startPos, int bars)
 {
 	QString stName;
@@ -4372,10 +4418,20 @@ LoopStateClip* LoopDeckEngine::placeStateOnSong(uint32_t stateId, const TimePos&
 	if (!track) { return nullptr; }
 
 	const TimePos placePos = (startPos.getTicks() < 0) ? track->nextFreeBarPos() : startPos;
-	const int clampedBars = std::clamp(bars, 1, 64);
+	const int resolvedBars = (bars <= 0) ? recommendedBarsForState(stateId) : bars;
+	const int clampedBars = std::clamp(resolvedBars, 1, 64);
 
 	track->addJournalCheckPoint();
-	LoopStateClip* clip = track->addStateClip(stateId, placePos, clampedBars);
+	LoopStateClip* clip = nullptr;
+	if (AudioEngine* ae = Engine::audioEngine())
+	{
+		auto guard = ae->requestChangesGuard();
+		clip = track->addStateClip(stateId, placePos, clampedBars);
+	}
+	else
+	{
+		clip = track->addStateClip(stateId, placePos, clampedBars);
+	}
 	if (clip)
 	{
 		emit statusMessage(tr("Placed linked '%1' (%2 bars) on Song Editor.").arg(stName).arg(clampedBars));
@@ -4487,9 +4543,10 @@ void LoopDeckEngine::addTimelineSliceRT(const TimelineSlice& slice) noexcept
 {
 	if (slice.stateId == 0 || slice.frameCount <= 0) { return; }
 	const size_t count = m_timelineSliceCount.load(std::memory_order_relaxed);
-	if (count > 0)
+	// Coalesce with any existing slice of the same (stateId, clipTag) that is frame-contiguous
+	for (size_t i = count; i > 0; --i)
 	{
-		TimelineSlice& prev = m_timelineSlices[count - 1];
+		TimelineSlice& prev = m_timelineSlices[i - 1];
 		if (prev.stateId == slice.stateId
 			&& prev.clipTag == slice.clipTag
 			&& prev.frameStart + prev.frameCount == slice.frameStart
@@ -4497,7 +4554,7 @@ void LoopDeckEngine::addTimelineSliceRT(const TimelineSlice& slice) noexcept
 		{
 			prev.endBeat = slice.endBeat;
 			prev.frameCount += slice.frameCount;
-			prev.clipEndEdge = slice.clipEndEdge;
+			prev.clipEndRemFrames = slice.clipEndRemFrames;
 			return;
 		}
 	}
@@ -4508,17 +4565,38 @@ void LoopDeckEngine::addTimelineSliceRT(const TimelineSlice& slice) noexcept
 	}
 }
 
-void LoopDeckEngine::silenceTimelineMidiRT() noexcept
+void LoopDeckEngine::silenceTimelineMidiRT(uint32_t onlyClipTag) noexcept
 {
-	for (const auto& n : m_timelinePlayingNotes)
+	if (onlyClipTag == 0)
 	{
-		if (n.track)
+		for (const auto& n : m_timelinePlayingNotes)
 		{
-			n.track->processInEvent(MidiEvent(MidiNoteOff, 0, n.key, 0, nullptr, MidiEvent::Source::Internal));
+			if (n.track)
+			{
+				n.track->processInEvent(MidiEvent(MidiNoteOff, 0, n.key, 0, nullptr, MidiEvent::Source::Internal));
+			}
+		}
+		m_timelinePlayingNotes.clear();
+	}
+	else
+	{
+		for (auto it = m_timelinePlayingNotes.begin(); it != m_timelinePlayingNotes.end(); )
+		{
+			if (it->clipTag == onlyClipTag)
+			{
+				if (it->track)
+				{
+					it->track->processInEvent(MidiEvent(MidiNoteOff, 0, it->key, 0, nullptr, MidiEvent::Source::Internal));
+				}
+				it = m_timelinePlayingNotes.erase(it);
+			}
+			else
+			{
+				++it;
+			}
 		}
 	}
-	m_timelinePlayingNotes.clear();
-	m_timelineHasActiveMidi.store(false, std::memory_order_relaxed);
+	m_timelineHasActiveMidi.store(!m_timelinePlayingNotes.empty(), std::memory_order_relaxed);
 }
 
 void LoopDeckEngine::processTimelineMidiBlockRT(f_cnt_t frames, double /*bpm*/, sample_rate_t /*sampleRate*/) noexcept
@@ -4533,24 +4611,61 @@ void LoopDeckEngine::processTimelineMidiBlockRT(f_cnt_t frames, double /*bpm*/, 
 	{
 		if (!m_timelinePlayingNotes.empty())
 		{
-			silenceTimelineMidiRT();
+			silenceTimelineMidiRT(0);
 		}
-		m_lastTimelineStateId = 0;
-		m_lastTimelineClipTag = 0;
-		m_lastTimelineEndBeat = -1.0;
+		m_prevTimelineCursorCount = 0;
 		return;
 	}
 
-	const TimelineSlice& first = m_timelineSlices[0];
-	const bool discontinuous = (m_lastTimelineStateId != 0)
-		&& (first.stateId != m_lastTimelineStateId
-			|| first.clipTag != m_lastTimelineClipTag
-			|| first.startBeat < m_lastTimelineEndBeat - 0.05
-			|| first.startBeat > m_lastTimelineEndBeat + 0.5);
-	if (discontinuous && !m_timelinePlayingNotes.empty())
+	// 1. Silence notes belonging to any clipTag that vanished since the previous block
+	for (size_t pi = 0; pi < m_prevTimelineCursorCount; ++pi)
 	{
-		silenceTimelineMidiRT();
+		const uint32_t prevTag = m_prevTimelineCursors[pi].clipTag;
+		bool stillPresent = false;
+		for (size_t si = 0; si < sliceCount; ++si)
+		{
+			if (m_timelineSlices[si].clipTag == prevTag)
+			{
+				stillPresent = true;
+				break;
+			}
+		}
+		if (!stillPresent)
+		{
+			silenceTimelineMidiRT(prevTag);
+		}
 	}
+
+	// 2. Track per-clipTag continuity across slices in this block without clobbering sibling LoopStateTracks
+	std::array<TimelineClipCursor, kMaxTimelineSlices> nextCursors{};
+	size_t nextCursorCount = 0;
+
+	auto findPrevCursor = [&](uint32_t tag) -> const TimelineClipCursor* {
+		for (size_t i = 0; i < nextCursorCount; ++i)
+		{
+			if (nextCursors[i].clipTag == tag) { return &nextCursors[i]; }
+		}
+		for (size_t i = 0; i < m_prevTimelineCursorCount; ++i)
+		{
+			if (m_prevTimelineCursors[i].clipTag == tag) { return &m_prevTimelineCursors[i]; }
+		}
+		return nullptr;
+	};
+	auto recordNextCursor = [&](uint32_t tag, uint32_t stateId, double endBeat) {
+		for (size_t i = 0; i < nextCursorCount; ++i)
+		{
+			if (nextCursors[i].clipTag == tag)
+			{
+				nextCursors[i].stateId = stateId;
+				nextCursors[i].endBeat = endBeat;
+				return;
+			}
+		}
+		if (nextCursorCount < kMaxTimelineSlices)
+		{
+			nextCursors[nextCursorCount++] = TimelineClipCursor{tag, stateId, endBeat};
+		}
+	};
 
 	for (size_t si = 0; si < sliceCount; ++si)
 	{
@@ -4558,24 +4673,26 @@ void LoopDeckEngine::processTimelineMidiBlockRT(f_cnt_t frames, double /*bpm*/, 
 		const double sliceDelta = std::max(0.0, slice.endBeat - slice.startBeat);
 		if (sliceDelta <= 1e-9 || slice.frameCount <= 0) { continue; }
 
-		// If switching clips mid-block, release notes from the previous clip cleanly
-		if (si > 0 && (slice.clipTag != m_timelineSlices[si - 1].clipTag
-			|| slice.stateId != m_timelineSlices[si - 1].stateId
-			|| slice.startBeat < m_timelineSlices[si - 1].endBeat - 0.05))
+		// Check continuity ONLY against this clipTag's own previous cursor
+		if (const TimelineClipCursor* prevCur = findPrevCursor(slice.clipTag))
 		{
-			silenceTimelineMidiRT();
+			const bool jumped = (prevCur->stateId != slice.stateId)
+				|| (slice.startBeat < prevCur->endBeat - 0.05)
+				|| (slice.startBeat > prevCur->endBeat + 0.5);
+			if (jumped)
+			{
+				silenceTimelineMidiRT(slice.clipTag);
+			}
 		}
 
-		// Release any held notes whose clip-relative off-beat falls inside this slice
+		// Release held notes ONLY for this clipTag whose clip-relative off-beat falls inside this slice
 		for (auto it = m_timelinePlayingNotes.begin(); it != m_timelinePlayingNotes.end(); )
 		{
-			if (it->clipTag != slice.clipTag || it->endClipBeat <= slice.endBeat)
+			if (it->clipTag == slice.clipTag && it->endClipBeat <= slice.endBeat)
 			{
 				if (it->track)
 				{
-					const double frac = (it->clipTag == slice.clipTag)
-						? std::clamp((it->endClipBeat - slice.startBeat) / sliceDelta, 0.0, 1.0)
-						: 0.0;
+					const double frac = std::clamp((it->endClipBeat - slice.startBeat) / sliceDelta, 0.0, 1.0);
 					const f_cnt_t offFrame = std::clamp<f_cnt_t>(
 						slice.frameStart + static_cast<f_cnt_t>(std::llround(frac * static_cast<double>(slice.frameCount))),
 						0, std::max<f_cnt_t>(0, frames - 1));
@@ -4593,87 +4710,88 @@ void LoopDeckEngine::processTimelineMidiBlockRT(f_cnt_t frames, double /*bpm*/, 
 		}
 
 		const LoopDeckState* st = findStateLocked(slice.stateId);
-		if (!st) { continue; }
-
-		for (const auto& entry : st->loops)
+		if (st)
 		{
-			if (!entry.active || entry.stopped) { continue; }
-			LoopSlot* s = findSlotLocked(entry.loopId);
-			if (!s || s->cfg.kind != LoopKind::Midi || s->midiLayers.empty()) { continue; }
-			InstrumentTrack* tr = s->cfg.instrumentTrack.data();
-			if (!tr) { continue; }
+			for (const auto& entry : st->loops)
+			{
+				if (!entry.active || entry.stopped) { continue; }
+				LoopSlot* s = findSlotLocked(entry.loopId);
+				if (!s || s->cfg.kind != LoopKind::Midi || s->midiLayers.empty()) { continue; }
+				InstrumentTrack* tr = s->cfg.instrumentTrack.data();
+				if (!tr) { continue; }
 
-			const double lenBeats = std::max(kMinLoopBeats, s->cfg.lengthBeats);
-			const double spd = std::clamp(static_cast<double>(entry.speedRatio), 0.25, 4.0);
-			const double b0 = slice.startBeat * spd;
-			const double b1 = slice.endBeat * spd;
-			const double deltaScaled = b1 - b0;
-			if (deltaScaled <= 1e-9) { continue; }
+				const double lenBeats = std::max(kMinLoopBeats, s->cfg.lengthBeats);
+				const double spd = std::clamp(static_cast<double>(entry.speedRatio), 0.25, 4.0);
+				const double b0 = slice.startBeat * spd;
+				const double b1 = slice.endBeat * spd;
+				const double deltaScaled = b1 - b0;
+				if (deltaScaled <= 1e-9) { continue; }
 
-			const double p0 = wrapPositive(b0, lenBeats);
-			const double p1Raw = p0 + deltaScaled;
-			const bool wrapped = (p1Raw >= lenBeats);
-			const double p1 = wrapped ? lenBeats : p1Raw;
-			const double p2 = wrapped ? wrapPositive(p1Raw, lenBeats) : 0.0;
+				const double p0 = wrapPositive(b0, lenBeats);
+				const double p1Raw = p0 + deltaScaled;
+				const bool wrapped = (p1Raw >= lenBeats);
+				const double p1 = wrapped ? lenBeats : p1Raw;
+				const double p2 = wrapped ? wrapPositive(p1Raw, lenBeats) : 0.0;
 
-			auto triggerWindow = [&](double wStart, double wEnd, double windowBaseOffsetBeats) {
-				for (const auto& layer : s->midiLayers)
-				{
-					bool muted = layer.muted;
-					for (const auto& ls : entry.layers)
+				auto triggerWindow = [&](double wStart, double wEnd, double windowBaseOffsetBeats) {
+					for (const auto& layer : s->midiLayers)
 					{
-						if (ls.layerId == layer.id)
+						bool muted = layer.muted;
+						for (const auto& ls : entry.layers)
 						{
-							muted = ls.muted;
-							break;
-						}
-					}
-					if (muted) { continue; }
-
-					const double totalSlip = s->cfg.phaseOffsetBeats + layer.phaseOffsetBeats;
-					for (const auto& n : layer.notes)
-					{
-						const double effStart = wrapPositive(n.startBeat - totalSlip, lenBeats);
-						if (effStart >= wStart && effStart < wEnd)
-						{
-							const double scaledOff = windowBaseOffsetBeats + (effStart - wStart);
-							const double frac = std::clamp(scaledOff / std::max(1e-9, deltaScaled), 0.0, 1.0);
-							const f_cnt_t sampleOff = std::clamp<f_cnt_t>(
-								slice.frameStart + static_cast<f_cnt_t>(std::llround(frac * static_cast<double>(slice.frameCount))),
-								0, std::max<f_cnt_t>(0, frames - 1));
-							const int vel = std::clamp(n.velocity, 1, 127);
-							tr->processInEvent(
-								MidiEvent(MidiNoteOn, 0, n.key, vel, nullptr, MidiEvent::Source::Internal),
-								TimePos(0),
-								sampleOff);
-							if (m_timelinePlayingNotes.size() < 64)
+							if (ls.layerId == layer.id)
 							{
-								const double noteStartClipBeat = slice.startBeat + scaledOff / spd;
-								const double noteDurClipBeats = std::max(0.0625, n.lengthBeats) / spd;
-								m_timelinePlayingNotes.push_back(TimelinePlayingNote{
-									s->cfg.id,
-									slice.clipTag,
-									tr,
-									n.key,
-									noteStartClipBeat + noteDurClipBeats});
+								muted = ls.muted;
+								break;
+							}
+						}
+						if (muted) { continue; }
+
+						const double totalSlip = s->cfg.phaseOffsetBeats + layer.phaseOffsetBeats;
+						for (const auto& n : layer.notes)
+						{
+							const double effStart = wrapPositive(n.startBeat - totalSlip, lenBeats);
+							if (effStart >= wStart && effStart < wEnd)
+							{
+								const double scaledOff = windowBaseOffsetBeats + (effStart - wStart);
+								const double frac = std::clamp(scaledOff / std::max(1e-9, deltaScaled), 0.0, 1.0);
+								const f_cnt_t sampleOff = std::clamp<f_cnt_t>(
+									slice.frameStart + static_cast<f_cnt_t>(std::llround(frac * static_cast<double>(slice.frameCount))),
+									0, std::max<f_cnt_t>(0, frames - 1));
+								const int vel = std::clamp(n.velocity, 1, 127);
+								tr->processInEvent(
+									MidiEvent(MidiNoteOn, 0, n.key, vel, nullptr, MidiEvent::Source::Internal),
+									TimePos(0),
+									sampleOff);
+								if (m_timelinePlayingNotes.size() < 64)
+								{
+									const double noteStartClipBeat = slice.startBeat + scaledOff / spd;
+									const double noteDurClipBeats = std::max(0.0625, n.lengthBeats) / spd;
+									m_timelinePlayingNotes.push_back(TimelinePlayingNote{
+										s->cfg.id,
+										slice.clipTag,
+										tr,
+										n.key,
+										noteStartClipBeat + noteDurClipBeats});
+								}
 							}
 						}
 					}
-				}
-			};
+				};
 
-			triggerWindow(p0, p1, 0.0);
-			if (wrapped && p2 > 0.0)
-			{
-				triggerWindow(0.0, p2, lenBeats - p0);
+				triggerWindow(p0, p1, 0.0);
+				if (wrapped && p2 > 0.0)
+				{
+					triggerWindow(0.0, p2, lenBeats - p0);
+				}
 			}
 		}
+
+		recordNextCursor(slice.clipTag, slice.stateId, slice.endBeat);
 	}
 
-	const TimelineSlice& last = m_timelineSlices[sliceCount - 1];
-	m_lastTimelineStateId = last.stateId;
-	m_lastTimelineClipTag = last.clipTag;
-	m_lastTimelineEndBeat = last.endBeat;
+	m_prevTimelineCursors = nextCursors;
+	m_prevTimelineCursorCount = nextCursorCount;
 	m_timelineHasActiveMidi.store(!m_timelinePlayingNotes.empty(), std::memory_order_relaxed);
 }
 
@@ -4726,7 +4844,7 @@ void LoopDeckEngine::processTimelineAudioBlockRT(f_cnt_t frames, double /*bpm*/,
 
 			float blockPeak = 0.0f;
 			const double invSpan = 1.0 / static_cast<double>(fSpan);
-			const f_cnt_t fadeLen = std::min<f_cnt_t>(32, fSpan);
+			constexpr double kEdgeFadeFrames = 32.0;
 
 			for (f_cnt_t localF = 0; localF < fSpan; ++localF)
 			{
@@ -4780,16 +4898,18 @@ void LoopDeckEngine::processTimelineAudioBlockRT(f_cnt_t frames, double /*bpm*/,
 					sumR *= gMul;
 				}
 
-				// Click-free micro-fade on clip start/end edges
-				if (slice.clipStartEdge && localF < fadeLen)
+				// Continuous click-free 32-frame micro-fade at exact clip start/end (never double-dips across period boundaries)
+				const double ageFromStart = slice.clipStartAgeFrames + static_cast<double>(localF);
+				if (ageFromStart < kEdgeFadeFrames)
 				{
-					const float env = static_cast<float>(localF + 1) / static_cast<float>(fadeLen);
+					const float env = static_cast<float>(std::clamp((ageFromStart + 1.0) / kEdgeFadeFrames, 0.0, 1.0));
 					sumL *= env;
 					sumR *= env;
 				}
-				if (slice.clipEndEdge && (fSpan - 1 - localF) < fadeLen)
+				const double remToEnd = slice.clipEndRemFrames + static_cast<double>(fSpan - 1 - localF);
+				if (remToEnd < kEdgeFadeFrames)
 				{
-					const float env = static_cast<float>(fSpan - localF) / static_cast<float>(fadeLen);
+					const float env = static_cast<float>(std::clamp((remToEnd + 1.0) / kEdgeFadeFrames, 0.0, 1.0));
 					sumL *= env;
 					sumR *= env;
 				}

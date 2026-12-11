@@ -265,12 +265,13 @@ void AudioEngine::renderStageNoteSetup()
 	Engine::getSong()->processNextBuffer();
 
 	// Advance Loop Deck clock and inject MIDI loop notes before MIDI FX & modulators (zero latency)
+	const bool isExporting = Engine::getSong() && Engine::getSong()->isExporting();
 	const double blockBpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
 	if (m_loopDeck && m_loopDeck->hasTimelineWorkRT())
 	{
 		m_loopDeck->processTimelineMidiBlockRT(framesPerPeriod(), blockBpm, outputSampleRate());
 	}
-	if (m_loopDeck && m_loopDeck->isActiveRT())
+	if (m_loopDeck && !isExporting && m_loopDeck->isActiveRT())
 	{
 		m_loopDeck->processMidiBlockRT(framesPerPeriod(), blockBpm, outputSampleRate());
 	}
@@ -365,7 +366,8 @@ void AudioEngine::renderStageMix()
 	AudioEngineProfiler::Probe profilerProbe(m_profiler, AudioEngineProfiler::DetailType::Mixing);
 
 	// Capture live audio into armed Loop Deck layers and mix active audio loops into target Mixer channels
-	if (m_loopDeck && m_loopDeck->isActiveRT())
+	const bool isExporting = Engine::getSong() && Engine::getSong()->isExporting();
+	if (m_loopDeck && !isExporting && m_loopDeck->isActiveRT())
 	{
 		const SampleFrame* monIn = (m_audioRecorder && m_audioRecorder->monitorFrames() >= m_framesPerPeriod)
 			? m_audioRecorder->monitorBuffer()

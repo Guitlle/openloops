@@ -90,11 +90,16 @@ Clip* LoopStateTrack::createClip(const TimePos& pos)
 			}
 		}
 	}
+	int defaultBars = 4;
 	if (defaultStateId != 0)
 	{
 		clip->setState(defaultStateId, defaultStateName);
+		if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+		{
+			defaultBars = ae->loopDeck()->recommendedBarsForState(defaultStateId);
+		}
 	}
-	clip->changeLength(TimePos(4, 0));
+	clip->changeLength(TimePos(std::max(1, defaultBars), 0));
 	clip->restoreJournallingState();
 	return clip;
 }

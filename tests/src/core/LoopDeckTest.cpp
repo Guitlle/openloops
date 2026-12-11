@@ -1538,6 +1538,169 @@ private slots:
 		song->removeTrack(bassInst);
 		delete bassInst;
 	}
+
+	void testPass2BugHuntRegressions()
+	{
+		auto* ae = Engine::audioEngine();
+		auto* deck = ae->loopDeck();
+		auto* song = Engine::getSong();
+		deck->clearAll();
+		deck->setDeckOpen(true);
+		deck->setTempoBpm(120.0);
+		deck->setClockMode(LoopClockMode::LockedToSong);
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+
+		const sample_rate_t sr = ae->outputSampleRate() > 0 ? ae->outputSampleRate() : 48000;
+		const f_cnt_t block = ae->framesPerPeriod();
+
+		// 1. Bug #4: Open-ended MIDI recording (autoLength = true) > 4 bars must NOT wrap Bars 5+ onto Bars 1-4!
+		auto* midiInst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(midiInst != nullptr);
+		midiInst->setName(QStringLiteral("OpenMidiInst"));
+		const uint32_t openMidiId = deck->addLoop(LoopKind::Midi, QStringLiteral("Open6BarMidi"), 16.0, 0, midiInst);
+		QVERIFY(deck->triggerPrimaryAction(openMidiId));
+		QCOMPARE(deck->telemetry(openMidiId).state, LoopTransportState::Recording);
+		// Advance 6 bars (24 beats = 12s at 120 BPM); inject a note at beat 18 (Bar 5 beat 3)
+		const double blockSec = static_cast<double>(block) / static_cast<double>(sr);
+		const int totalBlocks = static_cast<int>(std::ceil(12.0 / blockSec));
+		const int noteOnBlock = static_cast<int>(std::llround(9.0 / blockSec));  // 9.0s = beat 18.0
+		const int noteOffBlock = static_cast<int>(std::llround(9.5 / blockSec)); // 9.5s = beat 19.0
+		for (int i = 0; i < totalBlocks; ++i)
+		{
+			if (i == noteOnBlock)
+			{
+				deck->captureLiveMidiRT(midiInst, MidiEvent(MidiNoteOn, 0, 64, 110, nullptr, MidiEvent::Source::External));
+			}
+			else if (i == noteOffBlock)
+			{
+				deck->captureLiveMidiRT(midiInst, MidiEvent(MidiNoteOff, 0, 64, 0, nullptr, MidiEvent::Source::External));
+			}
+			deck->processMidiBlockRT(block, 120.0, sr);
+		}
+		QVERIFY(deck->triggerPrimaryAction(openMidiId));
+		deck->processMidiBlockRT(block, 120.0, sr);
+		deck->processPendingMainThreadEvents();
+		std::vector<MidiLoopLayer> mLayers;
+		QVERIFY(deck->getMidiLayers(openMidiId, mLayers));
+		QCOMPARE(static_cast<int>(mLayers.size()), 1);
+		QCOMPARE(static_cast<int>(mLayers[0].notes.size()), 1);
+		QVERIFY2(mLayers[0].notes[0].startBeat > 17.0 && mLayers[0].notes[0].startBeat < 19.0,
+			qPrintable(QStringLiteral("Open-ended Bar 5 MIDI note wrapped! startBeat=%1").arg(mLayers[0].notes[0].startBeat)));
+
+		// 2. Bug #9: recommendedBarsForState() auto-fits 8-bar loop (32 beats) instead of hardcoding 4 bars
+		deck->clearAll();
+		const size_t fourBeatFrames = static_cast<size_t>(sr * 2);
+		const uint32_t longLoopId = deck->addLoop(LoopKind::Audio, QStringLiteral("LongPad"), 32.0, 0, nullptr);
+		deck->addAudioLayerDirect(longLoopId, makeSineLoop(fourBeatFrames, 220.0, sr, 0.3f), sr, QStringLiteral("L0"), false);
+		const uint32_t longStateId = deck->captureState(QStringLiteral("LongSection"));
+		QCOMPARE(deck->recommendedBarsForState(longStateId), 8);
+		LoopStateClip* autoSizedClip = deck->placeStateOnSong(longStateId, TimePos(0, 0), 0);
+		QVERIFY(autoSizedClip != nullptr);
+		QCOMPARE(autoSizedClip->length(), TimePos(8, 0));
+		if (auto* st = LoopStateTrack::findOrCreate(song))
+		{
+			song->removeTrack(st);
+			delete st;
+		}
+
+		// 3. Bug #1: Negative startTimeOffset (left-trim / knife split) advances clip-internal audio position
+		deck->clearAll();
+		std::vector<SampleFrame> beat1Burst(fourBeatFrames, SampleFrame{0.0f, 0.0f});
+		const size_t q1 = fourBeatFrames / 4; // beat 1 of a 4-beat loop
+		for (size_t i = 0; i < static_cast<size_t>(block) * 4 && (q1 + i) < fourBeatFrames; ++i)
+		{
+			beat1Burst[q1 + i] = SampleFrame{0.75f, 0.75f};
+		}
+		const uint32_t burstId = deck->addLoop(LoopKind::Audio, QStringLiteral("BurstLoop"), 4.0, 0, nullptr);
+		deck->addAudioLayerDirect(burstId, beat1Burst, sr, QStringLiteral("B1"), false);
+		const uint32_t burstStateId = deck->captureState(QStringLiteral("BurstState"));
+		LoopStateClip* trimmedClip = deck->placeStateOnSong(burstStateId, TimePos(0, 0), 1);
+		QVERIFY(trimmedClip != nullptr);
+		// Left-trim inward by 1 beat = -48 ticks -> beat 1 burst MUST play immediately at song Bar 0!
+		trimmedClip->setStartTimeOffset(TimePos(-48));
+		deck->stopAllLoops();
+		song->setPlayPos(TimePos(0, 0), Song::PlayMode::Song);
+		song->playSong();
+		Engine::mixer()->prepareMasterMix();
+		deck->beginSongBlockRT();
+		song->processNextBuffer();
+		deck->processTimelineAudioBlockRT(block, 120.0, sr);
+		std::vector<SampleFrame> mixed(static_cast<size_t>(block), SampleFrame{0.0f, 0.0f});
+		Engine::mixer()->masterMix(mixed.data());
+		float trimPeak = 0.0f;
+		for (f_cnt_t f = 0; f < block; ++f)
+		{
+			trimPeak = std::max(trimPeak, std::max(std::abs(mixed[static_cast<size_t>(f)][0]),
+				std::abs(mixed[static_cast<size_t>(f)][1])));
+		}
+		QVERIFY2(trimPeak > 0.20f,
+			qPrintable(QStringLiteral("Left-trimmed LoopStateClip (startTimeOffset=-48) missed beat 1 burst: peak=%1").arg(trimPeak)));
+		song->stop();
+		if (auto* st = LoopStateTrack::findOrCreate(song))
+		{
+			song->removeTrack(st);
+			delete st;
+		}
+
+		// 4. Bug #2: Two simultaneous LoopStateTracks keep BOTH clips' MIDI notes alive without note-stealing
+		deck->clearAll();
+		const uint32_t m1 = deck->addLoop(LoopKind::Midi, QStringLiteral("MidiA"), 4.0, 0, midiInst);
+		deck->addMidiLayerDirect(m1, {{0.0, 2.0, 60, 100}}, QStringLiteral("LA"));
+		const uint32_t stA = deck->captureState(QStringLiteral("StateA"));
+		QVERIFY(deck->toggleMute(m1));
+		const uint32_t m2 = deck->addLoop(LoopKind::Midi, QStringLiteral("MidiB"), 4.0, 0, midiInst);
+		deck->addMidiLayerDirect(m2, {{0.0, 2.0, 67, 100}}, QStringLiteral("LB"));
+		const uint32_t stB = deck->captureState(QStringLiteral("StateB"));
+		deck->stopAllLoops();
+
+		auto* lst1 = dynamic_cast<LoopStateTrack*>(Track::create(Track::Type::LoopState, song));
+		auto* lst2 = dynamic_cast<LoopStateTrack*>(Track::create(Track::Type::LoopState, song));
+		QVERIFY(lst1 && lst2);
+		lst1->addStateClip(stA, TimePos(0, 0), 4);
+		lst2->addStateClip(stB, TimePos(0, 0), 4);
+
+		song->setPlayPos(TimePos(0, 0), Song::PlayMode::Song);
+		song->playSong();
+		for (int i = 0; i < 4; ++i)
+		{
+			deck->beginSongBlockRT();
+			song->processNextBuffer();
+			deck->processTimelineMidiBlockRT(block, 120.0, sr);
+		}
+		QCOMPARE(deck->hasTimelineWorkRT(), true);
+		QCOMPARE(deck->isTimelineDrivingRT(), true);
+		// Mute Track 1 -> Track 2 MUST remain actively playing its held note!
+		lst1->setMuted(true);
+		deck->beginSongBlockRT();
+		song->processNextBuffer();
+		deck->processTimelineMidiBlockRT(block, 120.0, sr);
+		QCOMPARE(deck->hasTimelineWorkRT(), true);
+		// Mute Track 2 as well -> all timeline notes cleanly released!
+		lst2->setMuted(true);
+		deck->beginSongBlockRT();
+		song->processNextBuffer();
+		deck->processTimelineMidiBlockRT(block, 120.0, sr);
+		QCOMPARE(deck->hasTimelineWorkRT(), false);
+		song->stop();
+		song->removeTrack(lst1);
+		delete lst1;
+		song->removeTrack(lst2);
+		delete lst2;
+
+		// 5. Bug #7: AudioToolsDialog cleanly detaches if its target Loop Deck layer is deleted mid-edit
+		deck->clearAll();
+		const uint32_t delLoopId = deck->addLoop(LoopKind::Audio, QStringLiteral("DelTarget"), 4.0, 0, nullptr);
+		const uint32_t delLayId = deck->addAudioLayerDirect(delLoopId, makeSineLoop(4096, 220.0, sr, 0.25f), sr, QStringLiteral("Gone"), false);
+		gui::AudioToolsDialog dlg;
+		dlg.setTargetLoopLayer(deck, delLoopId, delLayId);
+		QVERIFY(deck->removeLayer(delLoopId, delLayId));
+		QVERIFY(QMetaObject::invokeMethod(&dlg, "onToolNormalize", Qt::DirectConnection));
+		QVERIFY(!dlg.windowTitle().contains(QStringLiteral("Loop Layer:")));
+
+		deck->clearAll();
+		song->removeTrack(midiInst);
+		delete midiInst;
+	}
 };
 
 QTEST_MAIN(LoopDeckTest)

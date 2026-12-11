@@ -41,7 +41,7 @@ LoopStateClip::LoopStateClip(Track* track)
 
 LoopStateClip::LoopStateClip(const LoopStateClip& other)
 	: Clip(other)
-	, m_stateId(other.m_stateId)
+	, m_stateId(other.m_stateId.load(std::memory_order_relaxed))
 	, m_stateName(other.m_stateName)
 	, m_clipTag(s_nextLoopStateClipTag.fetch_add(1, std::memory_order_relaxed))
 {
@@ -63,7 +63,7 @@ QColor LoopStateClip::defaultColorForState(uint32_t stateId)
 
 void LoopStateClip::setState(uint32_t stateId, const QString& stateName)
 {
-	m_stateId = stateId;
+	m_stateId.store(stateId, std::memory_order_relaxed);
 	if (!stateName.isEmpty())
 	{
 		m_stateName = stateName;
@@ -89,27 +89,28 @@ void LoopStateClip::setState(uint32_t stateId, const QString& stateName)
 
 uint32_t LoopStateClip::resolvedStateId() const
 {
+	const uint32_t sid = m_stateId.load(std::memory_order_relaxed);
 	auto* ae = Engine::audioEngine();
 	auto* deck = ae ? ae->loopDeck() : nullptr;
-	if (!deck) { return m_stateId; }
+	if (!deck) { return sid; }
 
 	const auto stList = deck->states();
 	for (const auto& st : stList)
 	{
-		if (st.id == m_stateId) { return m_stateId; }
+		if (st.id == sid) { return sid; }
 	}
 	if (!m_stateName.isEmpty())
 	{
 		const uint32_t byName = deck->findStateIdByName(m_stateName);
 		if (byName != 0) { return byName; }
 	}
-	return m_stateId;
+	return sid;
 }
 
 void LoopStateClip::saveSettings(QDomDocument& /*doc*/, QDomElement& element)
 {
 	element.setAttribute(QStringLiteral("name"), name());
-	element.setAttribute(QStringLiteral("stateid"), static_cast<qulonglong>(m_stateId));
+	element.setAttribute(QStringLiteral("stateid"), static_cast<qulonglong>(m_stateId.load(std::memory_order_relaxed)));
 	element.setAttribute(QStringLiteral("statename"), m_stateName);
 	if (element.parentNode().nodeName() == QLatin1String("clipboard"))
 	{
@@ -131,7 +132,8 @@ void LoopStateClip::saveSettings(QDomDocument& /*doc*/, QDomElement& element)
 
 void LoopStateClip::loadSettings(const QDomElement& element)
 {
-	m_stateId = static_cast<uint32_t>(element.attribute(QStringLiteral("stateid"), QStringLiteral("0")).toULongLong());
+	const uint32_t sid = static_cast<uint32_t>(element.attribute(QStringLiteral("stateid"), QStringLiteral("0")).toULongLong());
+	m_stateId.store(sid, std::memory_order_relaxed);
 	m_stateName = element.attribute(QStringLiteral("statename"), element.attribute(QStringLiteral("name")));
 	setName(element.attribute(QStringLiteral("name"), m_stateName));
 	if (element.attribute(QStringLiteral("pos")).toInt() >= 0)
@@ -150,9 +152,9 @@ void LoopStateClip::loadSettings(const QDomElement& element)
 	{
 		setColor(QColor{element.attribute(QStringLiteral("color"))});
 	}
-	else if (m_stateId != 0)
+	else if (sid != 0)
 	{
-		setColor(defaultColorForState(m_stateId));
+		setColor(defaultColorForState(sid));
 	}
 	emit dataChanged();
 }

@@ -540,12 +540,14 @@ void Song::collectLoopStateSlicesRT(
 		TimelineSlice slice;
 		slice.stateId = activeClip->stateId();
 		slice.clipTag = activeClip->clipTag();
-		slice.startBeat = std::max(0.0, (ovStart - cStart + cOff) / ticksPerBeat);
-		slice.endBeat = std::max(slice.startBeat, (ovEnd - cStart + cOff) / ticksPerBeat);
+		// LMMS/OpenLoops convention: left-trimming/knife-splitting sets negative startTimeOffset,
+		// so clip-internal position is (songTick - clipStart - startTimeOffset).
+		slice.startBeat = std::max(0.0, (ovStart - cStart - cOff) / ticksPerBeat);
+		slice.endBeat = std::max(slice.startBeat, (ovEnd - cStart - cOff) / ticksPerBeat);
 		slice.frameStart = f0;
 		slice.frameCount = f1 - f0;
-		slice.clipStartEdge = ((ovStart - cStart) * fpt) < 64.0;
-		slice.clipEndEdge = ((cEnd - ovEnd) * fpt) < 64.0;
+		slice.clipStartAgeFrames = std::max(0.0, (ovStart - cStart) * fpt);
+		slice.clipEndRemFrames = std::max(0.0, (cEnd - ovEnd) * fpt);
 		deck->addTimelineSliceRT(slice);
 	}
 }

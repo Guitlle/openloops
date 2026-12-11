@@ -1663,28 +1663,40 @@ void AudioToolsDialog::applyBufferEdit(std::shared_ptr<const SampleBuffer> newBu
 		return;
 	}
 
-	auto pushToLoopLayer = [](LoopDeckEngine* eng, uint32_t lid, uint32_t layId, const std::shared_ptr<const SampleBuffer>& buf) {
-		if (!eng || lid == 0 || layId == 0 || !buf || buf->empty()) { return; }
+	auto pushToLoopLayer = [](LoopDeckEngine* eng, uint32_t lid, uint32_t layId, const std::shared_ptr<const SampleBuffer>& buf) -> bool {
+		if (!eng || lid == 0 || layId == 0 || !buf || buf->empty()) { return false; }
 		const SampleFrame* data = buf->data();
 		std::vector<SampleFrame> copy(data, data + buf->size());
-		eng->replaceAudioLayerSamples(lid, layId, std::move(copy),
+		return eng->replaceAudioLayerSamples(lid, layId, std::move(copy),
 			static_cast<sample_rate_t>(buf->sampleRate() > 0 ? buf->sampleRate() : 48000), true);
 	};
 
 	m_applyingInternalEdit = true;
 	m_standaloneBuffer = newBuf;
+	bool detachedDeletedLayer = false;
 	if (m_targetClip)
 	{
 		m_targetClip->setSampleBuffer(newBuf);
 	}
 	else if (m_loopDeckEngine && m_loopDeckLoopId != 0 && m_loopDeckLayerId != 0)
 	{
-		pushToLoopLayer(m_loopDeckEngine.data(), m_loopDeckLoopId, m_loopDeckLayerId, newBuf);
+		if (!pushToLoopLayer(m_loopDeckEngine.data(), m_loopDeckLoopId, m_loopDeckLayerId, newBuf))
+		{
+			m_loopDeckLoopId = 0;
+			m_loopDeckLayerId = 0;
+			m_loopLayerLabel.clear();
+			setWindowTitle(tr("Audio Recorder & Clip Editor"));
+			detachedDeletedLayer = true;
+		}
 	}
 	m_waveformWidget->setBuffer(newBuf);
 	m_applyingInternalEdit = false;
 
 	updateAnalysisLabel();
+	if (detachedDeletedLayer && m_analysisLabel)
+	{
+		m_analysisLabel->setText(tr("Loop layer was removed — detached as standalone buffer"));
+	}
 
 	if (auto* journal = Engine::projectJournal();
 		journal && journal->isJournalling() && !journal->isApplyingHistory())

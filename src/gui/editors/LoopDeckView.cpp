@@ -62,8 +62,9 @@ constexpr const char* kLoopCardProp = "loopDeckCard";
 class DraggableStateButton : public QPushButton
 {
 public:
-	DraggableStateButton(uint32_t stateId, const QString& text, QWidget* parent = nullptr)
+	DraggableStateButton(LoopDeckEngine* engine, uint32_t stateId, const QString& text, QWidget* parent = nullptr)
 		: QPushButton(text, parent)
+		, m_engine(engine)
 		, m_stateId(stateId)
 	{
 	}
@@ -81,17 +82,20 @@ protected:
 
 	void mouseMoveEvent(QMouseEvent* e) override
 	{
-		if ((e->buttons() & Qt::LeftButton) && !m_dragging)
+		if ((e->buttons() & Qt::LeftButton) && !m_dragging
+			&& !(m_engine && m_engine->isMidiLearning()))
 		{
 			if ((e->pos() - m_dragStart).manhattanLength() >= QApplication::startDragDistance())
 			{
 				m_dragging = true;
 				setDown(false);
-				new StringPairDrag(
+				auto* drag = new StringPairDrag(
 					QStringLiteral("loopstate"),
 					QString::number(m_stateId),
 					grab(),
 					this);
+				drag->deleteLater();
+				m_dragging = false;
 				return;
 			}
 		}
@@ -99,6 +103,7 @@ protected:
 	}
 
 private:
+	QPointer<LoopDeckEngine> m_engine;
 	uint32_t m_stateId = 0;
 	QPoint m_dragStart;
 	bool m_dragging = false;
@@ -1641,7 +1646,7 @@ void LoopDeckView::rebuildStatesStrip()
 			if (isQueued) { text = QStringLiteral("◌ %1").arg(st.name); }
 			else if (isActive) { text = activeDirty ? QStringLiteral("● %1*").arg(st.name) : QStringLiteral("● %1").arg(st.name); }
 
-			auto* btn = new DraggableStateButton(stId, text, m_statesBar);
+			auto* btn = new DraggableStateButton(m_engine.data(), stId, text, m_statesBar);
 			btn->setObjectName(QStringLiteral("loopStatePill"));
 			btn->setFixedHeight(m_stageMode ? 30 : 22);
 			btn->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -1710,12 +1715,12 @@ void LoopDeckView::rebuildStatesStrip()
 			auto* placeBtn = new QPushButton(tr("→ Song"), m_statesBar);
 			placeBtn->setObjectName(QStringLiteral("placeActiveStateBtn"));
 			placeBtn->setFixedHeight(22);
-			placeBtn->setToolTip(tr("Place a live-linked 4-bar \"%1\" block on the Song Editor timeline (you can also drag any State pill)").arg(activeName));
+			placeBtn->setToolTip(tr("Place a live-linked \"%1\" block on the Song Editor timeline (you can also drag any State pill)").arg(activeName));
 			placeBtn->setStyleSheet(QStringLiteral(
 				"QPushButton { background: #0C3654; color: #7DD3FC; border: 1px solid #0284C7; font-size: 10px; font-weight: 700; padding: 2px 8px; }"
 				"QPushButton:hover { background: #075985; color: #FFFFFF; }"));
 			connect(placeBtn, &QPushButton::clicked, this, [this, activeId]() {
-				if (m_engine) { m_engine->placeStateOnSong(activeId, TimePos(-1), 4); }
+				if (m_engine) { m_engine->placeStateOnSong(activeId, TimePos(-1), 0); }
 			});
 			m_statesRow->addWidget(placeBtn);
 		}
