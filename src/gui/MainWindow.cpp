@@ -2333,7 +2333,7 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 		{StudioDockWorkspace::PanelId::ProjectNotes, gui->getProjectNotes(), tr("Project Notes"), QStringLiteral("dock_project_notes"), "project_notes"},
 		{StudioDockWorkspace::PanelId::UndoHistory, gui->getUndoHistoryView(), tr("Undo History"), QStringLiteral("dock_undo_history"), "edit_undo"},
 		{StudioDockWorkspace::PanelId::Scripts, gui->getScriptsPanel(), tr("Scripts"), QStringLiteral("dock_scripts"), "project_notes"},
-		{StudioDockWorkspace::PanelId::LoopDeck, gui->getLoopDeckView(), tr("Loop Deck"), QStringLiteral("dock_loop_deck"), "loop_points"}
+		{StudioDockWorkspace::PanelId::LoopDeck, gui->getLoopDeckView(), tr("Loop Deck"), QStringLiteral("dock_loop_deck"), "loop_point"}
 	};
 
 	if (enabled)

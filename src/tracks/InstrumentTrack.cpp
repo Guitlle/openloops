@@ -1438,18 +1438,39 @@ Instrument * InstrumentTrack::loadInstrument(const QString & _plugin_name,
 
 	silenceAllNotes( true );
 
+	// Detach audio-thread play handles BEFORE acquiring InstrumentTrack::lock() to avoid
+	// lock-order inversion with AudioEngine::requestChangeInModel() inside ~ClapInstrument().
+	if (auto* ae = Engine::audioEngine())
+	{
+		ae->removePlayHandlesOfTypes(this,
+			PlayHandle::Type::NotePlayHandle | PlayHandle::Type::InstrumentPlayHandle);
+	}
+
 	auto* journal = Engine::projectJournal();
 	const bool wasJournalling = journal && journal->isJournalling();
 	if (journal) { journal->setJournalling(false); }
 
+	Instrument* oldInstrument = nullptr;
 	lock();
 	m_audioBusHandle.setInstrument(nullptr);
-	delete m_instrument;
-	m_instrument = Instrument::instantiate(_plugin_name, this,
+	oldInstrument = m_instrument;
+	m_instrument = nullptr;
+	unlock();
+
+	delete oldInstrument;
+
+	Instrument* newInstrument = Instrument::instantiate(_plugin_name, this,
 					key, keyFromDnd);
+
+	lock();
+	m_instrument = newInstrument;
 	m_audioBusHandle.setInstrument(m_instrument);
 	unlock();
-	setName(m_instrument->displayName());
+
+	if (m_instrument)
+	{
+		setName(m_instrument->displayName());
+	}
 
 	if (journal) { journal->setJournalling(wasJournalling); }
 

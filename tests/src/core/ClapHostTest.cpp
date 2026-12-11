@@ -549,6 +549,34 @@ private slots:
 			QCOMPARE(ctrl2.currentPresetName(), QString("My Acid Sub"));
 		}
 
+		// Regression test for instrument-replacement UAF (e.g. dragging TripleOscillator onto Odin 2):
+		// ClapInstrument / ClapControlBase is deleted BEFORE InstrumentTrackWindow deletes the old view/ClapPresetBar.
+		{
+			auto owner = std::make_unique<Model>(nullptr, QStringLiteral("TestOwner"));
+			auto ctrl = std::make_unique<ClapControlBase>(owner.get(), QStringLiteral("org.openloops.test.sine_synth"));
+			QVERIFY(ctrl->isLoaded());
+
+			auto bar = std::make_unique<gui::ClapPresetBar>(ctrl.get());
+			bar->refreshPresets(true);
+			QVERIFY(!bar->presets().empty());
+
+			// Destroy ClapControlBase and its owner Model while ClapPresetBar is still alive
+			ctrl.reset();
+			owner.reset();
+
+			// Operations on the orphaned ClapPresetBar and its destructor must be safe no-ops (no UAF)
+			bar->refreshPresets(false);
+			QVERIFY(!bar->selectPresetByIndex(0));
+			bar.reset();
+
+			// Verify Engine DnD plugin key clearing on widget teardown
+			Plugin::Descriptor::SubPluginFeatures::Key dummyKey;
+			Engine::setDndPluginKey(&dummyKey);
+			QCOMPARE(Engine::pickDndPluginKey(), static_cast<void*>(&dummyKey));
+			Engine::clearDndPluginKey(&dummyKey);
+			QCOMPARE(Engine::pickDndPluginKey(), static_cast<void*>(nullptr));
+		}
+
 		ConfigManager::inst()->setWorkingDir(origUserDir);
 		Engine::destroy();
 	}

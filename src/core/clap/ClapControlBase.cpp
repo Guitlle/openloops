@@ -44,6 +44,10 @@ ClapControlBase::ClapControlBase(Model* ownerModel, const QString& pluginId)
 
 ClapControlBase::~ClapControlBase()
 {
+	if (m_alive) { m_alive->store(false, std::memory_order_release); }
+	m_lastTweakedCb = nullptr;
+	m_presetChangedCb = nullptr;
+
 	auto destroyOnMain = [this]() {
 		std::unique_ptr<ClapPluginInstance> oldInstance;
 		std::vector<ParamBinding> oldParams;
@@ -171,10 +175,12 @@ void ClapControlBase::buildParamModels()
 		double curVal = info.defaultValue;
 		m_instance->getParamValue(info.id, curVal);
 
-		const float minV = static_cast<float>(info.minValue);
-		const float maxV = static_cast<float>(info.maxValue > info.minValue ? info.maxValue : info.minValue + 1.0);
+		const float minV = std::isfinite(info.minValue) ? static_cast<float>(info.minValue) : 0.0f;
+		const float rawMaxV = std::isfinite(info.maxValue) ? static_cast<float>(info.maxValue) : minV + 1.0f;
+		const float maxV = rawMaxV > minV ? rawMaxV : minV + 1.0f;
 		const float step = info.isStepped() ? 1.0f : (maxV - minV) / 1000.0f;
-		const float initV = static_cast<float>(std::clamp(curVal, info.minValue, info.maxValue));
+		const float rawInitV = std::isfinite(curVal) ? static_cast<float>(curVal) : minV;
+		const float initV = std::clamp(rawInitV, minV, maxV);
 
 		ParamBinding binding;
 		binding.info = info;

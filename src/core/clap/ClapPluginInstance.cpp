@@ -111,8 +111,20 @@ struct X11Api
 	int (*pending)(Display*) = nullptr;
 	int (*nextEvent)(Display*, XEvent*) = nullptr;
 	int (*connectionNumber)(Display*) = nullptr;
+	int (*(*setErrorHandler)(int (*)(Display*, XErrorEvent*)))(Display*, XErrorEvent*) = nullptr;
 
 	bool loaded() const { return lib != nullptr && openDisplay != nullptr; }
+
+	static int nonFatalXErrorHandler(Display*, XErrorEvent* ev)
+	{
+		if (ev)
+		{
+			qWarning() << "CLAP X11 non-fatal error: code=" << static_cast<int>(ev->error_code)
+					   << "req=" << static_cast<int>(ev->request_code)
+					   << "minor=" << static_cast<int>(ev->minor_code);
+		}
+		return 0;
+	}
 
 	static const X11Api& inst()
 	{
@@ -147,6 +159,7 @@ struct X11Api
 			loadSym(a.pending, "XPending");
 			loadSym(a.nextEvent, "XNextEvent");
 			loadSym(a.connectionNumber, "XConnectionNumber");
+			loadSym(a.setErrorHandler, "XSetErrorHandler");
 			if (!a.openDisplay || !a.closeDisplay || !a.createSimpleWindow || !a.destroyWindow
 				|| !a.mapWindow || !a.resizeWindow || !a.flush || !a.pending || !a.nextEvent
 				|| !a.connectionNumber || !a.defaultScreen || !a.rootWindow || !a.blackPixel)
@@ -156,6 +169,10 @@ struct X11Api
 				return a;
 			}
 			if (a.initThreads) { a.initThreads(); }
+			if (isWaylandPlatform() && a.setErrorHandler)
+			{
+				a.setErrorHandler(&X11Api::nonFatalXErrorHandler);
+			}
 			return a;
 		}();
 		return api;
@@ -1526,6 +1543,9 @@ bool ClapPluginInstance::openGui(QWidget* parentContainer)
 		win.cocoa = reinterpret_cast<clap_nsview>(parentContainer->winId());
 #else
 		win.x11 = static_cast<clap_xwnd>(parentContainer->winId());
+		// Commit Qt's XCB CreateWindow before the plugin's separate X11 connection calls
+		// XGetWindowAttributes / XReparentWindow (avoids BadWindow aborts on X11/XWayland).
+		QGuiApplication::sync();
 #endif
 		if (m_extGui->set_parent && !m_extGui->set_parent(m_plugin, &win))
 		{
@@ -1860,11 +1880,12 @@ bool ClapPluginInstance::hostGuiRequestResize(const clap_host_t* host, uint32_t 
 	if (QCoreApplication* app = QCoreApplication::instance();
 		app && QThread::currentThread() != app->thread())
 	{
-		bool ok = false;
-		QMetaObject::invokeMethod(app, [&]() {
-			ok = hostGuiRequestResize(host, width, height);
-		}, Qt::BlockingQueuedConnection);
-		return ok;
+		auto alive = self->m_alive;
+		QMetaObject::invokeMethod(app, [alive, host, width, height]() {
+			if (!alive || !alive->load(std::memory_order_acquire)) { return; }
+			hostGuiRequestResize(host, width, height);
+		}, Qt::QueuedConnection);
+		return true;
 	}
 
 	qDebug() << "CLAP GUI request_resize:" << QString::fromStdString(self->m_pluginId)

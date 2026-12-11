@@ -14,12 +14,16 @@
 #ifndef OPENLOOPS_CLAP_PRESET_BAR_H
 #define OPENLOOPS_CLAP_PRESET_BAR_H
 
+#include <atomic>
+#include <memory>
 #include <vector>
 
+#include <QPointer>
 #include <QString>
 #include <QWidget>
 
 #include "ClapManager.h"
+#include "Model.h"
 #include "lmms_export.h"
 
 class QPushButton;
@@ -52,11 +56,14 @@ private slots:
 	void savePresetPrompt();
 
 private:
+	ClapControlBase* activeControlBase() const;
 	void ensurePresetsLoaded(bool forceRescan = false);
 	void updateButtonLabel();
 	void syncIndexFromName(const QString& presetName);
 
 	ClapControlBase* m_controlBase = nullptr;
+	std::shared_ptr<const std::atomic<bool>> m_controlAlive;
+	QPointer<Model> m_ownerModel;
 	QPushButton* m_prevBtn = nullptr;
 	QPushButton* m_presetBtn = nullptr;
 	QPushButton* m_nextBtn = nullptr;

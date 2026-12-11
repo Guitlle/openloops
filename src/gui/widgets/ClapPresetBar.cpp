@@ -34,7 +34,16 @@ namespace lmms::gui
 ClapPresetBar::ClapPresetBar(ClapControlBase* controlBase, QWidget* parent)
 	: QWidget(parent)
 	, m_controlBase(controlBase)
+	, m_controlAlive(controlBase ? controlBase->aliveToken() : nullptr)
+	, m_ownerModel(controlBase ? controlBase->ownerModel() : nullptr)
 {
+	if (m_ownerModel)
+	{
+		connect(m_ownerModel, &QObject::destroyed, this, [this]() {
+			m_controlBase = nullptr;
+		}, Qt::DirectConnection);
+	}
+
 	auto* row = new QHBoxLayout(this);
 	row->setContentsMargins(0, 0, 0, 0);
 	row->setSpacing(4);
@@ -59,23 +68,24 @@ ClapPresetBar::ClapPresetBar(ClapControlBase* controlBase, QWidget* parent)
 
 	m_saveBtn = new QPushButton(tr("Save"), this);
 	m_saveBtn->setToolTip(tr("Save current CLAP plugin state as a user preset"));
-	const bool canSave = m_controlBase && m_controlBase->clapInstance()
-		&& m_controlBase->clapInstance()->supportsState();
+	auto* cb = activeControlBase();
+	const bool canSave = cb && cb->clapInstance()
+		&& cb->clapInstance()->supportsState();
 	m_saveBtn->setEnabled(canSave);
 	connect(m_saveBtn, &QPushButton::clicked, this, &ClapPresetBar::savePresetPrompt);
 	row->addWidget(m_saveBtn);
 
-	if (m_controlBase)
+	if (cb)
 	{
 		// If ClapManager already indexed this plugin, adopt cached list with zero extra scan cost
 		if (auto* mgr = Engine::getClapManager();
-			mgr && mgr->hasCachedPresets(m_controlBase->pluginId().toStdString()))
+			mgr && mgr->hasCachedPresets(cb->pluginId().toStdString()))
 		{
 			ensurePresetsLoaded(false);
 		}
 
 		QPointer<ClapPresetBar> self(this);
-		m_controlBase->setPresetChangedCallback([self](const QString& name) {
+		cb->setPresetChangedCallback([self](const QString& name) {
 			if (!self) { return; }
 			self->syncIndexFromName(name);
 			self->updateButtonLabel();
@@ -87,29 +97,41 @@ ClapPresetBar::ClapPresetBar(ClapControlBase* controlBase, QWidget* parent)
 
 ClapPresetBar::~ClapPresetBar()
 {
-	if (m_controlBase)
+	if (auto* cb = activeControlBase())
 	{
-		m_controlBase->setPresetChangedCallback(nullptr);
+		cb->setPresetChangedCallback(nullptr);
 	}
+	m_controlBase = nullptr;
+}
+
+ClapControlBase* ClapPresetBar::activeControlBase() const
+{
+	if (!m_controlBase || !m_controlAlive || !m_controlAlive->load(std::memory_order_acquire))
+	{
+		return nullptr;
+	}
+	return m_controlBase;
 }
 
 void ClapPresetBar::refreshPresets(bool forceRescan)
 {
-	if (!m_controlBase) { return; }
-	m_presets = m_controlBase->availablePresets(forceRescan);
+	auto* cb = activeControlBase();
+	if (!cb) { return; }
+	m_presets = cb->availablePresets(forceRescan);
 	m_presetsLoaded = true;
-	syncIndexFromName(m_controlBase->currentPresetName());
+	syncIndexFromName(cb->currentPresetName());
 	updateButtonLabel();
 }
 
 void ClapPresetBar::ensurePresetsLoaded(bool forceRescan)
 {
-	if (!m_controlBase) { return; }
+	auto* cb = activeControlBase();
+	if (!cb) { return; }
 	if (m_presetsLoaded && !forceRescan) { return; }
 
-	m_presets = m_controlBase->availablePresets(forceRescan);
+	m_presets = cb->availablePresets(forceRescan);
 	m_presetsLoaded = true;
-	syncIndexFromName(m_controlBase->currentPresetName());
+	syncIndexFromName(cb->currentPresetName());
 }
 
 void ClapPresetBar::syncIndexFromName(const QString& presetName)
@@ -133,9 +155,10 @@ void ClapPresetBar::updateButtonLabel()
 	if (!m_presetBtn) { return; }
 
 	QString label;
-	if (m_controlBase && !m_controlBase->currentPresetName().isEmpty())
+	auto* cb = activeControlBase();
+	if (cb && !cb->currentPresetName().isEmpty())
 	{
-		label = m_controlBase->currentPresetName();
+		label = cb->currentPresetName();
 		if (m_presetsLoaded && m_currentIndex >= 0 && m_currentIndex < static_cast<int>(m_presets.size()))
 		{
 			const QString cat = QString::fromStdString(m_presets[m_currentIndex].category);
@@ -165,11 +188,12 @@ void ClapPresetBar::updateButtonLabel()
 
 bool ClapPresetBar::selectPresetByIndex(int index)
 {
-	if (!m_controlBase) { return false; }
+	auto* cb = activeControlBase();
+	if (!cb) { return false; }
 	ensurePresetsLoaded(false);
 	if (index < 0 || index >= static_cast<int>(m_presets.size())) { return false; }
 
-	const bool ok = m_controlBase->loadPreset(m_presets[static_cast<size_t>(index)]);
+	const bool ok = cb->loadPreset(m_presets[static_cast<size_t>(index)]);
 	if (ok)
 	{
 		m_currentIndex = index;
@@ -206,7 +230,7 @@ void ClapPresetBar::stepNext()
 
 void ClapPresetBar::openPresetBrowser()
 {
-	if (!m_controlBase) { return; }
+	if (!activeControlBase()) { return; }
 	ensurePresetsLoaded(false);
 	updateButtonLabel();
 
@@ -358,11 +382,13 @@ void ClapPresetBar::openPresetBrowser()
 
 void ClapPresetBar::savePresetPrompt()
 {
-	if (!m_controlBase) { return; }
-	const QString defaultName = m_controlBase->currentPresetName().isEmpty()
+	auto* cb = activeControlBase();
+	if (!cb) { return; }
+	const QString defaultName = cb->currentPresetName().isEmpty()
 		? tr("My Preset")
-		: m_controlBase->currentPresetName();
+		: cb->currentPresetName();
 
+	QPointer<ClapPresetBar> self(this);
 	bool ok = false;
 	const QString name = QInputDialog::getText(
 		this,
@@ -371,15 +397,18 @@ void ClapPresetBar::savePresetPrompt()
 		QLineEdit::Normal,
 		defaultName,
 		&ok);
-	if (!ok || name.trimmed().isEmpty()) { return; }
+	if (!self || !ok || name.trimmed().isEmpty()) { return; }
 
-	if (m_controlBase->saveUserPreset(name.trimmed()))
+	cb = activeControlBase();
+	if (!cb) { return; }
+
+	if (cb->saveUserPreset(name.trimmed()))
 	{
 		ensurePresetsLoaded(false);
 		// User presets are scanned fresh by availablePresets() without invalidating factory cache
-		m_presets = m_controlBase->availablePresets(false);
+		m_presets = cb->availablePresets(false);
 		m_presetsLoaded = true;
-		syncIndexFromName(m_controlBase->currentPresetName());
+		syncIndexFromName(cb->currentPresetName());
 		updateButtonLabel();
 	}
 }

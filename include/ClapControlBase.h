@@ -14,6 +14,7 @@
 #ifndef OPENLOOPS_CLAP_CONTROL_BASE_H
 #define OPENLOOPS_CLAP_CONTROL_BASE_H
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -52,6 +53,9 @@ public:
 
 	ClapControlBase(Model* ownerModel, const QString& pluginId);
 	virtual ~ClapControlBase();
+
+	Model* ownerModel() const { return m_ownerModel; }
+	std::shared_ptr<const std::atomic<bool>> aliveToken() const { return m_alive; }
 
 	bool isLoaded() const { return m_instance && m_instance->isValid(); }
 	const QString& pluginId() const { return m_pluginId; }
@@ -95,6 +99,7 @@ private:
 	void buildParamModels();
 	void recordLastTweaked(size_t index);
 
+	std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(true);
 	Model* m_ownerModel = nullptr;
 	QString m_pluginId;
 	mutable std::mutex m_rtMutex;

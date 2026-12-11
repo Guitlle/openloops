@@ -256,6 +256,11 @@ PluginDescWidget::PluginDescWidget(const PluginKey &_pk,
 		: tr(_pk.desc->description));
 }
 
+PluginDescWidget::~PluginDescWidget()
+{
+	Engine::clearDndPluginKey(&m_pluginKey);
+}
+
 
 
 

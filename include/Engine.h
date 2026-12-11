@@ -123,6 +123,7 @@ public:
 	}
 
 	static void setDndPluginKey(void* newKey);
+	static void clearDndPluginKey(const void* key);
 	static void* pickDndPluginKey();
 
 signals:

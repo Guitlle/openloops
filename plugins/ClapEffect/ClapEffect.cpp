@@ -95,6 +95,7 @@ namespace gui
 ClapFxControlDialog::ClapFxControlDialog(ClapFxControls* controls)
 	: EffectControlDialog(controls)
 	, m_controls(controls)
+	, m_controlsAlive(controls ? controls->aliveToken() : nullptr)
 {
 	auto* root = new QVBoxLayout(this);
 	root->setContentsMargins(8, 8, 8, 8);
@@ -212,12 +213,21 @@ ClapFxControlDialog::ClapFxControlDialog(ClapFxControls* controls)
 	resize(360, 220);
 }
 
+ClapFxControls* ClapFxControlDialog::activeControls() const
+{
+	if (!m_controls || !m_controlsAlive || !m_controlsAlive->load(std::memory_order_acquire))
+	{
+		return nullptr;
+	}
+	return m_controls.data();
+}
+
 ClapFxControlDialog::~ClapFxControlDialog()
 {
-	if (m_controls)
+	if (auto* controls = activeControls())
 	{
-		m_controls->setLastTweakedCallback(nullptr);
-		if (auto* inst = m_controls->clapInstance())
+		controls->setLastTweakedCallback(nullptr);
+		if (auto* inst = controls->clapInstance())
 		{
 			inst->setGuiClosedCallback(nullptr);
 			inst->setGuiResizeCallback(nullptr);
@@ -233,10 +243,11 @@ ClapFxControlDialog::~ClapFxControlDialog()
 
 void ClapFxControlDialog::automateLastTweaked()
 {
+	auto* controls = activeControls();
 	auto* song = Engine::getSong();
-	if (!m_controls || !song) { return; }
+	if (!controls || !song) { return; }
 
-	FloatModel* target = m_controls->lastTweakedModel();
+	FloatModel* target = controls->lastTweakedModel();
 	if (!target) { return; }
 
 	TimePos startPos(0);
@@ -280,8 +291,9 @@ void ClapFxControlDialog::showEvent(QShowEvent* event)
 
 void ClapFxControlDialog::toggleNativeGui(bool checked)
 {
-	if (!m_controls) { return; }
-	auto* inst = m_controls->clapInstance();
+	auto* controls = activeControls();
+	if (!controls) { return; }
+	auto* inst = controls->clapInstance();
 	if (!inst) { return; }
 
 	if (checked)

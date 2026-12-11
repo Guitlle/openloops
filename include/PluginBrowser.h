@@ -66,6 +66,7 @@ class PluginDescWidget : public QWidget
 public:
 	using PluginKey = Plugin::Descriptor::SubPluginFeatures::Key;
 	PluginDescWidget( const PluginKey & _pk, QWidget * _parent );
+	~PluginDescWidget() override;
 	QString name() const;
 	void openInNewInstrumentTrack(QString value);
 

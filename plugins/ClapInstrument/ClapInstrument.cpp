@@ -220,8 +220,11 @@ namespace gui
 
 ClapInstrumentView::ClapInstrumentView(ClapInstrument* instrument, QWidget* parent)
 	: InstrumentView(instrument, parent)
+	, m_controlAlive(instrument ? instrument->aliveToken() : nullptr)
 {
 	setAutoFillBackground(true);
+	setMinimumSize(250, 220);
+	setMaximumSize(QSize(10000, 10000));
 
 	auto* root = new QVBoxLayout(this);
 	root->setContentsMargins(8, 8, 8, 8);
@@ -346,9 +349,18 @@ ClapInstrumentView::ClapInstrumentView(ClapInstrument* instrument, QWidget* pare
 	root->addWidget(scroll, 1);
 }
 
+ClapInstrument* ClapInstrumentView::activeInstrument() const
+{
+	if (!m_controlAlive || !m_controlAlive->load(std::memory_order_acquire))
+	{
+		return nullptr;
+	}
+	return const_cast<ClapInstrumentView*>(this)->castModel<ClapInstrument>();
+}
+
 ClapInstrumentView::~ClapInstrumentView()
 {
-	if (auto* instrument = castModel<ClapInstrument>())
+	if (auto* instrument = activeInstrument())
 	{
 		instrument->setLastTweakedCallback(nullptr);
 		if (auto* inst = instrument->clapInstance())
@@ -367,7 +379,7 @@ ClapInstrumentView::~ClapInstrumentView()
 
 void ClapInstrumentView::automateLastTweaked()
 {
-	auto* instrument = castModel<ClapInstrument>();
+	auto* instrument = activeInstrument();
 	auto* song = Engine::getSong();
 	if (!instrument || !song) { return; }
 
@@ -415,7 +427,7 @@ void ClapInstrumentView::showEvent(QShowEvent* event)
 
 void ClapInstrumentView::toggleNativeGui(bool checked)
 {
-	auto* instrument = castModel<ClapInstrument>();
+	auto* instrument = activeInstrument();
 	if (!instrument) { return; }
 	auto* inst = instrument->clapInstance();
 	if (!inst) { return; }

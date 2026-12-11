@@ -77,6 +77,8 @@ public:
 	ClapInstrumentView(ClapInstrument* instrument, QWidget* parent);
 	~ClapInstrumentView() override;
 
+	bool isResizable() const override { return true; }
+
 protected:
 	void showEvent(QShowEvent* event) override;
 
@@ -85,6 +87,9 @@ private slots:
 	void automateLastTweaked();
 
 private:
+	ClapInstrument* activeInstrument() const;
+
+	std::shared_ptr<const std::atomic<bool>> m_controlAlive;
 	QPushButton* m_uiBtn = nullptr;
 	QPushButton* m_automateBtn = nullptr;
 	QWidget* m_embedHost = nullptr;

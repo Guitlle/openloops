@@ -166,6 +166,14 @@ void Engine::setDndPluginKey(void *newKey)
 	s_dndPluginKey = newKey;
 }
 
+void Engine::clearDndPluginKey(const void *key)
+{
+	if (s_dndPluginKey == key)
+	{
+		s_dndPluginKey = nullptr;
+	}
+}
+
 
 
 

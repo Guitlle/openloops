@@ -37,10 +37,9 @@ struct ClapLibraryHandle
 		{
 			entry->deinit();
 		}
-		if (library && library->isLoaded())
-		{
-			library->unload();
-		}
+		// Intentionally do NOT call library->unload() (dlclose): JUCE/OpenGL/fontconfig
+		// CLAP binaries (e.g. OB-Xf, Odin 2) register global/thread-local/X11 state that
+		// crashes if unmapped and re-dlopen'd in the same process.
 	}
 };
 

@@ -126,7 +126,7 @@ private:
 
 	QStringList m_searchPaths;
 	std::unordered_map<std::string, ClapPluginInfo> m_plugins;
-	std::unordered_map<std::string, std::weak_ptr<ClapLibraryHandle>> m_loadedLibraries;
+	std::unordered_map<std::string, std::shared_ptr<ClapLibraryHandle>> m_loadedLibraries;
 	std::unordered_map<std::string, std::vector<ClapPresetInfo>> m_presetCache;
 	bool m_batchScanning = false;
 };

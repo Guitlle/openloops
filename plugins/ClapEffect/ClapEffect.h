@@ -67,7 +67,10 @@ private slots:
 	void automateLastTweaked();
 
 private:
-	ClapFxControls* m_controls;
+	ClapFxControls* activeControls() const;
+
+	QPointer<ClapFxControls> m_controls;
+	std::shared_ptr<const std::atomic<bool>> m_controlsAlive;
 	QPushButton* m_uiBtn = nullptr;
 	QPushButton* m_automateBtn = nullptr;
 	QWidget* m_embedHost = nullptr;

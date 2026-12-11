@@ -180,12 +180,9 @@ Plugin::Type ClapManager::classifyFeatures(const char* const* features)
 std::shared_ptr<ClapLibraryHandle> ClapManager::loadLibrary(const QString& filePath)
 {
 	const std::string key = filePath.toStdString();
-	if (auto it = m_loadedLibraries.find(key); it != m_loadedLibraries.end())
+	if (auto it = m_loadedLibraries.find(key); it != m_loadedLibraries.end() && it->second)
 	{
-		if (auto existing = it->second.lock())
-		{
-			return existing;
-		}
+		return it->second;
 	}
 
 	auto handle = std::make_shared<ClapLibraryHandle>();
