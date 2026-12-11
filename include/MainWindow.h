@@ -47,6 +47,7 @@ namespace lmms
 {
 
 class SampleClip;
+class LoopDeckEngine;
 class SampleTrack;
 
 namespace gui
@@ -194,6 +195,7 @@ public slots:
 	void showSettingsDialog();
 	void showGrooveDesigner();
 	void showAudioTools(lmms::SampleClip* clip = nullptr, lmms::SampleTrack* track = nullptr);
+	void showAudioToolsForLoopLayer(lmms::LoopDeckEngine* engine, uint32_t loopId, uint32_t layerId);
 	void showContentManager();
 	void showCommandPalette();
 	void applyWorkspaceLayout(WorkspaceLayout layout);

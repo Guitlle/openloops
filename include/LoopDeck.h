@@ -160,6 +160,7 @@ struct AudioLoopLayer
 	bool muted = false;
 	bool reversed = false;
 	float speedRatio = 1.0f; // 0.5, 1.0, 2.0
+	double phaseOffsetBeats = 0.0; // Non-destructive circular slip/rotate (positive shifts sound earlier)
 };
 
 struct MidiLoopNote
@@ -176,6 +177,7 @@ struct MidiLoopLayer
 	QString name;
 	std::vector<MidiLoopNote> notes;
 	bool muted = false;
+	double phaseOffsetBeats = 0.0; // Non-destructive circular slip/rotate
 };
 
 struct LoopSlotConfig
@@ -188,7 +190,9 @@ struct LoopSlotConfig
 	QPointer<InstrumentTrack> instrumentTrack;
 
 	double lengthBeats = 4.0;      // e.g. 4.0 (1 bar), 16.0 (4 bars), 1.75 (7/16 polymetric)
+	bool autoLength = true;        // Open-ended initial recording adopts exact played bars instead of cropping
 	int stepsPerCycle = 16;        // Visual ring tick count (e.g. 16 for 4/4, 7 for 7/16)
+	double phaseOffsetBeats = 0.0; // Non-destructive circular slip/rotate (persisted in .olp XML)
 
 	float gain = 1.0f;
 	bool reversed = false;
@@ -205,6 +209,7 @@ struct LoopSlotConfig
 struct LoopSlotTelemetry
 {
 	float phase = 0.0f;
+	float phaseOffsetFrac = 0.0f;
 	LoopTransportState state = LoopTransportState::Empty;
 	LoopPendingAction pending = LoopPendingAction::None;
 	float beatsUntilPending = 0.0f;
@@ -249,8 +254,8 @@ class LMMS_EXPORT LoopDeckEngine : public QObject
 public:
 	static constexpr size_t kMaxLoops = 16;
 	static constexpr size_t kMaxLayersPerLoop = 16;
-	static constexpr double kMaxRecordSeconds = 32.0;
-	static constexpr size_t kRetroMidiCapacity = 2048;
+	static constexpr double kMaxRecordSeconds = 180.0; // 3 min -> 64+ bars even at slow tempos
+	static constexpr size_t kRetroMidiCapacity = 16384;
 	static constexpr size_t kRetroMidiMask = kRetroMidiCapacity - 1;
 	static constexpr f_cnt_t kSeamCrossfadeFrames = 64;
 
@@ -276,6 +281,9 @@ public:
 
 	void setRunning(bool running);
 	bool isRunning() const noexcept { return m_running.load(std::memory_order_relaxed); }
+	void playAllLoops();
+	void stopAllLoops();
+	void syncAllLoopsPhase();
 
 	void setTempoBpm(double bpm);
 	double tempoBpm() const noexcept;
@@ -309,18 +317,26 @@ public:
 	bool clearLoop(uint32_t loopId);
 	bool undoLastLayer(uint32_t loopId);
 
+	// ---- Non-destructive Phase Slip / Rotate & Master Sync ----
+	bool setLoopPhaseOffset(uint32_t loopId, double offsetBeats);
+	bool nudgeLoopPhase(uint32_t loopId, double deltaBeats);
+	bool setLayerPhaseOffset(uint32_t loopId, uint32_t layerId, double offsetBeats);
+	bool nudgeLayerPhase(uint32_t loopId, uint32_t layerId, double deltaBeats);
+	bool syncLoopPhase(uint32_t loopId);
+
 	// ---- Peelable Layer controls ----
 	bool setLayerMuted(uint32_t loopId, uint32_t layerId, bool muted);
 	bool setLayerGain(uint32_t loopId, uint32_t layerId, float gain);
 	bool setLayerReversed(uint32_t loopId, uint32_t layerId, bool reversed);
 	bool setLayerSpeed(uint32_t loopId, uint32_t layerId, float speedRatio);
 	bool removeLayer(uint32_t loopId, uint32_t layerId);
+	bool replaceAudioLayerSamples(uint32_t loopId, uint32_t layerId, std::vector<SampleFrame> samples, sample_rate_t sr, bool saveToDisk = true);
 
 	// Direct layer injection (also handy for drag-drop / testing / scripting)
 	uint32_t addAudioLayerDirect(uint32_t loopId, std::vector<SampleFrame> samples, sample_rate_t sr, const QString& layerName = QString(), bool saveToDisk = true);
 	uint32_t addMidiLayerDirect(uint32_t loopId, std::vector<MidiLoopNote> notes, const QString& layerName = QString());
 
-	// ---- Retrospective Commit (-2b / -4b / -8b) & Live Flow Ribbon Extraction ----
+	// ---- Retrospective Commit (-2b / -4b / -8b) & Live Flow Ribbon Extraction + Preview ----
 	bool commitRetrospective(uint32_t loopId, double bars = 4.0);
 	std::vector<FlowMidiNote> recentFlowMidiNotes(double windowBeats, double* outWindowEndBeat = nullptr) const;
 	FlowSnapshot captureFlowSnapshot(double windowBars = 8.0) const;
@@ -338,6 +354,13 @@ public:
 		const FlowSnapshot& snap,
 		double selStartBeat,
 		double selEndBeat);
+
+	//! RT-safe looping audition of the highlighted Flow Ribbon selection before extracting.
+	bool startFlowPreview(const FlowSnapshot& snap, double selStartBeat, double selEndBeat, int kindMode = -1);
+	bool updateFlowPreviewBounds(double selStartBeat, double selEndBeat);
+	void stopFlowPreview();
+	bool isFlowPreviewPlaying() const noexcept { return m_flowPreviewActive.load(std::memory_order_relaxed); }
+	float flowPreviewPhase() const noexcept { return m_flowPreviewPhaseTel.load(std::memory_order_relaxed); }
 
 	// ---- Live Print to Song & Direct Export ----
 	void setPrintToSongEnabled(bool enabled);
@@ -369,6 +392,7 @@ public:
 	uint32_t activeStateId() const noexcept { return m_activeStateId.load(std::memory_order_relaxed); }
 	uint32_t queuedStateId() const noexcept { return m_queuedStateId.load(std::memory_order_relaxed); }
 	float beatsUntilQueuedState() const noexcept { return m_beatsUntilQueuedState.load(std::memory_order_relaxed); }
+	bool isActiveStateDirty() const;
 	LoopExportResult stampStateToSong(uint32_t stateId, const TimePos& startPos = TimePos(0), int bars = 4);
 
 	// ---- Phase 2: Momentary Performance Modifiers (Hold-to-Engage) ----
@@ -418,6 +442,7 @@ signals:
 	void midiLearnChanged(bool active, const QString& label);
 	void tempoDetected(double bpm, int bars);
 	void metronomeChanged(bool enabled);
+	void flowPreviewChanged(bool active);
 	void printToSongChanged(bool active);
 	void statusMessage(const QString& msg);
 
@@ -530,6 +555,7 @@ private:
 
 		// Lock-free UI telemetry
 		std::atomic<float> telPhase{0.0f};
+		std::atomic<float> telPhaseOffsetFrac{0.0f};
 		std::atomic<int> telState{static_cast<int>(LoopTransportState::Empty)};
 		std::atomic<int> telPending{static_cast<int>(LoopPendingAction::None)};
 		std::atomic<float> telBeatsUntilPending{0.0f};
@@ -540,6 +566,8 @@ private:
 
 	void refreshActiveFlagLocked() noexcept;
 	void refreshMidiInterestLocked() noexcept;
+	void syncSlotPhaseToMasterLocked(LoopSlot& slot, double masterBeatNow) noexcept;
+	void silenceFlowPreviewMidiRT() noexcept;
 	void watchInstrumentTrack(InstrumentTrack* track);
 	LoopSlot* findSlotLocked(uint32_t loopId);
 	const LoopSlot* findSlotLocked(uint32_t loopId) const;
@@ -625,6 +653,22 @@ private:
 	float m_clickPhaseInc = 0.0f;
 	bool m_clickIsDownbeat = false;
 
+	// Phase 3a: RT-safe Looping Flow Selection Preview (protected by m_mutex on control/RT try_lock)
+	std::atomic<bool> m_flowPreviewActive{false};
+	std::atomic<float> m_flowPreviewPhaseTel{0.0f};
+	FlowSnapshot m_flowPreviewSnap;
+	int m_flowPreviewKindMode = -1;
+	double m_flowPreviewStartBeat = 0.0;
+	double m_flowPreviewEndBeat = 0.0;
+	double m_flowPreviewLenBeats = 4.0;
+	double m_flowPreviewPhaseBeats = 0.0;
+	double m_flowPreviewAudioPos = 0.0;
+	sample_rate_t m_flowPreviewAudioSr = 48000;
+	std::shared_ptr<const std::vector<SampleFrame>> m_flowPreviewAudio;
+	std::vector<MidiLoopNote> m_flowPreviewMidi;
+	QPointer<InstrumentTrack> m_flowPreviewTrack;
+	std::vector<PlayingMidiNote> m_flowPreviewPlayingNotes;
+
 	double m_printStartBeat = 0.0;
 	std::vector<PrintSegment> m_printSegments;
 
@@ -634,8 +678,8 @@ private:
 	std::vector<PendingMidiCommit> m_pendingMidiCommits;
 	std::vector<PendingMidiControlEvent> m_pendingMidiControlEvents;
 
-	// Lock-free rolling MIDI retrospective ring (written on RT/MIDI thread, read on main thread)
-	std::array<RetroMidiEvent, kRetroMidiCapacity> m_retroMidiRing{};
+	// Lock-free rolling MIDI retrospective ring (pre-sized in ctor; written on RT/MIDI thread, read on main thread)
+	std::vector<RetroMidiEvent> m_retroMidiRing;
 	alignas(64) std::atomic<uint64_t> m_retroMidiWrite{0};
 
 	// Pre-allocated RT mix scratch buffer (no heap allocation during normal processAudioBlockRT)

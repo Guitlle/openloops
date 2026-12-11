@@ -42,19 +42,27 @@ public:
 signals:
 	void primaryClicked();
 	void contextMenuRequested(const QPoint& globalPos);
+	void phaseOffsetDragged(double frac);
 
 protected:
 	void paintEvent(QPaintEvent* event) override;
 	void mousePressEvent(QMouseEvent* event) override;
+	void mouseMoveEvent(QMouseEvent* event) override;
+	void mouseReleaseEvent(QMouseEvent* event) override;
 	void enterEvent(QEnterEvent* event) override;
 	void leaveEvent(QEvent* event) override;
 
 private:
+	double angleToPhaseFrac(const QPointF& pos) const noexcept;
+
 	LoopKind m_kind = LoopKind::Audio;
 	int m_steps = 16;
 	std::array<float, 64> m_overview{};
 	LoopSlotTelemetry m_tel{};
 	bool m_hovered = false;
+	bool m_draggingPhase = false;
+	double m_dragStartAngleFrac = 0.0;
+	double m_dragStartOffsetFrac = 0.0;
 	float m_pulsePhase = 0.0f;
 	int m_diameter = 126;
 };

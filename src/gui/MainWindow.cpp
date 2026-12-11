@@ -1217,6 +1217,21 @@ void MainWindow::showAudioTools(SampleClip* clip, SampleTrack* track)
 	m_audioToolsDialog->activateWindow();
 }
 
+void MainWindow::showAudioToolsForLoopLayer(lmms::LoopDeckEngine* engine, uint32_t loopId, uint32_t layerId)
+{
+	if (!engine || loopId == 0 || layerId == 0) { return; }
+	if (!m_audioToolsDialog)
+	{
+		m_audioToolsDialog = new AudioToolsDialog(this);
+		m_audioToolsDialog->setAttribute(Qt::WA_DeleteOnClose, false);
+	}
+	m_audioToolsDialog->setTargetLoopLayer(engine, loopId, layerId);
+	m_audioToolsDialog->refreshState();
+	m_audioToolsDialog->show();
+	m_audioToolsDialog->raise();
+	m_audioToolsDialog->activateWindow();
+}
+
 
 
 

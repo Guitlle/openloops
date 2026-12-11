@@ -62,7 +62,6 @@ constexpr uint32_t kFramesPerOverviewBucket = 2048;
 AudioRecorder::AudioRecorder(QObject* parent)
 	: QObject(parent)
 	, m_diskRing(kDiskRingCapacity, SampleFrame{0.0f, 0.0f})
-	, m_retroRing(kRetroRingCapacity, SampleFrame{0.0f, 0.0f})
 	, m_monitorBuffer(MAXIMUM_BUFFER_SIZE, SampleFrame{0.0f, 0.0f})
 {
 	for (auto& b : m_liveBuckets)
@@ -176,7 +175,26 @@ f_cnt_t AudioRecorder::effectiveLatencyCompFrames(sample_rate_t sampleRate) cons
 
 void AudioRecorder::setRetroCaptureEnabled(bool enabled) noexcept
 {
-	m_retroEnabled.store(enabled, std::memory_order_relaxed);
+	if (enabled && !m_retroReady.load(std::memory_order_acquire))
+	{
+		try
+		{
+			std::lock_guard<std::mutex> lock(m_retroAllocMutex);
+			if (!m_retroReady.load(std::memory_order_relaxed))
+			{
+				m_retroRing.assign(kRetroRingCapacity, SampleFrame{0.0f, 0.0f});
+				m_retroPeakRing.assign(kRetroPeakCapacity, 0.0f);
+				m_retroWritePos.store(0, std::memory_order_release);
+				m_retroReady.store(true, std::memory_order_release);
+			}
+		}
+		catch (...)
+		{
+			m_retroEnabled.store(false, std::memory_order_release);
+			return;
+		}
+	}
+	m_retroEnabled.store(enabled, std::memory_order_release);
 }
 
 bool AudioRecorder::isRetroCaptureEnabled() const noexcept
@@ -186,6 +204,7 @@ bool AudioRecorder::isRetroCaptureEnabled() const noexcept
 
 double AudioRecorder::retroAvailableSeconds() const noexcept
 {
+	if (!m_retroReady.load(std::memory_order_acquire)) { return 0.0; }
 	const uint64_t written = m_retroWritePos.load(std::memory_order_acquire);
 	const uint64_t avail = std::min<uint64_t>(written, static_cast<uint64_t>(kRetroRingCapacity - 16384));
 	sample_rate_t sr = m_sampleRate > 0 ? m_sampleRate : 44100;
@@ -323,7 +342,7 @@ bool AudioRecorder::copyRetrospectiveFrames(
 		: (m_sampleRate > 0 ? m_sampleRate : 44100);
 	if (outSampleRate) { *outSampleRate = sr; }
 
-	if (requestedFrames <= 0) { return false; }
+	if (requestedFrames <= 0 || !m_retroReady.load(std::memory_order_acquire)) { return false; }
 
 	const uint64_t w = m_retroWritePos.load(std::memory_order_acquire);
 	const uint64_t maxSafe = static_cast<uint64_t>(kRetroRingCapacity - 16384);
@@ -361,6 +380,12 @@ bool AudioRecorder::computeRetrospectivePeaks(
 		: (m_sampleRate > 0 ? m_sampleRate : 44100);
 	if (outSampleRate) { *outSampleRate = sr; }
 
+	if (!m_retroReady.load(std::memory_order_acquire))
+	{
+		if (outEndWritePos) { *outEndWritePos = 0; }
+		return false;
+	}
+
 	const uint64_t w = m_retroWritePos.load(std::memory_order_acquire);
 	if (outEndWritePos) { *outEndWritePos = w; }
 	if (numBins == 0 || windowFrames <= 0) { return false; }
@@ -379,6 +404,7 @@ bool AudioRecorder::computeRetrospectivePeaks(
 	const uint64_t startIdx = endPos - want;
 	const uint64_t padLead = winU - want;
 	const double framesPerBin = static_cast<double>(winU) / static_cast<double>(numBins);
+	const bool usePeakCache = (framesPerBin >= static_cast<double>(kRetroPeakBucketFrames));
 	const uint64_t stride = std::max<uint64_t>(1u, static_cast<uint64_t>(framesPerBin / 64.0));
 
 	for (size_t b = 0; b < numBins; ++b)
@@ -391,10 +417,22 @@ bool AudioRecorder::computeRetrospectivePeaks(
 		const uint64_t s0 = (binStart > padLead) ? (binStart - padLead) : 0u;
 		const uint64_t s1 = std::min<uint64_t>(want, binEnd - padLead);
 		float peak = 0.0f;
-		for (uint64_t i = s0; i < s1; i += stride)
+		if (usePeakCache)
 		{
-			const SampleFrame& sf = m_retroRing[static_cast<size_t>((startIdx + i) & kRetroRingMask)];
-			peak = std::max(peak, std::max(std::abs(sf[0]), std::abs(sf[1])));
+			const uint64_t b0 = (startIdx + s0) / kRetroPeakBucketFrames;
+			const uint64_t b1 = (startIdx + s1 - 1u) / kRetroPeakBucketFrames;
+			for (uint64_t kb = b0; kb <= b1; ++kb)
+			{
+				peak = std::max(peak, m_retroPeakRing[static_cast<size_t>(kb & kRetroPeakMask)]);
+			}
+		}
+		else
+		{
+			for (uint64_t i = s0; i < s1; i += stride)
+			{
+				const SampleFrame& sf = m_retroRing[static_cast<size_t>((startIdx + i) & kRetroRingMask)];
+				peak = std::max(peak, std::max(std::abs(sf[0]), std::abs(sf[1])));
+			}
 		}
 		outPeaks[b] = std::min(1.0f, peak);
 	}
@@ -413,11 +451,18 @@ RecordingResult AudioRecorder::dumpRetrospectiveCapture(
 	res.sampleRate = sr;
 	res.startPos = startPos;
 
+	if (!m_retroReady.load(std::memory_order_acquire))
+	{
+		res.ok = false;
+		res.error = QStringLiteral("Retrospective audio buffer is not enabled");
+		return res;
+	}
+
 	// Copy from the rolling ringbuffer immediately before any disk/UI I/O so RT capture cannot lap our read window
 	const uint64_t w = m_retroWritePos.load(std::memory_order_acquire);
 	const uint64_t maxSafe = static_cast<uint64_t>(kRetroRingCapacity - 16384);
 	const uint64_t avail = std::min<uint64_t>(w, maxSafe);
-	const double clampedSec = std::clamp(maxSeconds, 0.05, 60.0);
+	const double clampedSec = std::clamp(maxSeconds, 0.05, 300.0);
 	const uint64_t want = std::min<uint64_t>(avail, static_cast<uint64_t>(std::llround(clampedSec * static_cast<double>(sr))));
 
 	if (want == 0)
@@ -978,14 +1023,25 @@ void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcep
 	atomicMaxFloat(m_inputPeakL, blockPeakL);
 	atomicMaxFloat(m_inputPeakR, blockPeakR);
 
-	// Always-listening lock-free retrospective rolling capture buffer
-	if (m_retroEnabled.load(std::memory_order_relaxed))
+	// Always-listening lock-free retrospective rolling capture buffer + 512-frame peak cache
+	if (m_retroEnabled.load(std::memory_order_acquire) && m_retroReady.load(std::memory_order_acquire))
 	{
 		const uint64_t rw = m_retroWritePos.load(std::memory_order_relaxed);
 		for (f_cnt_t i = 0; i < count; ++i)
 		{
-			m_retroRing[static_cast<size_t>((rw + static_cast<uint64_t>(i)) & kRetroRingMask)] =
-				m_monitorBuffer[static_cast<size_t>(i)];
+			const uint64_t pos = rw + static_cast<uint64_t>(i);
+			const SampleFrame& sf = m_monitorBuffer[static_cast<size_t>(i)];
+			m_retroRing[static_cast<size_t>(pos & kRetroRingMask)] = sf;
+			const float pk = std::max(std::abs(sf[0]), std::abs(sf[1]));
+			const size_t bucketIdx = static_cast<size_t>((pos / kRetroPeakBucketFrames) & kRetroPeakMask);
+			if ((pos % kRetroPeakBucketFrames) == 0)
+			{
+				m_retroPeakRing[bucketIdx] = pk;
+			}
+			else if (pk > m_retroPeakRing[bucketIdx])
+			{
+				m_retroPeakRing[bucketIdx] = pk;
+			}
 		}
 		m_retroWritePos.store(rw + static_cast<uint64_t>(count), std::memory_order_release);
 	}

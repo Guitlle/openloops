@@ -41,6 +41,7 @@ class QToolButton;
 namespace lmms
 {
 
+class LoopDeckEngine;
 class ProjectJournal;
 class SampleBuffer;
 class SampleClip;
@@ -65,6 +66,9 @@ public:
 	//! Attach a Song Editor SampleClip to edit (or nullptr for standalone recorder/scratch editor).
 	void setTargetClip(SampleClip* clip);
 	SampleClip* targetClip() const;
+
+	//! Attach a Loop Deck audio layer to edit in place (edits & Undo/Redo write straight back into the live loop).
+	void setTargetLoopLayer(LoopDeckEngine* engine, uint32_t loopId, uint32_t layerId);
 
 	//! Pre-select a specific SampleTrack in the Target Track dropdown.
 	void selectAudioTrack(SampleTrack* track);
@@ -168,6 +172,10 @@ private:
 	QPointer<ProjectJournal> m_journal;
 	QPointer<SampleClip> m_targetClip;
 	QPointer<SampleTrack> m_preferredTrack;
+	QPointer<LoopDeckEngine> m_loopDeckEngine;
+	uint32_t m_loopDeckLoopId = 0;
+	uint32_t m_loopDeckLayerId = 0;
+	QString m_loopLayerLabel;
 	std::shared_ptr<const SampleBuffer> m_standaloneBuffer;
 	ClipPropsSnapshot m_lastClipProps;
 	SamplePlayHandle* m_previewHandle = nullptr;

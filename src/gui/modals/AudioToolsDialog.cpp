@@ -39,6 +39,7 @@
 #include "AudioRecorder.h"
 #include "Engine.h"
 #include "FileDialog.h"
+#include "LoopDeck.h"
 #include "ProjectJournal.h"
 #include "Sample.h"
 #include "SampleBuffer.h"
@@ -1160,6 +1161,11 @@ void AudioToolsDialog::setTargetClip(SampleClip* clip)
 		disconnect(m_targetClip, nullptr, this, nullptr);
 	}
 
+	m_loopDeckEngine.clear();
+	m_loopDeckLoopId = 0;
+	m_loopDeckLayerId = 0;
+	m_loopLayerLabel.clear();
+
 	m_targetClip = clip;
 	if (clip)
 	{
@@ -1173,6 +1179,50 @@ void AudioToolsDialog::setTargetClip(SampleClip* clip)
 			connect(clip, &QObject::destroyed, this, &AudioToolsDialog::onTargetClipDestroyed);
 		}
 		m_standaloneBuffer = clip->sample().shareBuffer();
+	}
+
+	setWindowTitle(tr("Audio Recorder & Clip Editor"));
+	refreshTrackList();
+	syncControlsFromClip();
+	updateAnalysisLabel();
+	updateUndoRedoUi();
+}
+
+void AudioToolsDialog::setTargetLoopLayer(LoopDeckEngine* engine, uint32_t loopId, uint32_t layerId)
+{
+	onStopAuditionClicked();
+	if (m_targetClip)
+	{
+		disconnect(m_targetClip, nullptr, this, nullptr);
+		m_targetClip.clear();
+	}
+
+	m_loopDeckEngine = engine;
+	m_loopDeckLoopId = loopId;
+	m_loopDeckLayerId = layerId;
+	m_loopLayerLabel.clear();
+
+	if (engine && loopId != 0 && layerId != 0)
+	{
+		LoopSlotConfig cfg;
+		engine->getLoopConfig(loopId, cfg);
+		std::vector<AudioLoopLayer> layers;
+		if (engine->getAudioLayers(loopId, layers))
+		{
+			for (const auto& layer : layers)
+			{
+				if (layer.id == layerId && layer.samples && !layer.samples->empty())
+				{
+					m_standaloneBuffer = std::make_shared<SampleBuffer>(
+						*layer.samples,
+						static_cast<int>(layer.sampleRate > 0 ? layer.sampleRate : 48000),
+						layer.wavPath);
+					m_loopLayerLabel = QStringLiteral("%1 · %2").arg(cfg.name, layer.name);
+					setWindowTitle(tr("Audio Editor — Loop Layer: %1").arg(m_loopLayerLabel));
+					break;
+				}
+			}
+		}
 	}
 
 	refreshTrackList();
@@ -1204,6 +1254,7 @@ void AudioToolsDialog::refreshState()
 	{
 		if (AudioRecorder* rec = ae->audioRecorder())
 		{
+			if (!rec->isRetroCaptureEnabled()) { rec->setRetroCaptureEnabled(true); }
 			QSignalBlocker b1(m_inputModeCombo);
 			QSignalBlocker b2(m_inputGainSpin);
 			QSignalBlocker b3(m_countInCombo);
@@ -1612,11 +1663,23 @@ void AudioToolsDialog::applyBufferEdit(std::shared_ptr<const SampleBuffer> newBu
 		return;
 	}
 
+	auto pushToLoopLayer = [](LoopDeckEngine* eng, uint32_t lid, uint32_t layId, const std::shared_ptr<const SampleBuffer>& buf) {
+		if (!eng || lid == 0 || layId == 0 || !buf || buf->empty()) { return; }
+		const SampleFrame* data = buf->data();
+		std::vector<SampleFrame> copy(data, data + buf->size());
+		eng->replaceAudioLayerSamples(lid, layId, std::move(copy),
+			static_cast<sample_rate_t>(buf->sampleRate() > 0 ? buf->sampleRate() : 48000), true);
+	};
+
 	m_applyingInternalEdit = true;
 	m_standaloneBuffer = newBuf;
 	if (m_targetClip)
 	{
 		m_targetClip->setSampleBuffer(newBuf);
+	}
+	else if (m_loopDeckEngine && m_loopDeckLoopId != 0 && m_loopDeckLayerId != 0)
+	{
+		pushToLoopLayer(m_loopDeckEngine.data(), m_loopDeckLoopId, m_loopDeckLayerId, newBuf);
 	}
 	m_waveformWidget->setBuffer(newBuf);
 	m_applyingInternalEdit = false;
@@ -1628,7 +1691,10 @@ void AudioToolsDialog::applyBufferEdit(std::shared_ptr<const SampleBuffer> newBu
 	{
 		QPointer<AudioToolsDialog> safeDlg(this);
 		QPointer<SampleClip> safeClip(m_targetClip);
-		auto applyState = [safeDlg, safeClip](const std::shared_ptr<const SampleBuffer>& buf) {
+		QPointer<LoopDeckEngine> safeDeck(m_loopDeckEngine);
+		const uint32_t safeLoopId = m_loopDeckLoopId;
+		const uint32_t safeLayerId = m_loopDeckLayerId;
+		auto applyState = [safeDlg, safeClip, safeDeck, safeLoopId, safeLayerId, pushToLoopLayer](const std::shared_ptr<const SampleBuffer>& buf) {
 			if (safeDlg) { safeDlg->onStopAuditionClicked(); }
 			if (safeClip && buf)
 			{
@@ -1636,17 +1702,34 @@ void AudioToolsDialog::applyBufferEdit(std::shared_ptr<const SampleBuffer> newBu
 				safeClip->setSampleBuffer(buf);
 				if (safeDlg) { safeDlg->m_applyingInternalEdit = false; }
 			}
-			if (safeDlg && (!safeClip || safeDlg->m_targetClip == safeClip))
+			else if (safeDeck && safeLoopId != 0 && safeLayerId != 0 && buf)
 			{
-				safeDlg->m_standaloneBuffer = buf;
-				safeDlg->syncControlsFromClip();
-				safeDlg->updateAnalysisLabel();
+				pushToLoopLayer(safeDeck.data(), safeLoopId, safeLayerId, buf);
+			}
+			if (safeDlg)
+			{
+				const bool matchesTarget = safeClip
+					? (safeDlg->m_targetClip == safeClip)
+					: (safeLoopId != 0 && safeLayerId != 0
+						? (!safeDlg->m_targetClip
+							&& safeDlg->m_loopDeckEngine == safeDeck
+							&& safeDlg->m_loopDeckLoopId == safeLoopId
+							&& safeDlg->m_loopDeckLayerId == safeLayerId)
+						: (!safeDlg->m_targetClip && safeDlg->m_loopDeckLoopId == 0));
+				if (matchesTarget)
+				{
+					safeDlg->m_standaloneBuffer = buf;
+					safeDlg->syncControlsFromClip();
+					safeDlg->updateAnalysisLabel();
+				}
 			}
 		};
 
 		const QString clipTag = (m_targetClip && !m_targetClip->getName().isEmpty())
 			? QStringLiteral("%1 — %2").arg(label, m_targetClip->getName())
-			: label;
+			: (!m_loopLayerLabel.isEmpty()
+				? QStringLiteral("%1 — %2").arg(label, m_loopLayerLabel)
+				: label);
 		journal->pushCommand(
 			clipTag,
 			[applyState, prevBuf]() { applyState(prevBuf); },

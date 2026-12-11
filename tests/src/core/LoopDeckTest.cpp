@@ -29,6 +29,7 @@
 
 #include "AudioEngine.h"
 #include "AudioRecorder.h"
+#include "AudioToolsDialog.h"
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "FlowRibbonWidget.h"
@@ -1088,8 +1089,15 @@ private slots:
 
 		// 6. Verify FlowRibbonWidget + full LoopDeckView render cleanly (with optional PNG dump)
 		deck->setMetronomeEnabled(true);
+		deck->captureState(QStringLiteral("Intro"));
+		deck->captureState(QStringLiteral("Verse"));
+		// Make active state "Verse" dirty so the screenshot displays ● Verse* and amber Save "Verse"
+		QVERIFY(deck->setLayerMuted(audioLoopId, aLayers[1].id, true));
+		QVERIFY(deck->isActiveStateDirty());
+		QVERIFY(deck->setLoopPhaseOffset(audioLoopId, 0.5));
+
 		gui::LoopDeckView view(deck);
-		view.resize(980, 520);
+		view.resize(1060, 580);
 		view.show();
 		QCoreApplication::processEvents();
 
@@ -1097,6 +1105,7 @@ private slots:
 		QVERIFY(ribbon != nullptr);
 		ribbon->setFrozenSnapshot(snap);
 		ribbon->setSelectionBeats(selStart, selEnd);
+		ribbon->setPreviewPlayhead(0.38f, true);
 		QCOMPARE(ribbon->isFrozen(), true);
 		QCOMPARE(ribbon->hasSelection(), true);
 		QCoreApplication::processEvents();
@@ -1107,6 +1116,7 @@ private slots:
 			view.grab().save(QString::fromUtf8(flowDump));
 		}
 
+		ribbon->setPreviewPlayhead(0.0f, false);
 		ribbon->unfreeze();
 		QCOMPARE(ribbon->isFrozen(), false);
 		QCOMPARE(ribbon->hasSelection(), false);
@@ -1116,6 +1126,230 @@ private slots:
 		song->removeTrack(inst);
 		delete inst;
 		Q_UNUSED(riffEndBeat);
+	}
+
+	void testPass1PhaseSlipFlowPreviewAutoLengthAudioEditorAndStatesDirty()
+	{
+		auto* ae = Engine::audioEngine();
+		auto* rec = ae->audioRecorder();
+		auto* deck = ae->loopDeck();
+		auto* song = Engine::getSong();
+		auto* journal = Engine::projectJournal();
+		deck->clearAll();
+		deck->setDeckOpen(true);
+		deck->setTempoBpm(120.0);
+		deck->setClockMode(LoopClockMode::LockedToSong);
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+
+		const sample_rate_t sr = ae->outputSampleRate() > 0 ? ae->outputSampleRate() : 48000;
+		const f_cnt_t block = ae->framesPerPeriod();
+		rec->setRetroCaptureEnabled(true);
+		rec->setLatencyCompEnabled(false);
+
+		// 1. Lazy 64-bar ring + fast 512-frame peak cache path (framesPerBin >= 512)
+		const size_t quietFrames = 32768;
+		const size_t loudFrames = 32768;
+		const std::vector<SampleFrame> silence(static_cast<size_t>(block), SampleFrame{0.0f, 0.0f});
+		const auto loudTone = makeSineLoop(static_cast<size_t>(block), 440.0, sr, 0.7f);
+		for (size_t done = 0; done < quietFrames; done += static_cast<size_t>(block))
+		{
+			deck->processMidiBlockRT(block, 120.0, sr);
+			rec->captureBlock(silence.data(), block);
+		}
+		for (size_t done = 0; done < loudFrames; done += static_cast<size_t>(block))
+		{
+			deck->processMidiBlockRT(block, 120.0, sr);
+			rec->captureBlock(loudTone.data(), block);
+		}
+		std::vector<float> fastPeaks;
+		// 65536 frames / 64 bins = 1024 framesPerBin >= 512 -> hits m_retroPeakRing fast path!
+		QVERIFY(rec->computeRetrospectivePeaks(fastPeaks, 64, static_cast<f_cnt_t>(quietFrames + loudFrames)));
+		QCOMPARE(static_cast<int>(fastPeaks.size()), 64);
+		float firstHalf = 0.0f;
+		float secondHalf = 0.0f;
+		for (int i = 0; i < 24; ++i) { firstHalf = std::max(firstHalf, fastPeaks[static_cast<size_t>(i)]); }
+		for (int i = 40; i < 64; ++i) { secondHalf = std::max(secondHalf, fastPeaks[static_cast<size_t>(i)]); }
+		QVERIFY2(firstHalf < 0.05f, qPrintable(QStringLiteral("Expected quiet start via peak ring, got %1").arg(firstHalf)));
+		QVERIFY2(secondHalf > 0.50f, qPrintable(QStringLiteral("Expected loud end via peak ring, got %1").arg(secondHalf)));
+
+		// 2. RT-safe Looping Flow Preview produces audible output through Mixer::masterMix()
+		const FlowSnapshot snap = deck->captureFlowSnapshot(8.0);
+		QVERIFY(snap.valid());
+		const double pvEnd = snap.windowEndBeat;
+		const double pvStart = std::max(snap.windowStartBeat, pvEnd - 1.0);
+		QVERIFY(deck->startFlowPreview(snap, pvStart, pvEnd, 0));
+		QCOMPARE(deck->isFlowPreviewPlaying(), true);
+		Engine::mixer()->prepareMasterMix();
+		deck->processMidiBlockRT(block, 120.0, sr);
+		deck->processAudioBlockRT(nullptr, block, sr);
+		std::vector<SampleFrame> mixedOut(static_cast<size_t>(block), SampleFrame{0.0f, 0.0f});
+		Engine::mixer()->masterMix(mixedOut.data());
+		float pvPeak = 0.0f;
+		for (f_cnt_t f = 0; f < block; ++f)
+		{
+			pvPeak = std::max(pvPeak, std::max(std::abs(mixedOut[static_cast<size_t>(f)][0]),
+				std::abs(mixedOut[static_cast<size_t>(f)][1])));
+		}
+		QVERIFY2(pvPeak > 0.10f, qPrintable(QStringLiteral("Flow preview missing from mixer output: %1").arg(pvPeak)));
+		QVERIFY(deck->flowPreviewPhase() > 0.0f);
+		QVERIFY(deck->updateFlowPreviewBounds(pvStart + 0.25, pvEnd));
+		QCOMPARE(deck->isFlowPreviewPlaying(), true);
+		deck->stopFlowPreview();
+		QCOMPARE(deck->isFlowPreviewPlaying(), false);
+
+		// 3. Master-locked phase sync on Flow extraction + circular Audio phaseOffsetBeats + playAll/stopAll + XML round-trip
+		const uint32_t extId = deck->extractFlowToNewLoop(snap, pvStart, pvEnd, 0, QStringLiteral("SyncedFlow"));
+		QVERIFY(extId != 0);
+		{
+			const LoopSlotTelemetry extTel = deck->telemetry(extId);
+			const double expectedPhase = std::fmod(deck->masterBeat(), std::max(0.25, extTel.lengthBeats)) / std::max(0.25, extTel.lengthBeats);
+			const double diff = std::abs(static_cast<double>(extTel.phase) - expectedPhase);
+			QVERIFY2(diff < 0.05 || std::abs(diff - 1.0) < 0.05,
+				qPrintable(QStringLiteral("Extracted loop not locked to master phase: got=%1 expected=%2")
+					.arg(extTel.phase).arg(expectedPhase)));
+		}
+
+		// Circular phase offset test: place a loud burst at beat 1 (quarter of a 4-beat loop),
+		// set phaseOffsetBeats = +1.0 -> burst must play immediately at phase 0!
+		deck->clearAll();
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+		const size_t fourBeatFrames = static_cast<size_t>(sr * 2); // 4 beats at 120 BPM = 2.0 sec
+		std::vector<SampleFrame> burstBuf(fourBeatFrames, SampleFrame{0.0f, 0.0f});
+		const size_t beat1Start = fourBeatFrames / 4;
+		for (size_t i = 0; i < static_cast<size_t>(block) * 2 && (beat1Start + i) < fourBeatFrames; ++i)
+		{
+			burstBuf[beat1Start + i] = SampleFrame{0.8f, 0.8f};
+		}
+		const uint32_t pId = deck->addLoop(LoopKind::Audio, QStringLiteral("PhaseTest"), 4.0, 0, nullptr);
+		const uint32_t pLayId = deck->addAudioLayerDirect(pId, burstBuf, sr, QStringLiteral("Burst"), true);
+		QVERIFY(pLayId != 0);
+		QVERIFY(deck->setLoopPhaseOffset(pId, 1.0));
+		QVERIFY(std::abs(deck->telemetry(pId).phaseOffsetFrac - 0.25f) < 1e-3f);
+		// Render first block at audioReadPos == 0 -> shifted burst should appear immediately!
+		Engine::mixer()->prepareMasterMix();
+		deck->processMidiBlockRT(block, 120.0, sr);
+		deck->processAudioBlockRT(nullptr, block, sr);
+		std::fill(mixedOut.begin(), mixedOut.end(), SampleFrame{0.0f, 0.0f});
+		Engine::mixer()->masterMix(mixedOut.data());
+		float shiftedPeak = 0.0f;
+		for (f_cnt_t f = 0; f < block; ++f)
+		{
+			shiftedPeak = std::max(shiftedPeak, std::max(std::abs(mixedOut[static_cast<size_t>(f)][0]),
+				std::abs(mixedOut[static_cast<size_t>(f)][1])));
+		}
+		QVERIFY2(shiftedPeak > 0.25f, qPrintable(QStringLiteral("Phase-shifted burst did not play at beat 0: %1").arg(shiftedPeak)));
+
+		// Per-layer phase offset + stopAllLoops / playAllLoops synced launch + XML round-trip
+		QVERIFY(deck->nudgeLayerPhase(pId, pLayId, 0.5));
+		const uint32_t pId2 = deck->addLoop(LoopKind::Audio, QStringLiteral("PhaseMate"), 4.0, 0, nullptr);
+		deck->addAudioLayerDirect(pId2, makeSineLoop(fourBeatFrames, 220.0, sr, 0.3f), sr, QStringLiteral("L0"), false);
+		deck->stopAllLoops();
+		QCOMPARE(deck->telemetry(pId).state, LoopTransportState::Stopped);
+		QCOMPARE(deck->telemetry(pId2).state, LoopTransportState::Stopped);
+		deck->playAllLoops();
+		QCOMPARE(deck->telemetry(pId).state, LoopTransportState::Playing);
+		QCOMPARE(deck->telemetry(pId2).state, LoopTransportState::Playing);
+		QVERIFY(std::abs(deck->telemetry(pId).phase - deck->telemetry(pId2).phase) < 0.02f);
+
+		QDomDocument doc(QStringLiteral("test"));
+		QDomElement root = doc.createElement(QStringLiteral("root"));
+		doc.appendChild(root);
+		deck->saveSettings(doc, root);
+		const QDomElement savedEl = root.firstChildElement(QStringLiteral("loopdeck"));
+		QVERIFY(!savedEl.isNull());
+		deck->clearAll();
+		deck->loadSettings(savedEl);
+		const auto loadedIds = deck->loopIds();
+		QCOMPARE(static_cast<int>(loadedIds.size()), 2);
+		LoopSlotConfig reloadedCfg;
+		QVERIFY(deck->getLoopConfig(loadedIds[0], reloadedCfg));
+		QVERIFY2(std::abs(reloadedCfg.phaseOffsetBeats - 1.0) < 1e-3,
+			qPrintable(QStringLiteral("phaseOffsetBeats lost on XML round-trip: %1").arg(reloadedCfg.phaseOffsetBeats)));
+		QCOMPARE(reloadedCfg.autoLength, true);
+		std::vector<AudioLoopLayer> reloadedLayers;
+		QVERIFY(deck->getAudioLayers(loadedIds[0], reloadedLayers));
+		QCOMPARE(static_cast<int>(reloadedLayers.size()), 1);
+		QVERIFY2(std::abs(reloadedLayers[0].phaseOffsetBeats - 0.5) < 1e-3,
+			qPrintable(QStringLiteral("layer phaseOffsetBeats lost on XML round-trip: %1").arg(reloadedLayers[0].phaseOffsetBeats)));
+
+		// 4. Open-ended autoLength recording (> 4 bars — e.g. 6 bars = 24 beats, no forced 4-bar crop/stop!)
+		deck->clearAll();
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+		const uint32_t openId = deck->addLoop(LoopKind::Audio, QStringLiteral("Open6Bar"), 16.0, 0, nullptr);
+		LoopSlotConfig openCfg;
+		QVERIFY(deck->getLoopConfig(openId, openCfg));
+		QCOMPARE(openCfg.autoLength, true);
+		QVERIFY(deck->triggerPrimaryAction(openId));
+		QCOMPARE(deck->telemetry(openId).state, LoopTransportState::Recording);
+		// Pump 6 bars = 24 beats = 12.0 seconds @ 120 BPM
+		const size_t sixBarFrames = static_cast<size_t>(sr * 12);
+		const size_t fiveBarFrames = static_cast<size_t>(sr * 10);
+		bool checkedAtFiveBars = false;
+		for (size_t done = 0; done < sixBarFrames; done += static_cast<size_t>(block))
+		{
+			deck->processMidiBlockRT(block, 120.0, sr);
+			deck->processAudioBlockRT(loudTone.data(), block, sr);
+			if (!checkedAtFiveBars && done >= fiveBarFrames)
+			{
+				checkedAtFiveBars = true;
+				QCOMPARE(deck->telemetry(openId).state, LoopTransportState::Recording);
+			}
+		}
+		QVERIFY(checkedAtFiveBars);
+		// Close recording -> Playing, then flush pending main-thread events
+		QVERIFY(deck->triggerPrimaryAction(openId));
+		deck->processMidiBlockRT(block, 120.0, sr);
+		deck->processAudioBlockRT(loudTone.data(), block, sr);
+		deck->processPendingMainThreadEvents();
+		QCOMPARE(deck->telemetry(openId).state, LoopTransportState::Playing);
+		QVERIFY(deck->getLoopConfig(openId, openCfg));
+		QVERIFY2(openCfg.lengthBeats >= 23.0,
+			qPrintable(QStringLiteral("Open-ended 6-bar loop was cropped! lengthBeats=%1").arg(openCfg.lengthBeats)));
+		std::vector<AudioLoopLayer> openLayers;
+		QVERIFY(deck->getAudioLayers(openId, openLayers));
+		QCOMPARE(static_cast<int>(openLayers.size()), 1);
+		QVERIFY(openLayers[0].samples && openLayers[0].samples->size() >= static_cast<size_t>(sr * 11));
+
+		// 5. Open Audio Layer in AudioToolsDialog -> Normalize -> Live Write-Back + Global Undo/Redo
+		deck->clearAll();
+		journal->clearJournal();
+		const uint32_t edLoopId = deck->addLoop(LoopKind::Audio, QStringLiteral("EditMe"), 4.0, 0, nullptr);
+		const uint32_t edLayerId = deck->addAudioLayerDirect(edLoopId, makeSineLoop(8192, 220.0, sr, 0.25f), sr, QStringLiteral("QuietTake"), false);
+		auto peakOfLayer = [&]() -> float {
+			std::vector<AudioLoopLayer> ls;
+			if (!deck->getAudioLayers(edLoopId, ls) || ls.empty() || !ls[0].samples) { return 0.0f; }
+			float p = 0.0f;
+			for (const auto& sf : *ls[0].samples) { p = std::max(p, std::max(std::abs(sf[0]), std::abs(sf[1]))); }
+			return p;
+		};
+		QVERIFY(std::abs(peakOfLayer() - 0.25f) < 0.02f);
+
+		gui::AudioToolsDialog dlg;
+		dlg.setTargetLoopLayer(deck, edLoopId, edLayerId);
+		QVERIFY(QMetaObject::invokeMethod(&dlg, "onToolNormalize", Qt::DirectConnection));
+		QVERIFY2(peakOfLayer() > 0.85f,
+			qPrintable(QStringLiteral("AudioToolsDialog Normalize did not write back to loop layer: peak=%1").arg(peakOfLayer())));
+		QVERIFY(journal->canUndo());
+		journal->undo();
+		QVERIFY2(std::abs(peakOfLayer() - 0.25f) < 0.02f,
+			qPrintable(QStringLiteral("Global Undo did not restore loop layer samples: peak=%1").arg(peakOfLayer())));
+		QVERIFY(journal->canRedo());
+		journal->redo();
+		QVERIFY2(peakOfLayer() > 0.85f,
+			qPrintable(QStringLiteral("Global Redo did not re-apply loop layer edit: peak=%1").arg(peakOfLayer())));
+
+		// 6. States dirty tracking (isActiveStateDirty) & explicit Save "<State>" update
+		const uint32_t stId = deck->captureState(QStringLiteral("Verse"));
+		QVERIFY(stId != 0);
+		QCOMPARE(deck->isActiveStateDirty(), false);
+		QVERIFY(deck->setLayerMuted(edLoopId, edLayerId, true));
+		QCOMPARE(deck->isActiveStateDirty(), true);
+		QVERIFY(deck->updateStateFromCurrent(stId));
+		QCOMPARE(deck->isActiveStateDirty(), false);
+
+		deck->clearAll();
+		journal->clearJournal();
+		Q_UNUSED(song);
 	}
 };
 

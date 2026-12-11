@@ -71,8 +71,10 @@ private slots:
 	void pollTelemetry();
 	void onTapTempoClicked();
 	void onFlowFreezeToggled(bool frozen);
+	void onFlowPreviewToggled(bool on);
 	void onExtractFlowToNewLoop();
 	void onExtractFlowToLayer();
+	void onInputDeviceChanged(int index);
 
 private:
 	QWidget* createLoopCard(uint32_t loopId);
@@ -84,6 +86,7 @@ private:
 	void updateMomentaryButtonStyles();
 	void updateMetronomeUi();
 	void updateFlowButtons();
+	void refreshInputDevices();
 
 	QPointer<LoopDeckEngine> m_engine;
 	uint32_t m_selectedLoopId = 0;
@@ -96,6 +99,8 @@ private:
 	// Studio top bar controls
 	QFrame* m_topBarFrame = nullptr;
 	QPushButton* m_playPauseBtn = nullptr;
+	QPushButton* m_playAllBtn = nullptr;
+	QPushButton* m_stopAllBtn = nullptr;
 	QSpinBox* m_bpmSpin = nullptr;
 	QPushButton* m_tapTempoBtn = nullptr;
 	QPushButton* m_metronomeBtn = nullptr;
@@ -109,12 +114,16 @@ private:
 	QPushButton* m_addLoopBtn = nullptr;
 	QLabel* m_statusLabel = nullptr;
 
-	// Live Flow Ribbon strip (audio + MIDI idea stream with bar selection & extraction)
+	// Live Flow Ribbon strip (audio + MIDI idea stream with bar/step selection, preview & extraction)
 	QFrame* m_flowBarFrame = nullptr;
 	QLabel* m_flowStatusBadge = nullptr;
+	QLabel* m_inputLevelDot = nullptr;
+	QComboBox* m_inputDeviceCombo = nullptr;
 	QComboBox* m_flowSpanCombo = nullptr;
+	QComboBox* m_flowSnapCombo = nullptr;
 	QComboBox* m_flowKindCombo = nullptr;
 	QPushButton* m_flowFreezeBtn = nullptr;
+	QPushButton* m_flowPreviewBtn = nullptr;
 	QPushButton* m_flowExtractLoopBtn = nullptr;
 	QPushButton* m_flowExtractLayerBtn = nullptr;
 	QPushButton* m_flowClearSelBtn = nullptr;
@@ -150,10 +159,13 @@ private:
 	// Selected-loop bottom inspector strip
 	QFrame* m_inspectorFrame = nullptr;
 	QLabel* m_inspTitle = nullptr;
+	QPushButton* m_inspAutoLenBtn = nullptr;
+	QSpinBox* m_inspBarsSpin = nullptr;
 	QPushButton* m_inspHalfBtn = nullptr;
 	QPushButton* m_inspDoubleBtn = nullptr;
 	QPushButton* m_inspRevBtn = nullptr;
 	QPushButton* m_inspUndoBtn = nullptr;
+	QPushButton* m_inspPhaseReadoutBtn = nullptr;
 	QCheckBox* m_inspGateCheck = nullptr;
 	QSpinBox* m_inspGateSteps = nullptr;
 	QSpinBox* m_inspGatePulses = nullptr;

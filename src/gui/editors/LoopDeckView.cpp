@@ -27,6 +27,7 @@
 #include <QScrollArea>
 #include <QShortcut>
 #include <QShowEvent>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
 #include <QTimer>
@@ -35,11 +36,14 @@
 #include <algorithm>
 #include <cmath>
 
+#include "AudioDevice.h"
 #include "AudioEngine.h"
 #include "AudioRecorder.h"
 #include "Engine.h"
 #include "FlowRibbonWidget.h"
+#include "GuiApplication.h"
 #include "InstrumentTrack.h"
+#include "MainWindow.h"
 #include "Mixer.h"
 #include "PatternStore.h"
 #include "PhaseRingWidget.h"
@@ -145,7 +149,7 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	m_playPauseBtn = new QPushButton(QStringLiteral("❚❚"), topBar);
 	m_playPauseBtn->setCheckable(true);
 	m_playPauseBtn->setChecked(true);
-	m_playPauseBtn->setFixedWidth(28);
+	m_playPauseBtn->setFixedWidth(26);
 	m_playPauseBtn->setToolTip(tr("Start / pause the Loop Deck beat clock & metronome"));
 	connect(m_playPauseBtn, &QPushButton::toggled, this, [this](bool on) {
 		if (m_updatingUi || !m_engine) { return; }
@@ -154,11 +158,25 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	});
 	topRow->addWidget(m_playPauseBtn);
 
+	m_playAllBtn = new QPushButton(tr("▶ All"), topBar);
+	m_playAllBtn->setToolTip(tr("Play all loops together in locked master phase sync"));
+	connect(m_playAllBtn, &QPushButton::clicked, this, [this]() {
+		if (m_engine) { m_engine->playAllLoops(); }
+	});
+	topRow->addWidget(m_playAllBtn);
+
+	m_stopAllBtn = new QPushButton(tr("■ All"), topBar);
+	m_stopAllBtn->setToolTip(tr("Stop all loops cleanly and reset to Beat 1"));
+	connect(m_stopAllBtn, &QPushButton::clicked, this, [this]() {
+		if (m_engine) { m_engine->stopAllLoops(); }
+	});
+	topRow->addWidget(m_stopAllBtn);
+
 	m_bpmSpin = new QSpinBox(topBar);
 	m_bpmSpin->setRange(30, 300);
 	m_bpmSpin->setValue(120);
 	m_bpmSpin->setSuffix(QStringLiteral(" BPM"));
-	m_bpmSpin->setFixedWidth(84);
+	m_bpmSpin->setFixedWidth(82);
 	m_bpmSpin->setToolTip(tr("Loop Deck & Song tempo (BPM)"));
 	m_bpmSpin->setStyleSheet(QStringLiteral(
 		"QSpinBox { background: #101622; color: #38BDF8; border: 1px solid #263449; border-radius: 4px;"
@@ -211,7 +229,7 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	m_clockCombo->addItem(tr("Locked"), static_cast<int>(LoopClockMode::LockedToSong));
 	m_clockCombo->addItem(tr("Free → Auto-BPM"), static_cast<int>(LoopClockMode::FreeFirstLoopSetsBpm));
 	m_clockCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-	m_clockCombo->setMinimumContentsLength(8);
+	m_clockCombo->setMinimumContentsLength(7);
 	m_clockCombo->setToolTip(tr("Locked follows Song BPM; Free detects BPM from your first recorded loop"));
 	connect(m_clockCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
 		if (m_updatingUi || !m_engine) { return; }
@@ -234,11 +252,11 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	});
 	topRow->addWidget(m_quantCombo);
 
-	m_retroBadge = new QLabel(tr("● Retro 0.0s"), topBar);
+	m_retroBadge = new QLabel(tr("● Retro 0s"), topBar);
 	m_retroBadge->setStyleSheet(QStringLiteral(
 		"background: #14221F; color: #34D399; border: 1px solid #1E463B; border-radius: 4px;"
 		"padding: 2px 6px; font-size: 10px; font-weight: 600;"));
-	m_retroBadge->setToolTip(tr("Always-listening retrospective capture buffer available for Flow extraction & Commit -4b"));
+	m_retroBadge->setToolTip(tr("Always-listening retrospective capture buffer available for Flow extraction & Commit"));
 	topRow->addWidget(m_retroBadge);
 
 	topRow->addStretch(1);
@@ -304,7 +322,7 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 
 	root->addWidget(topBar);
 
-	// 1a-flow. Live Flow Ribbon (Scrolling Audio + MIDI idea stream with bar-snapped extraction)
+	// 1a-flow. Live Flow Ribbon (Scrolling Audio + MIDI idea stream up to 64 bars with snap, preview & extraction)
 	m_flowBarFrame = new QFrame(this);
 	m_flowBarFrame->setObjectName(QStringLiteral("loopFlowBar"));
 	m_flowBarFrame->setStyleSheet(QStringLiteral(
@@ -315,7 +333,7 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 
 	auto* flowHdr = new QHBoxLayout();
 	flowHdr->setContentsMargins(0, 0, 0, 0);
-	flowHdr->setSpacing(6);
+	flowHdr->setSpacing(5);
 
 	m_flowStatusBadge = new QLabel(tr("● FLOW LIVE"), m_flowBarFrame);
 	m_flowStatusBadge->setStyleSheet(QStringLiteral(
@@ -323,12 +341,29 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 		"padding: 2px 7px; font-size: 10px; font-weight: 800;"));
 	flowHdr->addWidget(m_flowStatusBadge);
 
+	m_inputLevelDot = new QLabel(QStringLiteral("● In"), m_flowBarFrame);
+	m_inputLevelDot->setToolTip(tr("Live audio input level indicator"));
+	m_inputLevelDot->setStyleSheet(QStringLiteral(
+		"background: #101622; color: #475569; border: 1px solid #243044; border-radius: 4px;"
+		"padding: 2px 6px; font-size: 10px; font-weight: 700;"));
+	flowHdr->addWidget(m_inputLevelDot);
+
+	m_inputDeviceCombo = new QComboBox(m_flowBarFrame);
+	m_inputDeviceCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	m_inputDeviceCombo->setMinimumContentsLength(8);
+	m_inputDeviceCombo->setMaximumWidth(145);
+	m_inputDeviceCombo->setToolTip(tr("Audio input capture device (auto-connected when Loop Deck opens)"));
+	connect(m_inputDeviceCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &LoopDeckView::onInputDeviceChanged);
+	flowHdr->addWidget(m_inputDeviceCombo);
+
 	m_flowSpanCombo = new QComboBox(m_flowBarFrame);
 	m_flowSpanCombo->addItem(tr("8 Bars"), 8.0);
 	m_flowSpanCombo->addItem(tr("16 Bars"), 16.0);
+	m_flowSpanCombo->addItem(tr("32 Bars"), 32.0);
+	m_flowSpanCombo->addItem(tr("64 Bars"), 64.0);
 	m_flowSpanCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
 	m_flowSpanCombo->setMinimumContentsLength(6);
-	m_flowSpanCombo->setToolTip(tr("Visible Flow Ribbon history length"));
+	m_flowSpanCombo->setToolTip(tr("Visible Flow Ribbon history length (wheel-zoom & Alt-drag pan when frozen)"));
 	connect(m_flowSpanCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
 		if (m_flowRibbon)
 		{
@@ -337,44 +372,69 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	});
 	flowHdr->addWidget(m_flowSpanCombo);
 
+	m_flowSnapCombo = new QComboBox(m_flowBarFrame);
+	m_flowSnapCombo->addItem(tr("Snap: Bar"), static_cast<int>(FlowSnapMode::Bar));
+	m_flowSnapCombo->addItem(tr("Snap: Beat"), static_cast<int>(FlowSnapMode::Beat));
+	m_flowSnapCombo->addItem(tr("Snap: 1/8"), static_cast<int>(FlowSnapMode::Eighth));
+	m_flowSnapCombo->addItem(tr("Snap: 1/16"), static_cast<int>(FlowSnapMode::Sixteenth));
+	m_flowSnapCombo->addItem(tr("Snap: Free"), static_cast<int>(FlowSnapMode::Free));
+	m_flowSnapCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	m_flowSnapCombo->setMinimumContentsLength(8);
+	m_flowSnapCombo->setToolTip(tr("Flow selection snap grid (hold Shift for finer snap)"));
+	connect(m_flowSnapCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+		if (m_flowRibbon)
+		{
+			m_flowRibbon->setSnapMode(static_cast<FlowSnapMode>(m_flowSnapCombo->itemData(idx).toInt()));
+		}
+	});
+	flowHdr->addWidget(m_flowSnapCombo);
+
 	m_flowKindCombo = new QComboBox(m_flowBarFrame);
 	m_flowKindCombo->addItem(tr("Auto"), -1);
 	m_flowKindCombo->addItem(tr("Audio"), 0);
 	m_flowKindCombo->addItem(tr("MIDI"), 1);
 	m_flowKindCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
 	m_flowKindCombo->setMinimumContentsLength(5);
-	m_flowKindCombo->setToolTip(tr("Source type when extracting a new loop from the Flow Ribbon"));
+	m_flowKindCombo->setToolTip(tr("Source type when previewing or extracting a new loop from the Flow Ribbon"));
 	flowHdr->addWidget(m_flowKindCombo);
 
 	m_flowFreezeBtn = new QPushButton(tr("Freeze"), m_flowBarFrame);
 	m_flowFreezeBtn->setCheckable(true);
-	m_flowFreezeBtn->setToolTip(tr("Pause scrolling to scrub & harvest multiple ideas from your jam"));
+	m_flowFreezeBtn->setToolTip(tr("Pause scrolling to zoom, preview & harvest multiple ideas from your jam"));
 	connect(m_flowFreezeBtn, &QPushButton::toggled, this, &LoopDeckView::onFlowFreezeToggled);
 	flowHdr->addWidget(m_flowFreezeBtn);
 
 	flowHdr->addStretch(1);
 
-	m_flowExtractLoopBtn = new QPushButton(tr("+ Loop from Selection"), m_flowBarFrame);
+	m_flowPreviewBtn = new QPushButton(tr("▶ Preview"), m_flowBarFrame);
+	m_flowPreviewBtn->setCheckable(true);
+	m_flowPreviewBtn->setEnabled(false);
+	m_flowPreviewBtn->setToolTip(tr("Audition the selected Flow bars in a loop before extracting (Space)"));
+	connect(m_flowPreviewBtn, &QPushButton::toggled, this, &LoopDeckView::onFlowPreviewToggled);
+	flowHdr->addWidget(m_flowPreviewBtn);
+
+	m_flowExtractLoopBtn = new QPushButton(tr("+ Loop"), m_flowBarFrame);
 	m_flowExtractLoopBtn->setEnabled(false);
 	m_flowExtractLoopBtn->setStyleSheet(QStringLiteral(
 		"QPushButton { background: #0C4A6E; border-color: #38BDF8; color: #E0F2FE; }"
 		"QPushButton:hover { background: #0369A1; }"
 		"QPushButton:disabled { background: #171C26; border-color: #232B3A; color: #5A6578; }"));
-	m_flowExtractLoopBtn->setToolTip(tr("Extract the highlighted bars from the Flow into a brand-new playing Loop Card"));
+	m_flowExtractLoopBtn->setToolTip(tr("Extract the highlighted selection into a new playing Loop Card (phase-locked to master clock)"));
 	connect(m_flowExtractLoopBtn, &QPushButton::clicked, this, &LoopDeckView::onExtractFlowToNewLoop);
 	flowHdr->addWidget(m_flowExtractLoopBtn);
 
 	m_flowExtractLayerBtn = new QPushButton(tr("+ Layer"), m_flowBarFrame);
 	m_flowExtractLayerBtn->setEnabled(false);
-	m_flowExtractLayerBtn->setToolTip(tr("Extract the highlighted bars as an overdub layer on the currently selected Loop Card"));
+	m_flowExtractLayerBtn->setToolTip(tr("Extract the highlighted selection as an overdub layer on the selected Loop Card"));
 	connect(m_flowExtractLayerBtn, &QPushButton::clicked, this, &LoopDeckView::onExtractFlowToLayer);
 	flowHdr->addWidget(m_flowExtractLayerBtn);
 
 	m_flowClearSelBtn = new QPushButton(QStringLiteral("×"), m_flowBarFrame);
-	m_flowClearSelBtn->setFixedWidth(24);
+	m_flowClearSelBtn->setFixedWidth(22);
 	m_flowClearSelBtn->setEnabled(false);
 	m_flowClearSelBtn->setToolTip(tr("Clear Flow selection"));
 	connect(m_flowClearSelBtn, &QPushButton::clicked, this, [this]() {
+		if (m_engine) { m_engine->stopFlowPreview(); }
 		if (m_flowRibbon) { m_flowRibbon->clearSelection(); }
 	});
 	flowHdr->addWidget(m_flowClearSelBtn);
@@ -392,8 +452,19 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 			onFlowFreezeToggled(true);
 		}
 	});
-	connect(m_flowRibbon, &FlowRibbonWidget::selectionChanged, this, [this](bool, double, double) {
+	connect(m_flowRibbon, &FlowRibbonWidget::selectionChanged, this, [this](bool hasSel, double s0, double s1) {
+		if (m_engine && m_engine->isFlowPreviewPlaying())
+		{
+			if (hasSel) { m_engine->updateFlowPreviewBounds(s0, s1); }
+			else { m_engine->stopFlowPreview(); }
+		}
 		updateFlowButtons();
+	});
+	connect(m_flowRibbon, &FlowRibbonWidget::previewToggleRequested, this, [this]() {
+		if (m_flowPreviewBtn && m_flowPreviewBtn->isEnabled())
+		{
+			m_flowPreviewBtn->toggle();
+		}
 	});
 	flowVBox->addWidget(m_flowRibbon);
 
@@ -596,14 +667,31 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	row1->addWidget(m_inspTitle);
 
 	row1->addWidget(new QLabel(tr("Len:"), m_inspectorFrame));
+	m_inspAutoLenBtn = new QPushButton(tr("Auto"), m_inspectorFrame);
+	m_inspAutoLenBtn->setCheckable(true);
+	m_inspAutoLenBtn->setFixedHeight(21);
+	m_inspAutoLenBtn->setToolTip(tr("Open-ended recording: adopt exact played bars instead of cropping to a fixed length"));
+	connect(m_inspAutoLenBtn, &QPushButton::clicked, this, [this](bool on) {
+		if (!m_engine || m_selectedLoopId == 0) { return; }
+		LoopSlotConfig cfg;
+		if (m_engine->getLoopConfig(m_selectedLoopId, cfg))
+		{
+			cfg.autoLength = on;
+			m_engine->updateLoopConfig(m_selectedLoopId, cfg);
+		}
+	});
+	row1->addWidget(m_inspAutoLenBtn);
+
 	auto addLenBtn = [&](const QString& txt, double beats, int steps) {
 		auto* b = new QPushButton(txt, m_inspectorFrame);
 		b->setFixedHeight(21);
+		b->setStyleSheet(QStringLiteral("padding: 2px 6px;"));
 		connect(b, &QPushButton::clicked, this, [this, beats, steps]() {
 			if (!m_engine || m_selectedLoopId == 0) { return; }
 			LoopSlotConfig cfg;
 			if (m_engine->getLoopConfig(m_selectedLoopId, cfg))
 			{
+				cfg.autoLength = false;
 				cfg.lengthBeats = beats;
 				cfg.stepsPerCycle = steps;
 				m_engine->updateLoopConfig(m_selectedLoopId, cfg);
@@ -614,7 +702,29 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	addLenBtn(QStringLiteral("1b"), 4.0, 16);
 	addLenBtn(QStringLiteral("2b"), 8.0, 16);
 	addLenBtn(QStringLiteral("4b"), 16.0, 16);
+	addLenBtn(QStringLiteral("8b"), 32.0, 16);
+	addLenBtn(QStringLiteral("16b"), 64.0, 16);
 	addLenBtn(QStringLiteral("7/16"), 1.75, 7);
+
+	m_inspBarsSpin = new QSpinBox(m_inspectorFrame);
+	m_inspBarsSpin->setRange(1, 64);
+	m_inspBarsSpin->setValue(4);
+	m_inspBarsSpin->setSuffix(QStringLiteral("b"));
+	m_inspBarsSpin->setFixedWidth(54);
+	m_inspBarsSpin->setToolTip(tr("Custom fixed loop length in bars (1–64 Bars)"));
+	connect(m_inspBarsSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int bars) {
+		if (m_updatingUi || !m_engine || m_selectedLoopId == 0) { return; }
+		LoopSlotConfig cfg;
+		if (m_engine->getLoopConfig(m_selectedLoopId, cfg))
+		{
+			const int bpb = std::max(1, m_engine->beatsPerBar());
+			cfg.autoLength = false;
+			cfg.lengthBeats = static_cast<double>(bars * bpb);
+			cfg.stepsPerCycle = std::clamp(bars * bpb * 4, 4, 64);
+			m_engine->updateLoopConfig(m_selectedLoopId, cfg);
+		}
+	});
+	row1->addWidget(m_inspBarsSpin);
 
 	m_inspHalfBtn = new QPushButton(QStringLiteral("1/2x"), m_inspectorFrame);
 	m_inspHalfBtn->setCheckable(true);
@@ -669,9 +779,55 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 
 	auto* row2 = new QHBoxLayout();
 	row2->setContentsMargins(0, 0, 0, 0);
-	row2->setSpacing(6);
+	row2->setSpacing(5);
 
-	m_inspGateCheck = new QCheckBox(tr("Euclidean Gate"), m_inspectorFrame);
+	// Non-destructive Phase Slip / Rotate + Master Sync controls
+	row2->addWidget(new QLabel(tr("Phase:"), m_inspectorFrame));
+	auto addPhaseBtn = [&](const QString& txt, double deltaBeats, const QString& tip) {
+		auto* b = new QPushButton(txt, m_inspectorFrame);
+		b->setFixedHeight(21);
+		b->setStyleSheet(QStringLiteral("padding: 2px 6px;"));
+		b->setToolTip(tip);
+		connect(b, &QPushButton::clicked, this, [this, deltaBeats]() {
+			if (m_engine && m_selectedLoopId != 0)
+			{
+				m_engine->nudgeLoopPhase(m_selectedLoopId, deltaBeats);
+			}
+		});
+		row2->addWidget(b);
+	};
+	addPhaseBtn(tr("◀ Beat"), 1.0, tr("Shift loop audio/MIDI 1 beat earlier (moves start forward by 1 beat)"));
+	addPhaseBtn(tr("◀ Step"), 0.25, tr("Shift loop audio/MIDI 1/16th step earlier"));
+
+	m_inspPhaseReadoutBtn = new QPushButton(QStringLiteral("0.00b"), m_inspectorFrame);
+	m_inspPhaseReadoutBtn->setFixedHeight(21);
+	m_inspPhaseReadoutBtn->setToolTip(tr("Current circular phase offset (click to reset to 0)"));
+	m_inspPhaseReadoutBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #101622; color: #38BDF8; border: 1px solid #263449; padding: 2px 6px; font-weight: 700; }"));
+	connect(m_inspPhaseReadoutBtn, &QPushButton::clicked, this, [this]() {
+		if (m_engine && m_selectedLoopId != 0)
+		{
+			m_engine->setLoopPhaseOffset(m_selectedLoopId, 0.0);
+		}
+	});
+	row2->addWidget(m_inspPhaseReadoutBtn);
+
+	addPhaseBtn(tr("Step ▶"), -0.25, tr("Shift loop audio/MIDI 1/16th step later"));
+	addPhaseBtn(tr("Beat ▶"), -1.0, tr("Shift loop audio/MIDI 1 beat later"));
+
+	auto* syncPhaseBtn = new QPushButton(tr("Sync"), m_inspectorFrame);
+	syncPhaseBtn->setFixedHeight(21);
+	syncPhaseBtn->setToolTip(tr("Re-lock this loop's playhead directly to the master bar clock"));
+	connect(syncPhaseBtn, &QPushButton::clicked, this, [this]() {
+		if (m_engine && m_selectedLoopId != 0)
+		{
+			m_engine->syncLoopPhase(m_selectedLoopId);
+		}
+	});
+	row2->addWidget(syncPhaseBtn);
+
+	m_inspGateCheck = new QCheckBox(tr("Gate"), m_inspectorFrame);
+	m_inspGateCheck->setToolTip(tr("Real-time Euclidean rhythmic gate"));
 	connect(m_inspGateCheck, &QCheckBox::toggled, this, [this](bool on) {
 		if (m_updatingUi || !m_engine || m_selectedLoopId == 0) { return; }
 		LoopSlotConfig cfg;
@@ -683,10 +839,10 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	});
 	row2->addWidget(m_inspGateCheck);
 
-	row2->addWidget(new QLabel(tr("Steps"), m_inspectorFrame));
 	m_inspGateSteps = new QSpinBox(m_inspectorFrame);
 	m_inspGateSteps->setRange(2, 16);
-	m_inspGateSteps->setFixedWidth(44);
+	m_inspGateSteps->setFixedWidth(42);
+	m_inspGateSteps->setToolTip(tr("Euclidean Gate steps"));
 	connect(m_inspGateSteps, qOverload<int>(&QSpinBox::valueChanged), this, [this](int v) {
 		if (m_updatingUi || !m_engine || m_selectedLoopId == 0) { return; }
 		LoopSlotConfig cfg;
@@ -699,10 +855,10 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	});
 	row2->addWidget(m_inspGateSteps);
 
-	row2->addWidget(new QLabel(tr("Hits"), m_inspectorFrame));
 	m_inspGatePulses = new QSpinBox(m_inspectorFrame);
 	m_inspGatePulses->setRange(1, 16);
-	m_inspGatePulses->setFixedWidth(44);
+	m_inspGatePulses->setFixedWidth(42);
+	m_inspGatePulses->setToolTip(tr("Euclidean Gate active pulses"));
 	connect(m_inspGatePulses, qOverload<int>(&QSpinBox::valueChanged), this, [this](int v) {
 		if (m_updatingUi || !m_engine || m_selectedLoopId == 0) { return; }
 		LoopSlotConfig cfg;
@@ -723,7 +879,7 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	});
 	row2->addWidget(m_inspExportBtn);
 
-	m_inspExportLanesBtn = new QPushButton(tr("Export Take Lanes"), m_inspectorFrame);
+	m_inspExportLanesBtn = new QPushButton(tr("Export Lanes"), m_inspectorFrame);
 	m_inspExportLanesBtn->setFixedHeight(21);
 	connect(m_inspExportLanesBtn, &QPushButton::clicked, this, [this]() {
 		if (m_engine && m_selectedLoopId != 0) { m_engine->exportLoopToSong(m_selectedLoopId, TimePos(0), true, 1); }
@@ -753,12 +909,20 @@ void LoopDeckView::setEngine(LoopDeckEngine* engine)
 
 	if (m_engine)
 	{
-		connect(m_engine, &LoopDeckEngine::deckChanged, this, &LoopDeckView::rebuildDeck);
+		connect(m_engine, &LoopDeckEngine::deckChanged, this, [this]() {
+			rebuildDeck();
+			if (m_engine && !m_engine->states().empty()) { rebuildStatesStrip(); }
+		});
 		connect(m_engine, &LoopDeckEngine::statesChanged, this, &LoopDeckView::rebuildStatesStrip);
 		connect(m_engine, &LoopDeckEngine::momentaryChanged, this, [this](int, bool) { updateMomentaryButtonStyles(); });
 		connect(m_engine, &LoopDeckEngine::midiLearnChanged, this, &LoopDeckView::updateMidiLearnBanner);
 		connect(m_engine, &LoopDeckEngine::metronomeChanged, this, [this](bool) { updateMetronomeUi(); });
-		connect(m_engine, &LoopDeckEngine::loopStateChanged, this, [this](uint32_t) { pollTelemetry(); refreshInspector(); });
+		connect(m_engine, &LoopDeckEngine::flowPreviewChanged, this, [this](bool) { updateFlowButtons(); });
+		connect(m_engine, &LoopDeckEngine::loopStateChanged, this, [this](uint32_t) {
+			pollTelemetry();
+			refreshInspector();
+			if (m_engine && !m_engine->states().empty()) { rebuildStatesStrip(); }
+		});
 		connect(m_engine, &LoopDeckEngine::printToSongChanged, this, [this](bool on) {
 			m_updatingUi = true;
 			if (m_printBtn) { m_printBtn->setChecked(on); }
@@ -815,6 +979,7 @@ void LoopDeckView::setStageMode(bool on)
 	if (m_stageHeader) { m_stageHeader->setVisible(on); }
 	if (m_statusLabel && on) { m_statusLabel->hide(); }
 	if (m_inspectorFrame && on) { m_inspectorFrame->hide(); }
+	if (on && m_engine && m_engine->isFlowPreviewPlaying()) { m_engine->stopFlowPreview(); }
 
 	rebuildStatesStrip();
 	updateMomentaryButtonStyles();
@@ -844,6 +1009,8 @@ void LoopDeckView::setTunerEnabled(bool on)
 void LoopDeckView::showEvent(QShowEvent* event)
 {
 	QWidget::showEvent(event);
+	// Auto-connect live audio capture and enable rolling buffer as soon as the user opens Loop Deck
+	refreshInputDevices();
 	if (m_engine) { m_engine->setDeckOpen(true); }
 	if (m_pollTimer) { m_pollTimer->start(); }
 	pollTelemetry();
@@ -854,6 +1021,7 @@ void LoopDeckView::hideEvent(QHideEvent* event)
 	if (m_pollTimer) { m_pollTimer->stop(); }
 	if (m_engine)
 	{
+		if (m_engine->isFlowPreviewPlaying()) { m_engine->stopFlowPreview(); }
 		if (m_engine->isMidiLearning()) { m_engine->cancelMidiLearn(); }
 		if (m_engine->isMomentaryActive(LoopMomentaryModifier::Fill))
 		{
@@ -1104,6 +1272,14 @@ QWidget* LoopDeckView::createLoopCard(uint32_t loopId)
 		m_selectedLoopId = loopId;
 		showCardContextMenu(loopId, gp);
 	});
+	connect(ring, &PhaseRingWidget::phaseOffsetDragged, this, [this, loopId](double frac) {
+		if (!m_engine) { return; }
+		LoopSlotConfig c;
+		if (m_engine->getLoopConfig(loopId, c))
+		{
+			m_engine->setLoopPhaseOffset(loopId, frac * c.lengthBeats);
+		}
+	});
 	m_ringWidgets.insert(loopId, ring);
 	ringRow->addStretch(1);
 	ringRow->addWidget(ring);
@@ -1179,9 +1355,9 @@ QWidget* LoopDeckView::createLoopCard(uint32_t loopId)
 	{
 		auto* commitBtn = new QPushButton(tr("Commit"), card);
 		commitBtn->setFixedHeight(22);
-		commitBtn->setToolTip(tr("Retrospective capture: commit the last 2 / 4 / 8 bars into this loop"));
+		commitBtn->setToolTip(tr("Retrospective capture: commit the last 2 / 4 / 8 / 16 bars into this loop"));
 		auto* commitMenu = new QMenu(commitBtn);
-		for (double bars : {1.0, 2.0, 4.0, 8.0})
+		for (double bars : {1.0, 2.0, 4.0, 8.0, 16.0})
 		{
 			commitMenu->addAction(tr("Commit last %1 bar(s)").arg(bars), this, [this, loopId, bars]() {
 				if (m_engine) { m_engine->commitRetrospective(loopId, bars); }
@@ -1205,7 +1381,7 @@ QWidget* LoopDeckView::createLayerPill(uint32_t loopId, const AudioLoopLayer& la
 
 	auto* row = new QHBoxLayout(pill);
 	row->setContentsMargins(5, 2, 4, 2);
-	row->setSpacing(4);
+	row->setSpacing(3);
 
 	auto* muteDot = new QPushButton(layer.muted ? QStringLiteral("○") : QStringLiteral("●"), pill);
 	muteDot->setFixedSize(16, 16);
@@ -1224,25 +1400,56 @@ QWidget* LoopDeckView::createLayerPill(uint32_t loopId, const AudioLoopLayer& la
 	else if (layer.speedRatio > 1.5f) { labelTxt += QStringLiteral(" ·2x"); }
 
 	auto* nameLbl = new QLabel(labelTxt, pill);
+	nameLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 	nameLbl->setStyleSheet(QStringLiteral("color: %1; font-size: 10px; font-weight: 600;")
 		.arg(layer.muted ? QStringLiteral("#64748B") : QStringLiteral("#E2E8F0")));
 
 	auto* gainSlider = new QSlider(Qt::Horizontal, pill);
 	gainSlider->setRange(0, 150);
 	gainSlider->setValue(static_cast<int>(std::lround(layer.gain * 100.0f)));
-	gainSlider->setFixedWidth(48);
+	gainSlider->setFixedWidth(40);
 	gainSlider->setToolTip(tr("Layer volume trim"));
 	connect(gainSlider, &QSlider::valueChanged, this, [this, loopId, layerId](int v) {
 		if (m_engine) { m_engine->setLayerGain(loopId, layerId, static_cast<float>(v) / 100.0f); }
 	});
 
+	auto* editBtn = new QPushButton(QStringLiteral("↗"), pill);
+	editBtn->setFixedSize(16, 16);
+	editBtn->setToolTip(tr("Open audio layer in Audio Editor (live write-back with Undo/Redo)"));
+	editBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: transparent; border: none; color: #7DD3FC; padding: 0; font-weight: 700; }"
+		"QPushButton:hover { color: #FFFFFF; }"));
+	connect(editBtn, &QPushButton::clicked, this, [this, loopId, layerId]() {
+		if (m_engine && getGUI() && getGUI()->mainWindow())
+		{
+			getGUI()->mainWindow()->showAudioToolsForLoopLayer(m_engine.data(), loopId, layerId);
+		}
+	});
+
 	auto* menuBtn = new QPushButton(QStringLiteral("⋯"), pill);
-	menuBtn->setFixedSize(18, 16);
+	menuBtn->setFixedSize(16, 16);
 	menuBtn->setStyleSheet(QStringLiteral(
 		"QPushButton { background: transparent; border: none; color: #94A3B8; padding: 0; font-weight: 700; }"
 		"QPushButton:hover { color: #FFFFFF; }"
 		"QPushButton::menu-indicator { image: none; width: 0px; }"));
 	auto* lMenu = new QMenu(menuBtn);
+	lMenu->addAction(tr("Open in Audio Editor..."), this, [this, loopId, layerId]() {
+		if (m_engine && getGUI() && getGUI()->mainWindow())
+		{
+			getGUI()->mainWindow()->showAudioToolsForLoopLayer(m_engine.data(), loopId, layerId);
+		}
+	});
+	lMenu->addSeparator();
+	lMenu->addAction(tr("Slip Layer Earlier (-1 Step)"), this, [this, loopId, layerId]() {
+		if (m_engine) { m_engine->nudgeLayerPhase(loopId, layerId, 0.25); }
+	});
+	lMenu->addAction(tr("Slip Layer Later (+1 Step)"), this, [this, loopId, layerId]() {
+		if (m_engine) { m_engine->nudgeLayerPhase(loopId, layerId, -0.25); }
+	});
+	lMenu->addAction(tr("Reset Layer Phase (0)"), this, [this, loopId, layerId]() {
+		if (m_engine) { m_engine->setLayerPhaseOffset(loopId, layerId, 0.0); }
+	});
+	lMenu->addSeparator();
 	lMenu->addAction(layer.reversed ? tr("Un-Reverse Layer") : tr("Reverse Layer"), this,
 		[this, loopId, layerId, nextRev = !layer.reversed]() {
 			if (m_engine) { m_engine->setLayerReversed(loopId, layerId, nextRev); }
@@ -1268,6 +1475,7 @@ QWidget* LoopDeckView::createLayerPill(uint32_t loopId, const AudioLoopLayer& la
 	row->addWidget(muteDot);
 	row->addWidget(nameLbl, 1);
 	row->addWidget(gainSlider);
+	row->addWidget(editBtn);
 	row->addWidget(menuBtn);
 	return pill;
 }
@@ -1295,6 +1503,7 @@ QWidget* LoopDeckView::createMidiLayerPill(uint32_t loopId, const MidiLoopLayer&
 	});
 
 	auto* nameLbl = new QLabel(QStringLiteral("%1 (%2n)").arg(layer.name).arg(layer.notes.size()), pill);
+	nameLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 	nameLbl->setStyleSheet(QStringLiteral("color: %1; font-size: 10px; font-weight: 600;")
 		.arg(layer.muted ? QStringLiteral("#64748B") : QStringLiteral("#E2E8F0")));
 
@@ -1326,6 +1535,8 @@ void LoopDeckView::showCardContextMenu(uint32_t loopId, const QPoint& globalPos)
 	QMenu menu(this);
 	menu.addAction(tr("Toggle Mute"), this, [this, loopId]() { m_engine->toggleMute(loopId); });
 	menu.addAction(tr("Stop Loop"), this, [this, loopId]() { m_engine->stopLoop(loopId); });
+	menu.addAction(tr("Sync Phase to Master Clock"), this, [this, loopId]() { m_engine->syncLoopPhase(loopId); });
+	menu.addAction(tr("Reset Phase Offset (0)"), this, [this, loopId]() { m_engine->setLoopPhaseOffset(loopId, 0.0); });
 	menu.addAction(tr("Undo Last Layer"), this, [this, loopId]() { m_engine->undoLastLayer(loopId); });
 	menu.addAction(tr("Clear All Layers"), this, [this, loopId]() { m_engine->clearLoop(loopId); });
 	menu.addSeparator();
@@ -1361,10 +1572,15 @@ void LoopDeckView::rebuildStatesStrip()
 		.arg(m_stageMode ? 12 : 10));
 	m_statesRow->addWidget(lbl);
 
+	uint32_t activeId = 0;
+	QString activeName;
+	bool activeDirty = false;
+
 	if (m_engine)
 	{
-		const uint32_t activeId = m_engine->activeStateId();
+		activeId = m_engine->activeStateId();
 		const uint32_t queuedId = m_engine->queuedStateId();
+		activeDirty = (activeId != 0) && m_engine->isActiveStateDirty();
 		const auto stList = m_engine->states();
 
 		for (const auto& st : stList)
@@ -1372,9 +1588,11 @@ void LoopDeckView::rebuildStatesStrip()
 			const uint32_t stId = st.id;
 			const bool isActive = (stId == activeId);
 			const bool isQueued = (stId == queuedId);
+			if (isActive) { activeName = st.name; }
+
 			QString text = st.name;
 			if (isQueued) { text = QStringLiteral("◌ %1").arg(st.name); }
-			else if (isActive) { text = QStringLiteral("● %1").arg(st.name); }
+			else if (isActive) { text = activeDirty ? QStringLiteral("● %1*").arg(st.name) : QStringLiteral("● %1").arg(st.name); }
 
 			auto* btn = new QPushButton(text, m_statesBar);
 			btn->setObjectName(QStringLiteral("loopStatePill"));
@@ -1389,7 +1607,10 @@ void LoopDeckView::rebuildStatesStrip()
 			else if (isActive)
 			{
 				btn->setStyleSheet(QStringLiteral(
-					"QPushButton { background: #0F3528; color: #34D399; border: 1px solid #10B981; font-size: %1px; font-weight: 700; padding: 2px 9px; }")
+					"QPushButton { background: %1; color: %2; border: 1px solid %3; font-size: %4px; font-weight: 700; padding: 2px 9px; }")
+					.arg(activeDirty ? QStringLiteral("#3B2608") : QStringLiteral("#0F3528"),
+						 activeDirty ? QStringLiteral("#FCD34D") : QStringLiteral("#34D399"),
+						 activeDirty ? QStringLiteral("#F59E0B") : QStringLiteral("#10B981"))
 					.arg(m_stageMode ? 12 : 10));
 			}
 			else
@@ -1418,9 +1639,30 @@ void LoopDeckView::rebuildStatesStrip()
 
 	if (!m_stageMode)
 	{
-		auto* addStBtn = new QPushButton(tr("+ Save State"), m_statesBar);
+		if (activeId != 0 && !activeName.isEmpty())
+		{
+			auto* saveBtn = new QPushButton(tr("Save \"%1\"").arg(activeName), m_statesBar);
+			saveBtn->setObjectName(QStringLiteral("saveActiveStateBtn"));
+			saveBtn->setFixedHeight(22);
+			saveBtn->setEnabled(activeDirty);
+			saveBtn->setToolTip(activeDirty
+				? tr("Save current loop mutes, layer toggles, and transforms into \"%1\"").arg(activeName)
+				: tr("\"%1\" already matches the current loops").arg(activeName));
+			if (activeDirty)
+			{
+				saveBtn->setStyleSheet(QStringLiteral(
+					"QPushButton { background: #92400E; color: #FEF3C7; border: 1px solid #F59E0B; font-size: 10px; font-weight: 800; padding: 2px 9px; }"
+					"QPushButton:hover { background: #B45309; }"));
+			}
+			connect(saveBtn, &QPushButton::clicked, this, [this, activeId]() {
+				if (m_engine) { m_engine->updateStateFromCurrent(activeId); }
+			});
+			m_statesRow->addWidget(saveBtn);
+		}
+
+		auto* addStBtn = new QPushButton(tr("+ New State"), m_statesBar);
 		addStBtn->setFixedHeight(22);
-		addStBtn->setToolTip(tr("Snapshot current active loops, layer mutes, gains, and transforms as a recallable State"));
+		addStBtn->setToolTip(tr("Create a new named State (Intro / Verse / Chorus / Bridge) from the current loops & layers"));
 		connect(addStBtn, &QPushButton::clicked, this, [this]() {
 			if (m_engine) { m_engine->captureState(); }
 		});
@@ -1522,7 +1764,22 @@ void LoopDeckView::refreshInspector()
 	}
 
 	m_updatingUi = true;
-	m_inspTitle->setText(QStringLiteral("%1 · %2").arg(cfg.name, formatCycleBadge(cfg.lengthBeats, m_engine->beatsPerBar())));
+	const int bpb = std::max(1, m_engine->beatsPerBar());
+	m_inspTitle->setText(QStringLiteral("%1 · %2").arg(cfg.name, formatCycleBadge(cfg.lengthBeats, bpb)));
+	if (m_inspAutoLenBtn) { m_inspAutoLenBtn->setChecked(cfg.autoLength); }
+	if (m_inspBarsSpin && !m_inspBarsSpin->hasFocus())
+	{
+		const int barsVal = std::clamp(static_cast<int>(std::lround(cfg.lengthBeats / static_cast<double>(bpb))), 1, 64);
+		m_inspBarsSpin->setValue(barsVal);
+	}
+	if (m_inspPhaseReadoutBtn)
+	{
+		const double off = cfg.phaseOffsetBeats;
+		const QString pTxt = (off < 0.005)
+			? QStringLiteral("0.00b")
+			: QStringLiteral("%1b").arg(off, 0, 'f', 2);
+		m_inspPhaseReadoutBtn->setText(pTxt);
+	}
 	m_inspHalfBtn->setChecked(cfg.speedRatio < 0.75f);
 	m_inspDoubleBtn->setChecked(cfg.speedRatio > 1.5f);
 	m_inspRevBtn->setChecked(cfg.reversed);
@@ -1578,7 +1835,15 @@ void LoopDeckView::updateFlowButtons()
 {
 	const bool hasSel = m_flowRibbon && m_flowRibbon->hasSelection();
 	const bool frozen = m_flowRibbon && m_flowRibbon->isFrozen();
+	const bool previewing = m_engine && m_engine->isFlowPreviewPlaying();
 
+	if (m_flowPreviewBtn)
+	{
+		QSignalBlocker b(m_flowPreviewBtn);
+		m_flowPreviewBtn->setEnabled(hasSel);
+		m_flowPreviewBtn->setChecked(previewing && hasSel);
+		m_flowPreviewBtn->setText(previewing ? tr("■ Stop") : tr("▶ Preview"));
+	}
 	if (m_flowExtractLoopBtn) { m_flowExtractLoopBtn->setEnabled(hasSel); }
 	if (m_flowExtractLayerBtn) { m_flowExtractLayerBtn->setEnabled(hasSel && m_selectedLoopId != 0); }
 	if (m_flowClearSelBtn) { m_flowClearSelBtn->setEnabled(hasSel); }
@@ -1586,7 +1851,7 @@ void LoopDeckView::updateFlowButtons()
 	{
 		if (frozen)
 		{
-			m_flowStatusBadge->setText(tr("❄ FLOW FROZEN"));
+			m_flowStatusBadge->setText(previewing ? tr("▶ PREVIEWING") : tr("❄ FLOW FROZEN"));
 			m_flowStatusBadge->setStyleSheet(QStringLiteral(
 				"background: #0C3654; color: #7DD3FC; border: 1px solid #38BDF8; border-radius: 4px;"
 				"padding: 2px 7px; font-size: 10px; font-weight: 800;"));
@@ -1598,6 +1863,63 @@ void LoopDeckView::updateFlowButtons()
 				"background: #102A22; color: #34D399; border: 1px solid #1E5A46; border-radius: 4px;"
 				"padding: 2px 7px; font-size: 10px; font-weight: 800;"));
 		}
+	}
+}
+
+void LoopDeckView::refreshInputDevices()
+{
+	if (!m_inputDeviceCombo) { return; }
+	QSignalBlocker b(m_inputDeviceCombo);
+	m_inputDeviceCombo->clear();
+
+	AudioEngine* ae = Engine::audioEngine();
+	AudioDevice* dev = ae ? ae->audioDev() : nullptr;
+	if (!ae || !dev)
+	{
+		m_inputDeviceCombo->addItem(tr("No Input"), QString());
+		m_inputDeviceCombo->setEnabled(false);
+		return;
+	}
+
+	// Auto-connect capture stream so audio flows into Loop Deck without needing to open Audio Recorder first
+	if (!dev->supportsCapture())
+	{
+		dev->ensureCaptureReady();
+	}
+	if (AudioRecorder* rec = ae->audioRecorder(); rec && !rec->isRetroCaptureEnabled())
+	{
+		rec->setRetroCaptureEnabled(true);
+	}
+
+	const QStringList devices = dev->availableCaptureDevices();
+	const bool capReady = dev->supportsCapture();
+	m_inputDeviceCombo->setEnabled(capReady || !devices.isEmpty());
+	m_inputDeviceCombo->addItem(capReady ? tr("Default Input") : tr("Input Offline"), QString());
+	const QString currentDev = dev->currentCaptureDevice();
+	int activeIdx = 0;
+	for (const QString& d : devices)
+	{
+		m_inputDeviceCombo->addItem(d, d);
+		if (!currentDev.isEmpty() && d == currentDev)
+		{
+			activeIdx = m_inputDeviceCombo->count() - 1;
+		}
+	}
+	m_inputDeviceCombo->setCurrentIndex(activeIdx);
+}
+
+void LoopDeckView::onInputDeviceChanged(int index)
+{
+	if (!m_inputDeviceCombo || index < 0) { return; }
+	AudioEngine* ae = Engine::audioEngine();
+	AudioDevice* dev = ae ? ae->audioDev() : nullptr;
+	if (!dev) { return; }
+	const QString devName = m_inputDeviceCombo->itemData(index).toString();
+	QString err;
+	if (!dev->setCaptureDevice(devName, &err) && !err.isEmpty() && m_statusLabel)
+	{
+		m_statusLabel->setText(tr("Input error: %1").arg(err));
+		m_statusLabel->setVisible(!m_stageMode);
 	}
 }
 
@@ -1650,7 +1972,27 @@ void LoopDeckView::onFlowFreezeToggled(bool frozen)
 	}
 	else
 	{
+		m_engine->stopFlowPreview();
 		m_flowRibbon->unfreeze();
+	}
+	updateFlowButtons();
+}
+
+void LoopDeckView::onFlowPreviewToggled(bool on)
+{
+	if (!m_engine || !m_flowRibbon) { return; }
+	if (on && m_flowRibbon->hasSelection())
+	{
+		const FlowSnapshot& snap = m_flowRibbon->frozenSnapshot();
+		const int kindMode = m_flowKindCombo ? m_flowKindCombo->currentData().toInt() : -1;
+		if (!m_engine->startFlowPreview(snap, m_flowRibbon->selectionStartBeat(), m_flowRibbon->selectionEndBeat(), kindMode))
+		{
+			updateFlowButtons();
+		}
+	}
+	else
+	{
+		m_engine->stopFlowPreview();
 	}
 	updateFlowButtons();
 }
@@ -1660,6 +2002,7 @@ void LoopDeckView::onExtractFlowToNewLoop()
 	if (!m_engine || !m_flowRibbon || !m_flowRibbon->hasSelection()) { return; }
 	const FlowSnapshot& snap = m_flowRibbon->frozenSnapshot();
 	if (!snap.valid()) { return; }
+	m_engine->stopFlowPreview();
 	const int kindMode = m_flowKindCombo ? m_flowKindCombo->currentData().toInt() : -1;
 	const uint32_t newId = m_engine->extractFlowToNewLoop(
 		snap, m_flowRibbon->selectionStartBeat(), m_flowRibbon->selectionEndBeat(), kindMode);
@@ -1674,6 +2017,7 @@ void LoopDeckView::onExtractFlowToLayer()
 	if (!m_engine || !m_flowRibbon || !m_flowRibbon->hasSelection() || m_selectedLoopId == 0) { return; }
 	const FlowSnapshot& snap = m_flowRibbon->frozenSnapshot();
 	if (!snap.valid()) { return; }
+	m_engine->stopFlowPreview();
 	m_engine->extractFlowToLoopLayer(
 		m_selectedLoopId, snap, m_flowRibbon->selectionStartBeat(), m_flowRibbon->selectionEndBeat());
 }
@@ -1721,29 +2065,58 @@ void LoopDeckView::pollTelemetry()
 	if (rec && m_retroBadge)
 	{
 		const double sec = rec->retroAvailableSeconds();
-		m_retroBadge->setText(tr("● Retro %1s").arg(sec, 0, 'f', 1));
+		m_retroBadge->setText(sec >= 100.0
+			? tr("● Retro %1s").arg(static_cast<int>(std::lround(sec)))
+			: tr("● Retro %1s").arg(sec, 0, 'f', 1));
 	}
 
-	// Update Live Flow Ribbon waveform peaks + recent MIDI notes (skipped when frozen or in Stage Mode)
-	if (m_flowRibbon && !m_stageMode && !m_flowRibbon->isFrozen())
+	// Update live audio input level dot on Flow bar
+	if (m_inputLevelDot && !m_stageMode)
 	{
-		const double winBars = m_flowRibbon->windowBars();
-		const double winBeats = winBars * static_cast<double>(bpb);
-		double winEndBeat = m_engine->masterBeat();
-		auto midiNotes = m_engine->recentFlowMidiNotes(winBeats, &winEndBeat);
-
-		std::vector<float> audioPeaks;
+		const bool capReady = Engine::audioEngine() && Engine::audioEngine()->audioDev()
+			&& Engine::audioEngine()->audioDev()->supportsCapture();
+		float inPk = 0.0f;
 		if (rec)
 		{
-			const sample_rate_t sr = (Engine::audioEngine() && Engine::audioEngine()->inputSampleRate() > 0)
-				? Engine::audioEngine()->inputSampleRate()
-				: 48000;
-			const double winSec = (winBeats / std::max(20.0, static_cast<double>(bpm))) * 60.0;
-			const f_cnt_t winFrames = std::max<f_cnt_t>(
-				256, static_cast<f_cnt_t>(std::llround(winSec * static_cast<double>(sr))));
-			rec->computeRetrospectivePeaks(audioPeaks, 220, winFrames);
+			inPk = std::max(rec->inputPeakLeft(), rec->inputPeakRight());
 		}
-		m_flowRibbon->updateLiveData(std::move(audioPeaks), std::move(midiNotes), winEndBeat, bpb);
+		QString dotCol = QStringLiteral("#475569");
+		if (!capReady) { dotCol = QStringLiteral("#64748B"); }
+		else if (inPk > 0.88f) { dotCol = QStringLiteral("#EF4444"); }
+		else if (inPk > 0.02f) { dotCol = QStringLiteral("#10B981"); }
+		else { dotCol = QStringLiteral("#0F766E"); }
+		m_inputLevelDot->setStyleSheet(QStringLiteral(
+			"background: #101622; color: %1; border: 1px solid #243044; border-radius: 4px;"
+			"padding: 2px 6px; font-size: 10px; font-weight: 700;").arg(dotCol));
+	}
+
+	// Update Live Flow Ribbon waveform peaks + recent MIDI notes, or Preview playhead when frozen
+	if (m_flowRibbon && !m_stageMode)
+	{
+		if (!m_flowRibbon->isFrozen())
+		{
+			const double winBars = m_flowRibbon->windowBars();
+			const double winBeats = winBars * static_cast<double>(bpb);
+			double winEndBeat = m_engine->masterBeat();
+			auto midiNotes = m_engine->recentFlowMidiNotes(winBeats, &winEndBeat);
+
+			std::vector<float> audioPeaks;
+			if (rec)
+			{
+				const sample_rate_t sr = (Engine::audioEngine() && Engine::audioEngine()->inputSampleRate() > 0)
+					? Engine::audioEngine()->inputSampleRate()
+					: 48000;
+				const double winSec = (winBeats / std::max(20.0, static_cast<double>(bpm))) * 60.0;
+				const f_cnt_t winFrames = std::max<f_cnt_t>(
+					256, static_cast<f_cnt_t>(std::llround(winSec * static_cast<double>(sr))));
+				rec->computeRetrospectivePeaks(audioPeaks, 260, winFrames);
+			}
+			m_flowRibbon->updateLiveData(std::move(audioPeaks), std::move(midiNotes), winEndBeat, bpb);
+		}
+		else
+		{
+			m_flowRibbon->setPreviewPlayhead(m_engine->isFlowPreviewPlaying(), m_engine->flowPreviewPhase());
+		}
 	}
 
 	for (auto it = m_ringWidgets.begin(); it != m_ringWidgets.end(); ++it)

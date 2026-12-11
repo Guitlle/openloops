@@ -23,6 +23,7 @@ class QTimer;
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -66,8 +67,11 @@ class LMMS_EXPORT AudioRecorder : public QObject
 public:
 	static constexpr size_t kDiskRingCapacity = 262144; // 2^18 frames (~5.46s @ 48 kHz)
 	static constexpr size_t kDiskRingMask = kDiskRingCapacity - 1;
-	static constexpr size_t kRetroRingCapacity = 2097152; // 2^21 frames (~43.7s @ 48 kHz / 47.5s @ 44.1 kHz)
+	static constexpr size_t kRetroRingCapacity = 16777216; // 2^24 frames (~349.5s / 5.8 min @ 48 kHz -> 64+ bars even @ 50 BPM)
 	static constexpr size_t kRetroRingMask = kRetroRingCapacity - 1;
+	static constexpr size_t kRetroPeakBucketFrames = 512;
+	static constexpr size_t kRetroPeakCapacity = kRetroRingCapacity / kRetroPeakBucketFrames;
+	static constexpr size_t kRetroPeakMask = kRetroPeakCapacity - 1;
 	static constexpr size_t kLiveOverviewBuckets = 256;
 
 	explicit AudioRecorder(QObject* parent = nullptr);
@@ -211,10 +215,13 @@ private:
 	alignas(64) std::atomic<size_t> m_ringWrite{0};
 	alignas(64) std::atomic<size_t> m_ringRead{0};
 
-	// Pre-allocated lock-free rolling retrospective capture buffer
+	// Lazily allocated lock-free rolling retrospective capture buffer + 512-frame peak cache
+	mutable std::mutex m_retroAllocMutex;
 	std::vector<SampleFrame> m_retroRing;
+	std::vector<float> m_retroPeakRing;
 	alignas(64) std::atomic<uint64_t> m_retroWritePos{0};
-	std::atomic<bool> m_retroEnabled{true};
+	std::atomic<bool> m_retroReady{false};
+	std::atomic<bool> m_retroEnabled{false};
 
 	// Pre-allocated live monitoring scratch buffer (for AudioEngine period)
 	std::vector<SampleFrame> m_monitorBuffer;

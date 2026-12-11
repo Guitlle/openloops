@@ -23,6 +23,15 @@
 namespace lmms::gui
 {
 
+enum class FlowSnapMode : int
+{
+	Bar = 0,
+	Beat = 1,
+	Eighth = 2,
+	Sixteenth = 3,
+	Free = 4
+};
+
 class LMMS_EXPORT FlowRibbonWidget : public QWidget
 {
 	Q_OBJECT
@@ -33,6 +42,9 @@ public:
 	void setWindowBars(double bars);
 	double windowBars() const noexcept { return m_windowBars; }
 
+	void setSnapMode(FlowSnapMode mode);
+	FlowSnapMode snapMode() const noexcept { return m_snapMode; }
+
 	//! Update live scrolling waveform peaks + MIDI notes (ignored while frozen)
 	void updateLiveData(
 		std::vector<float> audioPeaks,
@@ -40,11 +52,13 @@ public:
 		double windowEndBeat,
 		int beatsPerBar);
 
-	//! Freeze the ribbon onto a captured FlowSnapshot so the user can calmly select & extract multiple ideas
+	//! Freeze the ribbon onto a captured FlowSnapshot so the user can calmly zoom, pan, preview & extract
 	void setFrozenSnapshot(const FlowSnapshot& snap);
 	void unfreeze();
 	bool isFrozen() const noexcept { return m_frozen; }
 	const FlowSnapshot& frozenSnapshot() const noexcept { return m_frozenSnapshot; }
+
+	void setPreviewPlayhead(bool active, float phase);
 
 	bool hasSelection() const noexcept { return m_hasSelection && m_selEndBeat > m_selStartBeat + 0.2; }
 	double selectionStartBeat() const noexcept { return m_selStartBeat; }
@@ -58,6 +72,7 @@ signals:
 	//! Emitted when user starts dragging a selection while live so the parent can freeze a snapshot immediately
 	void freezeRequested();
 	void selectionChanged(bool hasSelection, double startBeat, double endBeat);
+	void previewToggleRequested();
 
 protected:
 	void paintEvent(QPaintEvent* event) override;
@@ -65,6 +80,8 @@ protected:
 	void mouseMoveEvent(QMouseEvent* event) override;
 	void mouseReleaseEvent(QMouseEvent* event) override;
 	void mouseDoubleClickEvent(QMouseEvent* event) override;
+	void wheelEvent(QWheelEvent* event) override;
+	void keyPressEvent(QKeyEvent* event) override;
 
 private:
 	enum class DragMode
@@ -73,24 +90,36 @@ private:
 		NewSelection,
 		ResizeLeft,
 		ResizeRight,
-		MoveSelection
+		MoveSelection,
+		PanView
 	};
 
-	double windowStartBeat() const noexcept;
-	double windowBeats() const noexcept;
+	double viewStartBeat() const noexcept;
+	double viewEndBeat() const noexcept;
+	double viewBeats() const noexcept;
+	double fullStartBeat() const noexcept;
+	double fullEndBeat() const noexcept;
 	double xToBeat(double x) const noexcept;
 	double beatToX(double beat) const noexcept;
-	double snapBeat(double beat, bool fineBeatSnap) const noexcept;
+	double snapStepBeats(bool shiftMod) const noexcept;
+	double snapBeat(double beat, bool shiftMod) const noexcept;
+	void recomputeFrozenViewPeaks();
 
 	double m_windowBars = 8.0;
 	double m_windowEndBeat = 32.0;
 	int m_beatsPerBar = 4;
+	FlowSnapMode m_snapMode = FlowSnapMode::Bar;
 
 	std::vector<float> m_audioPeaks;
 	std::vector<FlowMidiNote> m_midiNotes;
 
 	bool m_frozen = false;
 	FlowSnapshot m_frozenSnapshot;
+	double m_viewStartBeat = 0.0;
+	double m_viewEndBeat = 32.0;
+
+	bool m_previewActive = false;
+	float m_previewPhase = 0.0f;
 
 	bool m_hasSelection = false;
 	double m_selStartBeat = 0.0;
@@ -100,6 +129,9 @@ private:
 	double m_dragAnchorBeat = 0.0;
 	double m_dragOrigStart = 0.0;
 	double m_dragOrigEnd = 0.0;
+	double m_panOrigViewStart = 0.0;
+	double m_panOrigViewEnd = 0.0;
+	double m_panStartX = 0.0;
 };
 
 } // namespace lmms::gui

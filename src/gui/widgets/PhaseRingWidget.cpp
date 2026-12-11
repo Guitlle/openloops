@@ -84,7 +84,7 @@ PhaseRingWidget::PhaseRingWidget(QWidget* parent)
 	: QWidget(parent)
 {
 	setCursor(Qt::PointingHandCursor);
-	setToolTip(tr("Click to Record / Play / Overdub · Right-click for quick actions"));
+	setToolTip(tr("Click to Record / Play / Overdub · Shift+Drag to rotate phase · Right-click for quick actions"));
 	setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 	setFixedSize(126, 126);
 }
@@ -174,17 +174,20 @@ void PhaseRingWidget::paintEvent(QPaintEvent*)
 	p.setBrush(Qt::NoBrush);
 	p.drawEllipse(arcRect);
 
-	// 4. Inner visual: radial audio waveform OR polymetric MIDI step wheel
+	// 4. Inner visual: radial audio waveform OR polymetric MIDI step wheel (rotated by phaseOffsetFrac)
+	const double offFrac = std::clamp<double>(m_tel.phaseOffsetFrac, 0.0, 1.0);
 	if (m_kind == LoopKind::Audio && m_tel.layerCount > 0)
 	{
 		const qreal waveBaseR = outerR - ringStroke - 7.5;
 		QColor waveCol = accent;
 		waveCol.setAlpha(m_tel.state == LoopTransportState::Muted ? 70 : 145);
 		p.setPen(QPen(waveCol, 1.4, Qt::SolidLine, Qt::RoundCap));
+		const int binShift = static_cast<int>(std::lround(offFrac * 64.0)) % 64;
 		for (int i = 0; i < 64; ++i)
 		{
+			const int srcBin = (i + binShift) % 64;
 			const double angle = (static_cast<double>(i) / 64.0) * 2.0 * std::numbers::pi - std::numbers::pi * 0.5;
-			const qreal amp = std::clamp<qreal>(m_overview[static_cast<size_t>(i)], 0.05, 1.0) * 8.5;
+			const qreal amp = std::clamp<qreal>(m_overview[static_cast<size_t>(srcBin)], 0.05, 1.0) * 8.5;
 			const QPointF p0(center.x() + std::cos(angle) * (waveBaseR - amp * 0.45),
 				center.y() + std::sin(angle) * (waveBaseR - amp * 0.45));
 			const QPointF p1(center.x() + std::cos(angle) * (waveBaseR + amp * 0.55),
@@ -210,6 +213,18 @@ void PhaseRingWidget::paintEvent(QPaintEvent*)
 				QPointF(center.x() + std::cos(angle) * rIn, center.y() + std::sin(angle) * rIn),
 				QPointF(center.x() + std::cos(angle) * rOut, center.y() + std::sin(angle) * rOut));
 		}
+	}
+
+	// Visual original-start indicator tick when phase has been slipped/rotated
+	if (offFrac > 0.002 && offFrac < 0.998 && m_tel.layerCount > 0)
+	{
+		const double slipAngle = ((1.0 - offFrac) * 2.0 * std::numbers::pi) - std::numbers::pi * 0.5;
+		const qreal rIn = outerR - ringStroke - 11.0;
+		const qreal rOut = outerR - ringStroke - 1.5;
+		p.setPen(QPen(QColor(56, 189, 248), 2.0, Qt::SolidLine, Qt::RoundCap));
+		p.drawLine(
+			QPointF(center.x() + std::cos(slipAngle) * rIn, center.y() + std::sin(slipAngle) * rIn),
+			QPointF(center.x() + std::cos(slipAngle) * rOut, center.y() + std::sin(slipAngle) * rOut));
 	}
 
 	// 5. Swept Phase Progress Arc (0.0 -> 1.0 clockwise from 12 o'clock)
@@ -273,10 +288,28 @@ void PhaseRingWidget::paintEvent(QPaintEvent*)
 	}
 }
 
+double PhaseRingWidget::angleToPhaseFrac(const QPointF& pos) const noexcept
+{
+	const double dx = pos.x() - width() * 0.5;
+	const double dy = pos.y() - height() * 0.5;
+	double rad = std::atan2(dy, dx) + std::numbers::pi * 0.5;
+	if (rad < 0.0) { rad += 2.0 * std::numbers::pi; }
+	return std::clamp(rad / (2.0 * std::numbers::pi), 0.0, 1.0);
+}
+
 void PhaseRingWidget::mousePressEvent(QMouseEvent* event)
 {
 	if (event->button() == Qt::LeftButton)
 	{
+		if ((event->modifiers() & Qt::ShiftModifier) && m_tel.layerCount > 0)
+		{
+			m_draggingPhase = true;
+			m_dragStartAngleFrac = angleToPhaseFrac(event->position());
+			m_dragStartOffsetFrac = static_cast<double>(m_tel.phaseOffsetFrac);
+			setCursor(Qt::ClosedHandCursor);
+			event->accept();
+			return;
+		}
 		emit primaryClicked();
 		event->accept();
 		return;
@@ -288,6 +321,33 @@ void PhaseRingWidget::mousePressEvent(QMouseEvent* event)
 		return;
 	}
 	QWidget::mousePressEvent(event);
+}
+
+void PhaseRingWidget::mouseMoveEvent(QMouseEvent* event)
+{
+	if (m_draggingPhase)
+	{
+		const double curFrac = angleToPhaseFrac(event->position());
+		double delta = m_dragStartAngleFrac - curFrac;
+		double nextOff = std::fmod(m_dragStartOffsetFrac + delta, 1.0);
+		if (nextOff < 0.0) { nextOff += 1.0; }
+		emit phaseOffsetDragged(nextOff);
+		event->accept();
+		return;
+	}
+	QWidget::mouseMoveEvent(event);
+}
+
+void PhaseRingWidget::mouseReleaseEvent(QMouseEvent* event)
+{
+	if (m_draggingPhase && event->button() == Qt::LeftButton)
+	{
+		m_draggingPhase = false;
+		setCursor(Qt::PointingHandCursor);
+		event->accept();
+		return;
+	}
+	QWidget::mouseReleaseEvent(event);
 }
 
 void PhaseRingWidget::enterEvent(QEnterEvent* event)
