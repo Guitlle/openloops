@@ -939,20 +939,32 @@ private slots:
 		const float mutedPeak = deck->synthesizeMetronomeBlock(clickBuf.data(), block, 2.0, blockBeats, sr, 4);
 		QVERIFY(mutedPeak < 1e-6f);
 
-		// 3. Full RT audio path with 0 loops injects click into Master channel 0
+		// 3. Full RT audio path on a brand-new cold-start LoopDeckEngine (never touching Wash) -> Mixer::masterMix()
+		{
+			LoopDeckEngine coldDeck(block);
+			coldDeck.setMetronomeGain(0.75f);
+			coldDeck.setMetronomeEnabled(true);
+			Engine::mixer()->prepareMasterMix();
+			coldDeck.processMidiBlockRT(block, 120.0, sr);
+			coldDeck.processAudioBlockRT(nullptr, block, sr);
+			std::vector<SampleFrame> mixedOut(static_cast<size_t>(block), SampleFrame{0.0f, 0.0f});
+			Engine::mixer()->masterMix(mixedOut.data());
+			float outPeak = 0.0f;
+			for (f_cnt_t f = 0; f < block; ++f)
+			{
+				outPeak = std::max(outPeak, std::max(std::abs(mixedOut[static_cast<size_t>(f)][0]),
+					std::abs(mixedOut[static_cast<size_t>(f)][1])));
+			}
+			QVERIFY2(outPeak > 0.15f,
+				qPrintable(QStringLiteral("Cold-start metronome missing from Mixer::masterMix output: %1").arg(outPeak)));
+			QCOMPARE(coldDeck.currentBeatInBar(), 0);
+			QVERIFY(coldDeck.beatFlash() > 0.5f);
+		}
+
+		// Re-enable on main deck for XML round-trip check
 		deck->clearAll();
 		deck->setMetronomeGain(0.75f);
 		deck->setMetronomeEnabled(true);
-		Engine::mixer()->prepareMasterMix();
-		deck->processMidiBlockRT(block, 120.0, sr);
-		deck->processAudioBlockRT(nullptr, block, sr);
-		float masterPeak = 0.0f;
-		const auto& masterBuf = Engine::mixer()->mixerChannel(0)->m_buffer;
-		const auto chL = masterBuf.buffer(0);
-		for (f_cnt_t f = 0; f < block; ++f) { masterPeak = std::max(masterPeak, std::abs(chL[f])); }
-		QVERIFY2(masterPeak > 0.15f, qPrintable(QStringLiteral("Metronome missing in master mix: %1").arg(masterPeak)));
-		QCOMPARE(deck->currentBeatInBar(), 0);
-		QVERIFY(deck->beatFlash() > 0.5f);
 
 		// 4. XML round-trip persists metronome enabled & gain
 		QDomDocument doc(QStringLiteral("test"));

@@ -106,6 +106,7 @@ LoopDeckEngine::LoopDeckEngine(f_cnt_t framesPerPeriod, QObject* parent)
 			? Engine::audioEngine()->framesPerPeriod()
 			: 256);
 	m_rtMixScratch = std::make_unique<AudioBuffer>(initFrames, DEFAULT_CHANNELS);
+	m_washSendScratch.assign(std::max<size_t>(4096, static_cast<size_t>(initFrames)), SampleFrame{0.0f, 0.0f});
 }
 
 LoopDeckEngine::~LoopDeckEngine()
@@ -121,7 +122,7 @@ void LoopDeckEngine::setFramesPerPeriod(f_cnt_t framesPerPeriod)
 	{
 		m_rtMixScratch = std::make_unique<AudioBuffer>(framesPerPeriod, DEFAULT_CHANNELS);
 	}
-	if (!m_washSendScratch.empty() && m_washSendScratch.size() < static_cast<size_t>(framesPerPeriod))
+	if (m_washSendScratch.size() < static_cast<size_t>(framesPerPeriod))
 	{
 		m_washSendScratch.assign(static_cast<size_t>(framesPerPeriod), SampleFrame{0.0f, 0.0f});
 	}
