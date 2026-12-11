@@ -248,6 +248,38 @@ struct FlowSnapshot
 	double windowBeats() const noexcept { return std::max(0.0, windowEndBeat - windowStartBeat); }
 };
 
+class LoopStateClip;
+
+struct LoopStateLaneInfo
+{
+	uint32_t loopId = 0;
+	QString name;
+	LoopKind kind = LoopKind::Audio;
+	double lengthBeats = 4.0;
+	int activeLayers = 0;
+	int totalLayers = 0;
+};
+
+struct LoopStateSummary
+{
+	uint32_t stateId = 0;
+	QString name;
+	bool found = false;
+	std::vector<LoopStateLaneInfo> activeLanes;
+};
+
+struct TimelineSlice
+{
+	uint32_t stateId = 0;
+	uint32_t clipTag = 0;
+	double startBeat = 0.0;
+	double endBeat = 0.0;
+	f_cnt_t frameStart = 0;
+	f_cnt_t frameCount = 0;
+	bool clipStartEdge = false;
+	bool clipEndEdge = false;
+};
+
 class LMMS_EXPORT LoopDeckEngine : public QObject
 {
 	Q_OBJECT
@@ -394,6 +426,30 @@ public:
 	float beatsUntilQueuedState() const noexcept { return m_beatsUntilQueuedState.load(std::memory_order_relaxed); }
 	bool isActiveStateDirty() const;
 	LoopExportResult stampStateToSong(uint32_t stateId, const TimePos& startPos = TimePos(0), int bars = 4);
+	//! Place a live-linked LoopStateClip on the Song Editor timeline (auto-creates "Loop Deck" track if needed).
+	//! If startPos < 0, appends at the next unoccupied bar on the track.
+	LoopStateClip* placeStateOnSong(uint32_t stateId, const TimePos& startPos = TimePos(-1), int bars = 4);
+	LoopStateSummary describeStateForClip(uint32_t stateId, const QString& fallbackName = QString()) const;
+	uint32_t findStateIdByName(const QString& name) const;
+
+	// ---- Pass 2: Sample-accurate RT Song Timeline State Playback (live + offline export) ----
+	void beginSongBlockRT() noexcept;
+	void addTimelineSliceRT(const TimelineSlice& slice) noexcept;
+	bool hasTimelineWorkRT() const noexcept
+	{
+		return m_timelineSliceCount.load(std::memory_order_relaxed) > 0
+			|| m_timelineHasActiveMidi.load(std::memory_order_relaxed);
+	}
+	bool hasTimelineAudioRT() const noexcept
+	{
+		return m_timelineSliceCount.load(std::memory_order_relaxed) > 0;
+	}
+	bool isTimelineDrivingRT() const noexcept
+	{
+		return m_timelineDriving.load(std::memory_order_relaxed);
+	}
+	void processTimelineMidiBlockRT(f_cnt_t frames, double bpm, sample_rate_t sampleRate) noexcept;
+	void processTimelineAudioBlockRT(f_cnt_t frames, double bpm, sample_rate_t sampleRate) noexcept;
 
 	// ---- Phase 2: Momentary Performance Modifiers (Hold-to-Engage) ----
 	void setMomentaryModifier(LoopMomentaryModifier mod, bool active);
@@ -681,6 +737,26 @@ private:
 	// Lock-free rolling MIDI retrospective ring (pre-sized in ctor; written on RT/MIDI thread, read on main thread)
 	std::vector<RetroMidiEvent> m_retroMidiRing;
 	alignas(64) std::atomic<uint64_t> m_retroMidiWrite{0};
+
+	// Pass 2: RT Song Timeline State Playback (zero allocations, zero overhead when unused)
+	struct TimelinePlayingNote
+	{
+		uint32_t slotId = 0;
+		uint32_t clipTag = 0;
+		InstrumentTrack* track = nullptr;
+		int key = 60;
+		double endClipBeat = 0.0;
+	};
+	static constexpr size_t kMaxTimelineSlices = 8;
+	std::array<TimelineSlice, kMaxTimelineSlices> m_timelineSlices{};
+	std::atomic<size_t> m_timelineSliceCount{0};
+	std::atomic<bool> m_timelineDriving{false};
+	std::atomic<bool> m_timelineHasActiveMidi{false};
+	uint32_t m_lastTimelineStateId = 0;
+	uint32_t m_lastTimelineClipTag = 0;
+	double m_lastTimelineEndBeat = -1.0;
+	std::vector<TimelinePlayingNote> m_timelinePlayingNotes;
+	void silenceTimelineMidiRT() noexcept;
 
 	// Pre-allocated RT mix scratch buffer (no heap allocation during normal processAudioBlockRT)
 	std::unique_ptr<AudioBuffer> m_rtMixScratch;

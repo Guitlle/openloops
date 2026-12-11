@@ -41,6 +41,7 @@
 #include "ImportFilter.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
+#include "LoopDeck.h"
 #include "PatternTrack.h"
 #include "ProjectJournal.h"
 #include "Song.h"
@@ -459,7 +460,7 @@ void TrackContainerView::dragEnterEvent( QDragEnterEvent * _dee )
 	StringPairDrag::processDragEnterEvent( _dee,
 		QString( "presetfile,pluginpresetfile,samplefile,instrument,"
 				"importedproject,soundfontfile,patchfile,vstpluginfile,projectfile,"
-				"track_%1,track_%2" ).
+				"loopstate,track_%1,track_%2" ).
 						arg( static_cast<int>(Track::Type::Instrument) ).
 						arg( static_cast<int>(Track::Type::Sample) ) );
 }
@@ -480,7 +481,20 @@ void TrackContainerView::dropEvent( QDropEvent * _de )
 {
 	QString type = StringPairDrag::decodeKey( _de );
 	QString value = StringPairDrag::decodeValue( _de );
-	if( type == "instrument" )
+	if (type == QLatin1String("loopstate"))
+	{
+		const uint32_t stateId = static_cast<uint32_t>(value.toULongLong());
+		if (stateId != 0 && m_tc == Engine::getSong())
+		{
+			if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+			{
+				ae->loopDeck()->placeStateOnSong(stateId, TimePos(-1), 4);
+				_de->accept();
+				return;
+			}
+		}
+	}
+	else if( type == "instrument" )
 	{
 		auto it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, m_tc));
 		if (value == "clapinstrument")

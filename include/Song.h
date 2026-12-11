@@ -486,9 +486,25 @@ private:
 	std::atomic<int> m_queuedPatternRemainingTicks{0};
 	std::atomic<int> m_activePatternOverride{-1};
 
+	// Lock-free RT counter for active LoopStateTracks (zero overhead when 0)
+	std::atomic<int> m_loopStateTrackCount{0};
+	void collectLoopStateSlicesRT(
+		const TrackList& tracks,
+		tick_t tickPos,
+		float frameOffsetInTick,
+		float framesPerTick,
+		f_cnt_t frameOffsetInPeriod,
+		f_cnt_t framesToPlay) noexcept;
+
 	friend class Engine;
+	friend class LoopStateTrack;
 	friend class gui::SongEditor;
 	friend class gui::ControllerRackView;
+
+public:
+	void registerLoopStateTrack() noexcept { m_loopStateTrackCount.fetch_add(1, std::memory_order_relaxed); }
+	void unregisterLoopStateTrack() noexcept { m_loopStateTrackCount.fetch_sub(1, std::memory_order_relaxed); }
+	bool hasLoopStateTracks() const noexcept { return m_loopStateTrackCount.load(std::memory_order_relaxed) > 0; }
 
 signals:
 	void projectLoaded();

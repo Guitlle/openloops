@@ -36,6 +36,8 @@
 #include "InstrumentTrack.h"
 #include "LoopDeck.h"
 #include "LoopDeckView.h"
+#include "LoopStateClip.h"
+#include "LoopStateTrack.h"
 #include "MidiClip.h"
 #include "Mixer.h"
 #include "OpenLoopsRpcServer.h"
@@ -44,6 +46,7 @@
 #include "SampleClip.h"
 #include "SampleTrack.h"
 #include "Song.h"
+#include "SongEditor.h"
 
 using namespace lmms;
 
@@ -1350,6 +1353,190 @@ private slots:
 		deck->clearAll();
 		journal->clearJournal();
 		Q_UNUSED(song);
+	}
+
+	void testPass2LinkedSongStateBlocksTimelinePlaybackAndVisuals()
+	{
+		auto* ae = Engine::audioEngine();
+		auto* deck = ae->loopDeck();
+		auto* song = Engine::getSong();
+		deck->clearAll();
+		deck->setDeckOpen(true);
+		deck->setTempoBpm(120.0);
+		deck->setClockMode(LoopClockMode::LockedToSong);
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+
+		const sample_rate_t sr = ae->outputSampleRate() > 0 ? ae->outputSampleRate() : 48000;
+		const f_cnt_t block = ae->framesPerPeriod();
+		const size_t fourBeatFrames = static_cast<size_t>(sr * 2); // 4 beats at 120 BPM
+
+		// 1. Build 3 loops: Audio Guitar (2 layers), Audio Drums (1 layer), MIDI Bass (1 layer)
+		const uint32_t gId = deck->addLoop(LoopKind::Audio, QStringLiteral("Guitar"), 16.0, 0, nullptr);
+		const uint32_t gL0 = deck->addAudioLayerDirect(gId, makeSineLoop(fourBeatFrames, 220.0, sr, 0.25f), sr, QStringLiteral("Chords"), false);
+		const uint32_t gL1 = deck->addAudioLayerDirect(gId, makeSineLoop(fourBeatFrames, 440.0, sr, 0.25f), sr, QStringLiteral("Lead"), false);
+		const uint32_t dId = deck->addLoop(LoopKind::Audio, QStringLiteral("Drums"), 4.0, 0, nullptr);
+		deck->addAudioLayerDirect(dId, makeSineLoop(fourBeatFrames, 110.0, sr, 0.45f), sr, QStringLiteral("Beat"), false);
+
+		auto* bassInst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(bassInst != nullptr);
+		bassInst->setName(QStringLiteral("StateBass"));
+		const uint32_t bId = deck->addLoop(LoopKind::Midi, QStringLiteral("Bass"), 4.0, 0, bassInst);
+		deck->addMidiLayerDirect(bId, {{0.0, 0.5, 48, 110}, {2.0, 0.5, 55, 105}}, QStringLiteral("Root"));
+
+		// Capture 3 States: Intro (Guitar L0 only), Verse (Guitar L0+L1 + Drums + Bass), Chorus (All)
+		QVERIFY(deck->setLayerMuted(gId, gL1, true));
+		QVERIFY(deck->toggleMute(dId));
+		QVERIFY(deck->toggleMute(bId));
+		const uint32_t introId = deck->captureState(QStringLiteral("Intro"));
+		QVERIFY(introId != 0);
+
+		QVERIFY(deck->setLayerMuted(gId, gL1, false));
+		QVERIFY(deck->toggleMute(dId)); // unmute Drums
+		QVERIFY(deck->toggleMute(bId)); // unmute Bass
+		const uint32_t verseId = deck->captureState(QStringLiteral("Verse"));
+		QVERIFY(verseId != 0);
+
+		const uint32_t chorusId = deck->captureState(QStringLiteral("Chorus"));
+		QVERIFY(chorusId != 0);
+
+		// 2. Place live-linked State blocks on the Song Editor timeline
+		LoopStateClip* introClip = deck->placeStateOnSong(introId, TimePos(0), 4);
+		LoopStateClip* verseClip = deck->placeStateOnSong(verseId, TimePos(-1), 4); // auto-appends at Bar 4
+		LoopStateClip* chorusClip = deck->placeStateOnSong(chorusId, TimePos(-1), 4); // auto-appends at Bar 8
+		QVERIFY(introClip != nullptr);
+		QVERIFY(verseClip != nullptr);
+		QVERIFY(chorusClip != nullptr);
+		QVERIFY(song->hasLoopStateTracks());
+		QCOMPARE(introClip->startPosition(), TimePos(0, 0));
+		QCOMPARE(verseClip->startPosition(), TimePos(4, 0));
+		QCOMPARE(chorusClip->startPosition(), TimePos(8, 0));
+
+		// Verify describeStateForClip lane summaries
+		const LoopStateSummary introSum = deck->describeStateForClip(introId);
+		QCOMPARE(introSum.found, true);
+		QCOMPARE(static_cast<int>(introSum.activeLanes.size()), 1);
+		const LoopStateSummary verseSum = deck->describeStateForClip(verseId);
+		QCOMPARE(verseSum.found, true);
+		QCOMPARE(static_cast<int>(verseSum.activeLanes.size()), 3);
+
+		// 3. Stop all live Loop Deck slots & close window -> Song timeline MUST still render!
+		deck->stopAllLoops();
+		deck->setDeckOpen(false);
+		QCOMPARE(deck->telemetry(gId).state, LoopTransportState::Stopped);
+		QCOMPARE(deck->telemetry(dId).state, LoopTransportState::Stopped);
+
+		auto renderSongBlocks = [&](int numBlocks) -> float {
+			std::vector<SampleFrame> mixed(static_cast<size_t>(block), SampleFrame{0.0f, 0.0f});
+			float peak = 0.0f;
+			for (int i = 0; i < numBlocks; ++i)
+			{
+				Engine::mixer()->prepareMasterMix();
+				deck->beginSongBlockRT();
+				song->processNextBuffer();
+				if (deck->hasTimelineWorkRT())
+				{
+					deck->processTimelineMidiBlockRT(block, 120.0, sr);
+				}
+				if (deck->hasTimelineAudioRT())
+				{
+					deck->processTimelineAudioBlockRT(block, 120.0, sr);
+				}
+				std::fill(mixed.begin(), mixed.end(), SampleFrame{0.0f, 0.0f});
+				Engine::mixer()->masterMix(mixed.data());
+				for (f_cnt_t f = 0; f < block; ++f)
+				{
+					peak = std::max(peak, std::max(std::abs(mixed[static_cast<size_t>(f)][0]),
+						std::abs(mixed[static_cast<size_t>(f)][1])));
+				}
+			}
+			return peak;
+		};
+
+		// Play Song at Bar 0 (Intro: quiet Guitar L0 only)
+		song->setPlayPos(TimePos(0, 0), Song::PlayMode::Song);
+		song->playSong();
+		const float introPeak = renderSongBlocks(6);
+		QVERIFY2(introPeak > 0.08f && introPeak < 0.40f,
+			qPrintable(QStringLiteral("Unexpected Intro timeline peak (Guitar L0 only): %1").arg(introPeak)));
+		QCOMPARE(deck->isTimelineDrivingRT(), true);
+
+		// Jump to Bar 4 (Verse: Guitar L0+L1 + Drums + MIDI Bass)
+		song->setPlayPos(TimePos(4, 0), Song::PlayMode::Song);
+		const float versePeak = renderSongBlocks(6);
+		QVERIFY2(versePeak > introPeak * 1.4f,
+			qPrintable(QStringLiteral("Expected Verse peak > Intro peak: verse=%1 intro=%2").arg(versePeak).arg(introPeak)));
+
+		// 4. LIVE-LINKED EDIT: mute Guitar & Drums in Verse + Save "Verse" -> Song Bar 4 updates immediately!
+		QVERIFY(deck->recallState(verseId));
+		QVERIFY(deck->setLayerMuted(gId, gL0, true));
+		QVERIFY(deck->setLayerMuted(gId, gL1, true));
+		QVERIFY(deck->toggleMute(dId));
+		QVERIFY(deck->updateStateFromCurrent(verseId));
+		deck->stopAllLoops();
+
+		song->setPlayPos(TimePos(4, 0), Song::PlayMode::Song);
+		const float mutedVersePeak = renderSongBlocks(6);
+		QVERIFY2(mutedVersePeak < 1e-4f,
+			qPrintable(QStringLiteral("Live-linked Verse edit did not mute Song timeline audio: %1").arg(mutedVersePeak)));
+
+		// Restore Verse audio layers (re-launch loops first since stopAllLoops() stopped them above)
+		deck->playAllLoops();
+		QVERIFY(deck->setLayerMuted(gId, gL0, false));
+		QVERIFY(deck->setLayerMuted(gId, gL1, false));
+		QVERIFY(deck->updateStateFromCurrent(verseId));
+		deck->stopAllLoops();
+
+		// 5. Jump past Chorus (Bar 14, empty timeline) -> MIDI notes released cleanly, timeline not driving
+		song->setPlayPos(TimePos(14, 0), Song::PlayMode::Song);
+		const float emptyPeak = renderSongBlocks(3);
+		QVERIFY(emptyPeak < 1e-5f);
+		QCOMPARE(deck->isTimelineDrivingRT(), false);
+		QCOMPARE(deck->hasTimelineWorkRT(), false);
+		song->stop();
+
+		// 6. XML persistence round-trip for LoopStateTrack + LoopStateClip
+		auto* stateTrack = LoopStateTrack::findOrCreate(song);
+		QVERIFY(stateTrack != nullptr);
+		QDomDocument doc(QStringLiteral("test"));
+		QDomElement root = doc.createElement(QStringLiteral("root"));
+		doc.appendChild(root);
+		stateTrack->saveState(doc, root);
+		const QDomElement savedTrackEl = root.firstChildElement(QStringLiteral("track"));
+		QVERIFY(!savedTrackEl.isNull());
+
+		Track* reloadedTrack = Track::create(savedTrackEl, song);
+		auto* reloadedStateTrack = dynamic_cast<LoopStateTrack*>(reloadedTrack);
+		QVERIFY(reloadedStateTrack != nullptr);
+		QCOMPARE(reloadedStateTrack->numOfClips(), 3);
+		auto* reloadedClip1 = dynamic_cast<LoopStateClip*>(reloadedStateTrack->getClip(1));
+		QVERIFY(reloadedClip1 != nullptr);
+		QCOMPARE(reloadedClip1->stateId(), verseId);
+		QCOMPARE(reloadedClip1->stateName(), QStringLiteral("Verse"));
+		QCOMPARE(reloadedClip1->startPosition(), TimePos(4, 0));
+		QCOMPARE(reloadedClip1->length(), TimePos(4, 0));
+		song->removeTrack(reloadedStateTrack);
+		delete reloadedStateTrack;
+
+		// 7. Verify name-fallback resolution and unpack (stampStateToSong) at clip's exact bar position
+		{
+			auto* orphanClip = stateTrack->addStateClip(999999, TimePos(12, 0), 2);
+			orphanClip->setState(999999, QStringLiteral("Verse"));
+			QCOMPARE(orphanClip->resolvedStateId(), verseId);
+			delete orphanClip;
+
+			const LoopExportResult unpackRes = deck->stampStateToSong(verseId, verseClip->startPosition(), 4);
+			QVERIFY(unpackRes.ok);
+			QVERIFY(unpackRes.clipsCreated >= 2);
+		}
+
+		// 8. Cleanup: deleting LoopStateTrack resets Song::hasLoopStateTracks() to false (zero overhead)
+		song->removeTrack(stateTrack);
+		delete stateTrack;
+		QCOMPARE(song->hasLoopStateTracks(), false);
+
+		deck->clearAll();
+		song->removeTrack(bassInst);
+		delete bassInst;
 	}
 };
 

@@ -39,6 +39,7 @@
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
+#include "LoopStateTrack.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
 #include "ProjectJournal.h"
@@ -102,6 +103,7 @@ Track * Track::create( Type tt, TrackContainer * tc )
 		case Type::Automation: t = new class AutomationTrack( tc ); break;
 		case Type::HiddenAutomation:
 						t = new class AutomationTrack( tc, true ); break;
+		case Type::LoopState: t = new class LoopStateTrack( tc ); break;
 		default: break;
 	}
 

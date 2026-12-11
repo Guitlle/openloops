@@ -49,6 +49,7 @@ SET(LMMS_SRCS
 
 	gui/clips/AutomationClipView.cpp
 	gui/clips/ClipView.cpp
+	gui/clips/LoopStateClipView.cpp
 	gui/clips/MidiClipView.cpp
 	gui/clips/PatternClipView.cpp
 	gui/clips/SampleClipView.cpp
@@ -101,6 +102,7 @@ SET(LMMS_SRCS
 	gui/tracks/AutomationTrackView.cpp
 	gui/tracks/FadeButton.cpp
 	gui/tracks/InstrumentTrackView.cpp
+	gui/tracks/LoopStateTrackView.cpp
 	gui/tracks/PatternTrackView.cpp
 	gui/tracks/SampleTrackView.cpp
 	gui/tracks/TrackContentWidget.cpp

@@ -214,6 +214,7 @@ public slots:
 	void toggleUndoHistoryWin();
 	void toggleScriptsPanel();
 	void toggleLoopDeckWin();
+	void showLoopDeckWin();
 	void toggleFullscreen();
 	void toggleMetronome();
 

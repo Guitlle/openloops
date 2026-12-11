@@ -46,6 +46,7 @@
 #include "InstrumentTrack.h"
 #include "Keymap.h"
 #include "LoopDeck.h"
+#include "LoopStateClip.h"
 #include "NotePlayHandle.h"
 #include "MidiClip.h"
 #include "ModulatorRack.h"
@@ -458,6 +459,17 @@ void Song::processNextBuffer()
 			}
 		}
 
+		if (m_playMode == PlayMode::Song && m_loopStateTrackCount.load(std::memory_order_relaxed) > 0)
+		{
+			collectLoopStateSlicesRT(
+				trackList,
+				getPlayPos().getTicks(),
+				frameOffsetInTick,
+				framesPerTick,
+				frameOffsetInPeriod,
+				framesToPlay);
+		}
+
 		// Update frame counters
 		frameOffsetInPeriod += framesToPlay;
 		frameOffsetInTick += framesToPlay;
@@ -466,6 +478,76 @@ void Song::processNextBuffer()
 
 	// Reset the jumped state after processing this buffer, since presumably it has now been handled.
 	m_vstSyncController.setPlaybackJumped(false);
+}
+
+void Song::collectLoopStateSlicesRT(
+	const TrackList& tracks,
+	tick_t tickPos,
+	float frameOffsetInTick,
+	float framesPerTick,
+	f_cnt_t frameOffsetInPeriod,
+	f_cnt_t framesToPlay) noexcept
+{
+	auto* ae = Engine::audioEngine();
+	auto* deck = ae ? ae->loopDeck() : nullptr;
+	if (!deck || framesToPlay <= 0 || framesPerTick <= 0.0f) { return; }
+
+	const double fpt = static_cast<double>(framesPerTick);
+	const double segStartTick = static_cast<double>(tickPos) + static_cast<double>(frameOffsetInTick) / fpt;
+	const double segEndTick = segStartTick + static_cast<double>(framesToPlay) / fpt;
+	const int sigNum = std::max(1, m_timeSigModel.getNumerator());
+	const double ticksPerBeat = std::max<double>(1.0,
+		static_cast<double>(TimePos::ticksPerBar(m_timeSigModel)) / static_cast<double>(sigNum));
+
+	for (Track* track : tracks)
+	{
+		if (!track || track->type() != Track::Type::LoopState || track->isMuted()) { continue; }
+
+		// Find the latest-starting unmuted LoopStateClip overlapping [segStartTick, segEndTick)
+		const LoopStateClip* activeClip = nullptr;
+		double activeStartTick = -1.0;
+		for (Clip* c : track->getClips())
+		{
+			if (!c || c->isMuted()) { continue; }
+			const double cStart = static_cast<double>(c->startPosition().getTicks());
+			const double cEnd = static_cast<double>(c->endPosition().getTicks());
+			if (cEnd <= segStartTick || cStart >= segEndTick) { continue; }
+			if (!activeClip || cStart >= activeStartTick)
+			{
+				activeClip = static_cast<const LoopStateClip*>(c);
+				activeStartTick = cStart;
+			}
+		}
+		if (!activeClip || activeClip->stateId() == 0) { continue; }
+
+		const double cStart = static_cast<double>(activeClip->startPosition().getTicks());
+		const double cEnd = static_cast<double>(activeClip->endPosition().getTicks());
+		const double ovStart = std::max(segStartTick, cStart);
+		const double ovEnd = std::min(segEndTick, cEnd);
+		if (ovEnd <= ovStart + 1e-6) { continue; }
+
+		const f_cnt_t f0 = std::clamp<f_cnt_t>(
+			frameOffsetInPeriod + static_cast<f_cnt_t>(std::floor((ovStart - segStartTick) * fpt)),
+			frameOffsetInPeriod,
+			frameOffsetInPeriod + framesToPlay);
+		const f_cnt_t f1 = std::clamp<f_cnt_t>(
+			frameOffsetInPeriod + static_cast<f_cnt_t>(std::ceil((ovEnd - segStartTick) * fpt)),
+			f0,
+			frameOffsetInPeriod + framesToPlay);
+		if (f1 <= f0) { continue; }
+
+		const double cOff = static_cast<double>(activeClip->startTimeOffset().getTicks());
+		TimelineSlice slice;
+		slice.stateId = activeClip->stateId();
+		slice.clipTag = activeClip->clipTag();
+		slice.startBeat = std::max(0.0, (ovStart - cStart + cOff) / ticksPerBeat);
+		slice.endBeat = std::max(slice.startBeat, (ovEnd - cStart + cOff) / ticksPerBeat);
+		slice.frameStart = f0;
+		slice.frameCount = f1 - f0;
+		slice.clipStartEdge = ((ovStart - cStart) * fpt) < 64.0;
+		slice.clipEndEdge = ((cEnd - ovEnd) * fpt) < 64.0;
+		deck->addTimelineSliceRT(slice);
+	}
 }
 
 void Song::removeOldAutomatedValue(AutomatableModel* am)
@@ -1569,6 +1651,21 @@ void Song::loadProject( const QString & fileName )
 	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
 	{
 		ae->loopDeck()->resolveInstrumentTargets();
+		for (Track* t : tracks())
+		{
+			if (!t || t->type() != Track::Type::LoopState) { continue; }
+			for (Clip* c : t->getClips())
+			{
+				if (auto* lsc = dynamic_cast<LoopStateClip*>(c))
+				{
+					const uint32_t rid = lsc->resolvedStateId();
+					if (rid != 0 && rid != lsc->stateId())
+					{
+						lsc->setState(rid, lsc->stateName());
+					}
+				}
+			}
+		}
 	}
 
 

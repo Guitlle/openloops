@@ -29,6 +29,8 @@
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
+#include "LoopStateClip.h"
+#include "LoopStateTrack.h"
 #include "MidiClip.h"
 #include "Mixer.h"
 #include "Note.h"
@@ -117,6 +119,7 @@ LoopDeckEngine::LoopDeckEngine(f_cnt_t framesPerPeriod, QObject* parent)
 	m_rtMixScratch = std::make_unique<AudioBuffer>(initFrames, DEFAULT_CHANNELS);
 	m_washSendScratch.assign(std::max<size_t>(4096, static_cast<size_t>(initFrames)), SampleFrame{0.0f, 0.0f});
 	m_flowPreviewPlayingNotes.reserve(64);
+	m_timelinePlayingNotes.reserve(64);
 }
 
 LoopDeckEngine::~LoopDeckEngine()
@@ -160,6 +163,11 @@ void LoopDeckEngine::watchInstrumentTrack(InstrumentTrack* track)
 				m_flowPreviewTrack.clear();
 				m_flowPreviewPlayingNotes.clear();
 			}
+			m_timelinePlayingNotes.erase(
+				std::remove_if(m_timelinePlayingNotes.begin(), m_timelinePlayingNotes.end(),
+					[rawTrack](const TimelinePlayingNote& n) { return n.track == rawTrack; }),
+				m_timelinePlayingNotes.end());
+			m_timelineHasActiveMidi.store(!m_timelinePlayingNotes.empty(), std::memory_order_relaxed);
 		}
 		if (touched) { emit deckChanged(); }
 	}, Qt::DirectConnection);
@@ -493,6 +501,12 @@ void LoopDeckEngine::clearAll()
 		m_currentBeatInBar.store(0, std::memory_order_relaxed);
 		m_beatFlash.store(0.0f, std::memory_order_relaxed);
 		silenceFlowPreviewMidiRT();
+		silenceTimelineMidiRT();
+		m_timelineSliceCount.store(0, std::memory_order_relaxed);
+		m_timelineDriving.store(false, std::memory_order_relaxed);
+		m_lastTimelineStateId = 0;
+		m_lastTimelineClipTag = 0;
+		m_lastTimelineEndBeat = -1.0;
 		m_flowPreviewActive.store(false, std::memory_order_release);
 		m_flowPreviewPhaseTel.store(0.0f, std::memory_order_relaxed);
 		m_flowPreviewAudio.reset();
@@ -2698,7 +2712,12 @@ void LoopDeckEngine::processMidiBlockRT(f_cnt_t frames, double bpm, sample_rate_
 			}
 
 			// MIDI Loop playback scheduling into target InstrumentTrack (before MIDI FX!)
+			// When a Song Editor LoopStateClip is actively driving this period, suppress
+			// duplicate live deck playback for Playing slots (keep Overdubbing live).
+			const bool timelineSuppressLiveMidi = (m_timelineSliceCount.load(std::memory_order_relaxed) > 0)
+				&& (s.state == LoopTransportState::Playing);
 			if (s.cfg.kind == LoopKind::Midi
+				&& !timelineSuppressLiveMidi
 				&& (s.state == LoopTransportState::Playing || s.state == LoopTransportState::Overdubbing))
 			{
 				InstrumentTrack* tr = s.cfg.instrumentTrack.data();
@@ -2908,8 +2927,12 @@ void LoopDeckEngine::processAudioBlockRT(const SampleFrame* liveInput, f_cnt_t f
 		}
 
 		// 2. Playback of committed audio layers
-		const bool audible = (s.state == LoopTransportState::Playing || s.state == LoopTransportState::Overdubbing);
-		const bool keepPhase = audible || (s.state == LoopTransportState::Muted);
+		// Suppress duplicate live deck playback when a Song Editor LoopStateClip is driving this period
+		const bool timelineSuppressLiveAudio = (m_timelineSliceCount.load(std::memory_order_relaxed) > 0)
+			&& (s.state == LoopTransportState::Playing);
+		const bool audible = !timelineSuppressLiveAudio
+			&& (s.state == LoopTransportState::Playing || s.state == LoopTransportState::Overdubbing);
+		const bool keepPhase = audible || timelineSuppressLiveAudio || (s.state == LoopTransportState::Muted);
 		if (!keepPhase || s.audioLayers.empty())
 		{
 			if (s.state != LoopTransportState::Recording)
@@ -4330,6 +4353,461 @@ LoopExportResult LoopDeckEngine::stampStateToSong(uint32_t stateId, const TimePo
 		: tr("No active loops in State '%1' to stamp.").arg(snapshot.name);
 	emit statusMessage(res.message);
 	return res;
+}
+
+LoopStateClip* LoopDeckEngine::placeStateOnSong(uint32_t stateId, const TimePos& startPos, int bars)
+{
+	QString stName;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		const LoopDeckState* st = findStateLocked(stateId);
+		if (!st) { return nullptr; }
+		stName = st->name;
+	}
+
+	Song* song = Engine::getSong();
+	if (!song) { return nullptr; }
+
+	LoopStateTrack* track = LoopStateTrack::findOrCreate(song);
+	if (!track) { return nullptr; }
+
+	const TimePos placePos = (startPos.getTicks() < 0) ? track->nextFreeBarPos() : startPos;
+	const int clampedBars = std::clamp(bars, 1, 64);
+
+	track->addJournalCheckPoint();
+	LoopStateClip* clip = track->addStateClip(stateId, placePos, clampedBars);
+	if (clip)
+	{
+		emit statusMessage(tr("Placed linked '%1' (%2 bars) on Song Editor.").arg(stName).arg(clampedBars));
+	}
+	return clip;
+}
+
+uint32_t LoopDeckEngine::findStateIdByName(const QString& name) const
+{
+	if (name.trimmed().isEmpty()) { return 0; }
+	std::lock_guard<std::mutex> lock(m_mutex);
+	for (const auto& st : m_states)
+	{
+		if (st.name.compare(name.trimmed(), Qt::CaseInsensitive) == 0)
+		{
+			return st.id;
+		}
+	}
+	return 0;
+}
+
+LoopStateSummary LoopDeckEngine::describeStateForClip(uint32_t stateId, const QString& fallbackName) const
+{
+	LoopStateSummary out;
+	out.stateId = stateId;
+	out.name = fallbackName;
+
+	std::lock_guard<std::mutex> lock(m_mutex);
+	const LoopDeckState* st = findStateLocked(stateId);
+	if (!st && !fallbackName.trimmed().isEmpty())
+	{
+		for (const auto& cand : m_states)
+		{
+			if (cand.name.compare(fallbackName.trimmed(), Qt::CaseInsensitive) == 0)
+			{
+				st = &cand;
+				break;
+			}
+		}
+	}
+	if (!st)
+	{
+		out.found = false;
+		return out;
+	}
+
+	out.found = true;
+	out.stateId = st->id;
+	out.name = st->name;
+
+	for (const auto& entry : st->loops)
+	{
+		if (!entry.active || entry.stopped) { continue; }
+		const LoopSlot* s = findSlotLocked(entry.loopId);
+		if (!s) { continue; }
+
+		auto layerMuted = [&](uint32_t layerId, bool defaultMuted) -> bool {
+			for (const auto& ls : entry.layers)
+			{
+				if (ls.layerId == layerId) { return ls.muted; }
+			}
+			return defaultMuted;
+		};
+
+		int totalL = 0;
+		int activeL = 0;
+		if (s->cfg.kind == LoopKind::Audio)
+		{
+			totalL = static_cast<int>(s->audioLayers.size());
+			for (const auto& al : s->audioLayers)
+			{
+				if (al.samples && !al.samples->empty() && !layerMuted(al.id, al.muted))
+				{
+					++activeL;
+				}
+			}
+		}
+		else
+		{
+			totalL = static_cast<int>(s->midiLayers.size());
+			for (const auto& ml : s->midiLayers)
+			{
+				if (!ml.notes.empty() && !layerMuted(ml.id, ml.muted))
+				{
+					++activeL;
+				}
+			}
+		}
+
+		if (activeL <= 0) { continue; }
+		LoopStateLaneInfo lane;
+		lane.loopId = s->cfg.id;
+		lane.name = s->cfg.name;
+		lane.kind = s->cfg.kind;
+		lane.lengthBeats = s->cfg.lengthBeats;
+		lane.activeLayers = activeL;
+		lane.totalLayers = totalL;
+		out.activeLanes.push_back(std::move(lane));
+	}
+	return out;
+}
+
+void LoopDeckEngine::beginSongBlockRT() noexcept
+{
+	m_timelineSliceCount.store(0, std::memory_order_relaxed);
+}
+
+void LoopDeckEngine::addTimelineSliceRT(const TimelineSlice& slice) noexcept
+{
+	if (slice.stateId == 0 || slice.frameCount <= 0) { return; }
+	const size_t count = m_timelineSliceCount.load(std::memory_order_relaxed);
+	if (count > 0)
+	{
+		TimelineSlice& prev = m_timelineSlices[count - 1];
+		if (prev.stateId == slice.stateId
+			&& prev.clipTag == slice.clipTag
+			&& prev.frameStart + prev.frameCount == slice.frameStart
+			&& std::abs(prev.endBeat - slice.startBeat) < 0.05)
+		{
+			prev.endBeat = slice.endBeat;
+			prev.frameCount += slice.frameCount;
+			prev.clipEndEdge = slice.clipEndEdge;
+			return;
+		}
+	}
+	if (count < kMaxTimelineSlices)
+	{
+		m_timelineSlices[count] = slice;
+		m_timelineSliceCount.store(count + 1, std::memory_order_relaxed);
+	}
+}
+
+void LoopDeckEngine::silenceTimelineMidiRT() noexcept
+{
+	for (const auto& n : m_timelinePlayingNotes)
+	{
+		if (n.track)
+		{
+			n.track->processInEvent(MidiEvent(MidiNoteOff, 0, n.key, 0, nullptr, MidiEvent::Source::Internal));
+		}
+	}
+	m_timelinePlayingNotes.clear();
+	m_timelineHasActiveMidi.store(false, std::memory_order_relaxed);
+}
+
+void LoopDeckEngine::processTimelineMidiBlockRT(f_cnt_t frames, double /*bpm*/, sample_rate_t /*sampleRate*/) noexcept
+{
+	const size_t sliceCount = m_timelineSliceCount.load(std::memory_order_relaxed);
+	m_timelineDriving.store(sliceCount > 0, std::memory_order_relaxed);
+
+	std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
+	if (!lock.owns_lock()) { return; }
+
+	if (sliceCount == 0 || frames <= 0)
+	{
+		if (!m_timelinePlayingNotes.empty())
+		{
+			silenceTimelineMidiRT();
+		}
+		m_lastTimelineStateId = 0;
+		m_lastTimelineClipTag = 0;
+		m_lastTimelineEndBeat = -1.0;
+		return;
+	}
+
+	const TimelineSlice& first = m_timelineSlices[0];
+	const bool discontinuous = (m_lastTimelineStateId != 0)
+		&& (first.stateId != m_lastTimelineStateId
+			|| first.clipTag != m_lastTimelineClipTag
+			|| first.startBeat < m_lastTimelineEndBeat - 0.05
+			|| first.startBeat > m_lastTimelineEndBeat + 0.5);
+	if (discontinuous && !m_timelinePlayingNotes.empty())
+	{
+		silenceTimelineMidiRT();
+	}
+
+	for (size_t si = 0; si < sliceCount; ++si)
+	{
+		const TimelineSlice& slice = m_timelineSlices[si];
+		const double sliceDelta = std::max(0.0, slice.endBeat - slice.startBeat);
+		if (sliceDelta <= 1e-9 || slice.frameCount <= 0) { continue; }
+
+		// If switching clips mid-block, release notes from the previous clip cleanly
+		if (si > 0 && (slice.clipTag != m_timelineSlices[si - 1].clipTag
+			|| slice.stateId != m_timelineSlices[si - 1].stateId
+			|| slice.startBeat < m_timelineSlices[si - 1].endBeat - 0.05))
+		{
+			silenceTimelineMidiRT();
+		}
+
+		// Release any held notes whose clip-relative off-beat falls inside this slice
+		for (auto it = m_timelinePlayingNotes.begin(); it != m_timelinePlayingNotes.end(); )
+		{
+			if (it->clipTag != slice.clipTag || it->endClipBeat <= slice.endBeat)
+			{
+				if (it->track)
+				{
+					const double frac = (it->clipTag == slice.clipTag)
+						? std::clamp((it->endClipBeat - slice.startBeat) / sliceDelta, 0.0, 1.0)
+						: 0.0;
+					const f_cnt_t offFrame = std::clamp<f_cnt_t>(
+						slice.frameStart + static_cast<f_cnt_t>(std::llround(frac * static_cast<double>(slice.frameCount))),
+						0, std::max<f_cnt_t>(0, frames - 1));
+					it->track->processInEvent(
+						MidiEvent(MidiNoteOff, 0, it->key, 0, nullptr, MidiEvent::Source::Internal),
+						TimePos(0),
+						offFrame);
+				}
+				it = m_timelinePlayingNotes.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
+
+		const LoopDeckState* st = findStateLocked(slice.stateId);
+		if (!st) { continue; }
+
+		for (const auto& entry : st->loops)
+		{
+			if (!entry.active || entry.stopped) { continue; }
+			LoopSlot* s = findSlotLocked(entry.loopId);
+			if (!s || s->cfg.kind != LoopKind::Midi || s->midiLayers.empty()) { continue; }
+			InstrumentTrack* tr = s->cfg.instrumentTrack.data();
+			if (!tr) { continue; }
+
+			const double lenBeats = std::max(kMinLoopBeats, s->cfg.lengthBeats);
+			const double spd = std::clamp(static_cast<double>(entry.speedRatio), 0.25, 4.0);
+			const double b0 = slice.startBeat * spd;
+			const double b1 = slice.endBeat * spd;
+			const double deltaScaled = b1 - b0;
+			if (deltaScaled <= 1e-9) { continue; }
+
+			const double p0 = wrapPositive(b0, lenBeats);
+			const double p1Raw = p0 + deltaScaled;
+			const bool wrapped = (p1Raw >= lenBeats);
+			const double p1 = wrapped ? lenBeats : p1Raw;
+			const double p2 = wrapped ? wrapPositive(p1Raw, lenBeats) : 0.0;
+
+			auto triggerWindow = [&](double wStart, double wEnd, double windowBaseOffsetBeats) {
+				for (const auto& layer : s->midiLayers)
+				{
+					bool muted = layer.muted;
+					for (const auto& ls : entry.layers)
+					{
+						if (ls.layerId == layer.id)
+						{
+							muted = ls.muted;
+							break;
+						}
+					}
+					if (muted) { continue; }
+
+					const double totalSlip = s->cfg.phaseOffsetBeats + layer.phaseOffsetBeats;
+					for (const auto& n : layer.notes)
+					{
+						const double effStart = wrapPositive(n.startBeat - totalSlip, lenBeats);
+						if (effStart >= wStart && effStart < wEnd)
+						{
+							const double scaledOff = windowBaseOffsetBeats + (effStart - wStart);
+							const double frac = std::clamp(scaledOff / std::max(1e-9, deltaScaled), 0.0, 1.0);
+							const f_cnt_t sampleOff = std::clamp<f_cnt_t>(
+								slice.frameStart + static_cast<f_cnt_t>(std::llround(frac * static_cast<double>(slice.frameCount))),
+								0, std::max<f_cnt_t>(0, frames - 1));
+							const int vel = std::clamp(n.velocity, 1, 127);
+							tr->processInEvent(
+								MidiEvent(MidiNoteOn, 0, n.key, vel, nullptr, MidiEvent::Source::Internal),
+								TimePos(0),
+								sampleOff);
+							if (m_timelinePlayingNotes.size() < 64)
+							{
+								const double noteStartClipBeat = slice.startBeat + scaledOff / spd;
+								const double noteDurClipBeats = std::max(0.0625, n.lengthBeats) / spd;
+								m_timelinePlayingNotes.push_back(TimelinePlayingNote{
+									s->cfg.id,
+									slice.clipTag,
+									tr,
+									n.key,
+									noteStartClipBeat + noteDurClipBeats});
+							}
+						}
+					}
+				}
+			};
+
+			triggerWindow(p0, p1, 0.0);
+			if (wrapped && p2 > 0.0)
+			{
+				triggerWindow(0.0, p2, lenBeats - p0);
+			}
+		}
+	}
+
+	const TimelineSlice& last = m_timelineSlices[sliceCount - 1];
+	m_lastTimelineStateId = last.stateId;
+	m_lastTimelineClipTag = last.clipTag;
+	m_lastTimelineEndBeat = last.endBeat;
+	m_timelineHasActiveMidi.store(!m_timelinePlayingNotes.empty(), std::memory_order_relaxed);
+}
+
+void LoopDeckEngine::processTimelineAudioBlockRT(f_cnt_t frames, double /*bpm*/, sample_rate_t /*sampleRate*/) noexcept
+{
+	const size_t sliceCount = m_timelineSliceCount.load(std::memory_order_relaxed);
+	if (sliceCount == 0 || frames <= 0) { return; }
+
+	std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
+	if (!lock.owns_lock()) { return; }
+
+	if (!m_rtMixScratch || m_rtMixScratch->frames() < frames) { return; }
+	Mixer* mixer = Engine::mixer();
+	if (!mixer) { return; }
+
+	float* outL = m_rtMixScratch->buffer(0).data();
+	float* outR = m_rtMixScratch->buffer(1).data();
+
+	for (size_t si = 0; si < sliceCount; ++si)
+	{
+		const TimelineSlice& slice = m_timelineSlices[si];
+		if (slice.frameCount <= 0 || slice.frameStart >= frames) { continue; }
+		const f_cnt_t fBegin = std::clamp<f_cnt_t>(slice.frameStart, 0, frames);
+		const f_cnt_t fEnd = std::clamp<f_cnt_t>(slice.frameStart + slice.frameCount, fBegin, frames);
+		const f_cnt_t fSpan = fEnd - fBegin;
+		if (fSpan <= 0) { continue; }
+
+		const LoopDeckState* st = findStateLocked(slice.stateId);
+		if (!st) { continue; }
+
+		const double beatDelta = slice.endBeat - slice.startBeat;
+
+		for (const auto& entry : st->loops)
+		{
+			if (!entry.active || entry.stopped) { continue; }
+			const LoopSlot* s = findSlotLocked(entry.loopId);
+			if (!s || s->cfg.kind != LoopKind::Audio || s->audioLayers.empty()) { continue; }
+
+			const double lenBeats = std::max(kMinLoopBeats, s->cfg.lengthBeats);
+			const double slotSpeed = std::clamp(static_cast<double>(entry.speedRatio), 0.25, 4.0);
+			const bool slotRev = entry.reversed;
+			const bool gateActive = entry.gateEnabled;
+			const int gSteps = std::clamp(s->cfg.gateSteps, 2, 32);
+			const int gPulses = std::clamp(s->cfg.gatePulses, 1, gSteps);
+			const int gRot = std::clamp(s->cfg.gateRotation, 0, gSteps - 1);
+			const float gDepth = std::clamp(s->cfg.gateDepth, 0.0f, 1.0f);
+
+			std::fill(outL, outL + frames, 0.0f);
+			std::fill(outR, outR + frames, 0.0f);
+
+			float blockPeak = 0.0f;
+			const double invSpan = 1.0 / static_cast<double>(fSpan);
+			const f_cnt_t fadeLen = std::min<f_cnt_t>(32, fSpan);
+
+			for (f_cnt_t localF = 0; localF < fSpan; ++localF)
+			{
+				const f_cnt_t f = fBegin + localF;
+				const double beatAtF = slice.startBeat + beatDelta * (static_cast<double>(localF) * invSpan);
+				const double cycleFrac = wrapPositive(beatAtF * slotSpeed, lenBeats) / lenBeats;
+
+				float sumL = 0.0f;
+				float sumR = 0.0f;
+
+				for (const auto& layer : s->audioLayers)
+				{
+					bool muted = layer.muted;
+					float gain = layer.gain;
+					for (const auto& ls : entry.layers)
+					{
+						if (ls.layerId == layer.id)
+						{
+							muted = ls.muted;
+							gain = std::clamp(ls.gain, 0.0f, 2.0f);
+							break;
+						}
+					}
+					if (muted || !layer.samples || layer.samples->empty()) { continue; }
+
+					const auto& buf = *layer.samples;
+					const size_t len = buf.size();
+					const double phaseOffFrac = wrapPositive(s->cfg.phaseOffsetBeats + layer.phaseOffsetBeats, lenBeats) / lenBeats;
+					const double effFrac = wrapPositive(cycleFrac * static_cast<double>(layer.speedRatio) + phaseOffFrac, 1.0);
+					double pos = effFrac * static_cast<double>(len);
+					if (layer.reversed != slotRev)
+					{
+						pos = static_cast<double>(len - 1) - pos;
+					}
+					if (pos < 0.0) { pos += static_cast<double>(len); }
+					const size_t i0 = static_cast<size_t>(pos) % len;
+					const size_t i1 = (i0 + 1) % len;
+					const float frac = static_cast<float>(pos - std::floor(pos));
+					const float l = buf[i0][0] + (buf[i1][0] - buf[i0][0]) * frac;
+					const float r = buf[i0][1] + (buf[i1][1] - buf[i0][1]) * frac;
+					const float g = gain * s->cfg.gain;
+					sumL += l * g;
+					sumR += r * g;
+				}
+
+				if (gateActive)
+				{
+					const int stIdx = static_cast<int>(cycleFrac * static_cast<double>(gSteps)) % gSteps;
+					const float gMul = euclideanGateActive(stIdx, gSteps, gPulses, gRot) ? 1.0f : (1.0f - gDepth);
+					sumL *= gMul;
+					sumR *= gMul;
+				}
+
+				// Click-free micro-fade on clip start/end edges
+				if (slice.clipStartEdge && localF < fadeLen)
+				{
+					const float env = static_cast<float>(localF + 1) / static_cast<float>(fadeLen);
+					sumL *= env;
+					sumR *= env;
+				}
+				if (slice.clipEndEdge && (fSpan - 1 - localF) < fadeLen)
+				{
+					const float env = static_cast<float>(fSpan - localF) / static_cast<float>(fadeLen);
+					sumL *= env;
+					sumR *= env;
+				}
+
+				outL[f] = sumL;
+				outR[f] = sumR;
+				blockPeak = std::max(blockPeak, std::max(std::abs(sumL), std::abs(sumR)));
+			}
+
+			if (blockPeak > 1e-7f)
+			{
+				m_rtMixScratch->assumeNonSilent(0);
+				m_rtMixScratch->assumeNonSilent(1);
+				const int destCh = std::clamp(s->cfg.mixerChannel, 0, std::max(0, mixer->numChannels() - 1));
+				mixer->mixToChannel(*m_rtMixScratch, static_cast<mix_ch_t>(destCh));
+			}
+		}
+	}
 }
 
 // ============================================================================

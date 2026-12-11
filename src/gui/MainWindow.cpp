@@ -1420,6 +1420,11 @@ void MainWindow::toggleLoopDeckWin()
 	toggleWindow(getGUI()->getLoopDeckView());
 }
 
+void MainWindow::showLoopDeckWin()
+{
+	toggleWindow(getGUI()->getLoopDeckView(), true);
+}
+
 
 
 

@@ -255,11 +255,21 @@ void AudioEngine::renderStageNoteSetup()
 	Mixer * mixer = Engine::mixer();
 	mixer->prepareMasterMix();
 
+	// Reset per-block Song timeline slices before Song::processNextBuffer()
+	if (m_loopDeck)
+	{
+		m_loopDeck->beginSongBlockRT();
+	}
+
 	// create play-handles for new notes, samples etc.
 	Engine::getSong()->processNextBuffer();
 
 	// Advance Loop Deck clock and inject MIDI loop notes before MIDI FX & modulators (zero latency)
 	const double blockBpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
+	if (m_loopDeck && m_loopDeck->hasTimelineWorkRT())
+	{
+		m_loopDeck->processTimelineMidiBlockRT(framesPerPeriod(), blockBpm, outputSampleRate());
+	}
 	if (m_loopDeck && m_loopDeck->isActiveRT())
 	{
 		m_loopDeck->processMidiBlockRT(framesPerPeriod(), blockBpm, outputSampleRate());
@@ -361,6 +371,11 @@ void AudioEngine::renderStageMix()
 			? m_audioRecorder->monitorBuffer()
 			: m_currentInputPeriod.data();
 		m_loopDeck->processAudioBlockRT(monIn, m_framesPerPeriod, outputSampleRate());
+	}
+	if (m_loopDeck && m_loopDeck->hasTimelineAudioRT())
+	{
+		const double blockBpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
+		m_loopDeck->processTimelineAudioBlockRT(m_framesPerPeriod, blockBpm, outputSampleRate());
 	}
 
 	Mixer *mixer = Engine::mixer();

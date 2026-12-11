@@ -24,12 +24,16 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "AudioEngine.h"
 #include "ClipView.h"
 #include "ComboBoxModel.h"
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "GuiApplication.h"
 #include "InstrumentTrack.h"
+#include "LoopDeck.h"
+#include "LoopStateClip.h"
+#include "LoopStateTrack.h"
 #include "MidiClip.h"
 #include "Note.h"
 #include "Song.h"
@@ -266,6 +270,82 @@ private slots:
 
 		song->clearProject();
 		QCoreApplication::processEvents();
+	}
+
+	void loopStateBlocksVisualRenderAndUnpack()
+	{
+		Song* song = Engine::getSong();
+		SongEditor* editor = m_gui->songEditor()->m_editor;
+		auto* deck = Engine::audioEngine()->loopDeck();
+		QVERIFY(deck != nullptr);
+		deck->clearAll();
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+
+		const sample_rate_t sr = 48000;
+		std::vector<SampleFrame> dummyWave(8192, SampleFrame{0.35f, 0.35f});
+
+		const uint32_t gId = deck->addLoop(LoopKind::Audio, QStringLiteral("Guitar"), 16.0, 0, nullptr);
+		const uint32_t gL0 = deck->addAudioLayerDirect(gId, dummyWave, sr, QStringLiteral("Chords"), true);
+		const uint32_t gL1 = deck->addAudioLayerDirect(gId, dummyWave, sr, QStringLiteral("Lead"), true);
+		const uint32_t dId = deck->addLoop(LoopKind::Audio, QStringLiteral("Drums"), 4.0, 0, nullptr);
+		deck->addAudioLayerDirect(dId, dummyWave, sr, QStringLiteral("Beat"), true);
+
+		auto* bassInst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(bassInst != nullptr);
+		bassInst->setName(QStringLiteral("Synth Bass"));
+		const uint32_t bId = deck->addLoop(LoopKind::Midi, QStringLiteral("Bass"), 8.0, 0, bassInst);
+		deck->addMidiLayerDirect(bId, {{0.0, 0.5, 48, 110}, {4.0, 0.5, 55, 105}}, QStringLiteral("Root"));
+
+		// Intro: Guitar L0 only
+		QVERIFY(deck->setLayerMuted(gId, gL1, true));
+		QVERIFY(deck->toggleMute(dId));
+		QVERIFY(deck->toggleMute(bId));
+		const uint32_t introId = deck->captureState(QStringLiteral("Intro"));
+
+		// Verse: Guitar L0 + Drums + Bass
+		QVERIFY(deck->toggleMute(dId));
+		QVERIFY(deck->toggleMute(bId));
+		const uint32_t verseId = deck->captureState(QStringLiteral("Verse"));
+
+		// Chorus: All layers active
+		QVERIFY(deck->setLayerMuted(gId, gL1, false));
+		const uint32_t chorusId = deck->captureState(QStringLiteral("Chorus"));
+
+		// Place linked blocks onto the real Song Editor timeline: [Intro 4b][Verse 4b][Chorus 8b]
+		LoopStateClip* cIntro = deck->placeStateOnSong(introId, TimePos(0, 0), 4);
+		LoopStateClip* cVerse = deck->placeStateOnSong(verseId, TimePos(-1), 4);
+		LoopStateClip* cChorus = deck->placeStateOnSong(chorusId, TimePos(-1), 8);
+		QVERIFY(cIntro && cVerse && cChorus);
+		QCoreApplication::processEvents();
+
+		auto* stateTrack = LoopStateTrack::findOrCreate(song);
+		QVERIFY(stateTrack != nullptr);
+		const auto views = clipViewsForTrack(editor, stateTrack);
+		QCOMPARE(views.size(), 3);
+
+		m_gui->songEditor()->resize(1040, 240);
+		m_gui->songEditor()->show();
+		editor->setPixelsPerBar(28.0f);
+		editor->realignTracks();
+		QCoreApplication::processEvents();
+
+		const QByteArray songDump = qgetenv("OPENLOOPS_DUMP_LOOPSTATE_SONG_PNG");
+		if (!songDump.isEmpty())
+		{
+			m_gui->songEditor()->grab().save(QString::fromUtf8(songDump));
+		}
+
+		// Right-click "Unpack to Editable Tracks" on Verse block creates standard clips and mutes the virtual block
+		QCOMPARE(cVerse->isMuted(), false);
+		QVERIFY(QMetaObject::invokeMethod(views[1], "unpackToEditableTracks", Qt::DirectConnection));
+		QCoreApplication::processEvents();
+		QCOMPARE(cVerse->isMuted(), true);
+
+		m_gui->songEditor()->hide();
+		deck->clearAll();
+		song->clearProject();
+		QCoreApplication::processEvents();
+		Q_UNUSED(gL0);
 	}
 };
 

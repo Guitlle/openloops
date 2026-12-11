@@ -50,6 +50,7 @@ set(LMMS_SRCS
 	core/MicroTimer.cpp
 	core/Microtuner.cpp
 	core/LoopDeck.cpp
+	core/LoopStateClip.cpp
 	core/MidiFx.cpp
 	core/MixHelpers.cpp
 	core/MixerChannelLcdModel.cpp
