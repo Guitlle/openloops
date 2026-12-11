@@ -22,6 +22,7 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QPushButton;
 
 namespace lmms
 {
@@ -35,8 +36,17 @@ class GrooveShaperCanvas : public QWidget
 {
 	Q_OBJECT
 public:
+	enum class EditLane
+	{
+		Volume = 0,
+		Time = 1
+	};
+
 	explicit GrooveShaperCanvas(GrooveShaperControls* controls, QWidget* parent = nullptr);
 	~GrooveShaperCanvas() override = default;
+
+	void setEditLane(EditLane lane);
+	EditLane editLane() const noexcept { return m_editLane; }
 
 protected:
 	void paintEvent(QPaintEvent* event) override;
@@ -45,11 +55,15 @@ protected:
 	void mouseReleaseEvent(QMouseEvent* event) override;
 
 private:
-	void editNodeAt(const QPointF& pos);
+	void editNodeAt(const QPointF& pos, bool resetToDefault = false);
 
 	GrooveShaperControls* m_controls = nullptr;
 	QTimer m_timer;
+	EditLane m_editLane = EditLane::Volume;
 	bool m_dragging = false;
+	bool m_rightDragging = false;
+	int m_lastEditIdx = -1;
+	float m_lastEditVal = 0.0f;
 };
 
 class GrooveShaperView : public EffectControlDialog
@@ -63,12 +77,18 @@ private slots:
 	void syncFromModels();
 
 private:
+	void setEditLane(GrooveShaperCanvas::EditLane lane);
+
 	GrooveShaperControls* m_controls = nullptr;
 	GrooveShaperCanvas* m_canvas = nullptr;
 
 	QComboBox* m_rateCombo = nullptr;
 	QComboBox* m_timeCombo = nullptr;
 	QComboBox* m_volPresetCombo = nullptr;
+	QPushButton* m_volLaneBtn = nullptr;
+	QPushButton* m_timeLaneBtn = nullptr;
+	QCheckBox* m_timeStepCheck = nullptr;
+	QPushButton* m_timeResetBtn = nullptr;
 	QDoubleSpinBox* m_depthSpin = nullptr;
 	QDoubleSpinBox* m_timeMixSpin = nullptr;
 	QDoubleSpinBox* m_smoothSpin = nullptr;

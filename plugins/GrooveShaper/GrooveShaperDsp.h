@@ -41,7 +41,8 @@ enum class TimeShaperMode : int
 	TapeStop = 2,  // Decelerate smoothly 1.0x -> 0.0x across cycle
 	Reverse = 3,   // Play buffered cycle backwards
 	Stutter8 = 4,  // Repeat first 1/8 of cycle 8 times
-	Scratch = 5    // Turntable forward/back/forward vinyl scratch
+	Scratch = 5,   // Turntable forward/back/forward vinyl scratch
+	Custom = 6     // User-drawn 17-node custom time/delay curve
 };
 
 enum class VolumePreset : int
@@ -96,6 +97,8 @@ inline std::array<float, 16> volumePresetNodes(VolumePreset preset) noexcept
 struct GrooveShaperParams
 {
 	static constexpr int kNumNodes = 16;
+	static constexpr int kNumTimeNodes = kNumNodes + 1; // 0/16 .. 16/16 inclusive (no wraparound pitch chirp)
+	static constexpr float kMaxTimeDelayCycles = 2.0f;
 
 	GrooveRate rate = GrooveRate::QuarterBeat;
 	TimeShaperMode timeMode = TimeShaperMode::Off;
@@ -103,7 +106,9 @@ struct GrooveShaperParams
 	float timeMix = 1.0f;       // 0..1 dry/wet mix of time shaper (HalfTime parallel blend!)
 	float smoothMs = 4.0f;      // 0.5..30 ms de-click smoothing
 	bool sidechainTrigger = false;
+	bool timeStepMode = false;  // false = linear ramp (reverse/scratch/half-time), true = 1/16 step hold (stutter)
 	std::array<float, kNumNodes> nodes = volumePresetNodes(VolumePreset::SidechainPump);
+	std::array<float, kNumTimeNodes> timeNodes{};
 };
 
 //! Evaluate interpolated volume multiplier [0..1] at normalized cycle phase u in [0, 1).
@@ -165,8 +170,55 @@ inline float evalTimeDelayCycles(TimeShaperMode mode, float u) noexcept
 		// Final quarter half-speed slowdown
 		return 0.5f * (phase - 0.75f);
 	}
+	case TimeShaperMode::Custom:
+		return 0.0f;
 	}
 	return 0.0f;
+}
+
+//! Sample a built-in TimeShaperMode into 17 editable timeNodes (0/16 .. 16/16).
+inline std::array<float, GrooveShaperParams::kNumTimeNodes> sampleTimePresetNodes(TimeShaperMode mode) noexcept
+{
+	std::array<float, GrooveShaperParams::kNumTimeNodes> out{};
+	for (int i = 0; i < GrooveShaperParams::kNumTimeNodes; ++i)
+	{
+		const float u = (i == GrooveShaperParams::kNumNodes)
+			? 0.9999f
+			: static_cast<float>(i) / static_cast<float>(GrooveShaperParams::kNumNodes);
+		out[static_cast<size_t>(i)] = std::clamp(
+			evalTimeDelayCycles(mode, u), 0.0f, GrooveShaperParams::kMaxTimeDelayCycles);
+	}
+	return out;
+}
+
+//! Evaluate user-drawn custom time delay curve in normalized cycles [0..2] at phase u in [0, 1).
+//! In stepMode, each 1/16th holds its delay flat for crisp beat-repeat/stutter jumps.
+//! In linear mode, segments interpolate smoothly for reverse, scratch, tape-stop, and half-time ramps.
+inline float evalCustomTimeDelayCycles(
+	const std::array<float, GrooveShaperParams::kNumTimeNodes>& timeNodes,
+	bool stepMode,
+	float u) noexcept
+{
+	const float phase = u - std::floor(u);
+	const float scaled = phase * static_cast<float>(GrooveShaperParams::kNumNodes);
+	const int i0 = std::clamp(static_cast<int>(std::floor(scaled)), 0, GrooveShaperParams::kNumNodes - 1);
+	if (stepMode)
+	{
+		return std::clamp(timeNodes[static_cast<size_t>(i0)], 0.0f, GrooveShaperParams::kMaxTimeDelayCycles);
+	}
+	const float frac = scaled - static_cast<float>(i0);
+	const float v0 = timeNodes[static_cast<size_t>(i0)];
+	const float v1 = timeNodes[static_cast<size_t>(i0 + 1)];
+	return std::clamp(v0 + (v1 - v0) * frac, 0.0f, GrooveShaperParams::kMaxTimeDelayCycles);
+}
+
+inline float evalTimeDelayCycles(const GrooveShaperParams& p, float u) noexcept
+{
+	if (p.timeMode == TimeShaperMode::Custom)
+	{
+		return evalCustomTimeDelayCycles(p.timeNodes, p.timeStepMode, u);
+	}
+	return evalTimeDelayCycles(p.timeMode, u);
 }
 
 class GrooveShaperDsp
@@ -279,7 +331,7 @@ public:
 			// 1. Time / Pitch Shaper
 			if (p.timeMode != TimeShaperMode::Off && timeMix > 1e-4f)
 			{
-				const float delayCycles = evalTimeDelayCycles(p.timeMode, m_phase);
+				const float delayCycles = evalTimeDelayCycles(p, m_phase);
 				const float maxDelay = static_cast<float>(kRingSize - 8);
 				const float delaySamples = std::clamp(delayCycles * cycleSamples, 0.0f, maxDelay);
 

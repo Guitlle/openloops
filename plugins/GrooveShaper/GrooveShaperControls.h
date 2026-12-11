@@ -37,7 +37,10 @@ public:
 	void loadSettings(const QDomElement& parent) override;
 
 	QString nodeName() const override { return QStringLiteral("grooveshapercontrols"); }
-	int controlCount() override { return 5 + GrooveShaperParams::kNumNodes; }
+	int controlCount() override
+	{
+		return 7 + GrooveShaperParams::kNumNodes + GrooveShaperParams::kNumTimeNodes;
+	}
 
 	gui::EffectControlDialog* createView() override;
 
@@ -47,9 +50,13 @@ public:
 	FloatModel& timeMixModel() { return m_timeMix; }
 	FloatModel& smoothMsModel() { return m_smoothMs; }
 	BoolModel& sidechainTriggerModel() { return m_sidechainTrigger; }
+	BoolModel& timeStepModeModel() { return m_timeStepMode; }
 	FloatModel& nodeModel(int index) { return *m_nodes[static_cast<size_t>(index)]; }
+	FloatModel& timeNodeModel(int index) { return *m_timeNodes[static_cast<size_t>(index)]; }
 
 	void applyVolumePreset(VolumePreset preset);
+	void copyTimePresetToCustom(TimeShaperMode preset);
+	void resetCustomTimeNodes();
 
 	GrooveShaperParams currentParams() const noexcept;
 	GrooveShaperEffect* effect() const noexcept { return m_effect; }
@@ -65,7 +72,9 @@ private:
 	FloatModel m_timeMix;
 	FloatModel m_smoothMs;
 	BoolModel m_sidechainTrigger;
+	BoolModel m_timeStepMode;
 	std::array<std::unique_ptr<FloatModel>, GrooveShaperParams::kNumNodes> m_nodes;
+	std::array<std::unique_ptr<FloatModel>, GrooveShaperParams::kNumTimeNodes> m_timeNodes;
 };
 
 } // namespace lmms

@@ -148,6 +148,82 @@ private slots:
 		}
 	}
 
+	void customTimeShapeLinearAndStepModes()
+	{
+		constexpr float sr = 48000.0f;
+		constexpr float bpm = 120.0f;
+		constexpr int frames = 48000; // 1.0 s (half of a 1-bar 2.0 s cycle)
+
+		// 1. Custom linear Half-Time ramp sampled from HalfTime preset drops 400 Hz -> 200 Hz
+		{
+			GrooveShaperDsp dsp;
+			GrooveShaperParams p;
+			p.rate = GrooveRate::OneBar;
+			p.timeMode = TimeShaperMode::Custom;
+			p.timeStepMode = false;
+			p.volumeDepth = 0.0f;
+			p.timeMix = 1.0f;
+			p.nodes = volumePresetNodes(VolumePreset::Flat);
+			p.timeNodes = sampleTimePresetNodes(TimeShaperMode::HalfTime);
+
+			std::vector<SampleFrame> buf(frames);
+			for (int i = 0; i < frames; ++i)
+			{
+				const float s = std::sin(2.0f * std::numbers::pi_v<float> * 400.0f * i / sr);
+				buf[static_cast<size_t>(i)] = SampleFrame{s, s};
+			}
+			dsp.processBlock(buf.data(), frames, p, sr, bpm);
+
+			int crossings = 0;
+			for (int i = 12001; i < 36000; ++i)
+			{
+				if ((buf[static_cast<size_t>(i - 1)][0] <= 0.0f && buf[static_cast<size_t>(i)][0] > 0.0f) ||
+				    (buf[static_cast<size_t>(i - 1)][0] >= 0.0f && buf[static_cast<size_t>(i)][0] < 0.0f))
+				{
+					++crossings;
+				}
+			}
+			const double estHz = static_cast<double>(crossings) / (2.0 * 0.5);
+			QVERIFY2(std::abs(estHz - 200.0) < 10.0,
+				qPrintable(QString("Expected Custom linear Half-Time ~200 Hz, got %1 Hz").arg(estHz)));
+		}
+
+		// 2. Custom linear Reverse ramp reaches full 2.0-cycle delay without wraparound chirp
+		{
+			const auto revNodes = sampleTimePresetNodes(TimeShaperMode::Reverse);
+			QVERIFY(revNodes[0] < 0.01f);
+			QVERIFY(revNodes[GrooveShaperParams::kNumTimeNodes - 1] > 1.95f);
+
+			GrooveShaperParams p;
+			p.timeMode = TimeShaperMode::Custom;
+			p.timeStepMode = false;
+			p.timeNodes = revNodes;
+			QVERIFY(evalTimeDelayCycles(p, 0.5f) > 0.95f && evalTimeDelayCycles(p, 0.5f) < 1.05f);
+			QVERIFY(evalTimeDelayCycles(p, 0.99f) > 1.90f);
+		}
+
+		// 3. Custom Step (Stutter) mode holds flat delay across each 1/16th step
+		{
+			GrooveShaperParams p;
+			p.timeMode = TimeShaperMode::Custom;
+			p.timeStepMode = true;
+			p.timeNodes = sampleTimePresetNodes(TimeShaperMode::Stutter8);
+			// Step 2 (phase 2/16 = 0.125 .. 3/16 = 0.1875) should hold constant delay 0.125
+			const float dA = evalTimeDelayCycles(p, 0.13f);
+			const float dB = evalTimeDelayCycles(p, 0.18f);
+			QVERIFY(std::abs(dA - 0.125f) < 1e-4f);
+			QVERIFY(std::abs(dB - 0.125f) < 1e-4f);
+
+			GrooveShaperDsp dsp;
+			std::vector<SampleFrame> buf(4096, SampleFrame{0.5f, -0.5f});
+			dsp.processBlock(buf.data(), 4096, p, sr, bpm);
+			for (const auto& sf : buf)
+			{
+				QVERIFY(std::isfinite(sf[0]) && std::isfinite(sf[1]));
+			}
+		}
+	}
+
 	void pluginInstantiateXmlRoundTripAndView()
 	{
 		std::unique_ptr<Effect> fx(Effect::instantiate("grooveshaper", nullptr, nullptr));
@@ -156,7 +232,7 @@ private slots:
 
 		std::unique_ptr<gui::EffectControlDialog> view(fx->controls()->createView());
 		QVERIFY(view != nullptr);
-		view->resize(640, 340);
+		view->resize(640, 360);
 		view->grab();
 
 		AudioBuffer audio(256);
@@ -174,9 +250,20 @@ private slots:
 		QDomDocument doc("openloops-test");
 		QDomElement root = doc.createElement("fx");
 		doc.appendChild(root);
-		const QDomElement saved = fx->controls()->saveState(doc, root);
+		QDomElement saved = fx->controls()->saveState(doc, root);
+		// Verify custom time attributes persist through XML round-trip
+		saved.setAttribute(QStringLiteral("time_mode"), QStringLiteral("6"));
+		saved.setAttribute(QStringLiteral("time_step_mode"), QStringLiteral("1"));
+		saved.setAttribute(QStringLiteral("time_node4"), QStringLiteral("0.75"));
 		fx->controls()->restoreState(saved);
-		QVERIFY(!doc.toString().isEmpty());
+
+		QDomDocument doc2("openloops-test-2");
+		QDomElement root2 = doc2.createElement("fx");
+		doc2.appendChild(root2);
+		const QDomElement saved2 = fx->controls()->saveState(doc2, root2);
+		QCOMPARE(saved2.attribute(QStringLiteral("time_mode")), QStringLiteral("6"));
+		QCOMPARE(saved2.attribute(QStringLiteral("time_step_mode")), QStringLiteral("1"));
+		QVERIFY(std::abs(saved2.attribute(QStringLiteral("time_node4")).toFloat() - 0.75f) < 0.02f);
 	}
 };
 
