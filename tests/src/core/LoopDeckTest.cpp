@@ -344,6 +344,351 @@ private slots:
 		deck->clearAll();
 	}
 
+	void testLatchedStatesQuantizedRecallStampAndXmlRoundTrip()
+	{
+		auto* deck = Engine::audioEngine()->loopDeck();
+		deck->clearAll();
+		deck->setClockMode(LoopClockMode::LockedToSong);
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+
+		const sample_rate_t sr = 48000;
+		const f_cnt_t block = 256;
+
+		const uint32_t gId = deck->addLoop(LoopKind::Audio, QStringLiteral("Guitar"), 4.0, 0, nullptr);
+		const uint32_t gL0 = deck->addAudioLayerDirect(gId, makeSineLoop(8192, 220.0, sr, 0.4f), sr, QStringLiteral("Chords"), true);
+		const uint32_t gL1 = deck->addAudioLayerDirect(gId, makeSineLoop(8192, 440.0, sr, 0.3f), sr, QStringLiteral("Lead"), true);
+
+		const uint32_t dId = deck->addLoop(LoopKind::Audio, QStringLiteral("Drums"), 4.0, 0, nullptr);
+		deck->addAudioLayerDirect(dId, makeSineLoop(8192, 110.0, sr, 0.5f), sr, QStringLiteral("Beat"), true);
+
+		// State 1 ("Intro"): Guitar playing with L1 muted, Drums muted
+		QVERIFY(deck->setLayerMuted(gId, gL1, true));
+		QVERIFY(deck->toggleMute(dId));
+		QCOMPARE(deck->telemetry(gId).state, LoopTransportState::Playing);
+		QCOMPARE(deck->telemetry(dId).state, LoopTransportState::Muted);
+		const uint32_t introId = deck->captureState(QStringLiteral("Intro"));
+		QVERIFY(introId != 0);
+
+		// State 2 ("Chorus"): Both playing, L1 unmuted + Guitar reversed
+		QVERIFY(deck->setLayerMuted(gId, gL1, false));
+		QVERIFY(deck->toggleMute(dId));
+		LoopSlotConfig gCfg;
+		QVERIFY(deck->getLoopConfig(gId, gCfg));
+		gCfg.reversed = true;
+		QVERIFY(deck->updateLoopConfig(gId, gCfg));
+		const uint32_t chorusId = deck->captureState(QStringLiteral("Chorus"));
+		QVERIFY(chorusId != 0);
+		QCOMPARE(static_cast<int>(deck->states().size()), 2);
+
+		// Switch to Bar quantization -> recalling Intro queues until next 4-beat bar boundary
+		deck->setQuantizeMode(LoopQuantizeMode::Bar);
+		deck->processMidiBlockRT(block, 120.0, sr); // move masterBeat slightly past 0
+		QVERIFY(deck->recallState(introId));
+		QCOMPARE(deck->queuedStateId(), introId);
+		QCOMPARE(deck->activeStateId(), chorusId); // still Chorus until bar boundary
+
+		// Advance RT clock past 1 bar (4 beats at 120 BPM = 2.0s = 96000 frames)
+		for (int i = 0; i < 400; ++i)
+		{
+			deck->processMidiBlockRT(block, 120.0, sr);
+			if (deck->activeStateId() == introId) { break; }
+		}
+		QCOMPARE(deck->activeStateId(), introId);
+		QCOMPARE(deck->queuedStateId(), uint32_t{0});
+		QCOMPARE(deck->telemetry(gId).state, LoopTransportState::Playing);
+		QCOMPARE(deck->telemetry(dId).state, LoopTransportState::Muted);
+		std::vector<AudioLoopLayer> gLayers;
+		QVERIFY(deck->getAudioLayers(gId, gLayers));
+		QCOMPARE(gLayers[0].id, gL0);
+		QCOMPARE(gLayers[1].muted, true);
+		QVERIFY(deck->getLoopConfig(gId, gCfg));
+		QCOMPARE(gCfg.reversed, false);
+
+		// Stamp Chorus (both loops active) onto Song Editor for 4 bars
+		const auto stampRes = deck->stampStateToSong(chorusId, TimePos(DefaultTicksPerBar * 4), 4);
+		QVERIFY(stampRes.ok);
+		QVERIFY(stampRes.clipsCreated >= 2);
+
+		// Add a MIDI binding too, then verify XML round-trip restores states + bindings with remapped IDs
+		LoopMidiBinding bind;
+		bind.channel = 0;
+		bind.isNote = false;
+		bind.number = 64;
+		bind.target = LoopBindingTarget::RecallState;
+		bind.targetId = chorusId;
+		QVERIFY(deck->addMidiBinding(bind) != 0);
+
+		QDomDocument doc(QStringLiteral("test"));
+		QDomElement root = doc.createElement(QStringLiteral("root"));
+		doc.appendChild(root);
+		deck->saveSettings(doc, root);
+		const QDomElement savedEl = root.firstChildElement(QStringLiteral("loopdeck"));
+		QVERIFY(!savedEl.isNull());
+
+		deck->clearAll();
+		QCOMPARE(deck->states().size(), size_t{0});
+		QCOMPARE(deck->midiBindings().size(), size_t{0});
+
+		deck->loadSettings(savedEl);
+		QCOMPARE(deck->loopCount(), size_t{2});
+		const auto restoredStates = deck->states();
+		QCOMPARE(static_cast<int>(restoredStates.size()), 2);
+		QCOMPARE(restoredStates[0].name, QStringLiteral("Intro"));
+		QCOMPARE(restoredStates[1].name, QStringLiteral("Chorus"));
+		const auto restoredBindings = deck->midiBindings();
+		QCOMPARE(static_cast<int>(restoredBindings.size()), 1);
+		QCOMPARE(restoredBindings[0].target, LoopBindingTarget::RecallState);
+		QCOMPARE(restoredBindings[0].targetId, restoredStates[1].id);
+
+		// Recalling restored Chorus immediately in Free mode unmutes Drums again
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+		QVERIFY(deck->recallState(restoredStates[1].id));
+		const auto restoredLoopIds = deck->loopIds();
+		QCOMPARE(deck->telemetry(restoredLoopIds[1]).state, LoopTransportState::Playing);
+
+		deck->clearAll();
+	}
+
+	void testMomentaryModifiersFillWashAndTapeStop()
+	{
+		auto* deck = Engine::audioEngine()->loopDeck();
+		deck->clearAll();
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+
+		const sample_rate_t sr = Engine::audioEngine()->outputSampleRate();
+		const f_cnt_t block = Engine::audioEngine()->framesPerPeriod();
+		const uint32_t lid = deck->addLoop(LoopKind::Audio, QStringLiteral("SynthPad"), 4.0, 0, nullptr);
+		deck->addAudioLayerDirect(lid, makeSineLoop(static_cast<size_t>(sr), 220.0, sr, 0.5f), sr, QStringLiteral("Pad"), false);
+
+		// 1. Tape Stop: holding ramps tapeStopSpeed() down toward 0.0, releasing snaps back toward 1.0
+		QVERIFY(std::abs(deck->tapeStopSpeed() - 1.0f) < 0.05f);
+		deck->setMomentaryModifier(LoopMomentaryModifier::TapeStop, true);
+		QVERIFY(deck->isMomentaryActive(LoopMomentaryModifier::TapeStop));
+		Engine::mixer()->prepareMasterMix();
+		for (int i = 0; i < 60; ++i)
+		{
+			deck->processMidiBlockRT(block, 120.0, sr);
+			deck->processAudioBlockRT(nullptr, block, sr);
+		}
+		QVERIFY2(deck->tapeStopSpeed() < 0.35f,
+			qPrintable(QStringLiteral("Expected TapeStop speed < 0.35, got %1").arg(deck->tapeStopSpeed())));
+
+		deck->setMomentaryModifier(LoopMomentaryModifier::TapeStop, false);
+		for (int i = 0; i < 30; ++i)
+		{
+			deck->processMidiBlockRT(block, 120.0, sr);
+			deck->processAudioBlockRT(nullptr, block, sr);
+		}
+		QVERIFY2(deck->tapeStopSpeed() > 0.9f,
+			qPrintable(QStringLiteral("Expected TapeStop speed recovery > 0.9, got %1").arg(deck->tapeStopSpeed())));
+
+		// 2. Fill: engaging 16th-note stutter runs cleanly and modulates playback
+		deck->setMomentaryModifier(LoopMomentaryModifier::Fill, true);
+		QVERIFY(deck->isMomentaryActive(LoopMomentaryModifier::Fill));
+		for (int i = 0; i < 16; ++i)
+		{
+			deck->processMidiBlockRT(block, 120.0, sr);
+			deck->processAudioBlockRT(nullptr, block, sr);
+		}
+		deck->setMomentaryModifier(LoopMomentaryModifier::Fill, false);
+		QCOMPARE(deck->isMomentaryActive(LoopMomentaryModifier::Fill), false);
+
+		// 3. Wash: engaging stereo shimmer delay fills delay line and trails smoothly after release
+		deck->setMomentaryModifier(LoopMomentaryModifier::Wash, true);
+		QVERIFY(deck->isMomentaryActive(LoopMomentaryModifier::Wash));
+		for (int i = 0; i < 40; ++i)
+		{
+			Engine::mixer()->prepareMasterMix();
+			deck->processMidiBlockRT(block, 120.0, sr);
+			deck->processAudioBlockRT(nullptr, block, sr);
+		}
+		// Mute dry loop and release Wash -> wet shimmer tail should still inject audio into master mix
+		QVERIFY(deck->toggleMute(lid));
+		deck->setMomentaryModifier(LoopMomentaryModifier::Wash, false);
+		Engine::mixer()->prepareMasterMix();
+		deck->processMidiBlockRT(block, 120.0, sr);
+		deck->processAudioBlockRT(nullptr, block, sr);
+		float tailPeak = 0.0f;
+		const auto& masterBuf = Engine::mixer()->mixerChannel(0)->m_buffer;
+		const auto chL = masterBuf.buffer(0);
+		const auto chR = masterBuf.buffer(1);
+		for (f_cnt_t f = 0; f < block; ++f)
+		{
+			tailPeak = std::max(tailPeak, std::max(std::abs(chL[f]), std::abs(chR[f])));
+		}
+		QVERIFY2(tailPeak > 1e-4f, qPrintable(QStringLiteral("Expected Wash shimmer tail > 0, got %1").arg(tailPeak)));
+
+		deck->clearAll();
+	}
+
+	void testMidiBindingsMidiLearnAndPedalGestures()
+	{
+		auto* deck = Engine::audioEngine()->loopDeck();
+		deck->clearAll();
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+
+		const sample_rate_t sr = 48000;
+		const uint32_t lid = deck->addLoop(LoopKind::Audio, QStringLiteral("PedalLoop"), 4.0, 0, nullptr);
+
+		// 1. MIDI Learn: arm learning for LoopPrimaryPedal, send CC 64 pressed, verify binding created
+		QCOMPARE(deck->hasMidiInputInterestRT(), false);
+		deck->beginMidiLearn(LoopBindingTarget::LoopPrimaryPedal, lid);
+		QCOMPARE(deck->isMidiLearning(), true);
+		QCOMPARE(deck->hasMidiInputInterestRT(), true);
+
+		MidiEvent ccDown(MidiControlChange, 2, 64, 127, nullptr, MidiEvent::Source::External);
+		QVERIFY(deck->handleMidiEventRT(ccDown));
+		deck->processPendingMainThreadEvents();
+
+		QCOMPARE(deck->isMidiLearning(), false);
+		const auto bindings = deck->midiBindings();
+		QCOMPARE(static_cast<int>(bindings.size()), 1);
+		QCOMPARE(bindings[0].channel, 2);
+		QCOMPARE(bindings[0].isNote, false);
+		QCOMPARE(bindings[0].number, 64);
+		QCOMPARE(bindings[0].target, LoopBindingTarget::LoopPrimaryPedal);
+		QCOMPARE(bindings[0].targetId, lid);
+		const uint32_t bindId = bindings[0].id;
+
+		// 2. Deterministic Tap / Double-Tap / Hold pedal gestures
+		// Tap 1 (t=0): Empty -> Recording
+		deck->feedPedalEvent(bindId, true, 0);
+		deck->feedPedalEvent(bindId, false, 80);
+		QCOMPARE(deck->telemetry(lid).state, LoopTransportState::Recording);
+
+		// Add two layers directly so loop is Playing with 2 layers
+		deck->clearLoop(lid);
+		deck->addAudioLayerDirect(lid, makeSineLoop(4096, 220.0, sr, 0.4f), sr, QStringLiteral("L0"), false);
+		deck->addAudioLayerDirect(lid, makeSineLoop(4096, 330.0, sr, 0.3f), sr, QStringLiteral("L1"), false);
+		QCOMPARE(deck->telemetry(lid).state, LoopTransportState::Playing);
+		QCOMPARE(deck->telemetry(lid).layerCount, 2);
+
+		// Double-Tap (t=1000, t=1180 <= 320ms window) -> Stop loop
+		deck->feedPedalEvent(bindId, true, 1000);
+		deck->feedPedalEvent(bindId, false, 1060);
+		deck->feedPedalEvent(bindId, true, 1180);
+		deck->feedPedalEvent(bindId, false, 1240);
+		QCOMPARE(deck->telemetry(lid).state, LoopTransportState::Stopped);
+
+		// Hold (t=2000 down, tick at t=2600 >= 550ms) -> Undo Last Layer (2 -> 1)
+		deck->feedPedalEvent(bindId, true, 2000);
+		deck->tickPedalGestures(2600);
+		deck->feedPedalEvent(bindId, false, 2700);
+		std::vector<AudioLoopLayer> layers;
+		QVERIFY(deck->getAudioLayers(lid, layers));
+		QCOMPARE(static_cast<int>(layers.size()), 1);
+
+		// 3. Momentary binding via CC press/release toggles Wash cleanly
+		LoopMidiBinding washBind;
+		washBind.channel = -1;
+		washBind.isNote = false;
+		washBind.number = 67;
+		washBind.target = LoopBindingTarget::MomentaryWash;
+		const uint32_t washBindId = deck->addMidiBinding(washBind);
+		QVERIFY(washBindId != 0);
+		deck->feedPedalEvent(washBindId, true, 3000);
+		QCOMPARE(deck->isMomentaryActive(LoopMomentaryModifier::Wash), true);
+		deck->feedPedalEvent(washBindId, false, 3400);
+		QCOMPARE(deck->isMomentaryActive(LoopMomentaryModifier::Wash), false);
+
+		deck->clearAll();
+	}
+
+	void testSilentStageTunerAndStageModeGui()
+	{
+		// 1. Silent Stage Tuner YIN pitch accuracy on A4 (440 Hz) and A2 (110 Hz)
+		const sample_rate_t sr = 48000;
+		const auto a4 = LoopDeckEngine::detectPitch(makeSineLoop(4096, 440.0, sr, 0.5f), sr);
+		QVERIFY(a4.valid);
+		QCOMPARE(a4.noteName, QStringLiteral("A4"));
+		QVERIFY2(std::abs(a4.cents) < 3.0f, qPrintable(QStringLiteral("A4 cents=%1").arg(a4.cents)));
+
+		const auto a2 = LoopDeckEngine::detectPitch(makeSineLoop(4096, 110.0, sr, 0.5f), sr);
+		QVERIFY(a2.valid);
+		QCOMPARE(a2.noteName, QStringLiteral("A2"));
+		QVERIFY2(std::abs(a2.cents) < 3.0f, qPrintable(QStringLiteral("A2 cents=%1").arg(a2.cents)));
+
+		// Silence returns invalid reading
+		const auto silent = LoopDeckEngine::detectPitch(std::vector<SampleFrame>(4096, SampleFrame{0.0f, 0.0f}), sr);
+		QCOMPARE(silent.valid, false);
+
+		// 2. Stage Mode GUI layout, giant 180px Phase Rings, States strip, and Tuner badge
+		auto* deck = Engine::audioEngine()->loopDeck();
+		auto* rec = Engine::audioEngine()->audioRecorder();
+		deck->clearAll();
+		deck->setQuantizeMode(LoopQuantizeMode::Bar);
+
+		const uint32_t dId = deck->addLoop(LoopKind::Audio, QStringLiteral("Drums"), 4.0, 0, nullptr);
+		deck->addAudioLayerDirect(dId, makeSineLoop(8192, 110.0, sr, 0.5f), sr, QStringLiteral("L0 Kit"), false);
+		const uint32_t gId = deck->addLoop(LoopKind::Audio, QStringLiteral("Guitar"), 16.0, 0, nullptr);
+		deck->addAudioLayerDirect(gId, makeSineLoop(8192, 220.0, sr, 0.45f), sr, QStringLiteral("L0 Chords"), false);
+		deck->addAudioLayerDirect(gId, makeSineLoop(8192, 330.0, sr, 0.35f), sr, QStringLiteral("L1 Lead"), false);
+		const uint32_t bId = deck->addLoop(LoopKind::Midi, QStringLiteral("Polymetric Bass"), 1.75, 0, nullptr);
+		deck->addMidiLayerDirect(bId, {{0.0, 0.25, 48, 110}, {0.5, 0.25, 55, 100}}, QStringLiteral("L0 Root"));
+
+		const uint32_t introId = deck->captureState(QStringLiteral("Intro"));
+		const uint32_t verseId = deck->captureState(QStringLiteral("Verse"));
+		const uint32_t chorusId = deck->captureState(QStringLiteral("Chorus"));
+		Q_UNUSED(introId);
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+		deck->recallState(verseId);
+		deck->setQuantizeMode(LoopQuantizeMode::Bar);
+		deck->processMidiBlockRT(256, 120.0, sr);
+		deck->recallState(chorusId); // queues Chorus so Stage header shows NEXT: Chorus
+
+		// Seed rolling buffer with a phase-continuous 440 Hz tone at inputSampleRate() right before enabling Silent Tuner
+		rec->setRetroCaptureEnabled(true);
+		const sample_rate_t inSr = Engine::audioEngine()->inputSampleRate() > 0 ? Engine::audioEngine()->inputSampleRate() : sr;
+		const auto fullTone = makeSineLoop(4096, 440.0, inSr, 0.5f);
+
+		gui::LoopDeckView view(deck);
+		view.resize(960, 480);
+		view.show();
+		view.setStageMode(true);
+		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+		for (size_t off = 0; off + 256 <= fullTone.size(); off += 256)
+		{
+			rec->captureBlock(fullTone.data() + off, 256);
+		}
+		view.setTunerEnabled(true);
+		QCoreApplication::processEvents();
+
+		QCOMPARE(view.isStageMode(), true);
+		QCOMPARE(view.isTunerEnabled(), true);
+		const auto rings = view.findChildren<gui::PhaseRingWidget*>();
+		QCOMPARE(rings.size(), 3);
+		for (auto* ring : rings)
+		{
+			QCOMPARE(ring->width(), 180);
+			QCOMPARE(ring->height(), 180);
+		}
+		const auto cards = view.findChildren<QFrame*>(QStringLiteral("loopCard"));
+		QCOMPARE(cards.size(), 3);
+		for (QFrame* card : cards)
+		{
+			for (QWidget* child : card->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly))
+			{
+				if (child->isVisible())
+				{
+					QVERIFY2(child->geometry().right() < card->width(),
+						qPrintable(QStringLiteral("Stage child %1 clipped in LoopCard: right=%2 cardW=%3")
+							.arg(QString::fromLatin1(child->metaObject()->className()))
+							.arg(child->geometry().right()).arg(card->width())));
+				}
+			}
+		}
+
+		const QByteArray stageDump = qgetenv("OPENLOOPS_DUMP_STAGE_PNG");
+		if (!stageDump.isEmpty())
+		{
+			view.grab().save(QString::fromUtf8(stageDump));
+		}
+
+		view.setStageMode(false);
+		view.hide();
+		deck->clearAll();
+	}
+
 	void testRpcAndPythonSdkEndToEnd()
 	{
 		OpenLoopsRpcServer server;
@@ -361,10 +706,21 @@ private slots:
 			"m = s.loopdeck.add(kind='midi', name='PyBass', length_beats=1.75)\n"
 			"s.loopdeck.set_quantize('beat')\n"
 			"s.loopdeck.configure(a['id'], gate_enabled=True, gate_steps=8, gate_pulses=5, speed=0.5)\n"
+			"st1 = s.loopdeck.capture_state('Verse')\n"
+			"assert st1['id'] > 0, st1\n"
+			"s.loopdeck.set_momentary('wash', True)\n"
+			"b = s.loopdeck.bind_midi(target='pedal', number=64, loop=a['id'])\n"
+			"assert b['id'] > 0, b\n"
 			"st = s.loopdeck.status()\n"
 			"assert len(st['loops']) == 2, st\n"
 			"assert st['loops'][0]['name'] == 'PyGuitar' and st['loops'][0]['gate_enabled'] is True\n"
 			"assert abs(st['loops'][1]['length_beats'] - 1.75) < 1e-4\n"
+			"assert len(st['states']) == 1 and st['states'][0]['name'] == 'Verse', st\n"
+			"assert st['momentary']['wash'] is True, st\n"
+			"assert len(st['bindings']) == 1 and st['bindings'][0]['number'] == 64, st\n"
+			"s.loopdeck.set_momentary('wash', False)\n"
+			"s.loopdeck.recall_state('Verse')\n"
+			"s.loopdeck.remove_state(st1['id'])\n"
 			"s.loopdeck.remove(m['id'])\n"
 			"assert len(s.loopdeck.status()['loops']) == 1\n"
 			"s.loopdeck.clear()\n"

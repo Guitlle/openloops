@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include "AudioBuffer.h"
@@ -82,6 +83,69 @@ enum class LoopPendingAction : int
 	Mute = 6,
 	Unmute = 7,
 	Stop = 8
+};
+
+enum class LoopMomentaryModifier : int
+{
+	Fill = 0,     // Tight 16th-note rhythmic stutter/gate fill while held
+	Wash = 1,     // Stereo feedback shimmer/wash swell while held
+	TapeStop = 2  // Exponential tape brake 1.0 -> 0.0 while held, snap-back on release
+};
+
+enum class LoopBindingTarget : int
+{
+	LoopPrimaryPedal = 0, // Tap=Rec/Play/Overdub, DoubleTap=Stop, Hold=UndoLayer
+	LoopMute = 1,
+	LoopCommitRetro = 2,
+	RecallState = 3,
+	MomentaryFill = 4,
+	MomentaryWash = 5,
+	MomentaryTapeStop = 6,
+	TogglePrintToSong = 7
+};
+
+struct LoopLayerSnapshot
+{
+	uint32_t layerId = 0;
+	bool muted = false;
+	float gain = 1.0f;
+};
+
+struct LoopEntrySnapshot
+{
+	uint32_t loopId = 0;
+	bool active = true;   // Playing (true) vs Muted (false)
+	bool stopped = false; // Stopped (resets phase)
+	float speedRatio = 1.0f;
+	bool reversed = false;
+	bool gateEnabled = false;
+	std::vector<LoopLayerSnapshot> layers;
+};
+
+struct LoopDeckState
+{
+	uint32_t id = 0;
+	QString name;
+	std::vector<LoopEntrySnapshot> loops;
+};
+
+struct LoopMidiBinding
+{
+	uint32_t id = 0;
+	int channel = -1; // -1 = any MIDI channel, 0..15 = specific channel
+	bool isNote = false; // false = CC, true = Note
+	int number = 64; // CC number or MIDI note
+	LoopBindingTarget target = LoopBindingTarget::LoopPrimaryPedal;
+	uint32_t targetId = 0; // loopId or stateId
+};
+
+struct TunerReading
+{
+	bool valid = false;
+	float frequencyHz = 0.0f;
+	int midiNote = 69;
+	float cents = 0.0f; // -50 .. +50
+	QString noteName;
 };
 
 struct AudioLoopLayer
@@ -236,7 +300,41 @@ public:
 	void processAudioBlockRT(const SampleFrame* liveInput, f_cnt_t frames, sample_rate_t sampleRate) noexcept;
 	void captureLiveMidiRT(InstrumentTrack* track, const MidiEvent& ev) noexcept;
 
-	// ---- Main-thread flush of completed RT recordings & auto-BPM detections ----
+	// ---- Phase 2: Latched Performance States (Intro / Verse / Chorus / Bridge) ----
+	uint32_t captureState(const QString& name = QString());
+	bool updateStateFromCurrent(uint32_t stateId);
+	bool renameState(uint32_t stateId, const QString& name);
+	bool removeState(uint32_t stateId);
+	std::vector<LoopDeckState> states() const;
+	bool recallState(uint32_t stateId);
+	uint32_t activeStateId() const noexcept { return m_activeStateId.load(std::memory_order_relaxed); }
+	uint32_t queuedStateId() const noexcept { return m_queuedStateId.load(std::memory_order_relaxed); }
+	float beatsUntilQueuedState() const noexcept { return m_beatsUntilQueuedState.load(std::memory_order_relaxed); }
+	LoopExportResult stampStateToSong(uint32_t stateId, const TimePos& startPos = TimePos(0), int bars = 4);
+
+	// ---- Phase 2: Momentary Performance Modifiers (Hold-to-Engage) ----
+	void setMomentaryModifier(LoopMomentaryModifier mod, bool active);
+	bool isMomentaryActive(LoopMomentaryModifier mod) const noexcept;
+	float tapeStopSpeed() const noexcept { return m_tapeSpeedTelemetry.load(std::memory_order_relaxed); }
+
+	// ---- Phase 2: MIDI / Footswitch Bindings & Tap / Double-Tap / Hold Gestures ----
+	bool hasMidiInputInterestRT() const noexcept { return m_hasMidiInterest.load(std::memory_order_relaxed); }
+	bool handleMidiEventRT(const MidiEvent& ev) noexcept;
+	uint32_t addMidiBinding(const LoopMidiBinding& binding);
+	bool removeMidiBinding(uint32_t bindingId);
+	void clearMidiBindings();
+	std::vector<LoopMidiBinding> midiBindings() const;
+
+	void beginMidiLearn(LoopBindingTarget target, uint32_t targetId);
+	void cancelMidiLearn();
+	bool isMidiLearning() const noexcept { return m_midiLearnActive.load(std::memory_order_relaxed); }
+	QString midiLearnTargetLabel() const;
+
+	// Deterministic pedal gesture entry points (used by live MIDI bindings & unit tests)
+	void feedPedalEvent(uint32_t bindingId, bool pressed, int64_t timestampMs);
+	void tickPedalGestures(int64_t nowMs);
+
+	// ---- Main-thread flush of completed RT recordings, MIDI bindings & auto-BPM detections ----
 	void processPendingMainThreadEvents();
 
 	// ---- .olp XML Persistence ----
@@ -250,15 +348,43 @@ public:
 	static std::array<float, 64> computeOverview(const std::vector<SampleFrame>& buf);
 	static bool euclideanGateActive(int step, int totalSteps, int pulses, int rotation) noexcept;
 	static double inferBpmFromDuration(double seconds, int beatsPerBar, int& outBars) noexcept;
+	static TunerReading detectPitch(const std::vector<SampleFrame>& samples, sample_rate_t sr);
 
 signals:
 	void deckChanged();
 	void loopStateChanged(uint32_t loopId);
+	void statesChanged();
+	void momentaryChanged(int mod, bool active);
+	void midiBindingsChanged();
+	void midiLearnChanged(bool active, const QString& label);
 	void tempoDetected(double bpm, int bars);
 	void printToSongChanged(bool active);
 	void statusMessage(const QString& msg);
 
 private:
+	static constexpr size_t kWashBufFrames = 16384;
+	static constexpr size_t kWashBufMask = kWashBufFrames - 1;
+	static constexpr int64_t kDoubleTapWindowMs = 320;
+	static constexpr int64_t kHoldThresholdMs = 550;
+
+	struct PendingMidiControlEvent
+	{
+		int channel = 0;
+		bool isNote = false;
+		int number = 0;
+		bool pressed = false;
+		int64_t timestampMs = 0;
+	};
+
+	struct PedalGestureState
+	{
+		bool isDown = false;
+		bool holdFired = false;
+		bool wallClock = false;
+		int64_t downMs = 0;
+		int64_t lastTapMs = -10000;
+	};
+
 	struct PendingAudioCommit
 	{
 		uint32_t loopId = 0;
@@ -349,9 +475,15 @@ private:
 	};
 
 	void refreshActiveFlagLocked() noexcept;
+	void refreshMidiInterestLocked() noexcept;
 	LoopSlot* findSlotLocked(uint32_t loopId);
 	const LoopSlot* findSlotLocked(uint32_t loopId) const;
+	LoopDeckState* findStateLocked(uint32_t stateId);
+	const LoopDeckState* findStateLocked(uint32_t stateId) const;
+	LoopDeckState buildStateSnapshotLocked(uint32_t id, const QString& name) const;
+	void applyStateLocked(const LoopDeckState& st, double nowBeat) noexcept;
 	double nextQuantizeBoundaryLocked(const LoopSlot& slot, double nowBeat) const noexcept;
+	double nextGlobalQuantizeBoundaryLocked(double nowBeat) const noexcept;
 	void applyPendingActionRT(LoopSlot& slot, double nowBeat, double bpm, sample_rate_t sr) noexcept;
 	void silencePlayingMidiNotesRT(LoopSlot& slot) noexcept;
 	void finalizeAudioRecordingRT(LoopSlot& slot, double bpm, sample_rate_t sr) noexcept;
@@ -360,11 +492,46 @@ private:
 	bool loadAudioLayerWav(const QString& path, std::vector<SampleFrame>& outSamples, sample_rate_t& outSr) const;
 	std::vector<SampleFrame> renderFlattenedAudio(const LoopSlot& slot, sample_rate_t& outSr) const;
 	void closeOpenPrintSegmentLocked(LoopSlot& slot, double endBeat);
+	void dispatchBindingAction(const LoopMidiBinding& b, bool pressed, int64_t timestampMs, bool wallClock = true);
+	void feedPedalGesture(uint32_t bindingId, uint32_t targetLoopId, bool pressed, int64_t timestampMs, bool wallClock);
+	void tickPedalGesturesInternal(int64_t nowMs, bool wallClockOnly);
 
 	mutable std::mutex m_mutex;
 	std::vector<std::unique_ptr<LoopSlot>> m_slots;
 	uint32_t m_nextLoopId = 1;
 	uint32_t m_nextLayerId = 1;
+
+	// Phase 2: Latched States
+	std::vector<LoopDeckState> m_states;
+	uint32_t m_nextStateId = 1;
+	std::atomic<uint32_t> m_activeStateId{0};
+	std::atomic<uint32_t> m_queuedStateId{0};
+	double m_queuedStateTriggerBeat = -1.0;
+	std::atomic<float> m_beatsUntilQueuedState{0.0f};
+
+	// Phase 2: Momentary Performance Modifiers (RT wait-free atomics)
+	std::atomic<bool> m_momentaryFill{false};
+	std::atomic<bool> m_momentaryWash{false};
+	std::atomic<bool> m_momentaryTapeStop{false};
+	float m_tapeSpeedCurrent = 1.0f;
+	std::atomic<float> m_tapeSpeedTelemetry{1.0f};
+	float m_washWetEnv = 0.0f;
+	float m_washLpL = 0.0f;
+	float m_washLpR = 0.0f;
+	std::vector<SampleFrame> m_washDelayBuf;
+	std::vector<SampleFrame> m_washSendScratch;
+	size_t m_washWritePos = 0;
+
+	// Phase 2: MIDI Bindings & Learn + Tap/Double-Tap/Hold Gesture State
+	std::vector<LoopMidiBinding> m_midiBindings;
+	uint32_t m_nextBindingId = 1;
+	std::atomic<bool> m_hasMidiInterest{false};
+	std::atomic<bool> m_midiLearnActive{false};
+	LoopBindingTarget m_midiLearnTarget = LoopBindingTarget::LoopPrimaryPedal;
+	uint32_t m_midiLearnTargetId = 0;
+	std::unordered_map<uint32_t, PedalGestureState> m_pedalStates;
+	std::atomic<int64_t> m_lastMidiDedupeKey{0};
+	std::atomic<int64_t> m_lastMidiDedupeMs{0};
 
 	std::atomic<bool> m_active{false};
 	std::atomic<bool> m_deckOpen{false};
@@ -380,10 +547,11 @@ private:
 	double m_printStartBeat = 0.0;
 	std::vector<PrintSegment> m_printSegments;
 
-	// Pending RT->Main commits (protected by m_commitMutex, pushed only at record-end)
+	// Pending RT->Main commits & MIDI control events
 	std::mutex m_commitMutex;
 	std::vector<PendingAudioCommit> m_pendingAudioCommits;
 	std::vector<PendingMidiCommit> m_pendingMidiCommits;
+	std::vector<PendingMidiControlEvent> m_pendingMidiControlEvents;
 
 	// Lock-free rolling MIDI retrospective ring (written on RT/MIDI thread, read on main thread)
 	std::array<RetroMidiEvent, kRetroMidiCapacity> m_retroMidiRing{};

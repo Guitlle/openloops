@@ -121,6 +121,18 @@ void PhaseRingWidget::updateTelemetry(const LoopSlotTelemetry& tel)
 	update();
 }
 
+void PhaseRingWidget::setRingDiameter(int px)
+{
+	const int clamped = std::clamp(px, 108, 260);
+	if (m_diameter != clamped)
+	{
+		m_diameter = clamped;
+		setFixedSize(m_diameter, m_diameter);
+		updateGeometry();
+		update();
+	}
+}
+
 void PhaseRingWidget::paintEvent(QPaintEvent*)
 {
 	QPainter p(this);
@@ -231,29 +243,31 @@ void PhaseRingWidget::paintEvent(QPaintEvent*)
 	}
 
 	// 7. Center state text & pending quantized countdown
+	const int mainPx = std::clamp(static_cast<int>(std::lround(side * 0.09)), 11, 18);
+	const int subPx = std::clamp(static_cast<int>(std::lround(side * 0.072)), 9, 14);
 	QFont mainFont = font();
-	mainFont.setPixelSize(11);
+	mainFont.setPixelSize(mainPx);
 	mainFont.setBold(true);
 	p.setFont(mainFont);
 	p.setPen(m_tel.state == LoopTransportState::Empty ? QColor(148, 163, 184) : QColor(241, 245, 249));
 	const QString primaryTxt = labelForState(m_tel);
-	const QRectF textBox(center.x() - outerR * 0.72, center.y() - 14.0, outerR * 1.44, 18.0);
+	const QRectF textBox(center.x() - outerR * 0.78, center.y() - mainPx * 1.15, outerR * 1.56, mainPx * 1.45);
 	p.drawText(textBox, Qt::AlignCenter, primaryTxt);
 
 	QFont subFont = font();
-	subFont.setPixelSize(9);
+	subFont.setPixelSize(subPx);
 	subFont.setBold(m_tel.pending != LoopPendingAction::None);
 	p.setFont(subFont);
 	if (m_tel.pending != LoopPendingAction::None)
 	{
 		p.setPen(QColor(125, 211, 252));
-		const QRectF subBox(center.x() - outerR * 0.72, center.y() + 4.0, outerR * 1.44, 15.0);
+		const QRectF subBox(center.x() - outerR * 0.78, center.y() + 4.0, outerR * 1.56, subPx * 1.5);
 		p.drawText(subBox, Qt::AlignCenter, shortPendingText(m_tel.pending, m_tel.beatsUntilPending));
 	}
 	else if (m_tel.layerCount > 0)
 	{
 		p.setPen(QColor(148, 163, 184));
-		const QRectF subBox(center.x() - outerR * 0.72, center.y() + 4.0, outerR * 1.44, 15.0);
+		const QRectF subBox(center.x() - outerR * 0.78, center.y() + 4.0, outerR * 1.56, subPx * 1.5);
 		p.drawText(subBox, Qt::AlignCenter,
 			tr("%1L").arg(m_tel.layerCount));
 	}

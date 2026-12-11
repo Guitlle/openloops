@@ -1780,4 +1780,47 @@ class LoopDeckHandle:
             "repeats": int(repeats),
         })
 
+    def capture_state(self, name: str = "") -> dict:
+        return self._studio.call("loopdeck_state", {"action": "capture", "name": name})
+
+    def recall_state(self, state: int | str) -> dict:
+        return self._studio.call("loopdeck_state", {"action": "recall", "state": state})
+
+    def remove_state(self, state: int | str) -> dict:
+        return self._studio.call("loopdeck_state", {"action": "remove", "state": state})
+
+    def stamp_state(self, state: int | str, start_bar: int = 0, bars: int = 4) -> dict:
+        return self._studio.call("loopdeck_state", {
+            "action": "stamp_song",
+            "state": state,
+            "start_bar": int(start_bar),
+            "bars": int(bars),
+        })
+
+    def set_momentary(self, modifier: str, active: bool = True) -> dict:
+        return self._studio.call("loopdeck_momentary", {"modifier": modifier, "active": bool(active)})
+
+    def bind_midi(
+        self,
+        target: str = "pedal",
+        number: int = 64,
+        is_note: bool = False,
+        channel: int = -1,
+        loop: int | str | None = None,
+        target_id: int = 0,
+    ) -> dict:
+        params: dict = {
+            "action": "add",
+            "target": target,
+            "number": int(number),
+            "is_note": bool(is_note),
+            "channel": int(channel),
+        }
+        if loop is not None:
+            params["loop"] = loop
+        if target_id:
+            params["target_id"] = int(target_id)
+        return self._studio.call("loopdeck_bind_midi", params)
+
+
 

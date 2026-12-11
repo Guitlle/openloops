@@ -51,12 +51,18 @@ public:
 	uint32_t selectedLoopId() const { return m_selectedLoopId; }
 	void selectLoop(uint32_t loopId);
 
+	bool isStageMode() const { return m_stageMode; }
+	void setStageMode(bool on);
+	bool isTunerEnabled() const { return m_tunerEnabled; }
+	void setTunerEnabled(bool on);
+
 protected:
 	void showEvent(QShowEvent* event) override;
 	void hideEvent(QHideEvent* event) override;
 
 private slots:
 	void rebuildDeck();
+	void rebuildStatesStrip();
 	void refreshInspector();
 	void pollTelemetry();
 
@@ -65,18 +71,47 @@ private:
 	QWidget* createLayerPill(uint32_t loopId, const AudioLoopLayer& layer);
 	QWidget* createMidiLayerPill(uint32_t loopId, const MidiLoopLayer& layer);
 	void showCardContextMenu(uint32_t loopId, const QPoint& globalPos);
+	void showStateContextMenu(uint32_t stateId, const QPoint& globalPos);
+	void updateMidiLearnBanner(bool active, const QString& label);
+	void updateMomentaryButtonStyles();
 
 	QPointer<LoopDeckEngine> m_engine;
 	uint32_t m_selectedLoopId = 0;
+	bool m_stageMode = false;
+	bool m_tunerEnabled = false;
+	int m_tunerPollTick = 0;
 
-	// Top bar controls
+	// Studio top bar controls
+	QFrame* m_topBarFrame = nullptr;
 	QLabel* m_bpmBadge = nullptr;
 	QComboBox* m_clockCombo = nullptr;
 	QComboBox* m_quantCombo = nullptr;
 	QLabel* m_retroBadge = nullptr;
 	QPushButton* m_printBtn = nullptr;
+	QPushButton* m_midiLearnBtn = nullptr;
+	QPushButton* m_stageBtn = nullptr;
 	QPushButton* m_addLoopBtn = nullptr;
 	QLabel* m_statusLabel = nullptr;
+
+	// Stage Mode giant header (visible only in Stage Mode)
+	QFrame* m_stageHeader = nullptr;
+	QLabel* m_stageBarBeatLbl = nullptr;
+	QLabel* m_stageBpmLbl = nullptr;
+	QLabel* m_stageStateLbl = nullptr;
+	QPushButton* m_stageTunerBtn = nullptr;
+	QLabel* m_stageTunerLbl = nullptr;
+	QPushButton* m_stageExitBtn = nullptr;
+
+	// MIDI Learn active banner
+	QFrame* m_midiLearnBanner = nullptr;
+	QLabel* m_midiLearnLabel = nullptr;
+
+	// Phase 2: Latched States & Momentary Modifiers strip
+	QFrame* m_statesBar = nullptr;
+	QHBoxLayout* m_statesRow = nullptr;
+	QPushButton* m_fillBtn = nullptr;
+	QPushButton* m_washBtn = nullptr;
+	QPushButton* m_tapeStopBtn = nullptr;
 
 	// Horizontal card deck
 	QScrollArea* m_cardsScroll = nullptr;

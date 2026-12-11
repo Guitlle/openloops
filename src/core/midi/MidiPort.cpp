@@ -26,6 +26,9 @@
 #include <QDomElement>
 
 #include "MidiPort.h"
+#include "AudioEngine.h"
+#include "Engine.h"
+#include "LoopDeck.h"
 #include "MidiClient.h"
 #include "MidiDummy.h"
 #include "MidiEventProcessor.h"
@@ -129,6 +132,17 @@ void MidiPort::setMode( Mode mode )
 
 void MidiPort::processInEvent( const MidiEvent& event, const TimePos& time )
 {
+	if (event.source() == MidiEvent::Source::External)
+	{
+		if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck() && ae->loopDeck()->hasMidiInputInterestRT())
+		{
+			if (ae->loopDeck()->handleMidiEventRT(event))
+			{
+				return; // Consumed by Loop Deck footswitch / MIDI binding or MIDI Learn
+			}
+		}
+	}
+
 	// mask event
 	if( isInputEnabled() &&
 		( inputChannel() == 0 || inputChannel()-1 == event.channel() ) )

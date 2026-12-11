@@ -464,6 +464,9 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "loopdeck_commit_retro") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckCommitRetro); }
 	if (method == "loopdeck_set_layer") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckSetLayer); }
 	if (method == "loopdeck_export_song") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckExportSong); }
+	if (method == "loopdeck_state") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckState); }
+	if (method == "loopdeck_momentary") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckMomentary); }
+	if (method == "loopdeck_bind_midi") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckBindMidi); }
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }
@@ -3853,13 +3856,45 @@ QJsonObject OpenLoopsRpcServer::handleLoopDeckStatus(const QJsonObject&)
 		loopsArr.append(lo);
 	}
 
+	QJsonArray statesArr;
+	for (const auto& st : deck->states())
+	{
+		statesArr.append(QJsonObject{
+			{"id", static_cast<int>(st.id)},
+			{"name", st.name},
+			{"loop_entries", static_cast<int>(st.loops.size())}
+		});
+	}
+
+	QJsonArray bindingsArr;
+	for (const auto& b : deck->midiBindings())
+	{
+		bindingsArr.append(QJsonObject{
+			{"id", static_cast<int>(b.id)},
+			{"channel", b.channel},
+			{"is_note", b.isNote},
+			{"number", b.number},
+			{"target", static_cast<int>(b.target)},
+			{"target_id", static_cast<int>(b.targetId)}
+		});
+	}
+
 	QJsonObject out;
 	out["active"] = deck->isActiveRT();
 	out["quantize"] = static_cast<int>(deck->quantizeMode());
 	out["clock_mode"] = static_cast<int>(deck->clockMode());
 	out["printing_to_song"] = deck->isPrintToSongEnabled();
 	out["master_beat"] = deck->masterBeat();
+	out["active_state_id"] = static_cast<int>(deck->activeStateId());
+	out["queued_state_id"] = static_cast<int>(deck->queuedStateId());
+	out["momentary"] = QJsonObject{
+		{"fill", deck->isMomentaryActive(LoopMomentaryModifier::Fill)},
+		{"wash", deck->isMomentaryActive(LoopMomentaryModifier::Wash)},
+		{"tape_stop", deck->isMomentaryActive(LoopMomentaryModifier::TapeStop)}
+	};
 	out["loops"] = loopsArr;
+	out["states"] = statesArr;
+	out["bindings"] = bindingsArr;
 	return out;
 }
 
@@ -4051,6 +4086,137 @@ QJsonObject OpenLoopsRpcServer::handleLoopDeckExportSong(const QJsonObject& para
 		{"clips_created", res.clipsCreated},
 		{"message", res.message}
 	};
+}
+
+QJsonObject OpenLoopsRpcServer::handleLoopDeckState(const QJsonObject& params)
+{
+	auto* ae = Engine::audioEngine();
+	auto* deck = ae ? ae->loopDeck() : nullptr;
+	if (!deck) { return QJsonObject{{"_error", QStringLiteral("LoopDeckEngine unavailable")}}; }
+
+	auto resolveStateId = [&](const QJsonValue& ref) -> uint32_t {
+		if (ref.isDouble()) { return static_cast<uint32_t>(ref.toInt(0)); }
+		const QString n = ref.toString();
+		for (const auto& st : deck->states())
+		{
+			if (st.name.compare(n, Qt::CaseInsensitive) == 0) { return st.id; }
+		}
+		return 0;
+	};
+
+	const QString act = params.value("action").toString(QStringLiteral("capture")).toLower();
+	if (act == QStringLiteral("capture"))
+	{
+		const uint32_t id = deck->captureState(params.value("name").toString());
+		return QJsonObject{{"ok", id != 0}, {"id", static_cast<int>(id)}};
+	}
+	const uint32_t stId = resolveStateId(params.value("state"));
+	if (stId == 0) { return QJsonObject{{"_error", QStringLiteral("State not found")}}; }
+
+	if (act == QStringLiteral("recall"))
+	{
+		const bool ok = deck->recallState(stId);
+		return QJsonObject{
+			{"ok", ok},
+			{"active_state_id", static_cast<int>(deck->activeStateId())},
+			{"queued_state_id", static_cast<int>(deck->queuedStateId())}
+		};
+	}
+	if (act == QStringLiteral("update"))
+	{
+		return QJsonObject{{"ok", deck->updateStateFromCurrent(stId)}, {"id", static_cast<int>(stId)}};
+	}
+	if (act == QStringLiteral("rename"))
+	{
+		return QJsonObject{{"ok", deck->renameState(stId, params.value("name").toString())}, {"id", static_cast<int>(stId)}};
+	}
+	if (act == QStringLiteral("remove"))
+	{
+		return QJsonObject{{"ok", deck->removeState(stId)}, {"id", static_cast<int>(stId)}};
+	}
+	if (act == QStringLiteral("stamp_song"))
+	{
+		const int startBar = params.value("start_bar").toInt(0);
+		const int bars = params.value("bars").toInt(4);
+		const auto res = deck->stampStateToSong(stId, TimePos(std::max(0, startBar) * DefaultTicksPerBar), bars);
+		return QJsonObject{{"ok", res.ok}, {"clips_created", res.clipsCreated}, {"message", res.message}};
+	}
+	return QJsonObject{{"_error", QStringLiteral("Unknown state action: %1").arg(act)}};
+}
+
+QJsonObject OpenLoopsRpcServer::handleLoopDeckMomentary(const QJsonObject& params)
+{
+	auto* ae = Engine::audioEngine();
+	auto* deck = ae ? ae->loopDeck() : nullptr;
+	if (!deck) { return QJsonObject{{"_error", QStringLiteral("LoopDeckEngine unavailable")}}; }
+
+	const QString modStr = params.value("modifier").toString().toLower();
+	LoopMomentaryModifier mod = LoopMomentaryModifier::Fill;
+	if (modStr == QStringLiteral("wash")) { mod = LoopMomentaryModifier::Wash; }
+	else if (modStr == QStringLiteral("tape_stop") || modStr == QStringLiteral("tapestop")) { mod = LoopMomentaryModifier::TapeStop; }
+	else if (modStr != QStringLiteral("fill"))
+	{
+		return QJsonObject{{"_error", QStringLiteral("Unknown momentary modifier: %1").arg(modStr)}};
+	}
+
+	const bool active = params.value("active").toBool(true);
+	deck->setMomentaryModifier(mod, active);
+	return QJsonObject{{"ok", true}, {"modifier", modStr}, {"active", active}};
+}
+
+QJsonObject OpenLoopsRpcServer::handleLoopDeckBindMidi(const QJsonObject& params)
+{
+	auto* ae = Engine::audioEngine();
+	auto* deck = ae ? ae->loopDeck() : nullptr;
+	if (!deck) { return QJsonObject{{"_error", QStringLiteral("LoopDeckEngine unavailable")}}; }
+
+	const QString act = params.value("action").toString(QStringLiteral("add")).toLower();
+	if (act == QStringLiteral("clear"))
+	{
+		deck->clearMidiBindings();
+		return QJsonObject{{"ok", true}};
+	}
+	if (act == QStringLiteral("remove"))
+	{
+		const uint32_t bid = static_cast<uint32_t>(params.value("binding_id").toInt(0));
+		return QJsonObject{{"ok", deck->removeMidiBinding(bid)}};
+	}
+	if (act == QStringLiteral("cancel_learn"))
+	{
+		deck->cancelMidiLearn();
+		return QJsonObject{{"ok", true}};
+	}
+
+	const QString tStr = params.value("target").toString(QStringLiteral("pedal")).toLower();
+	LoopBindingTarget target = LoopBindingTarget::LoopPrimaryPedal;
+	if (tStr == QStringLiteral("mute")) { target = LoopBindingTarget::LoopMute; }
+	else if (tStr == QStringLiteral("commit")) { target = LoopBindingTarget::LoopCommitRetro; }
+	else if (tStr == QStringLiteral("state")) { target = LoopBindingTarget::RecallState; }
+	else if (tStr == QStringLiteral("fill")) { target = LoopBindingTarget::MomentaryFill; }
+	else if (tStr == QStringLiteral("wash")) { target = LoopBindingTarget::MomentaryWash; }
+	else if (tStr == QStringLiteral("tape_stop")) { target = LoopBindingTarget::MomentaryTapeStop; }
+	else if (tStr == QStringLiteral("print")) { target = LoopBindingTarget::TogglePrintToSong; }
+
+	uint32_t targetId = static_cast<uint32_t>(params.value("target_id").toInt(0));
+	if (targetId == 0 && params.contains("loop"))
+	{
+		targetId = resolveLoopId(deck, params.value("loop"));
+	}
+
+	if (act == QStringLiteral("learn"))
+	{
+		deck->beginMidiLearn(target, targetId);
+		return QJsonObject{{"ok", true}, {"learning", true}};
+	}
+
+	LoopMidiBinding b;
+	b.channel = params.value("channel").toInt(-1);
+	b.isNote = params.value("is_note").toBool(false);
+	b.number = params.value("number").toInt(64);
+	b.target = target;
+	b.targetId = targetId;
+	const uint32_t id = deck->addMidiBinding(b);
+	return QJsonObject{{"ok", id != 0}, {"id", static_cast<int>(id)}};
 }
 
 } // namespace lmms

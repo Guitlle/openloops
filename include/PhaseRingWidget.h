@@ -34,8 +34,9 @@ public:
 	void setStepsPerCycle(int steps);
 	void setAudioOverview(const std::array<float, 64>& overview);
 	void updateTelemetry(const LoopSlotTelemetry& tel);
+	void setRingDiameter(int px);
 
-	QSize sizeHint() const override { return {126, 126}; }
+	QSize sizeHint() const override { return {m_diameter, m_diameter}; }
 	QSize minimumSizeHint() const override { return {108, 108}; }
 
 signals:
@@ -55,6 +56,7 @@ private:
 	LoopSlotTelemetry m_tel{};
 	bool m_hovered = false;
 	float m_pulsePhase = 0.0f;
+	int m_diameter = 126;
 };
 
 } // namespace lmms::gui
