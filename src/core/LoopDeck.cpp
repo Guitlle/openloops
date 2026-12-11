@@ -19,6 +19,7 @@
 #include <QMetaObject>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <numbers>
 #include <sndfile.h>
@@ -46,6 +47,12 @@ namespace
 constexpr double kMinLoopBeats = 0.25;
 constexpr double kMaxLoopBeats = 64.0;
 constexpr double kEpsilonBeats = 1e-6;
+
+int64_t monotonicMs() noexcept
+{
+	return std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 InstrumentTrack* findInstrumentTrackByName(const QString& name)
 {
@@ -90,18 +97,56 @@ SampleTrack* findOrCreateSampleTrack(const QString& name, int mixerCh)
 
 } // namespace
 
-LoopDeckEngine::LoopDeckEngine(QObject* parent)
+LoopDeckEngine::LoopDeckEngine(f_cnt_t framesPerPeriod, QObject* parent)
 	: QObject(parent)
 {
-	const f_cnt_t initFrames = (Engine::audioEngine() && Engine::audioEngine()->framesPerPeriod() > 0)
-		? Engine::audioEngine()->framesPerPeriod()
-		: 256;
+	const f_cnt_t initFrames = (framesPerPeriod > 0)
+		? framesPerPeriod
+		: ((Engine::audioEngine() && Engine::audioEngine()->framesPerPeriod() > 0)
+			? Engine::audioEngine()->framesPerPeriod()
+			: 256);
 	m_rtMixScratch = std::make_unique<AudioBuffer>(initFrames, DEFAULT_CHANNELS);
 }
 
 LoopDeckEngine::~LoopDeckEngine()
 {
 	m_active.store(false, std::memory_order_release);
+}
+
+void LoopDeckEngine::setFramesPerPeriod(f_cnt_t framesPerPeriod)
+{
+	if (framesPerPeriod <= 0) { return; }
+	std::lock_guard<std::mutex> lock(m_mutex);
+	if (!m_rtMixScratch || m_rtMixScratch->frames() != framesPerPeriod)
+	{
+		m_rtMixScratch = std::make_unique<AudioBuffer>(framesPerPeriod, DEFAULT_CHANNELS);
+	}
+	if (!m_washSendScratch.empty() && m_washSendScratch.size() < static_cast<size_t>(framesPerPeriod))
+	{
+		m_washSendScratch.assign(static_cast<size_t>(framesPerPeriod), SampleFrame{0.0f, 0.0f});
+	}
+}
+
+void LoopDeckEngine::watchInstrumentTrack(InstrumentTrack* track)
+{
+	if (!track) { return; }
+	disconnect(track, &QObject::destroyed, this, nullptr);
+	connect(track, &QObject::destroyed, this, [this, rawTrack = track]() {
+		bool touched = false;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			for (auto& s : m_slots)
+			{
+				if (s && s->cfg.instrumentTrack.data() == rawTrack)
+				{
+					s->cfg.instrumentTrack.clear();
+					s->playingMidiNotes.clear();
+					touched = true;
+				}
+			}
+		}
+		if (touched) { emit deckChanged(); }
+	}, Qt::DirectConnection);
 }
 
 void LoopDeckEngine::setDeckOpen(bool open) noexcept
@@ -177,6 +222,7 @@ uint32_t LoopDeckEngine::addLoop(
 	InstrumentTrack* midiTarget)
 {
 	uint32_t id = 0;
+	InstrumentTrack* boundTrack = nullptr;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		if (m_slots.size() >= kMaxLoops) { return 0; }
@@ -197,6 +243,7 @@ uint32_t LoopDeckEngine::addLoop(
 		{
 			slot->cfg.instrumentTrack = midiTarget;
 			slot->cfg.instrumentTrackName = midiTarget->name();
+			boundTrack = midiTarget;
 		}
 		else if (kind == LoopKind::Midi && Engine::getSong())
 		{
@@ -204,7 +251,8 @@ uint32_t LoopDeckEngine::addLoop(
 			{
 				if (t && t->type() == Track::Type::Instrument)
 				{
-					slot->cfg.instrumentTrack = static_cast<InstrumentTrack*>(t);
+					boundTrack = static_cast<InstrumentTrack*>(t);
+					slot->cfg.instrumentTrack = boundTrack;
 					slot->cfg.instrumentTrackName = t->name();
 					break;
 				}
@@ -214,6 +262,7 @@ uint32_t LoopDeckEngine::addLoop(
 		m_slots.push_back(std::move(slot));
 		refreshActiveFlagLocked();
 	}
+	watchInstrumentTrack(boundTrack);
 	emit deckChanged();
 	return id;
 }
@@ -254,6 +303,7 @@ void LoopDeckEngine::clearAll()
 		m_queuedStateId.store(0, std::memory_order_relaxed);
 		m_queuedStateTriggerBeat = -1.0;
 		m_beatsUntilQueuedState.store(0.0f, std::memory_order_relaxed);
+		m_pendingStateUiRefresh.store(false, std::memory_order_relaxed);
 		m_momentaryFill.store(false, std::memory_order_relaxed);
 		m_momentaryWash.store(false, std::memory_order_relaxed);
 		m_momentaryTapeStop.store(false, std::memory_order_relaxed);
@@ -313,6 +363,7 @@ bool LoopDeckEngine::getLoopConfig(uint32_t loopId, LoopSlotConfig& outCfg) cons
 
 bool LoopDeckEngine::updateLoopConfig(uint32_t loopId, const LoopSlotConfig& cfg)
 {
+	InstrumentTrack* boundTrack = nullptr;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		LoopSlot* s = findSlotLocked(loopId);
@@ -321,6 +372,7 @@ bool LoopDeckEngine::updateLoopConfig(uint32_t loopId, const LoopSlotConfig& cfg
 		s->cfg.mixerChannel = std::max(0, cfg.mixerChannel);
 		s->cfg.instrumentTrack = cfg.instrumentTrack;
 		s->cfg.instrumentTrackName = cfg.instrumentTrack ? cfg.instrumentTrack->name() : cfg.instrumentTrackName;
+		boundTrack = cfg.instrumentTrack.data();
 		s->cfg.lengthBeats = std::clamp(cfg.lengthBeats, kMinLoopBeats, kMaxLoopBeats);
 		s->cfg.stepsPerCycle = std::clamp(cfg.stepsPerCycle, 2, 64);
 		s->cfg.gain = std::clamp(cfg.gain, 0.0f, 2.0f);
@@ -333,6 +385,7 @@ bool LoopDeckEngine::updateLoopConfig(uint32_t loopId, const LoopSlotConfig& cfg
 		s->cfg.gateDepth = std::clamp(cfg.gateDepth, 0.0f, 1.0f);
 		s->telLengthBeats.store(s->cfg.lengthBeats, std::memory_order_relaxed);
 	}
+	watchInstrumentTrack(boundTrack);
 	emit deckChanged();
 	return true;
 }
@@ -703,7 +756,7 @@ bool LoopDeckEngine::setLayerGain(uint32_t loopId, uint32_t layerId, float gain)
 		}
 		if (!found) { return false; }
 	}
-	emit deckChanged();
+	emit loopStateChanged(loopId);
 	return true;
 }
 
@@ -1021,16 +1074,18 @@ void LoopDeckEngine::setPrintToSongEnabled(bool enabled)
 
 	if (enabled)
 	{
-		std::lock_guard<std::mutex> lock(m_mutex);
-		m_printSegments.clear();
-		const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
-		m_printStartBeat = nowBeat;
-		for (auto& s : m_slots)
 		{
-			if (!s) { continue; }
-			const bool audible = (s->state == LoopTransportState::Playing || s->state == LoopTransportState::Overdubbing);
-			s->printSegmentOpen = audible;
-			s->printSegmentStartBeat = nowBeat;
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_printSegments.clear();
+			const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
+			m_printStartBeat = nowBeat;
+			for (auto& s : m_slots)
+			{
+				if (!s) { continue; }
+				const bool audible = (s->state == LoopTransportState::Playing || s->state == LoopTransportState::Overdubbing);
+				s->printSegmentOpen = audible;
+				s->printSegmentStartBeat = nowBeat;
+			}
 		}
 		emit printToSongChanged(true);
 		emit statusMessage(tr("Printing Loop Deck performance to Song timeline..."));
@@ -1095,13 +1150,36 @@ LoopExportResult LoopDeckEngine::finishPrintToSong()
 	return res;
 }
 
-std::vector<SampleFrame> LoopDeckEngine::renderFlattenedAudio(const LoopSlot& slot, sample_rate_t& outSr) const
+std::vector<SampleFrame> LoopDeckEngine::renderFlattenedAudio(
+	const LoopSlot& slot,
+	sample_rate_t& outSr,
+	const LoopEntrySnapshot* stateOverride) const
 {
+	auto layerOverride = [&](uint32_t layerId, bool& muted, float& gain) {
+		if (!stateOverride) { return; }
+		for (const auto& ls : stateOverride->layers)
+		{
+			if (ls.layerId == layerId)
+			{
+				muted = ls.muted;
+				gain = std::clamp(ls.gain, 0.0f, 2.0f);
+				return;
+			}
+		}
+	};
+
+	const float slotSpeed = stateOverride ? std::clamp(stateOverride->speedRatio, 0.25f, 4.0f) : slot.cfg.speedRatio;
+	const bool slotRev = stateOverride ? stateOverride->reversed : slot.cfg.reversed;
+	const bool slotGate = stateOverride ? stateOverride->gateEnabled : slot.cfg.gateEnabled;
+
 	size_t maxLen = 0;
 	outSr = m_lastSampleRate.load(std::memory_order_relaxed);
 	for (const auto& layer : slot.audioLayers)
 	{
-		if (layer.muted || !layer.samples || layer.samples->empty()) { continue; }
+		bool muted = layer.muted;
+		float gain = layer.gain;
+		layerOverride(layer.id, muted, gain);
+		if (muted || !layer.samples || layer.samples->empty()) { continue; }
 		maxLen = std::max(maxLen, layer.samples->size());
 		if (layer.sampleRate > 0) { outSr = layer.sampleRate; }
 	}
@@ -1110,12 +1188,15 @@ std::vector<SampleFrame> LoopDeckEngine::renderFlattenedAudio(const LoopSlot& sl
 	std::vector<SampleFrame> mix(maxLen, SampleFrame{0.0f, 0.0f});
 	for (const auto& layer : slot.audioLayers)
 	{
-		if (layer.muted || !layer.samples || layer.samples->empty()) { continue; }
+		bool muted = layer.muted;
+		float gain = layer.gain;
+		layerOverride(layer.id, muted, gain);
+		if (muted || !layer.samples || layer.samples->empty()) { continue; }
 		const auto& src = *layer.samples;
 		const size_t srcLen = src.size();
-		const double effSpeed = static_cast<double>(layer.speedRatio) * static_cast<double>(slot.cfg.speedRatio);
-		const bool effRev = (layer.reversed != slot.cfg.reversed);
-		const float effGain = layer.gain * slot.cfg.gain;
+		const double effSpeed = static_cast<double>(layer.speedRatio) * static_cast<double>(slotSpeed);
+		const bool effRev = (layer.reversed != slotRev);
+		const float effGain = gain * slot.cfg.gain;
 
 		for (size_t i = 0; i < maxLen; ++i)
 		{
@@ -1133,7 +1214,7 @@ std::vector<SampleFrame> LoopDeckEngine::renderFlattenedAudio(const LoopSlot& sl
 	}
 
 	// Apply Euclidean gate if enabled
-	if (slot.cfg.gateEnabled)
+	if (slotGate)
 	{
 		const int steps = std::clamp(slot.cfg.gateSteps, 2, 16);
 		float env = 1.0f;
@@ -1164,6 +1245,16 @@ LoopExportResult LoopDeckEngine::exportLoopToSong(
 	bool expandTakeLanes,
 	int repeatCount)
 {
+	return exportLoopToSongInternal(loopId, startPos, expandTakeLanes, repeatCount, nullptr);
+}
+
+LoopExportResult LoopDeckEngine::exportLoopToSongInternal(
+	uint32_t loopId,
+	const TimePos& startPos,
+	bool expandTakeLanes,
+	int repeatCount,
+	const LoopEntrySnapshot* stateOverride)
+{
 	LoopExportResult res;
 	Song* song = Engine::getSong();
 	if (!song)
@@ -1188,9 +1279,19 @@ LoopExportResult LoopDeckEngine::exportLoopToSong(
 		cfg = s->cfg;
 		audioLayers = s->audioLayers;
 		midiLayers = s->midiLayers;
+		if (stateOverride)
+		{
+			for (auto& ml : midiLayers)
+			{
+				for (const auto& ls : stateOverride->layers)
+				{
+					if (ls.layerId == ml.id) { ml.muted = ls.muted; break; }
+				}
+			}
+		}
 		if (cfg.kind == LoopKind::Audio && !expandTakeLanes)
 		{
-			flattened = renderFlattenedAudio(*s, sr);
+			flattened = renderFlattenedAudio(*s, sr, stateOverride);
 		}
 	}
 
@@ -1431,20 +1532,16 @@ void LoopDeckEngine::finalizeAudioRecordingRT(LoopSlot& slot, double bpm, sample
 {
 	const bool isInitial = slot.audioLayers.empty();
 	const bool detectTempo = isInitial && (clockMode() == LoopClockMode::FreeFirstLoopSetsBpm);
-	const bool keepExactLength = detectTempo || (isInitial && quantizeMode() == LoopQuantizeMode::Free);
+	const bool freeInitial = isInitial && !detectTempo && (quantizeMode() == LoopQuantizeMode::Free);
+	const bool keepExactLength = detectTempo || freeInitial;
 
 	size_t framesToKeep = slot.recAudioWritePos;
-	if (!keepExactLength && !isInitial && !slot.audioLayers.empty() && slot.audioLayers.front().samples)
+	size_t targetCycleFrames = 0;
+	if (!isInitial && !slot.audioLayers.empty() && slot.audioLayers.front().samples)
 	{
-		// Match existing loop cycle length cleanly
-		const size_t baseLen = slot.audioLayers.front().samples->size();
-		if (framesToKeep < baseLen)
-		{
-			std::fill(slot.recAudioBuf.begin() + static_cast<std::ptrdiff_t>(framesToKeep),
-				slot.recAudioBuf.begin() + static_cast<std::ptrdiff_t>(std::min(baseLen, slot.recAudioBuf.size())),
-				SampleFrame{0.0f, 0.0f});
-		}
-		framesToKeep = std::min(baseLen, slot.recAudioBuf.size());
+		// Keep exact recorded overdub frames; off-RT main thread aligns them to recOverdubStartPos mod targetCycleFrames
+		targetCycleFrames = slot.audioLayers.front().samples->size();
+		framesToKeep = std::min(framesToKeep, slot.recAudioBuf.size());
 	}
 	else if (!keepExactLength && isInitial && bpm > 20.0 && sr > 0)
 	{
@@ -1466,6 +1563,7 @@ void LoopDeckEngine::finalizeAudioRecordingRT(LoopSlot& slot, double bpm, sample
 	{
 		slot.state = isInitial ? LoopTransportState::Empty : LoopTransportState::Playing;
 		slot.recAudioWritePos = 0;
+		slot.recOverdubStartPos = 0;
 		return;
 	}
 
@@ -1473,6 +1571,9 @@ void LoopDeckEngine::finalizeAudioRecordingRT(LoopSlot& slot, double bpm, sample
 	commit.loopId = slot.cfg.id;
 	commit.isInitialLoop = isInitial;
 	commit.detectTempo = detectTempo;
+	commit.syncFreeLengthBeats = freeInitial;
+	commit.overdubStartPos = isInitial ? 0 : slot.recOverdubStartPos;
+	commit.targetCycleFrames = targetCycleFrames;
 	commit.sampleRate = sr > 0 ? sr : 48000;
 	commit.bpmAtRecord = bpm;
 	commit.samples.assign(slot.recAudioBuf.begin(), slot.recAudioBuf.begin() + static_cast<std::ptrdiff_t>(framesToKeep));
@@ -1484,6 +1585,7 @@ void LoopDeckEngine::finalizeAudioRecordingRT(LoopSlot& slot, double bpm, sample
 	}
 
 	slot.recAudioWritePos = 0;
+	slot.recOverdubStartPos = 0;
 	slot.state = LoopTransportState::Playing;
 	if (isInitial)
 	{
@@ -1546,6 +1648,7 @@ void LoopDeckEngine::applyPendingActionRT(LoopSlot& slot, double nowBeat, double
 			slot.prevPhaseBeats = 0.0;
 			slot.audioReadPos = 0.0;
 			slot.recAudioWritePos = 0;
+			slot.recOverdubStartPos = 0;
 			slot.recStartMasterBeat = nowBeat;
 			slot.recElapsedSeconds = 0.0;
 			slot.recActiveNotes.clear();
@@ -1563,6 +1666,15 @@ void LoopDeckEngine::applyPendingActionRT(LoopSlot& slot, double nowBeat, double
 		case LoopPendingAction::Overdub:
 			slot.state = LoopTransportState::Overdubbing;
 			slot.recAudioWritePos = 0;
+			if (!slot.audioLayers.empty() && slot.audioLayers.front().samples && !slot.audioLayers.front().samples->empty())
+			{
+				const size_t baseLen = slot.audioLayers.front().samples->size();
+				slot.recOverdubStartPos = static_cast<size_t>(std::max(0.0, slot.audioReadPos)) % baseLen;
+			}
+			else
+			{
+				slot.recOverdubStartPos = 0;
+			}
 			slot.recStartMasterBeat = nowBeat;
 			slot.recElapsedSeconds = 0.0;
 			slot.recActiveNotes.clear();
@@ -1642,6 +1754,8 @@ void LoopDeckEngine::processMidiBlockRT(f_cnt_t frames, double bpm, sample_rate_
 			m_queuedStateId.store(0, std::memory_order_relaxed);
 			m_queuedStateTriggerBeat = -1.0;
 			m_beatsUntilQueuedState.store(0.0f, std::memory_order_relaxed);
+			m_pendingStateUiRefresh.store(true, std::memory_order_release);
+			m_hasPendingMainEvents.store(true, std::memory_order_release);
 		}
 		else
 		{
@@ -1650,6 +1764,8 @@ void LoopDeckEngine::processMidiBlockRT(f_cnt_t frames, double bpm, sample_rate_
 				std::memory_order_relaxed);
 		}
 	}
+
+	const double tapeSpdScale = static_cast<double>(std::clamp(m_tapeSpeedTelemetry.load(std::memory_order_relaxed), 0.0f, 1.0f));
 
 	for (auto& slotPtr : m_slots)
 	{
@@ -1678,7 +1794,8 @@ void LoopDeckEngine::processMidiBlockRT(f_cnt_t frames, double bpm, sample_rate_
 		if (advancing)
 		{
 			s.prevPhaseBeats = s.phaseBeats;
-			const double effDelta = deltaBeats * static_cast<double>(s.cfg.speedRatio);
+			const double speedMul = (s.state == LoopTransportState::Recording) ? 1.0 : (static_cast<double>(s.cfg.speedRatio) * tapeSpdScale);
+			const double effDelta = deltaBeats * speedMul;
 			double nextPhase = s.phaseBeats + effDelta;
 			const bool wrapped = (nextPhase >= lenBeats);
 
@@ -1767,8 +1884,11 @@ void LoopDeckEngine::processMidiBlockRT(f_cnt_t frames, double bpm, sample_rate_
 			s.phaseBeats = nextPhase;
 		}
 
-		// Update lock-free UI telemetry
-		s.telPhase.store(static_cast<float>(std::clamp(s.phaseBeats / lenBeats, 0.0, 1.0)), std::memory_order_relaxed);
+		// Update lock-free UI telemetry (audio loops with layers publish phase from processAudioBlockRT to avoid dual-writer jitter)
+		if (s.cfg.kind == LoopKind::Midi || s.audioLayers.empty())
+		{
+			s.telPhase.store(static_cast<float>(std::clamp(s.phaseBeats / lenBeats, 0.0, 1.0)), std::memory_order_relaxed);
+		}
 		s.telState.store(static_cast<int>(s.state), std::memory_order_relaxed);
 		s.telPending.store(static_cast<int>(s.pending), std::memory_order_relaxed);
 		const float until = (s.pending != LoopPendingAction::None && s.pendingTriggerBeat >= nextMaster)
@@ -1811,6 +1931,8 @@ void LoopDeckEngine::processAudioBlockRT(const SampleFrame* liveInput, f_cnt_t f
 		? (1.0f - std::exp(-1.0f / std::max(1.0f, 0.14f * static_cast<float>(sampleRate))))
 		: (1.0f - std::exp(-1.0f / std::max(1.0f, 0.03f * static_cast<float>(sampleRate))));
 	const float tapeTarget = tapeStopOn ? 0.0f : 1.0f;
+	const float blockStartTapeSpd = m_tapeSpeedCurrent;
+	float blockEndTapeSpd = blockStartTapeSpd;
 
 	// Smooth stereo Wash wet envelope
 	const float washAlpha = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.04f * static_cast<float>(sampleRate)));
@@ -1869,8 +1991,9 @@ void LoopDeckEngine::processAudioBlockRT(const SampleFrame* liveInput, f_cnt_t f
 		if (!audible)
 		{
 			// Still advance read head silently so unmuting stays perfectly in phase
-			s.audioReadPos = std::fmod(s.audioReadPos + static_cast<double>(frames) * static_cast<double>(s.cfg.speedRatio), baseLen);
+			s.audioReadPos = std::fmod(s.audioReadPos + static_cast<double>(frames) * static_cast<double>(s.cfg.speedRatio) * static_cast<double>(blockStartTapeSpd), baseLen);
 			s.telPeak.store(0.0f, std::memory_order_relaxed);
+			s.telPhase.store(static_cast<float>(std::clamp(s.audioReadPos / baseLen, 0.0, 1.0)), std::memory_order_relaxed);
 			continue;
 		}
 
@@ -1885,7 +2008,7 @@ void LoopDeckEngine::processAudioBlockRT(const SampleFrame* liveInput, f_cnt_t f
 		const float gDepth = fillOn ? 0.92f : s.cfg.gateDepth;
 		const bool gateActive = fillOn || s.cfg.gateEnabled;
 		float blockPeak = 0.0f;
-		float slotTapeSpd = m_tapeSpeedCurrent;
+		float slotTapeSpd = blockStartTapeSpd;
 
 		for (f_cnt_t f = 0; f < frames; ++f)
 		{
@@ -1946,8 +2069,7 @@ void LoopDeckEngine::processAudioBlockRT(const SampleFrame* liveInput, f_cnt_t f
 			if (s.audioReadPos >= baseLen) { s.audioReadPos -= baseLen; }
 		}
 
-		m_tapeSpeedCurrent = slotTapeSpd;
-		m_tapeSpeedTelemetry.store(m_tapeSpeedCurrent, std::memory_order_relaxed);
+		blockEndTapeSpd = slotTapeSpd;
 		s.telPeak.store(blockPeak, std::memory_order_relaxed);
 		s.telPhase.store(static_cast<float>(std::clamp(s.audioReadPos / baseLen, 0.0, 1.0)), std::memory_order_relaxed);
 
@@ -1999,15 +2121,18 @@ void LoopDeckEngine::processAudioBlockRT(const SampleFrame* liveInput, f_cnt_t f
 		}
 	}
 
-	// Keep Tape Stop speed ramping cleanly even if no audio loops are currently audible
+	// Commit Tape Stop speed once per block so all loops brake in 100% locked unison
 	if (!anyAudioSlotRan)
 	{
+		float spd = blockStartTapeSpd;
 		for (f_cnt_t f = 0; f < frames; ++f)
 		{
-			m_tapeSpeedCurrent += (tapeTarget - m_tapeSpeedCurrent) * tapeAlpha;
+			spd += (tapeTarget - spd) * tapeAlpha;
 		}
-		m_tapeSpeedTelemetry.store(m_tapeSpeedCurrent, std::memory_order_relaxed);
+		blockEndTapeSpd = spd;
 	}
+	m_tapeSpeedCurrent = blockEndTapeSpd;
+	m_tapeSpeedTelemetry.store(m_tapeSpeedCurrent, std::memory_order_relaxed);
 }
 
 void LoopDeckEngine::captureLiveMidiRT(InstrumentTrack* track, const MidiEvent& ev) noexcept
@@ -2075,15 +2200,18 @@ void LoopDeckEngine::captureLiveMidiRT(InstrumentTrack* track, const MidiEvent& 
 void LoopDeckEngine::processPendingMainThreadEvents()
 {
 	// Tick held wall-clock footswitch/pedal gestures even if no new RT commits arrived
-	const int64_t nowMs = QDateTime::currentMSecsSinceEpoch();
-	if (!m_pedalStates.empty())
-	{
-		tickPedalGesturesInternal(nowMs, true);
-	}
+	const int64_t nowMs = monotonicMs();
+	tickPedalGesturesInternal(nowMs, true);
 
 	if (!m_hasPendingMainEvents.exchange(false, std::memory_order_acq_rel))
 	{
 		return;
+	}
+
+	if (m_pendingStateUiRefresh.exchange(false, std::memory_order_acq_rel))
+	{
+		emit statesChanged();
+		emit deckChanged();
 	}
 
 	std::vector<PendingAudioCommit> audioCommits;
@@ -2167,6 +2295,35 @@ void LoopDeckEngine::processPendingMainThreadEvents()
 			emit statusMessage(tr("Detected %1 BPM (%2 bar loop) — tempo locked.")
 				.arg(detectedBpm, 0, 'f', 1).arg(detectedBars));
 		}
+		else if (ac.syncFreeLengthBeats && !ac.samples.empty() && ac.sampleRate > 0 && ac.bpmAtRecord > 20.0)
+		{
+			const double sec = static_cast<double>(ac.samples.size()) / static_cast<double>(ac.sampleRate);
+			const double newBeats = std::clamp(sec * (ac.bpmAtRecord / 60.0), kMinLoopBeats, kMaxLoopBeats);
+			std::lock_guard<std::mutex> lock(m_mutex);
+			if (LoopSlot* s = findSlotLocked(ac.loopId))
+			{
+				s->cfg.lengthBeats = newBeats;
+				s->cfg.stepsPerCycle = std::clamp(static_cast<int>(std::lround(newBeats * 4.0)), 2, 64);
+				s->telLengthBeats.store(newBeats, std::memory_order_relaxed);
+			}
+		}
+
+		// Phase-align mid-cycle overdubs into the base loop's cycle length so L1 plays at the exact beat it was recorded
+		if (!ac.isInitialLoop && ac.targetCycleFrames > 0 && !ac.samples.empty())
+		{
+			const size_t cycle = ac.targetCycleFrames;
+			std::vector<SampleFrame> aligned(cycle, SampleFrame{0.0f, 0.0f});
+			const size_t startOff = ac.overdubStartPos % cycle;
+			const size_t count = ac.samples.size();
+			for (size_t i = 0; i < count; ++i)
+			{
+				const size_t dst = (startOff + i) % cycle;
+				aligned[dst][0] += ac.samples[i][0];
+				aligned[dst][1] += ac.samples[i][1];
+			}
+			ac.samples = std::move(aligned);
+		}
+
 		addAudioLayerDirect(ac.loopId, std::move(ac.samples), ac.sampleRate, QString(), true);
 	}
 
@@ -2670,13 +2827,22 @@ void LoopDeckEngine::loadSettings(const QDomElement& elem)
 
 void LoopDeckEngine::resolveInstrumentTargets()
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
-	for (auto& s : m_slots)
+	std::vector<InstrumentTrack*> resolved;
 	{
-		if (s && s->cfg.kind == LoopKind::Midi && !s->cfg.instrumentTrack && !s->cfg.instrumentTrackName.isEmpty())
+		std::lock_guard<std::mutex> lock(m_mutex);
+		for (auto& s : m_slots)
 		{
-			s->cfg.instrumentTrack = findInstrumentTrackByName(s->cfg.instrumentTrackName);
+			if (s && s->cfg.kind == LoopKind::Midi && !s->cfg.instrumentTrack && !s->cfg.instrumentTrackName.isEmpty())
+			{
+				InstrumentTrack* tr = findInstrumentTrackByName(s->cfg.instrumentTrackName);
+				s->cfg.instrumentTrack = tr;
+				if (tr) { resolved.push_back(tr); }
+			}
 		}
+	}
+	for (InstrumentTrack* tr : resolved)
+	{
+		watchInstrumentTrack(tr);
 	}
 }
 
@@ -2965,8 +3131,6 @@ LoopExportResult LoopDeckEngine::stampStateToSong(uint32_t stateId, const TimePo
 			return res;
 		}
 		snapshot = *st;
-		// Temporarily apply state settings so rendered audio/MIDI reflects the state's exact layer mutes
-		applyStateLocked(snapshot, m_masterBeat.load(std::memory_order_relaxed));
 	}
 
 	const int clampedBars = std::clamp(bars, 1, 32);
@@ -2983,7 +3147,7 @@ LoopExportResult LoopDeckEngine::stampStateToSong(uint32_t stateId, const TimePo
 		LoopSlotConfig cfg;
 		if (!getLoopConfig(entry.loopId, cfg)) { continue; }
 		const int reps = std::max(1, static_cast<int>(std::ceil(targetBeats / std::max(kMinLoopBeats, cfg.lengthBeats))));
-		const auto sub = exportLoopToSong(entry.loopId, startPos, false, reps);
+		const auto sub = exportLoopToSongInternal(entry.loopId, startPos, false, reps, &entry);
 		res.clipsCreated += sub.clipsCreated;
 	}
 
@@ -3077,7 +3241,7 @@ bool LoopDeckEngine::handleMidiEventRT(const MidiEvent& ev) noexcept
 	}
 
 	const int ch = ev.channel();
-	const int64_t nowMs = QDateTime::currentMSecsSinceEpoch();
+	const int64_t nowMs = monotonicMs();
 	// Deduplicate across multiple MidiPorts receiving the same external MIDI controller message
 	const int64_t dedupeKey = (static_cast<int64_t>(ch) << 16)
 		| (static_cast<int64_t>(isNote ? 1 : 0) << 15)
@@ -3290,32 +3454,46 @@ void LoopDeckEngine::feedPedalGesture(uint32_t bindingId, uint32_t targetLoopId,
 {
 	if (targetLoopId == 0) { return; }
 
-	auto& ps = m_pedalStates[bindingId];
-	if (pressed)
+	enum class GestureAction { None, Tap, DoubleTap };
+	GestureAction action = GestureAction::None;
 	{
-		if (ps.isDown) { return; }
-		ps.isDown = true;
-		ps.holdFired = false;
-		ps.wallClock = wallClock;
-		ps.downMs = timestampMs;
-
-		// Double-Tap within kDoubleTapWindowMs -> Stop Loop cleanly!
-		if (timestampMs - ps.lastTapMs <= kDoubleTapWindowMs)
+		std::lock_guard<std::mutex> lock(m_mutex);
+		auto& ps = m_pedalStates[bindingId];
+		if (pressed)
 		{
-			ps.lastTapMs = -10000;
-			stopLoop(targetLoopId);
+			if (ps.isDown) { return; }
+			ps.isDown = true;
+			ps.holdFired = false;
+			ps.wallClock = wallClock;
+			ps.downMs = timestampMs;
+
+			// Double-Tap within kDoubleTapWindowMs -> Stop Loop cleanly!
+			if (timestampMs - ps.lastTapMs <= kDoubleTapWindowMs)
+			{
+				ps.lastTapMs = -10000;
+				action = GestureAction::DoubleTap;
+			}
+			else
+			{
+				// Single Tap fires IMMEDIATELY on down-press for zero live-looping timing lag!
+				ps.lastTapMs = timestampMs;
+				action = GestureAction::Tap;
+			}
 		}
 		else
 		{
-			// Single Tap fires IMMEDIATELY on down-press for zero live-looping timing lag!
-			ps.lastTapMs = timestampMs;
-			triggerPrimaryAction(targetLoopId);
+			ps.isDown = false;
+			ps.holdFired = false;
 		}
 	}
-	else
+
+	if (action == GestureAction::DoubleTap)
 	{
-		ps.isDown = false;
-		ps.holdFired = false;
+		stopLoop(targetLoopId);
+	}
+	else if (action == GestureAction::Tap)
+	{
+		triggerPrimaryAction(targetLoopId);
 	}
 }
 

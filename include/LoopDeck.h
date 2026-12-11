@@ -231,11 +231,13 @@ public:
 	static constexpr size_t kRetroMidiMask = kRetroMidiCapacity - 1;
 	static constexpr f_cnt_t kSeamCrossfadeFrames = 64;
 
-	explicit LoopDeckEngine(QObject* parent = nullptr);
+	explicit LoopDeckEngine(f_cnt_t framesPerPeriod = 256, QObject* parent = nullptr);
 	~LoopDeckEngine() override;
 
 	LoopDeckEngine(const LoopDeckEngine&) = delete;
 	LoopDeckEngine& operator=(const LoopDeckEngine&) = delete;
+
+	void setFramesPerPeriod(f_cnt_t framesPerPeriod);
 
 	// ---- Zero-overhead RT guard ----
 	bool isActiveRT() const noexcept { return m_active.load(std::memory_order_relaxed); }
@@ -390,6 +392,9 @@ private:
 		uint32_t loopId = 0;
 		bool isInitialLoop = false;
 		bool detectTempo = false;
+		bool syncFreeLengthBeats = false;
+		size_t overdubStartPos = 0;
+		size_t targetCycleFrames = 0;
 		sample_rate_t sampleRate = 48000;
 		double bpmAtRecord = 120.0;
 		std::vector<SampleFrame> samples;
@@ -452,6 +457,7 @@ private:
 		// Active RT recording state (pre-allocated off-RT when armed/recording)
 		std::vector<SampleFrame> recAudioBuf;
 		size_t recAudioWritePos = 0;
+		size_t recOverdubStartPos = 0;
 		double recStartMasterBeat = 0.0;
 		double recStartSeconds = 0.0;
 		double recElapsedSeconds = 0.0;
@@ -476,6 +482,7 @@ private:
 
 	void refreshActiveFlagLocked() noexcept;
 	void refreshMidiInterestLocked() noexcept;
+	void watchInstrumentTrack(InstrumentTrack* track);
 	LoopSlot* findSlotLocked(uint32_t loopId);
 	const LoopSlot* findSlotLocked(uint32_t loopId) const;
 	LoopDeckState* findStateLocked(uint32_t stateId);
@@ -490,7 +497,8 @@ private:
 	void finalizeMidiRecordingRT(LoopSlot& slot, double bpm) noexcept;
 	QString saveAudioLayerWav(uint32_t loopId, uint32_t layerId, const std::vector<SampleFrame>& samples, sample_rate_t sr) const;
 	bool loadAudioLayerWav(const QString& path, std::vector<SampleFrame>& outSamples, sample_rate_t& outSr) const;
-	std::vector<SampleFrame> renderFlattenedAudio(const LoopSlot& slot, sample_rate_t& outSr) const;
+	std::vector<SampleFrame> renderFlattenedAudio(const LoopSlot& slot, sample_rate_t& outSr, const LoopEntrySnapshot* stateOverride = nullptr) const;
+	LoopExportResult exportLoopToSongInternal(uint32_t loopId, const TimePos& startPos, bool expandTakeLanes, int repeatCount, const LoopEntrySnapshot* stateOverride);
 	void closeOpenPrintSegmentLocked(LoopSlot& slot, double endBeat);
 	void dispatchBindingAction(const LoopMidiBinding& b, bool pressed, int64_t timestampMs, bool wallClock = true);
 	void feedPedalGesture(uint32_t bindingId, uint32_t targetLoopId, bool pressed, int64_t timestampMs, bool wallClock);
@@ -508,6 +516,7 @@ private:
 	std::atomic<uint32_t> m_queuedStateId{0};
 	double m_queuedStateTriggerBeat = -1.0;
 	std::atomic<float> m_beatsUntilQueuedState{0.0f};
+	std::atomic<bool> m_pendingStateUiRefresh{false};
 
 	// Phase 2: Momentary Performance Modifiers (RT wait-free atomics)
 	std::atomic<bool> m_momentaryFill{false};

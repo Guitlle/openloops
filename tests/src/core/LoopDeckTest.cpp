@@ -689,6 +689,149 @@ private slots:
 		deck->clearAll();
 	}
 
+	void testBugHuntLifecycleAndConcurrencyFixes()
+	{
+		auto* deck = Engine::audioEngine()->loopDeck();
+		auto* song = Engine::getSong();
+		deck->clearAll();
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+
+		const sample_rate_t sr = Engine::audioEngine()->outputSampleRate();
+		const f_cnt_t origPeriod = Engine::audioEngine()->framesPerPeriod();
+
+		// 1. Non-256 buffer size (128 frames) works cleanly after setFramesPerPeriod(128)
+		deck->setFramesPerPeriod(128);
+		const uint32_t l128 = deck->addLoop(LoopKind::Audio, QStringLiteral("LowLat"), 4.0, 0, nullptr);
+		deck->addAudioLayerDirect(l128, makeSineLoop(4096, 220.0, sr, 0.5f), sr, QStringLiteral("L0"), false);
+		Engine::mixer()->prepareMasterMix();
+		deck->processAudioBlockRT(nullptr, 128, sr);
+		QVERIFY(deck->telemetry(l128).peakLevel > 0.1f);
+		deck->setFramesPerPeriod(origPeriod);
+
+		// 2. Mid-cycle audio overdub aligns to exact playhead offset (not frame 0!)
+		deck->clearAll();
+		const uint32_t ovId = deck->addLoop(LoopKind::Audio, QStringLiteral("OverdubSync"), 4.0, 0, nullptr);
+		// Silent 4096-frame base loop L0
+		deck->addAudioLayerDirect(ovId, std::vector<SampleFrame>(4096, SampleFrame{0.0f, 0.0f}), sr, QStringLiteral("L0"), false);
+		// Advance playhead halfway (2048 frames = 8 * 256)
+		const f_cnt_t blk = origPeriod;
+		const int halfBlocks = std::max(1, 2048 / static_cast<int>(blk));
+		for (int i = 0; i < halfBlocks; ++i)
+		{
+			deck->processAudioBlockRT(nullptr, blk, sr);
+		}
+		// Start overdubbing mid-cycle and feed 2 blocks of 0.8f impulse
+		QVERIFY(deck->triggerPrimaryAction(ovId)); // Playing -> Overdubbing
+		QCOMPARE(deck->telemetry(ovId).state, LoopTransportState::Overdubbing);
+		std::vector<SampleFrame> pulse(static_cast<size_t>(blk), SampleFrame{0.8f, 0.8f});
+		deck->processAudioBlockRT(pulse.data(), blk, sr);
+		deck->processAudioBlockRT(pulse.data(), blk, sr);
+		QVERIFY(deck->triggerPrimaryAction(ovId)); // Finish overdub -> Playing
+		deck->processPendingMainThreadEvents();
+
+		std::vector<AudioLoopLayer> ovLayers;
+		QVERIFY(deck->getAudioLayers(ovId, ovLayers));
+		QCOMPARE(static_cast<int>(ovLayers.size()), 2);
+		QCOMPARE(ovLayers[1].samples->size(), size_t{4096});
+		// Beginning [0..512) must be near silent, while mid-cycle [2048..2048+blk) must have strong signal
+		float headEnergy = 0.0f;
+		float midEnergy = 0.0f;
+		const size_t expectedOff = static_cast<size_t>(halfBlocks) * static_cast<size_t>(blk);
+		for (size_t i = 0; i < 512; ++i) { headEnergy = std::max(headEnergy, std::abs((*ovLayers[1].samples)[i][0])); }
+		for (size_t i = expectedOff; i < std::min<size_t>(4096, expectedOff + static_cast<size_t>(blk)); ++i)
+		{
+			midEnergy = std::max(midEnergy, std::abs((*ovLayers[1].samples)[i][0]));
+		}
+		QVERIFY2(headEnergy < 0.05f, qPrintable(QStringLiteral("Overdub leaked to frame 0: %1").arg(headEnergy)));
+		QVERIFY2(midEnergy > 0.5f, qPrintable(QStringLiteral("Overdub missing at mid-cycle offset %1: %2").arg(expectedOff).arg(midEnergy)));
+
+		// 3. setLayerGain emits loopStateChanged, NOT deckChanged (so dragging slider never destroys it!)
+		QSignalSpy deckSpy(deck, &LoopDeckEngine::deckChanged);
+		QSignalSpy stateSpy(deck, &LoopDeckEngine::loopStateChanged);
+		QVERIFY(deck->setLayerGain(ovId, ovLayers[0].id, 0.65f));
+		QCOMPARE(deckSpy.count(), 0);
+		QCOMPARE(stateSpy.count(), 1);
+
+		// 4. Multi-loop Tape Stop decelerates in 100% locked unison (same rate for 3 loops as 1 loop)
+		deck->clearAll();
+		const uint32_t t1 = deck->addLoop(LoopKind::Audio, QStringLiteral("T1"), 4.0, 0, nullptr);
+		deck->addAudioLayerDirect(t1, makeSineLoop(8192, 220.0, sr, 0.4f), sr, QStringLiteral("L0"), false);
+		deck->setMomentaryModifier(LoopMomentaryModifier::TapeStop, true);
+		for (int i = 0; i < 10; ++i) { deck->processAudioBlockRT(nullptr, blk, sr); }
+		const float singleLoopSpeed = deck->tapeStopSpeed();
+
+		deck->clearAll();
+		for (int k = 0; k < 3; ++k)
+		{
+			const uint32_t tk = deck->addLoop(LoopKind::Audio, QStringLiteral("M%1").arg(k), 4.0, 0, nullptr);
+			deck->addAudioLayerDirect(tk, makeSineLoop(8192, 220.0 + k * 55.0, sr, 0.3f), sr, QStringLiteral("L0"), false);
+		}
+		deck->setMomentaryModifier(LoopMomentaryModifier::TapeStop, true);
+		for (int i = 0; i < 10; ++i) { deck->processAudioBlockRT(nullptr, blk, sr); }
+		const float threeLoopSpeed = deck->tapeStopSpeed();
+		QVERIFY2(std::abs(singleLoopSpeed - threeLoopSpeed) < 0.01f,
+			qPrintable(QStringLiteral("TapeStop speed mismatch: 1-loop=%1 vs 3-loop=%2").arg(singleLoopSpeed).arg(threeLoopSpeed)));
+		deck->setMomentaryModifier(LoopMomentaryModifier::TapeStop, false);
+
+		// 5. RT queued state switch emits statesChanged on main thread + stampStateToSong does NOT hijack live state
+		deck->clearAll();
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+		const uint32_t s1 = deck->addLoop(LoopKind::Audio, QStringLiteral("S1"), 4.0, 0, nullptr);
+		deck->addAudioLayerDirect(s1, makeSineLoop(8192, 220.0, sr, 0.4f), sr, QStringLiteral("L0"), false);
+		const uint32_t s2 = deck->addLoop(LoopKind::Audio, QStringLiteral("S2"), 4.0, 0, nullptr);
+		deck->addAudioLayerDirect(s2, makeSineLoop(8192, 330.0, sr, 0.4f), sr, QStringLiteral("L0"), false);
+		const uint32_t stBoth = deck->captureState(QStringLiteral("Both"));
+		QVERIFY(deck->toggleMute(s2));
+		const uint32_t stSolo = deck->captureState(QStringLiteral("Solo"));
+
+		// Stamp "Both" while "Solo" is live -> S2 MUST remain Muted!
+		const auto stampRes = deck->stampStateToSong(stBoth, TimePos(0), 2);
+		QVERIFY(stampRes.ok);
+		QCOMPARE(deck->telemetry(s2).state, LoopTransportState::Muted);
+
+		// Quantized recall of "Both" -> fires on bar boundary -> processPendingMainThreadEvents emits statesChanged
+		deck->setQuantizeMode(LoopQuantizeMode::Bar);
+		deck->processMidiBlockRT(blk, 120.0, sr);
+		QVERIFY(deck->recallState(stBoth));
+		QCOMPARE(deck->queuedStateId(), stBoth);
+		QSignalSpy statesChangedSpy(deck, &LoopDeckEngine::statesChanged);
+		for (int i = 0; i < 400; ++i)
+		{
+			deck->processMidiBlockRT(blk, 120.0, sr);
+			if (deck->activeStateId() == stBoth) { break; }
+		}
+		QCOMPARE(deck->activeStateId(), stBoth);
+		deck->processPendingMainThreadEvents();
+		QVERIFY(statesChangedSpy.count() >= 1);
+		Q_UNUSED(stSolo);
+
+		// 6. Deleting a targeted InstrumentTrack clears cfg.instrumentTrack safely without RT crash
+		auto* inst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(inst != nullptr);
+		inst->setName(QStringLiteral("TempTarget"));
+		const uint32_t mId = deck->addLoop(LoopKind::Midi, QStringLiteral("DanglingCheck"), 4.0, 0, inst);
+		deck->addMidiLayerDirect(mId, {{0.0, 0.5, 60, 100}}, QStringLiteral("L0"));
+		song->removeTrack(inst);
+		delete inst;
+		LoopSlotConfig mCfg;
+		QVERIFY(deck->getLoopConfig(mId, mCfg));
+		QVERIFY(mCfg.instrumentTrack.isNull());
+		deck->processMidiBlockRT(blk, 120.0, sr); // Must not crash!
+
+		// 7. Hiding LoopDeckView cancels active MIDI Learn and releases momentary modifiers
+		gui::LoopDeckView view(deck);
+		view.show();
+		deck->beginMidiLearn(LoopBindingTarget::MomentaryFill, 0);
+		deck->setMomentaryModifier(LoopMomentaryModifier::Wash, true);
+		QCOMPARE(deck->isMidiLearning(), true);
+		QCOMPARE(deck->isMomentaryActive(LoopMomentaryModifier::Wash), true);
+		view.hide();
+		QCOMPARE(deck->isMidiLearning(), false);
+		QCOMPARE(deck->isMomentaryActive(LoopMomentaryModifier::Wash), false);
+
+		deck->clearAll();
+	}
+
 	void testRpcAndPythonSdkEndToEnd()
 	{
 		OpenLoopsRpcServer server;

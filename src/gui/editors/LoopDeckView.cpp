@@ -647,6 +647,7 @@ void LoopDeckView::setStageMode(bool on)
 	if (m_inspectorFrame && on) { m_inspectorFrame->hide(); }
 
 	rebuildStatesStrip();
+	updateMomentaryButtonStyles();
 	rebuildDeck();
 	pollTelemetry();
 }
@@ -680,7 +681,23 @@ void LoopDeckView::showEvent(QShowEvent* event)
 void LoopDeckView::hideEvent(QHideEvent* event)
 {
 	if (m_pollTimer) { m_pollTimer->stop(); }
-	if (m_engine) { m_engine->setDeckOpen(false); }
+	if (m_engine)
+	{
+		if (m_engine->isMidiLearning()) { m_engine->cancelMidiLearn(); }
+		if (m_engine->isMomentaryActive(LoopMomentaryModifier::Fill))
+		{
+			m_engine->setMomentaryModifier(LoopMomentaryModifier::Fill, false);
+		}
+		if (m_engine->isMomentaryActive(LoopMomentaryModifier::Wash))
+		{
+			m_engine->setMomentaryModifier(LoopMomentaryModifier::Wash, false);
+		}
+		if (m_engine->isMomentaryActive(LoopMomentaryModifier::TapeStop))
+		{
+			m_engine->setMomentaryModifier(LoopMomentaryModifier::TapeStop, false);
+		}
+		m_engine->setDeckOpen(false);
+	}
 	QWidget::hideEvent(event);
 }
 
