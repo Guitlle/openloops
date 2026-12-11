@@ -78,7 +78,7 @@ namespace lmms::gui
 
 const int INSTRUMENT_WIDTH	= 254;
 const int INSTRUMENT_HEIGHT	= INSTRUMENT_WIDTH;
-const int PIANO_HEIGHT		= 80;
+const int PIANO_HEIGHT		= 86;
 
 
 InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
@@ -588,24 +588,20 @@ void InstrumentTrackWindow::updateInstrumentView()
 		refreshPresetBar();
 		m_pianoView->setVisible(m_track->m_instrument->hasNoteInput());
 		// adjust window size
-		layout()->invalidate();
-		resize(sizeHint());
-		if (parentWidget())
-		{
-			parentWidget()->resize(parentWidget()->sizeHint());
-		}
 		adjustTabSize(m_instrumentView);
 		adjustTabSize(m_midiFxView);
 		adjustTabSize(m_ssView);
 		adjustTabSize(m_effectView);
 		adjustTabSize(m_midiView);
 		adjustTabSize(m_tuningView);
+		updateSubWindow();
 		update();
 		m_instrumentView->update();
 	}
 	else
 	{
 		refreshPresetBar();
+		updateSubWindow();
 	}
 }
 
@@ -899,11 +895,16 @@ void InstrumentTrackWindow::adjustTabSize(QWidget *w)
 		? std::min(width(), m_tabWidget->maximumWidth())
 		: width();
 	const int tabContentW = std::max(0, targetW - 4);
-	// Subtract visible ModulatorRackView height so tab contents never overlap the inline MOD bay
+	// Subtract visible ModulatorRackView and PresetBar heights so tab contents never overflow behind the piano
 	const int modHeight = (m_modulatorRackView && m_modulatorRackView->isVisible())
 		? std::max(m_modulatorRackView->height(), m_modulatorRackView->sizeHint().height())
 		: 0;
-	const int tabContentH = std::max(120, height() - 180 - modHeight);
+	const int presetHeight = (m_presetBar && !m_presetBar->isHidden())
+		? m_presetBar->height()
+		: 0;
+	const int tabContentH = (m_tabWidget && m_tabWidget->height() > GRAPHIC_TAB_HEIGHT + 20)
+		? (m_tabWidget->height() - GRAPHIC_TAB_HEIGHT - 2)
+		: std::max(120, height() - 186 - modHeight - presetHeight);
 	w->resize(tabContentW, tabContentH);
 	// Center narrower fixed-size tab widgets (e.g. classic 250px instrument artwork) horizontally
 	const int xOff = (w->width() < tabContentW) ? (2 + (tabContentW - w->width()) / 2) : 2;
@@ -955,11 +956,18 @@ void InstrumentTrackWindow::updateModToggleBadge()
 
 void InstrumentTrackWindow::updateSubWindow()
 {
-	if (layout()) { layout()->invalidate(); }
+	if (layout())
+	{
+		layout()->invalidate();
+		layout()->activate();
+	}
 	updateGeometry();
 
 	const int modExtraH = (m_modulatorRackView && m_modulatorRackView->isVisible())
 		? m_modulatorRackView->sizeHint().height()
+		: 0;
+	const int presetExtraH = (m_presetBar && !m_presetBar->isHidden())
+		? m_presetBar->height()
 		: 0;
 
 	auto subWindow = findSubWindowInParents();
@@ -971,12 +979,15 @@ void InstrumentTrackWindow::updateSubWindow()
 		{
 			// TODO As of writing SlicerT is the only resizable instrument. Is this code specific to SlicerT?
 			// TODO Expand extraSpace in terms of specific widget sizes or replace with QLayout::setSizeConstraint.
-			const auto extraSpace = QSize(12, 208 + modExtraH);
+			const auto extraSpace = QSize(12, 208 + modExtraH + presetExtraH);
 			setMaximumSize(m_instrumentView->maximumSize() + extraSpace);
 			setMinimumSize(m_instrumentView->minimumSize() + extraSpace);
 		}
 		else
 		{
+			setMinimumSize(0, 0);
+			setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+			if (layout()) { layout()->activate(); }
 			setFixedSize(sizeHint());
 
 			// The sub window might be reused from an instrument that was maximized. Show the sub window
@@ -1000,9 +1011,16 @@ void InstrumentTrackWindow::updateSubWindow()
 	}
 	else if (m_instrumentView && !m_instrumentView->isResizable())
 	{
-		setMinimumSize(sizeHint());
+		setMinimumSize(0, 0);
 		setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
-		resize(sizeHint());
+		if (layout()) { layout()->activate(); }
+		const QSize sh = sizeHint();
+		setMinimumSize(sh);
+		resize(sh);
+		if (QWidget* parent = parentWidget())
+		{
+			parent->adjustSize();
+		}
 	}
 }
 
