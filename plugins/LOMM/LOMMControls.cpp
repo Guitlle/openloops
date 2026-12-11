@@ -85,7 +85,8 @@ LOMMControls::LOMMControls(LOMMEffect* effect) :
 	m_midsideModel(false, this, tr("Mid/Side")),
 	m_lookaheadEnableModel(false, this, tr("Lookahead")),
 	m_lookaheadModel(0.f, 0.f, LOMM_MAX_LOOKAHEAD, 0.01f, this, tr("Lookahead Length")),
-	m_lowSideUpwardSuppressModel(false, this, tr("Suppress upward compression for side band"))
+	m_lowSideUpwardSuppressModel(false, this, tr("Suppress upward compression for side band")),
+	m_extSidechainModel(false, this, tr("External Sidechain (Aux 3/4)"))
 {
 	auto models = {&m_timeModel, &m_inVolModel, &m_outVolModel, &m_inHighModel, &m_inMidModel,
 		&m_inLowModel, &m_outHighModel, &m_outMidModel, &m_outLowModel, &m_aRatioHModel,
@@ -421,6 +422,7 @@ void LOMMControls::resetAllParameters()
 	setInitAndReset(m_lookaheadEnableModel, false);
 	setInitAndReset(m_lookaheadModel, 0.f);
 	setInitAndReset(m_lowSideUpwardSuppressModel, false);
+	setInitAndReset(m_extSidechainModel, false);
 }
 
 
@@ -482,6 +484,14 @@ void LOMMControls::loadSettings(const QDomElement& parent)
 	m_lookaheadEnableModel.loadSettings(parent, "lookaheadEnable");
 	m_lookaheadModel.loadSettings(parent, "lookahead");
 	m_lowSideUpwardSuppressModel.loadSettings(parent, "lowSideUpwardSuppress");
+	if (parent.hasAttribute("extSidechain"))
+	{
+		m_extSidechainModel.loadSettings(parent, "extSidechain");
+	}
+	else
+	{
+		m_extSidechainModel.setValue(false);
+	}
 	m_loadingSettings = false;
 }
 
@@ -541,6 +551,7 @@ void LOMMControls::saveSettings(QDomDocument& doc, QDomElement& parent)
 	m_lookaheadEnableModel.saveSettings(doc, parent, "lookaheadEnable");
 	m_lookaheadModel.saveSettings(doc, parent, "lookahead");
 	m_lowSideUpwardSuppressModel.saveSettings(doc, parent, "lowSideUpwardSuppress");
+	m_extSidechainModel.saveSettings(doc, parent, "extSidechain");
 }
 
 

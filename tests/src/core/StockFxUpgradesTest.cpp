@@ -437,6 +437,96 @@ private slots:
 		const QPixmap shot = view->grab();
 		QVERIFY(!shot.isNull() && shot.width() >= 800 && shot.height() >= 360);
 	}
+
+	void testLommAux34ExternalSidechainAndGui()
+	{
+		const float sr = static_cast<float>(Engine::audioEngine()->outputSampleRate());
+		constexpr f_cnt_t blockSize = 256;
+
+		auto runLomm = [&](bool extSc, float scLevel, float scFreqHz) -> double {
+			std::unique_ptr<Effect> lomm(Effect::instantiate(QStringLiteral("lomm"), nullptr, nullptr));
+			if (!lomm) { return -1.0; }
+			lomm->wetDryModel()->setValue(1.0f);
+			setControlAttrs(lomm.get(), {
+				{QStringLiteral("depth"), QStringLiteral("1")},
+				{QStringLiteral("upward"), QStringLiteral("0")},
+				{QStringLiteral("downward"), QStringLiteral("1")},
+				{QStringLiteral("inVol"), QStringLiteral("0")},
+				{QStringLiteral("outVol"), QStringLiteral("0")},
+				{QStringLiteral("outHigh"), QStringLiteral("0")},
+				{QStringLiteral("outMid"), QStringLiteral("0")},
+				{QStringLiteral("outLow"), QStringLiteral("0")},
+				{QStringLiteral("split1"), QStringLiteral("2500")},
+				{QStringLiteral("split2"), QStringLiteral("150")},
+				{QStringLiteral("aThreshL"), QStringLiteral("-24")},
+				{QStringLiteral("aRatioL"), QStringLiteral("20")},
+				{QStringLiteral("atkL"), QStringLiteral("1")},
+				{QStringLiteral("relL"), QStringLiteral("50")},
+				{QStringLiteral("rmsTime"), QStringLiteral("0")},
+				{QStringLiteral("knee"), QStringLiteral("0")},
+				{QStringLiteral("mix"), QStringLiteral("1")},
+				{QStringLiteral("extSidechain"), extSc ? QStringLiteral("1") : QStringLiteral("0")}
+			});
+
+			AudioBuffer audio(blockSize, 2);
+			audio.addGroup(2); // Group 1 = Aux 3/4 external sidechain
+			audio.allocateInterleavedBuffer();
+
+			double lastBlockRms = 0.0;
+			for (int blk = 0; blk < 24; ++blk)
+			{
+				auto mainFrames = audio.interleavedBuffer().asSampleFrames();
+				auto scGroup = audio.groupBuffers(1);
+				float* scL = scGroup.buffer(0).data();
+				float* scR = scGroup.buffer(1).data();
+
+				for (f_cnt_t i = 0; i < blockSize; ++i)
+				{
+					const float t = static_cast<float>(blk * blockSize + i) / sr;
+					// Quiet 60 Hz sub-bass main signal (-30 dBFS, below -24 dB threshold)
+					const float mainVal = 0.03f * std::sin(2.0f * std::numbers::pi_v<float> * 60.0f * t);
+					mainFrames[i] = SampleFrame{mainVal, mainVal};
+
+					const float scVal = scLevel * std::sin(2.0f * std::numbers::pi_v<float> * scFreqHz * t);
+					scL[i] = scVal;
+					scR[i] = scVal;
+				}
+				toPlanar(audio.interleavedBuffer(), audio.groupBuffers(0));
+				audio.updateAllSilenceFlags();
+				lomm->processAudioBuffer(audio);
+
+				if (blk == 23)
+				{
+					double sum = 0.0;
+					for (f_cnt_t i = 0; i < blockSize; ++i)
+					{
+						sum += static_cast<double>(mainFrames[i][0]) * mainFrames[i][0];
+					}
+					lastBlockRms = std::sqrt(sum / blockSize);
+				}
+			}
+			return lastBlockRms;
+		};
+
+		const double rmsNoKey = runLomm(true, 0.0f, 60.0f);
+		const double rmsLoudLowKey = runLomm(true, 0.9f, 60.0f);
+		const double rmsLoudHighKey = runLomm(true, 0.9f, 6000.0f);
+		const double rmsDisabledExt = runLomm(false, 0.9f, 60.0f);
+
+		QVERIFY2(rmsNoKey > 0.015, "Quiet 60 Hz main signal with silent Aux 3/4 should pass uncompressed");
+		QVERIFY2(rmsLoudLowKey < rmsNoKey * 0.35, "Loud 60 Hz Aux 3/4 key should strongly duck low band");
+		QVERIFY2(rmsLoudHighKey > rmsNoKey * 0.85,
+			"Loud 6 kHz Aux 3/4 key should not duck 60 Hz low band (multiband sidechain selectivity)");
+		QVERIFY2(std::abs(rmsDisabledExt - rmsNoKey) < 0.002,
+			"Disabling extSidechain on LOMM must ignore Aux 3/4 bus");
+
+		// Headless GUI smoke test
+		std::unique_ptr<Effect> lomm(Effect::instantiate(QStringLiteral("lomm"), nullptr, nullptr));
+		std::unique_ptr<gui::EffectControlDialog> view(lomm->controls()->createView());
+		QVERIFY(view != nullptr);
+		const QPixmap shot = view->grab();
+		QVERIFY(!shot.isNull() && shot.width() == 400 && shot.height() == 286);
+	}
 };
 
 QTEST_MAIN(StockFxUpgradesTest)

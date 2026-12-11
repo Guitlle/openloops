@@ -31,6 +31,7 @@
 #include "embed.h"
 #include "Knob.h"
 #include "LcdFloatSpinBox.h"
+#include "LedCheckBox.h"
 #include "PixmapButton.h"
 
 class QComboBox;
@@ -112,6 +113,7 @@ private:
 	PixmapButton* m_feedbackButton;
 	PixmapButton* m_lowSideUpwardSuppressButton;
 	QComboBox* m_presetCombo = nullptr;
+	LedCheckBox* m_extSidechainCheck = nullptr;
 	bool m_syncingPreset = false;
 
 private slots:

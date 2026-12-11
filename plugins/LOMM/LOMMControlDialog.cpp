@@ -125,13 +125,18 @@ LOMMControlDialog::LOMMControlDialog(LOMMControls* controls) :
 	presetLabel->setStyleSheet("QLabel { color: #cbd5e1; font-size: 11px; font-weight: 600; background: transparent; }");
 
 	m_presetCombo = new QComboBox(this);
-	m_presetCombo->setGeometry(60, 260, 330, 22);
+	m_presetCombo->setGeometry(60, 260, 228, 22);
 	m_presetCombo->setToolTip(tr("Load a factory LOMM (OTT) multiband preset"));
 	for (int i = 0; i < controls->m_presetModel.size(); ++i)
 	{
 		m_presetCombo->addItem(controls->m_presetModel.itemText(i));
 	}
 	m_presetCombo->setCurrentIndex(controls->m_presetModel.value());
+
+	m_extSidechainCheck = new LedCheckBox(tr("EXT SC 3/4"), this);
+	m_extSidechainCheck->setToolTip(tr("Detect multiband gain reduction from Aux 3/4 external sidechain bus"));
+	m_extSidechainCheck->setModel(&controls->m_extSidechainModel);
+	m_extSidechainCheck->move(296, 264);
 
 	connect(m_presetCombo, &QComboBox::activated, this, [this](int idx) {
 		if (!m_syncingPreset && idx >= 0)
@@ -143,8 +148,12 @@ LOMMControlDialog::LOMMControlDialog(LOMMControls* controls) :
 
 	connect(initButton, SIGNAL(clicked()), m_controls, SLOT(resetAllParameters()));
 	connect(&controls->m_lookaheadEnableModel, SIGNAL(dataChanged()), this, SLOT(updateFeedbackVisibility()));
+	connect(&controls->m_extSidechainModel, SIGNAL(dataChanged()), this, SLOT(updateFeedbackVisibility()));
 	connect(&controls->m_midsideModel, SIGNAL(dataChanged()), this, SLOT(updateLowSideUpwardSuppressVisibility()));
-	connect(getGUI()->mainWindow(), SIGNAL(periodicUpdate()), this, SLOT(updateDisplay()));
+	if (getGUI() && getGUI()->mainWindow())
+	{
+		connect(getGUI()->mainWindow(), SIGNAL(periodicUpdate()), this, SLOT(updateDisplay()));
+	}
 
 	emit updateFeedbackVisibility();
 	emit updateLowSideUpwardSuppressVisibility();
@@ -152,7 +161,8 @@ LOMMControlDialog::LOMMControlDialog(LOMMControls* controls) :
 
 void LOMMControlDialog::updateFeedbackVisibility()
 {
-	m_feedbackButton->setVisible(!m_controls->m_lookaheadEnableModel.value());
+	m_feedbackButton->setVisible(
+		!m_controls->m_lookaheadEnableModel.value() && !m_controls->m_extSidechainModel.value());
 }
 
 void LOMMControlDialog::updateLowSideUpwardSuppressVisibility()

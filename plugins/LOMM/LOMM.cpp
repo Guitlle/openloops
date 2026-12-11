@@ -24,8 +24,9 @@
 
 #include "LOMM.h"
 
-#include "lmms_math.h"
+#include "AudioBuffer.h"
 #include "embed.h"
+#include "lmms_math.h"
 #include "plugin_export.h"
 
 namespace lmms
@@ -57,6 +58,11 @@ LOMMEffect::LOMMEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* 
 	m_hp1(m_sampleRate),
 	m_hp2(m_sampleRate),
 	m_ap(m_sampleRate),
+	m_scLp1(m_sampleRate),
+	m_scLp2(m_sampleRate),
+	m_scHp1(m_sampleRate),
+	m_scHp2(m_sampleRate),
+	m_scAp(m_sampleRate),
 	m_needsUpdate(true),
 	m_coeffPrecalc(-0.05f),
 	m_crestTimeConst(0.999f),
@@ -66,6 +72,7 @@ LOMMEffect::LOMMEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* 
 	autoQuitModel()->setValue(autoQuitModel()->maxValue());
 	
 	m_ap.setFilterType(BasicFilters<2>::FilterType::AllPass);
+	m_scAp.setFilterType(BasicFilters<2>::FilterType::AllPass);
 	
 	connect(Engine::audioEngine(), SIGNAL(sampleRateChanged()), this, SLOT(changeSampleRate()));
 	changeSampleRate();
@@ -79,6 +86,11 @@ void LOMMEffect::changeSampleRate()
 	m_hp1.setSampleRate(m_sampleRate);
 	m_hp2.setSampleRate(m_sampleRate);
 	m_ap.setSampleRate(m_sampleRate);
+	m_scLp1.setSampleRate(m_sampleRate);
+	m_scLp2.setSampleRate(m_sampleRate);
+	m_scHp1.setSampleRate(m_sampleRate);
+	m_scHp2.setSampleRate(m_sampleRate);
+	m_scAp.setSampleRate(m_sampleRate);
 	
 	m_coeffPrecalc = -2.2f / (m_sampleRate * 0.001f);
 	m_needsUpdate = true;
@@ -104,16 +116,48 @@ void LOMMEffect::changeSampleRate()
 
 Effect::ProcessStatus LOMMEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
 {
+	return processWithSidechain(buf, frames, nullptr, nullptr);
+}
+
+Effect::ProcessStatus LOMMEffect::processAudioBufferImpl(AudioBuffer& inOut)
+{
+	const f_cnt_t frames = inOut.frames();
+	if (frames <= 0) { return ProcessStatus::ContinueIfNotQuiet; }
+
+	const float* scL = nullptr;
+	const float* scR = nullptr;
+	if (m_lommControls.m_extSidechainModel.value() && inOut.groupCount() > 1)
+	{
+		const auto scGroup = inOut.groupBuffers(1);
+		if (scGroup.channels() >= 2)
+		{
+			scL = scGroup.buffer(0).data();
+			scR = scGroup.buffer(1).data();
+		}
+	}
+
+	return processWithSidechain(inOut.interleavedBuffer().asSampleFrames().data(), frames, scL, scR);
+}
+
+Effect::ProcessStatus LOMMEffect::processWithSidechain(SampleFrame* buf, const f_cnt_t frames, const float* scL, const float* scR)
+{
 	if (m_needsUpdate || m_lommControls.m_split1Model.isValueChanged())
 	{
-		m_lp1.setLowpass(m_lommControls.m_split1Model.value());
-		m_hp1.setHighpass(m_lommControls.m_split1Model.value());
-		m_ap.calcFilterCoeffs(m_lommControls.m_split1Model.value(), 0.70710678118f);
+		const float split1 = m_lommControls.m_split1Model.value();
+		m_lp1.setLowpass(split1);
+		m_hp1.setHighpass(split1);
+		m_ap.calcFilterCoeffs(split1, 0.70710678118f);
+		m_scLp1.setLowpass(split1);
+		m_scHp1.setHighpass(split1);
+		m_scAp.calcFilterCoeffs(split1, 0.70710678118f);
 	}
 	if (m_needsUpdate || m_lommControls.m_split2Model.isValueChanged())
 	{
-		m_lp2.setLowpass(m_lommControls.m_split2Model.value());
-		m_hp2.setHighpass(m_lommControls.m_split2Model.value());
+		const float split2 = m_lommControls.m_split2Model.value();
+		m_lp2.setLowpass(split2);
+		m_hp2.setHighpass(split2);
+		m_scLp2.setLowpass(split2);
+		m_scHp2.setHighpass(split2);
 	}
 	m_needsUpdate = false;
 
@@ -186,12 +230,14 @@ Effect::ProcessStatus LOMMEffect::processImpl(SampleFrame* buf, const f_cnt_t fr
 	const bool midside = m_lommControls.m_midsideModel.value();
 	const bool lookaheadEnable = m_lommControls.m_lookaheadEnableModel.value();
 	const int lookahead = std::ceil((m_lommControls.m_lookaheadModel.value() / 1000.f) * m_sampleRate);
-	const bool feedback = m_lommControls.m_feedbackModel.value() && !lookaheadEnable;
+	const bool useExtSc = m_lommControls.m_extSidechainModel.value() && (scL != nullptr) && (scR != nullptr);
+	const bool feedback = m_lommControls.m_feedbackModel.value() && !lookaheadEnable && !useExtSc;
 	const bool lowSideUpwardSuppress = m_lommControls.m_lowSideUpwardSuppressModel.value() && midside;
 	
 	for (f_cnt_t f = 0; f < frames; ++f)
 	{
 		std::array<sample_t, 2> s = {buf[f][0], buf[f][1]};
+		std::array<sample_t, 2> sc = useExtSc ? std::array<sample_t, 2>{scL[f], scR[f]} : s;
 		
 		// Convert left/right to mid/side.  Side channel is intentionally made
 		// to be 6 dB louder to bring it into volume ranges comparable to the mid channel.
@@ -200,15 +246,23 @@ Effect::ProcessStatus LOMMEffect::processImpl(SampleFrame* buf, const f_cnt_t fr
 			float tempS0 = s[0];
 			s[0] = (s[0] + s[1]) * 0.5f;
 			s[1] = tempS0 - s[1];
+			if (useExtSc)
+			{
+				float tempSc0 = sc[0];
+				sc[0] = (sc[0] + sc[1]) * 0.5f;
+				sc[1] = tempSc0 - sc[1];
+			}
 		}
 		
 		std::array<std::array<float, 2>, 3> bands = {{}};
 		std::array<std::array<float, 2>, 3> bandsDry = {{}};
+		std::array<std::array<float, 2>, 3> scBands = {{}};
 		
 		for (int i = 0; i < 2; ++i)// Channels
 		{
 			// These values are for the Auto time knob.  Higher crest factor allows for faster attack/release.
-			float inSquared = s[i] * s[i];
+			const float crestSrc = useExtSc ? sc[i] : s[i];
+			float inSquared = crestSrc * crestSrc;
 			m_crestPeakVal[i] = std::max(std::max(LOMM_MIN_FLOOR, inSquared), m_crestTimeConst * m_crestPeakVal[i] + (1 - m_crestTimeConst) * (inSquared));
 			m_crestRmsVal[i] = std::max(LOMM_MIN_FLOOR, m_crestTimeConst * m_crestRmsVal[i] + ((1 - m_crestTimeConst) * (inSquared)));
 			m_crestFactorVal[i] = m_crestPeakVal[i] / m_crestRmsVal[i];
@@ -236,6 +290,30 @@ Effect::ProcessStatus LOMMEffect::processImpl(SampleFrame* buf, const f_cnt_t fr
 			bands[0][i] *= band1Enabled;
 			bands[1][i] *= band2Enabled;
 			bands[2][i] *= band3Enabled;
+
+			if (useExtSc)
+			{
+				scBands[2][i] = m_scLp2.update(sc[i], i);
+				scBands[1][i] = m_scHp2.update(sc[i], i);
+				scBands[0][i] = m_scHp1.update(scBands[1][i], i);
+				scBands[1][i] = m_scLp1.update(scBands[1][i], i);
+				scBands[2][i] = m_scAp.update(scBands[2][i], i);
+
+				if (!split1Enabled)
+				{
+					scBands[1][i] += scBands[0][i];
+					scBands[0][i] = 0;
+				}
+				if (!split2Enabled)
+				{
+					scBands[1][i] += scBands[2][i];
+					scBands[2][i] = 0;
+				}
+
+				scBands[0][i] *= band1Enabled;
+				scBands[1][i] *= band2Enabled;
+				scBands[2][i] *= band3Enabled;
+			}
 			
 			std::array<float, 3> detect = {0, 0, 0};
 			for (int j = 0; j < 3; ++j)// Bands
@@ -247,16 +325,18 @@ Effect::ProcessStatus LOMMEffect::processImpl(SampleFrame* buf, const f_cnt_t fr
 					bands[j][i] = m_prevOut[j][i];
 				}
 				
-				bands[j][i] *= inBandVol[j] * inVol * balanceAmp[i];
+				const float bandGain = inBandVol[j] * inVol * balanceAmp[i];
+				bands[j][i] *= bandGain;
+				const float detectSignal = useExtSc ? (scBands[j][i] * bandGain) : bands[j][i];
 				
 				if (rmsTime > 0)// RMS
 				{
-					m_rms[j][i] = rmsTimeConst * m_rms[j][i] + ((1 - rmsTimeConst) * (bands[j][i] * bands[j][i]));
+					m_rms[j][i] = rmsTimeConst * m_rms[j][i] + ((1 - rmsTimeConst) * (detectSignal * detectSignal));
 					detect[j] = std::max(LOMM_MIN_FLOOR, std::sqrt(m_rms[j][i]));
 				}
 				else// Peak
 				{
-					detect[j] = std::max(LOMM_MIN_FLOOR, std::abs(bands[j][i]));
+					detect[j] = std::max(LOMM_MIN_FLOOR, std::abs(detectSignal));
 				}
 				
 				if (detect[j] > m_yL[j][i])// Attack phase

@@ -46,6 +46,7 @@ public:
 	~LOMMEffect() override = default;
 
 	ProcessStatus processImpl(SampleFrame* buf, const f_cnt_t frames) override;
+	ProcessStatus processAudioBufferImpl(AudioBuffer& inOut) override;
 
 	EffectControls* controls() override
 	{
@@ -61,6 +62,8 @@ private slots:
 	void changeSampleRate();
 
 private:
+	ProcessStatus processWithSidechain(SampleFrame* buf, const f_cnt_t frames, const float* scL, const float* scR);
+
 	LOMMControls m_lommControls;
 	
 	float m_sampleRate;
@@ -72,6 +75,14 @@ private:
 	StereoLinkwitzRiley m_hp2;
 	
 	BasicFilters<2> m_ap;
+
+	StereoLinkwitzRiley m_scLp1;
+	StereoLinkwitzRiley m_scLp2;
+
+	StereoLinkwitzRiley m_scHp1;
+	StereoLinkwitzRiley m_scHp2;
+
+	BasicFilters<2> m_scAp;
 	
 	bool m_needsUpdate;
 	float m_coeffPrecalc;

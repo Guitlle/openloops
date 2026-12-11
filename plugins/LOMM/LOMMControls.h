@@ -62,7 +62,7 @@ public:
 
 	int controlCount() override
 	{
-		return 50;
+		return 51;
 	}
 
 	gui::EffectControlDialog* createView() override
@@ -141,6 +141,7 @@ private:
 	BoolModel m_lookaheadEnableModel;
 	FloatModel m_lookaheadModel;
 	BoolModel m_lowSideUpwardSuppressModel;
+	BoolModel m_extSidechainModel;
 	
 	friend class gui::LOMMControlDialog;
 	friend class LOMMEffect;
