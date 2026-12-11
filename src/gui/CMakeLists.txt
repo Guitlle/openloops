@@ -29,6 +29,7 @@ SET(LMMS_SRCS
 	gui/MidiCCRackView.cpp
 	gui/MidiSetupWidget.cpp
 	gui/MixerChannelView.cpp
+	gui/MixerInputStrip.cpp
 	gui/MixerView.cpp
 	gui/ModelView.cpp
 	gui/PeakControllerDialog.cpp
@@ -61,7 +62,9 @@ SET(LMMS_SRCS
 	gui/editors/PianoRoll.cpp
 	gui/editors/PositionLine.cpp
 	gui/widgets/FlowRibbonWidget.cpp
+	gui/widgets/InputMonitorPill.cpp
 	gui/widgets/PhaseRingWidget.cpp
+	gui/widgets/PolarLayerGridWidget.cpp
 	gui/editors/Rubberband.cpp
 	gui/editors/SongEditor.cpp
 	gui/editors/StepRecorderWidget.cpp

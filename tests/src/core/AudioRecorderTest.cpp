@@ -15,6 +15,7 @@
 #include <numbers>
 #include <vector>
 
+#include <QDomDocument>
 #include <QFileInfo>
 #include <QJsonObject>
 #include <QTemporaryDir>
@@ -614,6 +615,169 @@ private slots:
 
 		rec->setCountInBars(0);
 		rec->setLatencyCompEnabled(true);
+	}
+
+	void inputPreProcessingChainAndFlowTags()
+	{
+		AudioEngine* ae = Engine::audioEngine();
+		AudioRecorder* rec = ae->audioRecorder();
+		QVERIFY(ae && rec);
+
+		rec->resetInputStrip();
+		const sample_rate_t sr = ae->inputSampleRate();
+		const f_cnt_t fpp = ae->framesPerPeriod();
+		QVERIFY(sr >= 22050 && fpp >= 64);
+
+		// 1. DC Offset Removal: constant +0.5 DC decays near 0 while 1 kHz AC passes cleanly
+		rec->setDcOffsetFilterEnabled(true);
+		rec->setHpfFreqHz(0);
+		rec->setPhaseInvertEnabled(false);
+		rec->setInputGainDb(0.0f);
+		rec->setInputChannelMode(InputChannelMode::Stereo);
+
+		std::vector<SampleFrame> dcBlock(static_cast<size_t>(fpp), SampleFrame{0.5f, 0.5f});
+		for (int p = 0; p < 120; ++p)
+		{
+			rec->captureBlock(dcBlock.data(), fpp);
+		}
+		QVERIFY2(std::abs(rec->monitorBuffer()[fpp - 1][0]) < 0.05f,
+			qPrintable(QStringLiteral("DC offset did not decay: %1").arg(rec->monitorBuffer()[fpp - 1][0])));
+
+		// 1 kHz sine passes DC blocker cleanly
+		std::vector<SampleFrame> sine1k(static_cast<size_t>(fpp));
+		for (f_cnt_t i = 0; i < fpp; ++i)
+		{
+			const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * 1000.0f * static_cast<float>(i) / static_cast<float>(sr));
+			sine1k[static_cast<size_t>(i)] = SampleFrame{s, s};
+		}
+		for (int p = 0; p < 4; ++p) { rec->captureBlock(sine1k.data(), fpp); }
+		float acPeak = 0.0f;
+		for (f_cnt_t i = 0; i < fpp; ++i) { acPeak = std::max(acPeak, std::abs(rec->monitorBuffer()[i][0])); }
+		QVERIFY2(acPeak > 0.42f, qPrintable(QStringLiteral("1 kHz AC attenuated too much by DC blocker: %1").arg(acPeak)));
+
+		// 2. Rumble HPF at 120 Hz attenuates 20 Hz sub-rumble while passing 1 kHz cleanly
+		rec->setDcOffsetFilterEnabled(false);
+		rec->setHpfFreqHz(120);
+		float subPeak = 0.0f;
+		for (int p = 0; p < 32; ++p)
+		{
+			std::vector<SampleFrame> sub20(static_cast<size_t>(fpp));
+			for (f_cnt_t i = 0; i < fpp; ++i)
+			{
+				const int idx = p * fpp + i;
+				const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * 20.0f * static_cast<float>(idx) / static_cast<float>(sr));
+				sub20[static_cast<size_t>(i)] = SampleFrame{s, s};
+			}
+			rec->captureBlock(sub20.data(), fpp);
+			if (p == 31)
+			{
+				for (f_cnt_t i = 0; i < fpp; ++i) { subPeak = std::max(subPeak, std::abs(rec->monitorBuffer()[i][0])); }
+			}
+		}
+		QVERIFY2(subPeak < 0.06f, qPrintable(QStringLiteral("20 Hz rumble not attenuated by 120 Hz HPF: %1").arg(subPeak)));
+
+		// 3. Phase Invert flips polarity cleanly
+		rec->setHpfFreqHz(0);
+		rec->setPhaseInvertEnabled(true);
+		std::vector<SampleFrame> posBlock(static_cast<size_t>(fpp), SampleFrame{0.35f, -0.25f});
+		rec->captureBlock(posBlock.data(), fpp);
+		QVERIFY(std::abs(rec->monitorBuffer()[0][0] - (-0.35f)) < 1e-4f);
+		QVERIFY(std::abs(rec->monitorBuffer()[0][1] - 0.25f) < 1e-4f);
+
+		// 4. Direct Monitor routes pre-processed live input directly to Master output
+		rec->setPhaseInvertEnabled(false);
+		rec->setDirectMonitorEnabled(true);
+		std::vector<SampleFrame> monBlock(static_cast<size_t>(fpp), SampleFrame{0.3f, 0.3f});
+		std::vector<float> renderOut(static_cast<size_t>(fpp) * 2, 0.0f);
+		InterleavedBufferView<float> outView(renderOut.data(), 2, fpp);
+		float monOutPeak = 0.0f;
+		for (int p = 0; p < 3; ++p)
+		{
+			ae->pushInputFrames(monBlock.data(), fpp);
+			ae->renderNextBuffer(outView);
+			for (float v : renderOut) { monOutPeak = std::max(monOutPeak, std::abs(v)); }
+		}
+		QVERIFY2(monOutPeak > 0.2f, qPrintable(QStringLiteral("Direct Monitor did not mix into Master: %1").arg(monOutPeak)));
+		rec->setDirectMonitorEnabled(false);
+
+		// 5. XML round-trip persistence (<audioinput>)
+		rec->setInputChannelMode(InputChannelMode::MonoLeft);
+		rec->setInputGainDb(4.5f);
+		rec->setDcOffsetFilterEnabled(true);
+		rec->setHpfFreqHz(80);
+		rec->setPhaseInvertEnabled(true);
+		rec->setDirectMonitorEnabled(true);
+		rec->setLatencyCompEnabled(false);
+		rec->setLatencyOffsetMs(-6.25f);
+
+		QDomDocument doc(QStringLiteral("test"));
+		QDomElement root = doc.createElement(QStringLiteral("root"));
+		doc.appendChild(root);
+		rec->saveSettings(doc, root);
+
+		rec->resetInputStrip();
+		QCOMPARE(rec->isDcOffsetFilterEnabled(), false);
+		QCOMPARE(rec->hpfFreqHz(), 0);
+		QCOMPARE(rec->isPhaseInvertEnabled(), false);
+		QCOMPARE(rec->isDirectMonitorEnabled(), false);
+
+		const QDomElement loaded = root.firstChildElement(QStringLiteral("audioinput"));
+		QVERIFY(!loaded.isNull());
+		rec->loadSettings(loaded);
+		QCOMPARE(rec->inputChannelMode(), InputChannelMode::MonoLeft);
+		QVERIFY(std::abs(rec->inputGainDb() - 4.5f) < 0.01f);
+		QCOMPARE(rec->isDcOffsetFilterEnabled(), true);
+		QCOMPARE(rec->hpfFreqHz(), 80);
+		QCOMPARE(rec->isPhaseInvertEnabled(), true);
+		QCOMPARE(rec->isDirectMonitorEnabled(), true);
+		QCOMPARE(rec->isLatencyCompEnabled(), false);
+		QVERIFY(std::abs(rec->latencyOffsetMs() - (-6.25f)) < 0.01f);
+
+		// 6. Irregular overlapping Flow Tag Spans (8-bar Verse + overlapping 2-bar Fill stay intact)
+		rec->resetInputStrip();
+		rec->setRetroCaptureEnabled(true);
+		const uint64_t fBase = rec->retroWritePos();
+		std::vector<SampleFrame> quiet(static_cast<size_t>(fpp), SampleFrame{0.05f, 0.05f});
+		for (int b = 0; b < 8; ++b)
+		{
+			const tick_t t0 = b * DefaultTicksPerBar;
+			const tick_t t1 = (b + 1) * DefaultTicksPerBar;
+			rec->setRetroClockContextRT(static_cast<double>(b * 4), t0, true);
+			rec->captureBlock(quiet.data(), fpp);
+			// Verse runs continuously across all 8 blocks (clipTag 10, stateId 1)
+			rec->recordFlowTagSliceRT(10, 1, t0, t1);
+			// Irregular overlapping 2-bar Fill runs during blocks 3..4 (clipTag 20, stateId 2)
+			if (b == 3 || b == 4)
+			{
+				rec->recordFlowTagSliceRT(20, 2, t0, t1);
+			}
+		}
+		const uint64_t fEnd = rec->retroWritePos();
+		const auto spans = rec->snapshotFlowTagSpans(fBase, fEnd);
+		QCOMPARE(spans.size(), size_t{2});
+		bool foundVerse = false;
+		bool foundFill = false;
+		for (const auto& sp : spans)
+		{
+			if (sp.clipTag == 10)
+			{
+				foundVerse = true;
+				QCOMPARE(sp.stateId, uint32_t{1});
+				QCOMPARE(sp.startRetroFrame, fBase);
+				QCOMPARE(sp.endRetroFrame, fEnd);
+				QCOMPARE(sp.startSongTick, tick_t{0});
+				QCOMPARE(sp.endSongTick, tick_t{8 * DefaultTicksPerBar});
+			}
+			else if (sp.clipTag == 20)
+			{
+				foundFill = true;
+				QCOMPARE(sp.stateId, uint32_t{2});
+				QCOMPARE(sp.startSongTick, tick_t{3 * DefaultTicksPerBar});
+				QCOMPARE(sp.endSongTick, tick_t{5 * DefaultTicksPerBar});
+			}
+		}
+		QVERIFY(foundVerse && foundFill);
+		rec->resetInputStrip();
 	}
 };
 

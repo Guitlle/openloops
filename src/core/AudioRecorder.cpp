@@ -21,18 +21,25 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QDomDocument>
+#include <QDomElement>
 #include <QFile>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QThread>
 #include <QTimer>
+#include <numbers>
 #include <sndfile.h>
 
+#include "AudioBuffer.h"
 #include "AudioDevice.h"
 #include "AudioEngine.h"
 #include "AudioTools.h"
 #include "ConfigManager.h"
+#include "EffectChain.h"
 #include "Engine.h"
+#include "LoopDeck.h"
+#include "LoopStateClip.h"
 #include "ProjectJournal.h"
 #include "SampleClip.h"
 #include "SampleTrack.h"
@@ -80,11 +87,80 @@ AudioRecorder::~AudioRecorder()
 	{
 		stopRecording(false);
 	}
+	shutdownInputFxChain();
+}
+
+void AudioRecorder::initInputFxChain()
+{
+	if (!m_inputFxChain)
+	{
+		m_inputFxChain = std::make_unique<EffectChain>(nullptr);
+	}
+}
+
+void AudioRecorder::shutdownInputFxChain()
+{
+	if (m_inputFxChain)
+	{
+		m_inputFxChain->clear();
+		m_inputFxChain.reset();
+	}
+}
+
+void AudioRecorder::prepareBuffers(f_cnt_t framesPerPeriod)
+{
+	if (framesPerPeriod <= 0) { return; }
+	if (!m_fxScratch || m_fxScratch->frames() != framesPerPeriod)
+	{
+		m_fxScratch = std::make_unique<AudioBuffer>(framesPerPeriod, DEFAULT_CHANNELS);
+	}
+	const int hz = m_hpfFreqHz.load(std::memory_order_relaxed);
+	if (hz > 0)
+	{
+		sample_rate_t sr = 44100;
+		if (auto* ae = Engine::audioEngine(); ae && ae->inputSampleRate() > 0)
+		{
+			sr = ae->inputSampleRate();
+		}
+		updateHpfCoefficients(hz, sr);
+	}
+}
+
+void AudioRecorder::updateHpfCoefficients(int hz, sample_rate_t sr) noexcept
+{
+	if (hz <= 0 || sr <= 0)
+	{
+		m_hpfB0.store(1.0f, std::memory_order_relaxed);
+		m_hpfB1.store(0.0f, std::memory_order_relaxed);
+		m_hpfB2.store(0.0f, std::memory_order_relaxed);
+		m_hpfA1.store(0.0f, std::memory_order_relaxed);
+		m_hpfA2.store(0.0f, std::memory_order_relaxed);
+		return;
+	}
+	// 2nd-order Butterworth high-pass biquad (Q = 1 / sqrt(2))
+	const double fc = std::clamp(static_cast<double>(hz), 10.0, static_cast<double>(sr) * 0.45);
+	const double w0 = 2.0 * std::numbers::pi * fc / static_cast<double>(sr);
+	const double cosW0 = std::cos(w0);
+	const double sinW0 = std::sin(w0);
+	const double alpha = sinW0 / std::numbers::sqrt2;
+	const double a0 = 1.0 + alpha;
+	const double b0 = ((1.0 + cosW0) * 0.5) / a0;
+	const double b1 = (-(1.0 + cosW0)) / a0;
+	const double b2 = ((1.0 + cosW0) * 0.5) / a0;
+	const double a1 = (-2.0 * cosW0) / a0;
+	const double a2 = (1.0 - alpha) / a0;
+
+	m_hpfB0.store(static_cast<float>(b0), std::memory_order_relaxed);
+	m_hpfB1.store(static_cast<float>(b1), std::memory_order_relaxed);
+	m_hpfB2.store(static_cast<float>(b2), std::memory_order_relaxed);
+	m_hpfA1.store(static_cast<float>(a1), std::memory_order_relaxed);
+	m_hpfA2.store(static_cast<float>(a2), std::memory_order_relaxed);
 }
 
 void AudioRecorder::setInputChannelMode(InputChannelMode mode) noexcept
 {
 	m_inputMode.store(static_cast<int>(mode), std::memory_order_relaxed);
+	emit inputSettingsChanged();
 }
 
 InputChannelMode AudioRecorder::inputChannelMode() const noexcept
@@ -97,11 +173,122 @@ void AudioRecorder::setInputGainDb(float db) noexcept
 	const float clamped = std::clamp(db, -24.0f, 24.0f);
 	m_inputGainDb.store(clamped, std::memory_order_relaxed);
 	m_inputGainLinear.store(AudioTools::dbToLinear(clamped), std::memory_order_relaxed);
+	emit inputSettingsChanged();
 }
 
 float AudioRecorder::inputGainDb() const noexcept
 {
 	return m_inputGainDb.load(std::memory_order_relaxed);
+}
+
+void AudioRecorder::setDcOffsetFilterEnabled(bool enabled) noexcept
+{
+	m_dcFilterEnabled.store(enabled, std::memory_order_relaxed);
+	emit inputSettingsChanged();
+}
+
+bool AudioRecorder::isDcOffsetFilterEnabled() const noexcept
+{
+	return m_dcFilterEnabled.load(std::memory_order_relaxed);
+}
+
+void AudioRecorder::setHpfFreqHz(int hz) noexcept
+{
+	const int clamped = (hz <= 0) ? 0 : std::clamp(hz, 20, 300);
+	sample_rate_t sr = 44100;
+	if (auto* ae = Engine::audioEngine(); ae && ae->inputSampleRate() > 0)
+	{
+		sr = ae->inputSampleRate();
+	}
+	updateHpfCoefficients(clamped, sr);
+	m_hpfFreqHz.store(clamped, std::memory_order_release);
+	emit inputSettingsChanged();
+}
+
+int AudioRecorder::hpfFreqHz() const noexcept
+{
+	return m_hpfFreqHz.load(std::memory_order_relaxed);
+}
+
+void AudioRecorder::setPhaseInvertEnabled(bool enabled) noexcept
+{
+	m_phaseInvertEnabled.store(enabled, std::memory_order_relaxed);
+	emit inputSettingsChanged();
+}
+
+bool AudioRecorder::isPhaseInvertEnabled() const noexcept
+{
+	return m_phaseInvertEnabled.load(std::memory_order_relaxed);
+}
+
+void AudioRecorder::setDirectMonitorEnabled(bool enabled) noexcept
+{
+	m_directMonitorEnabled.store(enabled, std::memory_order_relaxed);
+	emit inputSettingsChanged();
+}
+
+bool AudioRecorder::isDirectMonitorEnabled() const noexcept
+{
+	return m_directMonitorEnabled.load(std::memory_order_relaxed);
+}
+
+void AudioRecorder::resetInputStrip()
+{
+	setInputChannelMode(InputChannelMode::Stereo);
+	setInputGainDb(0.0f);
+	setDcOffsetFilterEnabled(false);
+	setHpfFreqHz(0);
+	setPhaseInvertEnabled(false);
+	setDirectMonitorEnabled(false);
+	setLatencyCompEnabled(true);
+	setLatencyOffsetMs(0.0f);
+	if (m_inputFxChain)
+	{
+		m_inputFxChain->clear();
+	}
+	emit inputSettingsChanged();
+}
+
+void AudioRecorder::saveSettings(QDomDocument& doc, QDomElement& parent) const
+{
+	QDomElement el = doc.createElement(QStringLiteral("audioinput"));
+	el.setAttribute(QStringLiteral("mode"), static_cast<int>(inputChannelMode()));
+	el.setAttribute(QStringLiteral("gain_db"), static_cast<double>(inputGainDb()));
+	el.setAttribute(QStringLiteral("dc_filter"), isDcOffsetFilterEnabled() ? 1 : 0);
+	el.setAttribute(QStringLiteral("hpf_hz"), hpfFreqHz());
+	el.setAttribute(QStringLiteral("phase_invert"), isPhaseInvertEnabled() ? 1 : 0);
+	el.setAttribute(QStringLiteral("monitor"), isDirectMonitorEnabled() ? 1 : 0);
+	el.setAttribute(QStringLiteral("latency_comp"), isLatencyCompEnabled() ? 1 : 0);
+	el.setAttribute(QStringLiteral("latency_offset_ms"), static_cast<double>(latencyOffsetMs()));
+	if (m_inputFxChain)
+	{
+		m_inputFxChain->saveState(doc, el);
+	}
+	parent.appendChild(el);
+}
+
+void AudioRecorder::loadSettings(const QDomElement& elem)
+{
+	if (elem.isNull()) { return; }
+	const int modeInt = std::clamp(elem.attribute(QStringLiteral("mode"), QStringLiteral("0")).toInt(), 0, 3);
+	setInputChannelMode(static_cast<InputChannelMode>(modeInt));
+	setInputGainDb(elem.attribute(QStringLiteral("gain_db"), QStringLiteral("0")).toFloat());
+	setDcOffsetFilterEnabled(elem.attribute(QStringLiteral("dc_filter"), QStringLiteral("0")).toInt() != 0);
+	setHpfFreqHz(elem.attribute(QStringLiteral("hpf_hz"), QStringLiteral("0")).toInt());
+	setPhaseInvertEnabled(elem.attribute(QStringLiteral("phase_invert"), QStringLiteral("0")).toInt() != 0);
+	setDirectMonitorEnabled(elem.attribute(QStringLiteral("monitor"), QStringLiteral("0")).toInt() != 0);
+	setLatencyCompEnabled(elem.attribute(QStringLiteral("latency_comp"), QStringLiteral("1")).toInt() != 0);
+	setLatencyOffsetMs(elem.attribute(QStringLiteral("latency_offset_ms"), QStringLiteral("0")).toFloat());
+	if (m_inputFxChain)
+	{
+		m_inputFxChain->clear();
+		const QDomElement fxEl = elem.firstChildElement(m_inputFxChain->nodeName());
+		if (!fxEl.isNull())
+		{
+			m_inputFxChain->restoreState(fxEl);
+		}
+	}
+	emit inputSettingsChanged();
 }
 
 void AudioRecorder::setCountInBars(int bars) noexcept
@@ -139,6 +326,7 @@ float AudioRecorder::autoThresholdDb() const noexcept
 void AudioRecorder::setLatencyCompEnabled(bool enabled) noexcept
 {
 	m_latencyCompEnabled.store(enabled, std::memory_order_relaxed);
+	emit inputSettingsChanged();
 }
 
 bool AudioRecorder::isLatencyCompEnabled() const noexcept
@@ -149,6 +337,7 @@ bool AudioRecorder::isLatencyCompEnabled() const noexcept
 void AudioRecorder::setLatencyOffsetMs(float ms) noexcept
 {
 	m_latencyOffsetMs.store(std::clamp(ms, -200.0f, 200.0f), std::memory_order_relaxed);
+	emit inputSettingsChanged();
 }
 
 float AudioRecorder::latencyOffsetMs() const noexcept
@@ -184,6 +373,7 @@ void AudioRecorder::setRetroCaptureEnabled(bool enabled) noexcept
 			{
 				m_retroRing.assign(kRetroRingCapacity, SampleFrame{0.0f, 0.0f});
 				m_retroPeakRing.assign(kRetroPeakCapacity, 0.0f);
+				m_retroMetaRing.assign(kRetroPeakCapacity, RetroBucketMeta{});
 				m_retroWritePos.store(0, std::memory_order_release);
 				m_retroReady.store(true, std::memory_order_release);
 			}
@@ -218,6 +408,126 @@ double AudioRecorder::retroAvailableSeconds() const noexcept
 void AudioRecorder::clearRetroBuffer() noexcept
 {
 	m_retroWritePos.store(0, std::memory_order_release);
+	std::lock_guard<std::mutex> lock(m_tagSpanMutex);
+	for (auto& sp : m_flowTagSpans)
+	{
+		sp = RtFlowTagSpan{};
+	}
+	m_flowTagWriteIdx = 0;
+}
+
+void AudioRecorder::setRetroClockContextRT(double masterBeat, int32_t songTick, bool fromSong) noexcept
+{
+	m_rtClockBeat.store(masterBeat, std::memory_order_relaxed);
+	m_rtSongTick.store(songTick, std::memory_order_relaxed);
+	m_rtFromSong.store(fromSong ? 1u : 0u, std::memory_order_relaxed);
+}
+
+void AudioRecorder::recordFlowTagSliceRT(
+	uint32_t clipTag, uint32_t stateId, tick_t startSongTick, tick_t endSongTick) noexcept
+{
+	if (clipTag == 0 || stateId == 0 || !m_retroEnabled.load(std::memory_order_acquire)
+		|| !m_retroReady.load(std::memory_order_acquire))
+	{
+		return;
+	}
+	std::unique_lock<std::mutex> lock(m_tagSpanMutex, std::try_to_lock);
+	if (!lock.owns_lock()) { return; }
+
+	const uint64_t curEnd = m_retroWritePos.load(std::memory_order_relaxed);
+	const uint64_t periodFrames = static_cast<uint64_t>(std::max<f_cnt_t>(1, m_monitorFrames.load(std::memory_order_relaxed)));
+	const uint64_t curStart = (curEnd >= periodFrames) ? (curEnd - periodFrames) : 0u;
+	const uint64_t maxGap = std::max<uint64_t>(periodFrames * 4u, 4096u);
+
+	// Extend the most recent span for this clipTag if contiguous (same pass, no loop wrap jump backward)
+	for (size_t i = 0; i < kMaxFlowTagSpans; ++i)
+	{
+		const size_t idx = (m_flowTagWriteIdx + kMaxFlowTagSpans - 1u - i) % kMaxFlowTagSpans;
+		RtFlowTagSpan& sp = m_flowTagSpans[idx];
+		if (!sp.valid) { continue; }
+		if (sp.clipTag == clipTag
+			&& sp.stateId == stateId
+			&& curStart <= sp.endRetroFrame + maxGap
+			&& startSongTick >= sp.endSongTick - 12)
+		{
+			sp.endRetroFrame = std::max(sp.endRetroFrame, curEnd);
+			sp.endSongTick = std::max(sp.endSongTick, endSongTick);
+			return;
+		}
+	}
+
+	// Open a brand-new intact span (handles irregular overlaps and repeated Song loop takes cleanly)
+	RtFlowTagSpan& dst = m_flowTagSpans[m_flowTagWriteIdx];
+	dst.clipTag = clipTag;
+	dst.stateId = stateId;
+	dst.startRetroFrame = curStart;
+	dst.endRetroFrame = curEnd;
+	dst.startSongTick = startSongTick;
+	dst.endSongTick = endSongTick;
+	dst.valid = true;
+	m_flowTagWriteIdx = (m_flowTagWriteIdx + 1u) % kMaxFlowTagSpans;
+}
+
+bool AudioRecorder::lookupRetroMetaAtFrame(uint64_t retroFrame, RetroBucketMeta& outMeta) const noexcept
+{
+	if (!m_retroReady.load(std::memory_order_acquire) || m_retroMetaRing.empty())
+	{
+		return false;
+	}
+	const uint64_t w = m_retroWritePos.load(std::memory_order_acquire);
+	const uint64_t minValid = (w > static_cast<uint64_t>(kRetroRingCapacity - 16384))
+		? (w - static_cast<uint64_t>(kRetroRingCapacity - 16384))
+		: 0u;
+	if (retroFrame < minValid || retroFrame >= w)
+	{
+		return false;
+	}
+	const size_t bucketIdx = static_cast<size_t>((retroFrame / kRetroPeakBucketFrames) & kRetroPeakMask);
+	outMeta = m_retroMetaRing[bucketIdx];
+	return true;
+}
+
+std::vector<FlowTagSpan> AudioRecorder::snapshotFlowTagSpans(uint64_t windowStartFrame, uint64_t windowEndFrame) const
+{
+	std::vector<FlowTagSpan> out;
+	if (windowEndFrame <= windowStartFrame) { return out; }
+
+	std::array<RtFlowTagSpan, kMaxFlowTagSpans> copy{};
+	{
+		std::lock_guard<std::mutex> lock(m_tagSpanMutex);
+		copy = m_flowTagSpans;
+	}
+
+	auto* ae = Engine::audioEngine();
+	auto* deck = ae ? ae->loopDeck() : nullptr;
+
+	for (const auto& sp : copy)
+	{
+		if (!sp.valid || sp.endRetroFrame <= sp.startRetroFrame) { continue; }
+		if (sp.endRetroFrame <= windowStartFrame || sp.startRetroFrame >= windowEndFrame) { continue; }
+
+		FlowTagSpan res;
+		res.clipTag = sp.clipTag;
+		res.stateId = sp.stateId;
+		res.startRetroFrame = sp.startRetroFrame;
+		res.endRetroFrame = sp.endRetroFrame;
+		res.startSongTick = sp.startSongTick;
+		res.endSongTick = sp.endSongTick;
+		res.color = LoopStateClip::defaultColorForState(sp.stateId);
+		res.stateName = QStringLiteral("State %1").arg(sp.stateId);
+		if (deck)
+		{
+			const LoopStateSummary sum = deck->describeStateForClip(sp.stateId);
+			if (!sum.name.isEmpty()) { res.stateName = sum.name; }
+		}
+		out.push_back(std::move(res));
+	}
+
+	std::sort(out.begin(), out.end(), [](const FlowTagSpan& a, const FlowTagSpan& b) {
+		if (a.startRetroFrame != b.startRetroFrame) { return a.startRetroFrame < b.startRetroFrame; }
+		return (a.endRetroFrame - a.startRetroFrame) > (b.endRetroFrame - b.startRetroFrame);
+	});
+	return out;
 }
 
 void AudioRecorder::setLoopAutoTakeLanes(bool enabled) noexcept
@@ -362,6 +672,52 @@ bool AudioRecorder::copyRetrospectiveFrames(
 	{
 		out[padLead + static_cast<size_t>(i)] =
 			m_retroRing[static_cast<size_t>((startIdx + i) & kRetroRingMask)];
+	}
+	return true;
+}
+
+bool AudioRecorder::copyRetrospectiveRange(
+	std::vector<SampleFrame>& out,
+	uint64_t startRetroFrame,
+	uint64_t endRetroFrame,
+	sample_rate_t* outSampleRate) const
+{
+	out.clear();
+	AudioEngine* ae = Engine::audioEngine();
+	const sample_rate_t sr = (ae && ae->inputSampleRate() > 0)
+		? ae->inputSampleRate()
+		: (m_sampleRate > 0 ? m_sampleRate : 44100);
+	if (outSampleRate) { *outSampleRate = sr; }
+
+	if (endRetroFrame <= startRetroFrame || !m_retroReady.load(std::memory_order_acquire))
+	{
+		return false;
+	}
+
+	const uint64_t w = m_retroWritePos.load(std::memory_order_acquire);
+	const uint64_t maxSafe = static_cast<uint64_t>(kRetroRingCapacity - 16384);
+	const uint64_t minValid = (w > maxSafe) ? (w - maxSafe) : 0u;
+
+	const uint64_t latencyShift = static_cast<uint64_t>(effectiveLatencyCompFrames(sr));
+	const uint64_t adjStart = (startRetroFrame > latencyShift) ? (startRetroFrame - latencyShift) : 0u;
+	const uint64_t adjEnd = (endRetroFrame > latencyShift) ? (endRetroFrame - latencyShift) : 0u;
+	if (adjEnd <= adjStart || adjEnd <= minValid || adjStart >= w)
+	{
+		return false;
+	}
+
+	const uint64_t clampedStart = std::max(adjStart, minValid);
+	const uint64_t clampedEnd = std::min(adjEnd, w);
+	const uint64_t want = clampedEnd - clampedStart;
+	if (want == 0 || want > static_cast<uint64_t>(kRetroRingCapacity))
+	{
+		return false;
+	}
+
+	out.resize(static_cast<size_t>(want));
+	for (uint64_t i = 0; i < want; ++i)
+	{
+		out[static_cast<size_t>(i)] = m_retroRing[static_cast<size_t>((clampedStart + i) & kRetroRingMask)];
 	}
 	return true;
 }
@@ -981,15 +1337,22 @@ void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcep
 
 	const f_cnt_t count = std::min<f_cnt_t>(frames, static_cast<f_cnt_t>(m_monitorBuffer.size()));
 	const auto mode = static_cast<InputChannelMode>(m_inputMode.load(std::memory_order_relaxed));
-	const float gain = m_inputGainLinear.load(std::memory_order_relaxed);
+	const float gain = m_inputGainLinear.load(std::memory_order_relaxed)
+		* (m_phaseInvertEnabled.load(std::memory_order_relaxed) ? -1.0f : 1.0f);
+	const bool dcOn = m_dcFilterEnabled.load(std::memory_order_relaxed);
+	const bool hpfOn = (m_hpfFreqHz.load(std::memory_order_acquire) > 0);
+	const float b0 = m_hpfB0.load(std::memory_order_relaxed);
+	const float b1 = m_hpfB1.load(std::memory_order_relaxed);
+	const float b2 = m_hpfB2.load(std::memory_order_relaxed);
+	const float a1 = m_hpfA1.load(std::memory_order_relaxed);
+	const float a2 = m_hpfA2.load(std::memory_order_relaxed);
 
-	float blockPeakL = 0.0f;
-	float blockPeakR = 0.0f;
+	constexpr float kDcR = 0.9992f; // ~6 Hz @ 48 kHz 1-pole DC blocker
 
 	for (f_cnt_t i = 0; i < count; ++i)
 	{
-		float inL = src ? src[i][0] : 0.0f;
-		float inR = src ? src[i][1] : 0.0f;
+		const float inL = src ? src[i][0] : 0.0f;
+		const float inR = src ? src[i][1] : 0.0f;
 		float outL = 0.0f;
 		float outR = 0.0f;
 
@@ -1013,20 +1376,89 @@ void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcep
 
 		outL *= gain;
 		outR *= gain;
-		m_monitorBuffer[static_cast<size_t>(i)] = SampleFrame{outL, outR};
 
-		blockPeakL = std::max(blockPeakL, std::abs(outL));
-		blockPeakR = std::max(blockPeakR, std::abs(outR));
+		if (dcOn)
+		{
+			const float yL = outL - m_dcPrevInL + kDcR * m_dcPrevOutL;
+			const float yR = outR - m_dcPrevInR + kDcR * m_dcPrevOutR;
+			m_dcPrevInL = outL;
+			m_dcPrevInR = outR;
+			m_dcPrevOutL = (std::abs(yL) < 1e-20f) ? 0.0f : yL;
+			m_dcPrevOutR = (std::abs(yR) < 1e-20f) ? 0.0f : yR;
+			outL = m_dcPrevOutL;
+			outR = m_dcPrevOutR;
+		}
+
+		if (hpfOn)
+		{
+			const float yL = b0 * outL + m_hpfZ1L;
+			m_hpfZ1L = b1 * outL - a1 * yL + m_hpfZ2L;
+			m_hpfZ2L = b2 * outL - a2 * yL;
+			if (std::abs(m_hpfZ1L) < 1e-20f) { m_hpfZ1L = 0.0f; }
+			if (std::abs(m_hpfZ2L) < 1e-20f) { m_hpfZ2L = 0.0f; }
+
+			const float yR = b0 * outR + m_hpfZ1R;
+			m_hpfZ1R = b1 * outR - a1 * yR + m_hpfZ2R;
+			m_hpfZ2R = b2 * outR - a2 * yR;
+			if (std::abs(m_hpfZ1R) < 1e-20f) { m_hpfZ1R = 0.0f; }
+			if (std::abs(m_hpfZ2R) < 1e-20f) { m_hpfZ2R = 0.0f; }
+
+			outL = yL;
+			outR = yR;
+		}
+
+		m_monitorBuffer[static_cast<size_t>(i)] = SampleFrame{outL, outR};
+	}
+
+	// Pre-capture Input FX chain (zero RT allocation via pre-allocated m_fxScratch)
+	if (m_inputFxChain && m_inputFxChain->isEnabled() && !m_inputFxChain->effects().empty()
+		&& m_fxScratch && m_fxScratch->frames() >= count)
+	{
+		float* bufL = m_fxScratch->buffer(0).data();
+		float* bufR = m_fxScratch->buffer(1).data();
+		for (f_cnt_t i = 0; i < count; ++i)
+		{
+			bufL[i] = m_monitorBuffer[static_cast<size_t>(i)][0];
+			bufR[i] = m_monitorBuffer[static_cast<size_t>(i)][1];
+		}
+		for (f_cnt_t i = count; i < m_fxScratch->frames(); ++i)
+		{
+			bufL[i] = 0.0f;
+			bufR[i] = 0.0f;
+		}
+		m_fxScratch->updateAllSilenceFlags();
+		m_inputFxChain->processAudioBuffer(*m_fxScratch);
+		for (f_cnt_t i = 0; i < count; ++i)
+		{
+			m_monitorBuffer[static_cast<size_t>(i)] = SampleFrame{bufL[i], bufR[i]};
+		}
+	}
+
+	float blockPeakL = 0.0f;
+	float blockPeakR = 0.0f;
+	for (f_cnt_t i = 0; i < count; ++i)
+	{
+		blockPeakL = std::max(blockPeakL, std::abs(m_monitorBuffer[static_cast<size_t>(i)][0]));
+		blockPeakR = std::max(blockPeakR, std::abs(m_monitorBuffer[static_cast<size_t>(i)][1]));
 	}
 
 	m_monitorFrames.store(count, std::memory_order_relaxed);
 	atomicMaxFloat(m_inputPeakL, blockPeakL);
 	atomicMaxFloat(m_inputPeakR, blockPeakR);
+	// Smooth non-destructive live peaks so Mixer IN strip + Song Editor & Loop Deck pills all meter cleanly
+	const float prevLiveL = m_livePeakL.load(std::memory_order_relaxed);
+	const float prevLiveR = m_livePeakR.load(std::memory_order_relaxed);
+	m_livePeakL.store(blockPeakL >= prevLiveL ? blockPeakL : prevLiveL * 0.88f, std::memory_order_relaxed);
+	m_livePeakR.store(blockPeakR >= prevLiveR ? blockPeakR : prevLiveR * 0.88f, std::memory_order_relaxed);
 
-	// Always-listening lock-free retrospective rolling capture buffer + 512-frame peak cache
+	// Always-listening lock-free retrospective rolling capture buffer + 512-frame peak & clock-meta cache
 	if (m_retroEnabled.load(std::memory_order_acquire) && m_retroReady.load(std::memory_order_acquire))
 	{
 		const uint64_t rw = m_retroWritePos.load(std::memory_order_relaxed);
+		const RetroBucketMeta blockMeta{
+			m_rtClockBeat.load(std::memory_order_relaxed),
+			m_rtSongTick.load(std::memory_order_relaxed),
+			m_rtFromSong.load(std::memory_order_relaxed)};
 		for (f_cnt_t i = 0; i < count; ++i)
 		{
 			const uint64_t pos = rw + static_cast<uint64_t>(i);
@@ -1037,6 +1469,10 @@ void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcep
 			if ((pos % kRetroPeakBucketFrames) == 0)
 			{
 				m_retroPeakRing[bucketIdx] = pk;
+				if (bucketIdx < m_retroMetaRing.size())
+				{
+					m_retroMetaRing[bucketIdx] = blockMeta;
+				}
 			}
 			else if (pk > m_retroPeakRing[bucketIdx])
 			{

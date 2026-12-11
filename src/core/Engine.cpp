@@ -25,6 +25,7 @@
 
 #include "Engine.h"
 #include "AudioEngine.h"
+#include "AudioRecorder.h"
 #include "ClapManager.h"
 #include "ConfigManager.h"
 #include "Mixer.h"
@@ -74,6 +75,10 @@ void Engine::init( bool renderOnly )
 	s_audioEngine = new AudioEngine( renderOnly );
 	s_song = new Song;
 	s_mixer = new Mixer;
+	if (s_audioEngine && s_audioEngine->audioRecorder())
+	{
+		s_audioEngine->audioRecorder()->initInputFxChain();
+	}
 	s_patternStore = new PatternStore;
 
 #ifdef LMMS_HAVE_LV2
@@ -114,6 +119,11 @@ void Engine::destroy()
 	PresetPreviewPlayHandle::cleanup();
 
 	s_song->clearProject();
+
+	if (s_audioEngine && s_audioEngine->audioRecorder())
+	{
+		s_audioEngine->audioRecorder()->shutdownInputFxChain();
+	}
 
 	deleteHelper( &s_patternStore );
 

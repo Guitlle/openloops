@@ -20,6 +20,7 @@
  * Boston, MA 02110-1301 USA.
  */
 
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
 #include <QMenu>
@@ -33,11 +34,16 @@
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "GuiApplication.h"
+#include "InputMonitorPill.h"
 #include "InstrumentTrack.h"
 #include "LoopDeck.h"
+#include "LoopDeckView.h"
 #include "LoopStateClip.h"
 #include "LoopStateTrack.h"
 #include "MidiClip.h"
+#include "Mixer.h"
+#include "MixerInputStrip.h"
+#include "MixerView.h"
 #include "Note.h"
 #include "Song.h"
 #include "SongEditor.h"
@@ -427,6 +433,65 @@ private slots:
 		song->clearProject();
 		QCoreApplication::processEvents();
 		Q_UNUSED(gL0);
+	}
+
+	void mixerInputStripPillAndLiveLoopRoutingSync()
+	{
+		QVERIFY(m_gui != nullptr);
+		MixerView* mv = m_gui->mixerView();
+		QVERIFY(mv != nullptr);
+
+		// 1. Pinned Mixer IN strip exists and selects cleanly (switches EffectRackView to Input FX chain)
+		MixerInputStrip* inStrip = mv->inputStrip();
+		QVERIFY(inStrip != nullptr);
+		QVERIFY(inStrip->effectRackView() != nullptr);
+		mv->selectInputStrip();
+		QCoreApplication::processEvents();
+		QCOMPARE(inStrip->isSelected(), true);
+
+		// Optional screenshot capture of Mixer with pinned IN strip
+		const QByteArray mixerDump = qgetenv("OPENLOOPS_DUMP_MIXER_IN_PNG");
+		if (!mixerDump.isEmpty())
+		{
+			mv->resize(880, 440);
+			mv->show();
+			QCoreApplication::processEvents();
+			mv->grab().save(QString::fromUtf8(mixerDump));
+			mv->hide();
+		}
+
+		// Selecting Master channel deselects IN strip
+		mv->setCurrentMixerChannel(0);
+		QCOMPARE(inStrip->isSelected(), false);
+
+		// 2. Song Editor toolbar hosts live InputMonitorPill
+		auto* songPill = m_gui->songEditor()->findChild<InputMonitorPill*>();
+		QVERIFY2(songPill != nullptr, "Expected InputMonitorPill in SongEditorWindow toolbar");
+
+		// 3. Adding a new Mixer channel immediately updates Audio Loop Card's routing dropdown!
+		LoopDeckEngine* deck = Engine::audioEngine()->loopDeck();
+		QVERIFY(deck != nullptr);
+		deck->clearAll();
+		const uint32_t loopId = deck->addLoop(LoopKind::Audio, QStringLiteral("Vocals"), 16.0);
+		QVERIFY(loopId != 0);
+
+		LoopDeckView deckView(deck);
+		QComboBox* chCombo = deckView.routingComboForLoop(loopId);
+		QVERIFY(chCombo != nullptr);
+		const int countBefore = chCombo->count();
+		QCOMPARE(countBefore, Engine::mixer()->numChannels());
+
+		const int newChIdx = Engine::mixer()->createChannel();
+		QCoreApplication::processEvents();
+		QCOMPARE(chCombo->count(), countBefore + 1);
+		QVERIFY(chCombo->findData(newChIdx) >= 0);
+
+		// Cleanup created channel
+		Engine::mixer()->deleteChannel(newChIdx);
+		QCoreApplication::processEvents();
+		QCOMPARE(chCombo->count(), countBefore);
+
+		deck->clearAll();
 	}
 };
 

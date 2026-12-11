@@ -256,6 +256,10 @@ void LoopDeckEngine::syncSlotPhaseToMasterLocked(LoopSlot& slot, double masterBe
 
 void LoopDeckEngine::playAllLoops()
 {
+	if (Song* song = Engine::getSong(); song && song->isPlaying())
+	{
+		song->stop();
+	}
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_running.store(true, std::memory_order_release);
@@ -680,6 +684,10 @@ double LoopDeckEngine::nextQuantizeBoundaryLocked(const LoopSlot& slot, double n
 
 bool LoopDeckEngine::triggerPrimaryAction(uint32_t loopId)
 {
+	if (Song* song = Engine::getSong(); song && song->isPlaying())
+	{
+		song->stop();
+	}
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		LoopSlot* s = findSlotLocked(loopId);
@@ -1057,6 +1065,180 @@ bool LoopDeckEngine::removeLayer(uint32_t loopId, uint32_t layerId)
 	}
 	if (removed) { emit deckChanged(); }
 	return removed;
+}
+
+uint32_t LoopDeckEngine::moveLayerToLoop(uint32_t srcLoopId, uint32_t layerId, uint32_t dstLoopId)
+{
+	if (srcLoopId == 0 || layerId == 0 || srcLoopId == dstLoopId) { return 0; }
+
+	LoopKind srcKind = LoopKind::Audio;
+	double srcLenBeats = 4.0 * static_cast<double>(beatsPerBar());
+	int srcMixerCh = 0;
+	QPointer<InstrumentTrack> srcInst;
+	QString layerName;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		LoopSlot* src = findSlotLocked(srcLoopId);
+		if (!src) { return 0; }
+		srcKind = src->cfg.kind;
+		srcLenBeats = src->cfg.lengthBeats;
+		srcMixerCh = src->cfg.mixerChannel;
+		srcInst = src->cfg.instrumentTrack;
+
+		bool found = false;
+		if (srcKind == LoopKind::Audio)
+		{
+			for (const auto& al : src->audioLayers)
+			{
+				if (al.id == layerId) { found = true; layerName = al.name; break; }
+			}
+		}
+		else
+		{
+			for (const auto& ml : src->midiLayers)
+			{
+				if (ml.id == layerId) { found = true; layerName = ml.name; break; }
+			}
+		}
+		if (!found) { return 0; }
+
+		if (dstLoopId != 0)
+		{
+			LoopSlot* dst = findSlotLocked(dstLoopId);
+			if (!dst || dst->cfg.kind != srcKind) { return 0; }
+			const size_t dstCount = (srcKind == LoopKind::Audio) ? dst->audioLayers.size() : dst->midiLayers.size();
+			if (dstCount >= kMaxLayersPerLoop) { return 0; }
+		}
+	}
+
+	uint32_t resolvedDstId = dstLoopId;
+	if (resolvedDstId == 0)
+	{
+		const QString newName = layerName.isEmpty() ? QString() : layerName;
+		resolvedDstId = addLoop(srcKind, newName, srcLenBeats, srcMixerCh, srcInst.data());
+		if (resolvedDstId == 0) { return 0; }
+	}
+
+	bool statesUpdated = false;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		LoopSlot* src = findSlotLocked(srcLoopId);
+		LoopSlot* dst = findSlotLocked(resolvedDstId);
+		if (!src || !dst || src->cfg.kind != dst->cfg.kind) { return 0; }
+
+		const bool dstWasEmpty = (srcKind == LoopKind::Audio) ? dst->audioLayers.empty() : dst->midiLayers.empty();
+		const LoopTransportState srcState = src->state;
+		const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
+
+		if (srcKind == LoopKind::Audio)
+		{
+			auto it = std::find_if(src->audioLayers.begin(), src->audioLayers.end(),
+				[layerId](const AudioLoopLayer& l) { return l.id == layerId; });
+			if (it == src->audioLayers.end()) { return 0; }
+			AudioLoopLayer moved = std::move(*it);
+			src->audioLayers.erase(it);
+			dst->audioLayers.push_back(std::move(moved));
+			if (dstWasEmpty)
+			{
+				dst->cfg.lengthBeats = src->cfg.lengthBeats;
+				dst->cfg.stepsPerCycle = src->cfg.stepsPerCycle;
+				dst->telLengthBeats.store(dst->cfg.lengthBeats, std::memory_order_relaxed);
+			}
+		}
+		else
+		{
+			auto it = std::find_if(src->midiLayers.begin(), src->midiLayers.end(),
+				[layerId](const MidiLoopLayer& l) { return l.id == layerId; });
+			if (it == src->midiLayers.end()) { return 0; }
+			MidiLoopLayer moved = std::move(*it);
+			src->midiLayers.erase(it);
+			dst->midiLayers.push_back(std::move(moved));
+			if (dstWasEmpty)
+			{
+				dst->cfg.lengthBeats = src->cfg.lengthBeats;
+				dst->cfg.stepsPerCycle = src->cfg.stepsPerCycle;
+				dst->telLengthBeats.store(dst->cfg.lengthBeats, std::memory_order_relaxed);
+			}
+		}
+
+		const size_t srcCnt = (srcKind == LoopKind::Audio) ? src->audioLayers.size() : src->midiLayers.size();
+		src->telLayerCount.store(static_cast<int>(srcCnt), std::memory_order_relaxed);
+		if (srcCnt == 0)
+		{
+			silencePlayingMidiNotesRT(*src);
+			src->state = LoopTransportState::Empty;
+			src->phaseBeats = 0.0;
+			src->audioReadPos = 0.0;
+			src->telState.store(static_cast<int>(LoopTransportState::Empty), std::memory_order_relaxed);
+		}
+
+		const size_t dstCnt = (srcKind == LoopKind::Audio) ? dst->audioLayers.size() : dst->midiLayers.size();
+		dst->telLayerCount.store(static_cast<int>(dstCnt), std::memory_order_relaxed);
+		if (dstWasEmpty && (srcState == LoopTransportState::Playing || srcState == LoopTransportState::Muted))
+		{
+			syncSlotPhaseToMasterLocked(*dst, nowBeat);
+			dst->state = srcState;
+			dst->telState.store(static_cast<int>(srcState), std::memory_order_relaxed);
+		}
+
+		// Migrate any LoopDeckState snapshots referencing (srcLoopId, layerId) to (resolvedDstId, layerId)
+		for (auto& st : m_states)
+		{
+			LoopLayerSnapshot migratedLayer{};
+			bool foundInState = false;
+			bool srcWasActive = false;
+			bool srcWasStopped = false;
+			for (auto& le : st.loops)
+			{
+				if (le.loopId == srcLoopId)
+				{
+					srcWasActive = le.active;
+					srcWasStopped = le.stopped;
+					for (auto lit = le.layers.begin(); lit != le.layers.end(); ++lit)
+					{
+						if (lit->layerId == layerId)
+						{
+							migratedLayer = *lit;
+							le.layers.erase(lit);
+							foundInState = true;
+							break;
+						}
+					}
+					break;
+				}
+			}
+			if (foundInState)
+			{
+				LoopEntrySnapshot* dstEntry = nullptr;
+				for (auto& le : st.loops)
+				{
+					if (le.loopId == resolvedDstId) { dstEntry = &le; break; }
+				}
+				if (!dstEntry)
+				{
+					LoopEntrySnapshot created;
+					created.loopId = resolvedDstId;
+					created.active = srcWasActive;
+					created.stopped = srcWasStopped;
+					created.reversed = dst->cfg.reversed;
+					created.speedRatio = dst->cfg.speedRatio;
+					created.gateEnabled = dst->cfg.gateEnabled;
+					st.loops.push_back(std::move(created));
+					dstEntry = &st.loops.back();
+				}
+				dstEntry->layers.push_back(migratedLayer);
+				statesUpdated = true;
+			}
+		}
+
+		refreshActiveFlagLocked();
+		refreshMidiInterestLocked();
+	}
+
+	emit deckChanged();
+	if (statesUpdated) { emit statesChanged(); }
+	emit statusMessage(tr("Moved layer \"%1\" to target loop").arg(layerName));
+	return resolvedDstId;
 }
 
 bool LoopDeckEngine::setLoopPhaseOffset(uint32_t loopId, double offsetBeats)
@@ -1544,7 +1726,16 @@ FlowSnapshot LoopDeckEngine::captureFlowSnapshot(double windowBars) const
 		const double winSec = (winBeats / snap.bpm) * 60.0;
 		const f_cnt_t reqFrames = std::max<f_cnt_t>(
 			256, static_cast<f_cnt_t>(std::llround(winSec * static_cast<double>(sr))));
+		const uint64_t endW = rec->retroWritePos();
 		rec->copyRetrospectiveFrames(snap.audioFrames, reqFrames, &sr);
+		snap.retroEndWritePos = endW;
+		snap.retroStartWritePos = (endW >= static_cast<uint64_t>(reqFrames))
+			? (endW - static_cast<uint64_t>(reqFrames))
+			: 0u;
+		if (snap.retroEndWritePos > snap.retroStartWritePos)
+		{
+			snap.tagSpans = rec->snapshotFlowTagSpans(snap.retroStartWritePos, snap.retroEndWritePos);
+		}
 	}
 	snap.sampleRate = sr > 0 ? sr : 48000;
 	return snap;
@@ -1555,7 +1746,8 @@ uint32_t LoopDeckEngine::extractFlowToNewLoop(
 	double selStartBeat,
 	double selEndBeat,
 	int kindMode,
-	const QString& name)
+	const QString& name,
+	bool alignAsPlayed)
 {
 	if (!snap.valid() || selEndBeat <= selStartBeat + 0.24) { return 0; }
 
@@ -1564,6 +1756,24 @@ uint32_t LoopDeckEngine::extractFlowToNewLoop(
 	const double s1 = std::clamp(selEndBeat, snap.windowStartBeat, snap.windowEndBeat);
 	const double selBeats = s1 - s0;
 	if (selBeats < 0.24 || winBeats <= 1e-6) { return 0; }
+
+	// Determine the exact musical beat where the selected Flow piece was played
+	double playedStartBeat = s0;
+	if (alignAsPlayed && snap.retroEndWritePos > snap.retroStartWritePos)
+	{
+		if (AudioRecorder* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr)
+		{
+			const double normStart = std::clamp((s0 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
+			const uint64_t winFrames = snap.retroEndWritePos - snap.retroStartWritePos;
+			const uint64_t selRetroFrame = snap.retroStartWritePos
+				+ static_cast<uint64_t>(std::llround(normStart * static_cast<double>(winFrames)));
+			RetroBucketMeta meta;
+			if (rec->lookupRetroMetaAtFrame(selRetroFrame, meta) && meta.fromSong)
+			{
+				playedStartBeat = meta.masterBeat;
+			}
+		}
+	}
 
 	// Gather MIDI notes inside selection
 	std::vector<MidiLoopNote> midiSlice;
@@ -1630,6 +1840,10 @@ uint32_t LoopDeckEngine::extractFlowToNewLoop(
 
 	const double bars = selBeats / static_cast<double>(std::max(1, snap.beatsPerBar));
 	const QString barsLabel = QStringLiteral("Flow %1b").arg(bars, 0, 'g', 3);
+	const double relPhase = wrapPositive(playedStartBeat, selBeats);
+	const double alignedOffset = (alignAsPlayed && relPhase > 1e-4 && (selBeats - relPhase) > 1e-4)
+		? wrapPositive(-relPhase, selBeats)
+		: 0.0;
 
 	if (chosenKind == LoopKind::Midi)
 	{
@@ -1654,6 +1868,10 @@ uint32_t LoopDeckEngine::extractFlowToNewLoop(
 		const uint32_t newId = addLoop(LoopKind::Midi, loopName, selBeats, 0, bestTrack);
 		if (newId == 0) { return 0; }
 		addMidiLayerDirect(newId, std::move(midiSlice), barsLabel);
+		if (alignedOffset > 1e-4)
+		{
+			setLoopPhaseOffset(newId, alignedOffset);
+		}
 		syncLoopPhase(newId);
 		emit statusMessage(tr("Extracted %1 bar(s) of MIDI from Flow → %2").arg(bars, 0, 'g', 3).arg(loopName));
 		return newId;
@@ -1669,6 +1887,10 @@ uint32_t LoopDeckEngine::extractFlowToNewLoop(
 		const uint32_t newId = addLoop(LoopKind::Audio, loopName, selBeats, 0, nullptr);
 		if (newId == 0) { return 0; }
 		addAudioLayerDirect(newId, std::move(audioSlice), snap.sampleRate, barsLabel, true);
+		if (alignedOffset > 1e-4)
+		{
+			setLoopPhaseOffset(newId, alignedOffset);
+		}
 		syncLoopPhase(newId);
 		emit statusMessage(tr("Extracted %1 bar(s) of audio from Flow → %2").arg(bars, 0, 'g', 3).arg(loopName));
 		return newId;
@@ -1679,7 +1901,9 @@ bool LoopDeckEngine::extractFlowToLoopLayer(
 	uint32_t loopId,
 	const FlowSnapshot& snap,
 	double selStartBeat,
-	double selEndBeat)
+	double selEndBeat,
+	bool alignAsPlayed,
+	uint32_t enableInStateId)
 {
 	LoopSlotConfig cfg;
 	if (!getLoopConfig(loopId, cfg) || !snap.valid() || selEndBeat <= selStartBeat + 0.24) { return false; }
@@ -1689,6 +1913,23 @@ bool LoopDeckEngine::extractFlowToLoopLayer(
 	const double s1 = std::clamp(selEndBeat, snap.windowStartBeat, snap.windowEndBeat);
 	const double selBeats = s1 - s0;
 	if (selBeats < 0.24 || winBeats <= 1e-6) { return false; }
+
+	double playedStartBeat = s0;
+	if (alignAsPlayed && snap.retroEndWritePos > snap.retroStartWritePos)
+	{
+		if (AudioRecorder* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr)
+		{
+			const double normStart = std::clamp((s0 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
+			const uint64_t winFrames = snap.retroEndWritePos - snap.retroStartWritePos;
+			const uint64_t selRetroFrame = snap.retroStartWritePos
+				+ static_cast<uint64_t>(std::llround(normStart * static_cast<double>(winFrames)));
+			RetroBucketMeta meta;
+			if (rec->lookupRetroMetaAtFrame(selRetroFrame, meta) && meta.fromSong)
+			{
+				playedStartBeat = meta.masterBeat;
+			}
+		}
+	}
 
 	const double bars = selBeats / static_cast<double>(std::max(1, snap.beatsPerBar));
 	const QString layerLabel = QStringLiteral("Flow %1b").arg(bars, 0, 'g', 3);
@@ -1706,8 +1947,9 @@ bool LoopDeckEngine::extractFlowToLoopLayer(
 		const size_t f0 = std::min(total, static_cast<size_t>(std::llround(normStart * static_cast<double>(total))));
 		const size_t f1 = std::min(total, static_cast<size_t>(std::llround(normEnd * static_cast<double>(total))));
 		const double selSec = (selBeats / std::max(20.0, snap.bpm)) * 60.0;
+		const sample_rate_t effSr = std::max<sample_rate_t>(8000, snap.sampleRate);
 		const size_t targetFrames = std::max<size_t>(
-			256, static_cast<size_t>(std::llround(selSec * static_cast<double>(std::max<sample_rate_t>(8000, snap.sampleRate)))));
+			256, static_cast<size_t>(std::llround(selSec * static_cast<double>(effSr))));
 		std::vector<SampleFrame> audioSlice(targetFrames, SampleFrame{0.0f, 0.0f});
 		float audioPeak = 0.0f;
 		if (f1 > f0)
@@ -1726,18 +1968,76 @@ bool LoopDeckEngine::extractFlowToLoopLayer(
 			return false;
 		}
 
+		bool wasEmpty = false;
+		double dstLenBeats = cfg.lengthBeats;
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
-			if (LoopSlot* s = findSlotLocked(loopId); s && s->audioLayers.empty())
+			if (LoopSlot* s = findSlotLocked(loopId))
 			{
-				s->cfg.lengthBeats = selBeats;
-				s->cfg.stepsPerCycle = std::clamp(static_cast<int>(std::lround(selBeats * 4.0)), 2, 64);
-				s->telLengthBeats.store(selBeats, std::memory_order_relaxed);
+				wasEmpty = s->audioLayers.empty();
+				if (wasEmpty)
+				{
+					s->cfg.lengthBeats = selBeats;
+					s->cfg.stepsPerCycle = std::clamp(static_cast<int>(std::lround(selBeats * 4.0)), 2, 64);
+					s->telLengthBeats.store(selBeats, std::memory_order_relaxed);
+				}
+				dstLenBeats = std::max(kMinLoopBeats, s->cfg.lengthBeats);
 			}
 		}
+
+		double layerPhaseOffset = 0.0;
+		if (alignAsPlayed)
+		{
+			const double relPhase = wrapPositive(playedStartBeat, dstLenBeats);
+			if (!wasEmpty && selBeats < dstLenBeats - 0.125)
+			{
+				// Shorter phrase (e.g. 2-bar fill inside an 8-bar loop): place in exact played position with silence elsewhere
+				const double loopSec = (dstLenBeats / std::max(20.0, snap.bpm)) * 60.0;
+				const size_t loopFrames = std::max<size_t>(
+					targetFrames, static_cast<size_t>(std::llround(loopSec * static_cast<double>(effSr))));
+				std::vector<SampleFrame> placed(loopFrames, SampleFrame{0.0f, 0.0f});
+				size_t startFrame = static_cast<size_t>(
+					std::llround((relPhase / dstLenBeats) * static_cast<double>(loopFrames))) % loopFrames;
+				// Avoid wrapping a few rounding-tolerance frames past the loop boundary back onto Beat 1
+				if (startFrame + audioSlice.size() > loopFrames
+					&& (startFrame + audioSlice.size() - loopFrames) <= 2048)
+				{
+					startFrame = loopFrames - audioSlice.size();
+				}
+				const size_t fadeLen = std::min<size_t>(static_cast<size_t>(kSeamCrossfadeFrames), audioSlice.size() / 4);
+				for (size_t i = 0; i < audioSlice.size(); ++i)
+				{
+					float env = 1.0f;
+					if (fadeLen > 0 && i < fadeLen)
+					{
+						env = static_cast<float>(i) / static_cast<float>(fadeLen);
+					}
+					else if (fadeLen > 0 && i + fadeLen >= audioSlice.size())
+					{
+						env = static_cast<float>(audioSlice.size() - 1 - i) / static_cast<float>(fadeLen);
+					}
+					const SampleFrame& sf = audioSlice[i];
+					placed[(startFrame + i) % loopFrames] = SampleFrame{sf[0] * env, sf[1] * env};
+				}
+				audioSlice = std::move(placed);
+			}
+			else if (relPhase > 1e-4 && (dstLenBeats - relPhase) > 1e-4)
+			{
+				layerPhaseOffset = wrapPositive(-relPhase, dstLenBeats);
+			}
+		}
+
 		const uint32_t lid = addAudioLayerDirect(loopId, std::move(audioSlice), snap.sampleRate, layerLabel, true);
 		if (lid != 0)
 		{
+			if (layerPhaseOffset > 1e-4)
+			{
+				setLayerPhaseOffset(loopId, lid, layerPhaseOffset);
+			}
+			if (enableInStateId != 0)
+			{
+				enableLayerInState(enableInStateId, loopId, lid);
+			}
 			emit statusMessage(tr("Added %1 bar(s) from Flow as layer on %2").arg(bars, 0, 'g', 3).arg(cfg.name));
 			return true;
 		}
@@ -1745,6 +2045,26 @@ bool LoopDeckEngine::extractFlowToLoopLayer(
 	}
 	else
 	{
+		bool wasEmpty = false;
+		double dstLenBeats = cfg.lengthBeats;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			if (LoopSlot* s = findSlotLocked(loopId))
+			{
+				wasEmpty = s->midiLayers.empty();
+				if (wasEmpty)
+				{
+					s->cfg.lengthBeats = selBeats;
+					s->cfg.stepsPerCycle = std::clamp(static_cast<int>(std::lround(selBeats * 4.0)), 2, 64);
+					s->telLengthBeats.store(selBeats, std::memory_order_relaxed);
+				}
+				dstLenBeats = std::max(kMinLoopBeats, s->cfg.lengthBeats);
+			}
+		}
+
+		const double relPhase = alignAsPlayed ? wrapPositive(playedStartBeat, dstLenBeats) : 0.0;
+		const bool placeInLongerLoop = alignAsPlayed && !wasEmpty && (selBeats < dstLenBeats - 0.125);
+
 		std::vector<MidiLoopNote> midiSlice;
 		for (const auto& fn : snap.midiNotes)
 		{
@@ -1753,9 +2073,10 @@ bool LoopDeckEngine::extractFlowToLoopLayer(
 			MidiLoopNote n;
 			n.key = fn.key;
 			n.velocity = fn.velocity;
-			n.startBeat = std::clamp(fn.startBeat - s0, 0.0, std::max(0.0, selBeats - 0.0625));
-			const double relEnd = std::clamp(fn.endBeat - s0, n.startBeat + 0.0625, selBeats);
-			n.lengthBeats = std::max(0.0625, relEnd - n.startBeat);
+			const double localStart = std::clamp(fn.startBeat - s0, 0.0, std::max(0.0, selBeats - 0.0625));
+			const double relEnd = std::clamp(fn.endBeat - s0, localStart + 0.0625, selBeats);
+			n.startBeat = placeInLongerLoop ? wrapPositive(localStart + relPhase, dstLenBeats) : localStart;
+			n.lengthBeats = std::max(0.0625, relEnd - localStart);
 			midiSlice.push_back(n);
 		}
 		if (midiSlice.empty())
@@ -1764,23 +2085,281 @@ bool LoopDeckEngine::extractFlowToLoopLayer(
 			return false;
 		}
 
-		{
-			std::lock_guard<std::mutex> lock(m_mutex);
-			if (LoopSlot* s = findSlotLocked(loopId); s && s->midiLayers.empty())
-			{
-				s->cfg.lengthBeats = selBeats;
-				s->cfg.stepsPerCycle = std::clamp(static_cast<int>(std::lround(selBeats * 4.0)), 2, 64);
-				s->telLengthBeats.store(selBeats, std::memory_order_relaxed);
-			}
-		}
 		const uint32_t lid = addMidiLayerDirect(loopId, std::move(midiSlice), layerLabel);
 		if (lid != 0)
 		{
+			if (alignAsPlayed && !placeInLongerLoop && relPhase > 1e-4 && (dstLenBeats - relPhase) > 1e-4)
+			{
+				setLayerPhaseOffset(loopId, lid, wrapPositive(-relPhase, dstLenBeats));
+			}
+			if (enableInStateId != 0)
+			{
+				enableLayerInState(enableInStateId, loopId, lid);
+			}
 			emit statusMessage(tr("Added %1 bar(s) of MIDI from Flow as layer on %2").arg(bars, 0, 'g', 3).arg(cfg.name));
 			return true;
 		}
 		return false;
 	}
+}
+
+LoopExportResult LoopDeckEngine::extractFlowToSongTrack(
+	const FlowSnapshot& snap,
+	double selStartBeat,
+	double selEndBeat,
+	int kindMode,
+	Track* targetTrack,
+	bool alignAsPlayed)
+{
+	LoopExportResult res;
+	Song* song = Engine::getSong();
+	if (!song || !snap.valid() || selEndBeat <= selStartBeat + 0.24)
+	{
+		res.message = tr("Invalid Flow selection");
+		return res;
+	}
+
+	const double winBeats = snap.windowBeats();
+	const double s0 = std::clamp(selStartBeat, snap.windowStartBeat, snap.windowEndBeat);
+	const double s1 = std::clamp(selEndBeat, snap.windowStartBeat, snap.windowEndBeat);
+	const double selBeats = s1 - s0;
+	if (selBeats < 0.24 || winBeats <= 1e-6)
+	{
+		res.message = tr("Selection too short");
+		return res;
+	}
+
+	// Determine destination timeline position (exact recorded Song tick when alignAsPlayed + recorded during Song)
+	TimePos dropPos = song->getPlayPos(Song::PlayMode::Song);
+	if (alignAsPlayed && snap.retroEndWritePos > snap.retroStartWritePos)
+	{
+		if (AudioRecorder* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr)
+		{
+			const double normStart = std::clamp((s0 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
+			const uint64_t winFrames = snap.retroEndWritePos - snap.retroStartWritePos;
+			const uint64_t selRetroFrame = snap.retroStartWritePos
+				+ static_cast<uint64_t>(std::llround(normStart * static_cast<double>(winFrames)));
+			RetroBucketMeta meta;
+			if (rec->lookupRetroMetaAtFrame(selRetroFrame, meta) && meta.fromSong && meta.songTick >= 0)
+			{
+				dropPos = TimePos(meta.songTick);
+			}
+		}
+	}
+
+	// Gather MIDI notes and audio slice
+	std::vector<MidiLoopNote> midiSlice;
+	InstrumentTrack* votedInst = nullptr;
+	std::unordered_map<InstrumentTrack*, int> trackVotes;
+	for (const auto& fn : snap.midiNotes)
+	{
+		if (fn.endBeat <= s0 || fn.startBeat >= s1 || fn.startBeat < s0 - 0.08) { continue; }
+		MidiLoopNote n;
+		n.key = fn.key;
+		n.velocity = fn.velocity;
+		n.startBeat = std::clamp(fn.startBeat - s0, 0.0, std::max(0.0, selBeats - 0.0625));
+		const double relEnd = std::clamp(fn.endBeat - s0, n.startBeat + 0.0625, selBeats);
+		n.lengthBeats = std::max(0.0625, relEnd - n.startBeat);
+		midiSlice.push_back(n);
+		if (fn.track) { trackVotes[fn.track.data()]++; }
+	}
+	int bestVotes = 0;
+	for (const auto& [trPtr, cnt] : trackVotes)
+	{
+		if (trPtr && cnt > bestVotes) { votedInst = trPtr; bestVotes = cnt; }
+	}
+
+	std::vector<SampleFrame> audioSlice;
+	float audioPeak = 0.0f;
+	if (!snap.audioFrames.empty())
+	{
+		const double normStart = std::clamp((s0 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
+		const double normEnd = std::clamp((s1 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
+		const size_t total = snap.audioFrames.size();
+		const size_t f0 = std::min(total, static_cast<size_t>(std::llround(normStart * static_cast<double>(total))));
+		const size_t f1 = std::min(total, static_cast<size_t>(std::llround(normEnd * static_cast<double>(total))));
+		const double selSec = (selBeats / std::max(20.0, snap.bpm)) * 60.0;
+		const sample_rate_t effSr = std::max<sample_rate_t>(8000, snap.sampleRate);
+		const size_t targetFrames = std::max<size_t>(
+			256, static_cast<size_t>(std::llround(selSec * static_cast<double>(effSr))));
+		audioSlice.assign(targetFrames, SampleFrame{0.0f, 0.0f});
+		if (f1 > f0)
+		{
+			const size_t copyCount = std::min(targetFrames, f1 - f0);
+			for (size_t i = 0; i < copyCount; ++i)
+			{
+				const SampleFrame sf = snap.audioFrames[f0 + i];
+				audioSlice[i] = sf;
+				audioPeak = std::max(audioPeak, std::max(std::abs(sf[0]), std::abs(sf[1])));
+			}
+		}
+	}
+
+	LoopKind chosenKind = LoopKind::Audio;
+	if (dynamic_cast<InstrumentTrack*>(targetTrack))
+	{
+		chosenKind = LoopKind::Midi;
+	}
+	else if (dynamic_cast<SampleTrack*>(targetTrack))
+	{
+		chosenKind = LoopKind::Audio;
+	}
+	else if (kindMode == 1)
+	{
+		chosenKind = LoopKind::Midi;
+	}
+	else if (kindMode == 0)
+	{
+		chosenKind = LoopKind::Audio;
+	}
+	else
+	{
+		chosenKind = (audioPeak >= 1e-4f || midiSlice.empty()) ? LoopKind::Audio : LoopKind::Midi;
+	}
+
+	const double bars = selBeats / static_cast<double>(std::max(1, snap.beatsPerBar));
+	const int ticksPerBeat = std::max(1, static_cast<int>(DefaultTicksPerBar) / std::max(1, snap.beatsPerBar));
+
+	if (chosenKind == LoopKind::Audio)
+	{
+		if (audioSlice.empty() || audioPeak < 1e-6f)
+		{
+			res.message = tr("Selected Flow range has no audio signal yet");
+			emit statusMessage(res.message);
+			return res;
+		}
+		uint32_t wavTagId = 0;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			wavTagId = m_nextLayerId++;
+		}
+		const QString wavPath = saveAudioLayerWav(0, wavTagId, audioSlice, snap.sampleRate);
+		if (wavPath.isEmpty())
+		{
+			res.message = tr("Failed to save Flow audio WAV");
+			return res;
+		}
+
+		auto* st = dynamic_cast<SampleTrack*>(targetTrack);
+		if (!st)
+		{
+			st = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+			if (st)
+			{
+				st->setName(QStringLiteral("Flow %1b").arg(bars, 0, 'g', 3));
+			}
+		}
+		if (!st)
+		{
+			res.message = tr("Failed to create SampleTrack");
+			return res;
+		}
+		auto* sc = dynamic_cast<SampleClip*>(st->createClip(dropPos));
+		if (sc)
+		{
+			sc->setSampleFile(wavPath);
+			sc->setDeclickMode(DeclickMode::Transient);
+			res.ok = true;
+			res.clipsCreated = 1;
+			res.message = tr("Extracted %1 bar(s) of Flow audio → Song Track \"%2\"").arg(bars, 0, 'g', 3).arg(st->name());
+			song->setModified();
+			emit statusMessage(res.message);
+		}
+		return res;
+	}
+	else
+	{
+		if (midiSlice.empty())
+		{
+			res.message = tr("No MIDI notes found in the selected Flow range");
+			emit statusMessage(res.message);
+			return res;
+		}
+		auto* it = dynamic_cast<InstrumentTrack*>(targetTrack);
+		if (!it) { it = votedInst; }
+		if (!it)
+		{
+			it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+			if (it) { it->setName(QStringLiteral("Flow MIDI %1b").arg(bars, 0, 'g', 3)); }
+		}
+		if (!it)
+		{
+			res.message = tr("Failed to create InstrumentTrack");
+			return res;
+		}
+		auto* mc = dynamic_cast<MidiClip*>(it->createClip(dropPos));
+		if (mc)
+		{
+			for (const auto& n : midiSlice)
+			{
+				const tick_t nStart = static_cast<tick_t>(std::llround(n.startBeat * ticksPerBeat));
+				const tick_t nLen = std::max<tick_t>(6, static_cast<tick_t>(std::llround(n.lengthBeats * ticksPerBeat)));
+				mc->addNote(Note(TimePos(nLen), TimePos(nStart), n.key, std::clamp(n.velocity, 1, 127)), false);
+			}
+			mc->changeLength(TimePos(static_cast<tick_t>(std::llround(selBeats * ticksPerBeat))));
+			mc->setAutoResize(false);
+			res.ok = true;
+			res.clipsCreated = 1;
+			res.message = tr("Extracted %1 bar(s) of Flow MIDI → Song Track \"%2\"").arg(bars, 0, 'g', 3).arg(it->name());
+			song->setModified();
+			emit statusMessage(res.message);
+		}
+		return res;
+	}
+}
+
+bool LoopDeckEngine::enableLayerInState(uint32_t stateId, uint32_t loopId, uint32_t layerId)
+{
+	if (stateId == 0 || loopId == 0 || layerId == 0) { return false; }
+	bool changed = false;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		LoopDeckState* st = findStateLocked(stateId);
+		LoopSlot* s = findSlotLocked(loopId);
+		if (!st || !s) { return false; }
+
+		LoopEntrySnapshot* loopEntry = nullptr;
+		for (auto& le : st->loops)
+		{
+			if (le.loopId == loopId) { loopEntry = &le; break; }
+		}
+		if (!loopEntry)
+		{
+			LoopEntrySnapshot created;
+			created.loopId = loopId;
+			created.active = true;
+			created.stopped = false;
+			created.reversed = s->cfg.reversed;
+			created.speedRatio = s->cfg.speedRatio;
+			created.gateEnabled = s->cfg.gateEnabled;
+			st->loops.push_back(std::move(created));
+			loopEntry = &st->loops.back();
+		}
+		loopEntry->active = true;
+		loopEntry->stopped = false;
+
+		bool foundLayer = false;
+		for (auto& lay : loopEntry->layers)
+		{
+			if (lay.layerId == layerId)
+			{
+				lay.muted = false;
+				foundLayer = true;
+				break;
+			}
+		}
+		if (!foundLayer)
+		{
+			LoopLayerSnapshot entry;
+			entry.layerId = layerId;
+			entry.muted = false;
+			entry.gain = 1.0f;
+			loopEntry->layers.push_back(entry);
+		}
+		changed = true;
+	}
+	if (changed) { emit statesChanged(); }
+	return changed;
 }
 
 void LoopDeckEngine::silenceFlowPreviewMidiRT() noexcept

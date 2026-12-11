@@ -52,6 +52,7 @@
 #include "DeprecationHelper.h"
 #include "embed.h"
 #include "GuiApplication.h"
+#include "InputMonitorPill.h"
 #include "LcdSpinBox.h"
 #include "MainWindow.h"
 #include "MeterDialog.h"
@@ -1272,6 +1273,9 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 
 	snapToolBar->addSeparator();
 	snapToolBar->addWidget( m_snapSizeLabel );
+
+	DropToolBar* inputToolBar = addDropToolBarToTop(tr("Audio Input"));
+	inputToolBar->addWidget(new InputMonitorPill(m_toolBar));
 
 	connect(song, SIGNAL(projectLoaded()), this, SLOT(adjustUiAfterProjectLoad()));
 	connect(this, SIGNAL(resized()), m_editor, SLOT(updatePositionLine()));

@@ -14,6 +14,7 @@
  */
 
 #include <QApplication>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDomDocument>
 #include <QElapsedTimer>
@@ -45,6 +46,7 @@
 #include "OpenLoopsRpcServer.h"
 #include "PhaseRingWidget.h"
 #include "PluginFactory.h"
+#include "PolarLayerGridWidget.h"
 #include "ProjectJournal.h"
 #include "SampleClip.h"
 #include "SampleTrack.h"
@@ -951,6 +953,8 @@ private slots:
 
 		// 3. Full RT audio path on a brand-new cold-start LoopDeckEngine (never touching Wash) -> Mixer::masterMix()
 		{
+			auto* dev = Engine::audioEngine()->audioDev();
+			if (dev) { dev->stopProcessing(); }
 			LoopDeckEngine coldDeck(block);
 			coldDeck.setMetronomeGain(0.75f);
 			coldDeck.setMetronomeEnabled(true);
@@ -959,6 +963,7 @@ private slots:
 			coldDeck.processAudioBlockRT(nullptr, block, sr);
 			std::vector<SampleFrame> mixedOut(static_cast<size_t>(block), SampleFrame{0.0f, 0.0f});
 			Engine::mixer()->masterMix(mixedOut.data());
+			if (dev) { dev->startProcessing(); }
 			float outPeak = 0.0f;
 			for (f_cnt_t f = 0; f < block; ++f)
 			{
@@ -1829,6 +1834,222 @@ private slots:
 		deck->clearAll();
 		song->removeTrack(midiInst);
 		delete midiInst;
+	}
+
+	void testExclusiveTransportLayerMoveAlignedFlowAndPolarGrid()
+	{
+		auto* ae = Engine::audioEngine();
+		auto* deck = ae->loopDeck();
+		auto* rec = ae->audioRecorder();
+		auto* song = Engine::getSong();
+		QVERIFY(ae && deck && rec && song);
+
+		deck->clearAll();
+		song->stop();
+		deck->setDeckOpen(true);
+		deck->setTempoBpm(120.0);
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+
+		const sample_rate_t sr = std::max<sample_rate_t>(44100, ae->inputSampleRate());
+		const size_t frames1Bar = static_cast<size_t>(std::llround((4.0 / 120.0) * 60.0 * static_cast<double>(sr)));
+		const size_t frames4Bars = frames1Bar * 4;
+
+		// 1. Exclusive Song Editor <-> Loop Deck transport
+		const uint32_t loopA = deck->addLoop(LoopKind::Audio, QStringLiteral("Drums"), 16.0);
+		const uint32_t loopB = deck->addLoop(LoopKind::Audio, QStringLiteral("Guitar"), 16.0);
+		QVERIFY(loopA != 0 && loopB != 0);
+		const uint32_t layA0 = deck->addAudioLayerDirect(loopA, makeSineLoop(frames4Bars, 220.0, sr, 0.4f), sr, QStringLiteral("L0 Kick"), false);
+		const uint32_t layA1 = deck->addAudioLayerDirect(loopA, makeSineLoop(frames4Bars, 440.0, sr, 0.35f), sr, QStringLiteral("L1 Hats"), false);
+		QVERIFY(layA0 != 0 && layA1 != 0);
+
+		song->playSong();
+		QCOMPARE(song->isPlaying(), true);
+
+		// Starting live Loop Deck playback must stop Song Editor playback
+		deck->playAllLoops();
+		QCOMPARE(song->isPlaying(), false);
+		QCOMPARE(deck->telemetry(loopA).state, LoopTransportState::Playing);
+
+		// Starting Song Editor playback must stop live Loop Deck slots
+		song->playSong();
+		QCOMPARE(song->isPlaying(), true);
+		QCOMPARE(deck->telemetry(loopA).state, LoopTransportState::Stopped);
+		song->stop();
+
+		// 2. Move layer between loops (existing loop & split to new loop) with State migration
+		const uint32_t stVerseId = deck->captureState(QStringLiteral("Verse"));
+		QVERIFY(stVerseId != 0);
+
+		const uint32_t movedToB = deck->moveLayerToLoop(loopA, layA1, loopB);
+		QCOMPARE(movedToB, loopB);
+		std::vector<AudioLoopLayer> layersA;
+		std::vector<AudioLoopLayer> layersB;
+		QVERIFY(deck->getAudioLayers(loopA, layersA));
+		QVERIFY(deck->getAudioLayers(loopB, layersB));
+		QCOMPARE(layersA.size(), size_t{1});
+		QCOMPARE(layersB.size(), size_t{1});
+		QCOMPARE(layersB[0].id, layA1);
+
+		// Verify State "Verse" migrated layA1 onto loopB
+		bool stateHasLayOnB = false;
+		for (const auto& st : deck->states())
+		{
+			if (st.id != stVerseId) { continue; }
+			for (const auto& le : st.loops)
+			{
+				if (le.loopId == loopB)
+				{
+					for (const auto& l : le.layers)
+					{
+						if (l.layerId == layA1) { stateHasLayOnB = true; }
+					}
+				}
+			}
+		}
+		QVERIFY2(stateHasLayOnB, "LoopDeckState did not migrate moved layer to destination loop");
+
+		// Split layer into a brand-new loop (dstLoopId == 0)
+		const uint32_t loopC = deck->moveLayerToLoop(loopB, layA1, 0);
+		QVERIFY(loopC != 0 && loopC != loopA && loopC != loopB);
+		std::vector<AudioLoopLayer> layersC;
+		QVERIFY(deck->getAudioLayers(loopC, layersC));
+		QCOMPARE(layersC.size(), size_t{1});
+		QCOMPARE(layersC[0].id, layA1);
+
+		// 3. "Align as Played" Flow extraction (shorter 2-bar phrase into 4-bar loop + Song track at exact tick)
+		// Pause background audio device thread so retro ring & metadata writes are deterministic
+		auto* dev = ae->audioDev();
+		if (dev) { dev->stopProcessing(); }
+
+		rec->resetInputStrip();
+		rec->setRetroCaptureEnabled(true);
+		const f_cnt_t fpp = std::max<f_cnt_t>(256, ae->framesPerPeriod());
+		const size_t framesPerBeat = static_cast<size_t>(std::llround((1.0 / 120.0) * 60.0 * static_cast<double>(sr)));
+		const size_t totalRetroFrames = framesPerBeat * 16; // 4 bars at 120 BPM
+		const uint64_t fStart = rec->retroWritePos();
+
+		const uint32_t stFillId = deck->captureState(QStringLiteral("Fill"));
+		QVERIFY(stFillId != 0);
+
+		std::vector<SampleFrame> blk(static_cast<size_t>(fpp));
+		size_t written = 0;
+		while (written < totalRetroFrames)
+		{
+			const double curBeat = static_cast<double>(written) / static_cast<double>(framesPerBeat);
+			const double nextBeat = static_cast<double>(written + static_cast<size_t>(fpp)) / static_cast<double>(framesPerBeat);
+			// Put signal in bars 2..4 (beats 8..16), silence in bars 0..2 (beats 0..8)
+			const float amp = (curBeat >= 8.0) ? 0.5f : 0.0f;
+			for (f_cnt_t i = 0; i < fpp; ++i)
+			{
+				const float s = amp * std::sin(2.0f * std::numbers::pi_v<float> * 330.0f * static_cast<float>(written + static_cast<size_t>(i)) / static_cast<float>(sr));
+				blk[static_cast<size_t>(i)] = SampleFrame{s, s};
+			}
+			const tick_t songTick = static_cast<tick_t>(std::llround(curBeat * (static_cast<double>(DefaultTicksPerBar) / 4.0)));
+			const tick_t nextSongTick = std::max(songTick + 1,
+				static_cast<tick_t>(std::llround(nextBeat * (static_cast<double>(DefaultTicksPerBar) / 4.0))));
+			rec->setRetroClockContextRT(curBeat, songTick, true);
+			rec->captureBlock(blk.data(), fpp);
+			rec->recordFlowTagSliceRT(100, stVerseId, songTick, nextSongTick);
+			if (curBeat >= 8.0 && curBeat < 12.0)
+			{
+				rec->recordFlowTagSliceRT(200, stFillId, songTick, nextSongTick);
+			}
+			written += static_cast<size_t>(fpp);
+		}
+		const uint64_t fEnd = rec->retroWritePos();
+
+		FlowSnapshot snap;
+		snap.sampleRate = sr;
+		snap.bpm = 120.0;
+		snap.beatsPerBar = 4;
+		snap.windowStartBeat = 0.0;
+		snap.windowEndBeat = 16.0;
+		snap.retroStartWritePos = fStart;
+		snap.retroEndWritePos = fEnd;
+		QVERIFY(rec->copyRetrospectiveRange(snap.audioFrames, fStart, fEnd));
+		snap.tagSpans = rec->snapshotFlowTagSpans(fStart, fEnd);
+		QCOMPARE(snap.tagSpans.size(), size_t{2});
+
+		// Extract beats 8..16 (2 bars) into 4-bar loopA with alignAsPlayed = true -> must land in 2nd half!
+		QVERIFY(deck->extractFlowToLoopLayer(loopA, snap, 8.0, 16.0, true, stVerseId));
+		QVERIFY(deck->getAudioLayers(loopA, layersA));
+		QCOMPARE(layersA.size(), size_t{2});
+		const auto& alignedLayer = layersA.back();
+		QVERIFY(alignedLayer.samples && alignedLayer.samples->size() >= frames4Bars - 64);
+		float firstQuarterPeak = 0.0f;
+		float thirdQuarterPeak = 0.0f;
+		const size_t qLen = alignedLayer.samples->size() / 4;
+		for (size_t i = 256; i < qLen; ++i)
+		{
+			firstQuarterPeak = std::max(firstQuarterPeak, std::abs((*alignedLayer.samples)[i][0]));
+			thirdQuarterPeak = std::max(thirdQuarterPeak, std::abs((*alignedLayer.samples)[qLen * 2 + i][0]));
+		}
+		QVERIFY2(firstQuarterPeak < 1e-4f, qPrintable(QStringLiteral("Aligned 2b phrase bled into first half: %1").arg(firstQuarterPeak)));
+		QVERIFY2(thirdQuarterPeak > 0.25f, qPrintable(QStringLiteral("Aligned 2b phrase missing from played 2nd half: %1").arg(thirdQuarterPeak)));
+
+		// Extract beats 8..16 directly onto a new Song Track with alignAsPlayed = true -> clip must land near Bar 2 (2 * DefaultTicksPerBar)
+		const size_t songTracksBefore = song->tracks().size();
+		const LoopExportResult songRes = deck->extractFlowToSongTrack(snap, 8.0, 16.0, 0, nullptr, true);
+		QVERIFY(songRes.ok);
+		QCOMPARE(songRes.clipsCreated, 1);
+		QCOMPARE(song->tracks().size(), songTracksBefore + 1);
+		auto* extractedTrack = dynamic_cast<SampleTrack*>(song->tracks().back());
+		QVERIFY(extractedTrack != nullptr);
+		QCOMPARE(extractedTrack->numOfClips(), 1);
+		const tick_t expectedTick = 2 * DefaultTicksPerBar;
+		QVERIFY2(std::abs(extractedTrack->getClip(0)->startPosition().getTicks() - expectedTick) <= 16,
+			qPrintable(QStringLiteral("Expected Song clip near tick %1, got %2")
+				.arg(expectedTick).arg(extractedTrack->getClip(0)->startPosition().getTicks())));
+
+		// 4. FlowRibbonWidget irregular overlapping tags pack into 2 clean rows + PolarLayerGridWidget rings & drag
+		gui::LoopDeckView view(deck);
+		view.resize(1160, 740);
+		view.selectLoop(loopA);
+		QVERIFY(view.flowRibbon() != nullptr);
+		QVERIFY(view.flowTargetCombo() != nullptr);
+		QVERIFY(view.polarGrid() != nullptr);
+		QVERIFY(view.inputMonitorPill() != nullptr);
+
+		// Target selector must expose New Loop, all Loop Deck loops, and Song Editor tracks
+		QVERIFY(view.flowTargetCombo()->findData(QStringLiteral("new_loop")) >= 0);
+		QVERIFY(view.flowTargetCombo()->findData(QStringLiteral("loop:%1").arg(loopA)) >= 0);
+		QVERIFY(view.flowTargetCombo()->findData(QStringLiteral("loop:%1").arg(loopB)) >= 0);
+		QVERIFY(view.flowTargetCombo()->findData(QStringLiteral("new_song")) >= 0);
+
+		view.flowRibbon()->setFrozenSnapshot(snap);
+		QCOMPARE(view.flowRibbon()->packedTagRowCount(), 2);
+
+		// Open Polar Sync drawer and verify 2 concentric rings for loopA's 2 layers
+		if (auto* polarBtn = view.findChild<QPushButton*>())
+		{
+			Q_UNUSED(polarBtn);
+		}
+		for (QPushButton* b : view.findChildren<QPushButton*>())
+		{
+			if (b->text() == QStringLiteral("Polar Sync"))
+			{
+				b->setChecked(true);
+				break;
+			}
+		}
+		QCoreApplication::processEvents();
+		QCOMPARE(view.polarGrid()->ringCount(), 2);
+		QVERIFY(view.polarGrid()->cellCount() >= 4);
+
+		// Optional visual preview dump for inspection
+		const QByteArray dumpPath = qgetenv("OPENLOOPS_DUMP_LOOPDECK_UPGRADE_PNG");
+		if (!dumpPath.isEmpty())
+		{
+			view.show();
+			QCoreApplication::processEvents();
+			view.grab().save(QString::fromUtf8(dumpPath));
+			view.hide();
+		}
+
+		if (dev) { dev->startProcessing(); }
+		deck->clearAll();
+		song->removeTrack(extractedTrack);
+		delete extractedTrack;
 	}
 };
 

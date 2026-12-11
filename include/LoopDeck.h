@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "AudioBuffer.h"
+#include "AudioRecorder.h"
 #include "LmmsTypes.h"
 #include "MidiEvent.h"
 #include "SampleFrame.h"
@@ -40,6 +41,7 @@ namespace lmms
 
 class InstrumentTrack;
 class SampleTrack;
+class Track;
 
 enum class LoopKind : int
 {
@@ -241,8 +243,11 @@ struct FlowSnapshot
 	double bpm = 120.0;
 	sample_rate_t sampleRate = 48000;
 	int beatsPerBar = 4;
+	uint64_t retroStartWritePos = 0;
+	uint64_t retroEndWritePos = 0;
 	std::vector<SampleFrame> audioFrames;
 	std::vector<FlowMidiNote> midiNotes;
+	std::vector<FlowTagSpan> tagSpans;
 
 	bool valid() const noexcept { return windowEndBeat > windowStartBeat; }
 	double windowBeats() const noexcept { return std::max(0.0, windowEndBeat - windowStartBeat); }
@@ -362,6 +367,9 @@ public:
 	bool setLayerReversed(uint32_t loopId, uint32_t layerId, bool reversed);
 	bool setLayerSpeed(uint32_t loopId, uint32_t layerId, float speedRatio);
 	bool removeLayer(uint32_t loopId, uint32_t layerId);
+	//! Move a peelable audio or MIDI layer from srcLoopId to dstLoopId (dstLoopId == 0 creates a new loop).
+	//! Returns the destination loopId (or 0 on failure). Updates States referencing this layer cleanly.
+	uint32_t moveLayerToLoop(uint32_t srcLoopId, uint32_t layerId, uint32_t dstLoopId = 0);
 	bool replaceAudioLayerSamples(uint32_t loopId, uint32_t layerId, std::vector<SampleFrame> samples, sample_rate_t sr, bool saveToDisk = true);
 
 	// Direct layer injection (also handy for drag-drop / testing / scripting)
@@ -379,13 +387,28 @@ public:
 		double selStartBeat,
 		double selEndBeat,
 		int kindMode = -1,
-		const QString& name = QString());
+		const QString& name = QString(),
+		bool alignAsPlayed = true);
 	//! Extract [selStartBeat, selEndBeat) from a FlowSnapshot as a new peelable overdub layer on loopId.
+	//! If enableInStateId != 0, ensures the newly created layer is active in that State as well.
 	bool extractFlowToLoopLayer(
 		uint32_t loopId,
 		const FlowSnapshot& snap,
 		double selStartBeat,
-		double selEndBeat);
+		double selEndBeat,
+		bool alignAsPlayed = true,
+		uint32_t enableInStateId = 0);
+	//! Extract [selStartBeat, selEndBeat) from a FlowSnapshot directly onto a Song Editor track
+	//! (SampleTrack or InstrumentTrack; nullptr creates a new track). Aligns to exact recorded Song tick when alignAsPlayed is true.
+	LoopExportResult extractFlowToSongTrack(
+		const FlowSnapshot& snap,
+		double selStartBeat,
+		double selEndBeat,
+		int kindMode = -1,
+		Track* targetTrack = nullptr,
+		bool alignAsPlayed = true);
+	//! Enable a specific (loopId, layerId) inside an existing Loop Deck State.
+	bool enableLayerInState(uint32_t stateId, uint32_t loopId, uint32_t layerId);
 
 	//! RT-safe looping audition of the highlighted Flow Ribbon selection before extracting.
 	bool startFlowPreview(const FlowSnapshot& snap, double selStartBeat, double selEndBeat, int kindMode = -1);

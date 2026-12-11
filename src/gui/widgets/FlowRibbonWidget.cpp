@@ -71,7 +71,84 @@ void FlowRibbonWidget::updateLiveData(
 	m_midiNotes = std::move(midiNotes);
 	m_windowEndBeat = windowEndBeat;
 	m_beatsPerBar = std::max(1, beatsPerBar);
+	rebuildPackedTags();
 	update();
+}
+
+void FlowRibbonWidget::setTagSpans(std::vector<FlowTagSpan> spans, uint64_t windowStartFrame, uint64_t windowEndFrame)
+{
+	if (m_frozen) { return; }
+	m_tagSpans = std::move(spans);
+	m_tagWinStartFrame = windowStartFrame;
+	m_tagWinEndFrame = windowEndFrame;
+	rebuildPackedTags();
+	update();
+}
+
+void FlowRibbonWidget::rebuildPackedTags()
+{
+	m_packedTags.clear();
+	m_packedTagRows = 0;
+
+	const auto& spans = m_frozen ? m_frozenSnapshot.tagSpans : m_tagSpans;
+	const uint64_t fStart = m_frozen ? m_frozenSnapshot.retroStartWritePos : m_tagWinStartFrame;
+	const uint64_t fEnd = m_frozen ? m_frozenSnapshot.retroEndWritePos : m_tagWinEndFrame;
+	if (spans.empty() || fEnd <= fStart) { return; }
+
+	const double fullStart = fullStartBeat();
+	const double fullSpan = std::max(1.0, fullEndBeat() - fullStart);
+	const double frameSpan = static_cast<double>(fEnd - fStart);
+
+	std::vector<FlowTagSpan> sortedSpans = spans;
+	std::sort(sortedSpans.begin(), sortedSpans.end(), [](const FlowTagSpan& a, const FlowTagSpan& b) {
+		if (a.startRetroFrame != b.startRetroFrame) { return a.startRetroFrame < b.startRetroFrame; }
+		return a.endRetroFrame > b.endRetroFrame;
+	});
+
+	constexpr int kMaxTagRows = 3;
+	std::array<double, kMaxTagRows> rowEndBeat{};
+	rowEndBeat.fill(-1e12);
+
+	for (const auto& sp : sortedSpans)
+	{
+		if (sp.endRetroFrame <= fStart || sp.startRetroFrame >= fEnd) { continue; }
+		const double n0 = std::clamp(
+			(sp.startRetroFrame > fStart ? static_cast<double>(sp.startRetroFrame - fStart) : 0.0) / frameSpan,
+			0.0, 1.0);
+		const double n1 = std::clamp(
+			(sp.endRetroFrame > fStart ? static_cast<double>(sp.endRetroFrame - fStart) : 0.0) / frameSpan,
+			0.0, 1.0);
+		if (n1 <= n0 + 1e-4) { continue; }
+
+		PackedTag pt;
+		pt.span = sp;
+		pt.startBeat = fullStart + n0 * fullSpan;
+		pt.endBeat = fullStart + n1 * fullSpan;
+
+		int assignedRow = -1;
+		for (int r = 0; r < kMaxTagRows; ++r)
+		{
+			if (pt.startBeat >= rowEndBeat[static_cast<size_t>(r)] - 0.02)
+			{
+				assignedRow = r;
+				break;
+			}
+		}
+		if (assignedRow < 0) { assignedRow = kMaxTagRows - 1; }
+		pt.row = assignedRow;
+		rowEndBeat[static_cast<size_t>(assignedRow)] = std::max(rowEndBeat[static_cast<size_t>(assignedRow)], pt.endBeat);
+		m_packedTagRows = std::max(m_packedTagRows, assignedRow + 1);
+		m_packedTags.push_back(std::move(pt));
+	}
+
+	const int desiredMinH = 76 + m_packedTagRows * 14;
+	const int desiredMaxH = 92 + m_packedTagRows * 14;
+	if (minimumHeight() != desiredMinH || maximumHeight() != desiredMaxH)
+	{
+		setMinimumHeight(desiredMinH);
+		setMaximumHeight(desiredMaxH);
+		updateGeometry();
+	}
 }
 
 std::vector<float> FlowRibbonWidget::computePeaksFromFrames(const std::vector<SampleFrame>& frames, size_t numBins)
@@ -156,6 +233,7 @@ void FlowRibbonWidget::setFrozenSnapshot(const FlowSnapshot& snap)
 	}
 	m_midiNotes = snap.midiNotes;
 	recomputeFrozenViewPeaks();
+	rebuildPackedTags();
 	update();
 }
 
@@ -165,7 +243,9 @@ void FlowRibbonWidget::unfreeze()
 	m_frozenSnapshot = FlowSnapshot{};
 	m_previewActive = false;
 	m_previewPhase = 0.0f;
+	m_selectedTagStateId = 0;
 	clearSelection();
+	rebuildPackedTags();
 	update();
 }
 
@@ -201,6 +281,7 @@ void FlowRibbonWidget::clearSelection()
 	m_hasSelection = false;
 	m_selStartBeat = 0.0;
 	m_selEndBeat = 0.0;
+	m_selectedTagStateId = 0;
 	if (had)
 	{
 		emit selectionChanged(false, 0.0, 0.0);
@@ -289,7 +370,13 @@ void FlowRibbonWidget::paintEvent(QPaintEvent*)
 
 	const QRectF r = rect().adjusted(0.5, 0.5, -0.5, -0.5);
 	const double headerH = 16.0;
-	const QRectF waveRect(r.left() + 1.0, r.top() + headerH, r.width() - 2.0, r.height() - headerH - 1.0);
+	constexpr double kTagRowH = 14.0;
+	const double tagBandH = static_cast<double>(m_packedTagRows) * kTagRowH;
+	const QRectF waveRect(
+		r.left() + 1.0,
+		r.top() + headerH + tagBandH,
+		r.width() - 2.0,
+		std::max(28.0, r.height() - headerH - tagBandH - 1.0));
 	const double midY = waveRect.center().y();
 
 	// 1. Dark studio lane container
@@ -301,6 +388,14 @@ void FlowRibbonWidget::paintEvent(QPaintEvent*)
 
 	// Header strip subtle tint
 	p.fillRect(QRectF(r.left() + 1.0, r.top() + 1.0, r.width() - 2.0, headerH - 1.0), QColor(18, 24, 36, 190));
+
+	// Optional intact Song/State tag micro-rows band (0 rows when none, auto-packed up to 3 rows)
+	if (m_packedTagRows > 0)
+	{
+		p.fillRect(QRectF(r.left() + 1.0, r.top() + headerH, r.width() - 2.0, tagBandH), QColor(13, 19, 30, 225));
+		p.setPen(QPen(QColor(30, 41, 59, 180), 1.0));
+		p.drawLine(QPointF(r.left() + 1.0, r.top() + headerH + tagBandH), QPointF(r.right() - 1.0, r.top() + headerH + tagBandH));
+	}
 
 	// Centerline
 	p.setPen(QPen(QColor(30, 41, 59), 1.0));
@@ -343,6 +438,55 @@ void FlowRibbonWidget::paintEvent(QPaintEvent*)
 		{
 			p.setPen(QPen(QColor(24, 33, 49), 1.0, Qt::DotLine));
 			p.drawLine(QPointF(x, waveRect.top()), QPointF(x, waveRect.bottom()));
+		}
+	}
+
+	// 2b. Intact Song / LoopState section tag spans (auto-packed micro-rows)
+	if (!m_packedTags.empty())
+	{
+		QFont spanFont = font();
+		spanFont.setPixelSize(9);
+		spanFont.setBold(true);
+		p.setFont(spanFont);
+		const QFontMetrics fm(spanFont);
+
+		for (const auto& pt : m_packedTags)
+		{
+			if (pt.endBeat <= wStart || pt.startBeat >= wEnd) { continue; }
+			const double tx0 = std::clamp(beatToX(pt.startBeat), r.left() + 2.0, r.right() - 2.0);
+			const double tx1 = std::clamp(beatToX(pt.endBeat), r.left() + 2.0, r.right() - 2.0);
+			if (tx1 - tx0 < 4.0) { continue; }
+
+			const double ty = r.top() + headerH + static_cast<double>(pt.row) * kTagRowH + 1.0;
+			const QRectF tagRect(tx0 + 0.5, ty, std::max(4.0, tx1 - tx0 - 1.0), kTagRowH - 2.0);
+			const bool isSelectedTag = hasSelection()
+				&& m_selectedTagStateId != 0
+				&& m_selectedTagStateId == pt.span.stateId
+				&& std::abs(m_selStartBeat - pt.startBeat) < 0.05
+				&& std::abs(m_selEndBeat - pt.endBeat) < 0.05;
+
+			QColor baseCol = pt.span.color.isValid() ? pt.span.color : QColor(56, 189, 248);
+			QColor fillCol = baseCol;
+			fillCol.setAlpha(isSelectedTag ? 105 : 58);
+			QColor borderCol = baseCol;
+			borderCol.setAlpha(isSelectedTag ? 245 : 175);
+
+			p.setBrush(fillCol);
+			p.setPen(QPen(borderCol, isSelectedTag ? 1.2 : 0.8));
+			p.drawRoundedRect(tagRect, 2.5, 2.5);
+
+			// Crisp left accent bar
+			p.setPen(Qt::NoPen);
+			p.setBrush(baseCol);
+			p.drawRoundedRect(QRectF(tagRect.left(), tagRect.top(), 2.5, tagRect.height()), 1.0, 1.0);
+
+			if (tagRect.width() > 20.0)
+			{
+				const QString label = pt.span.stateName.isEmpty() ? tr("State") : pt.span.stateName;
+				const QString elided = fm.elidedText(label, Qt::ElideRight, static_cast<int>(tagRect.width() - 8.0));
+				p.setPen(isSelectedTag ? QColor(248, 250, 252) : QColor(226, 232, 240));
+				p.drawText(tagRect.adjusted(5.0, 0.0, -3.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, elided);
+			}
 		}
 	}
 
@@ -513,13 +657,39 @@ void FlowRibbonWidget::mousePressEvent(QMouseEvent* event)
 		return;
 	}
 
+	const bool shiftMod = (event->modifiers() & Qt::ShiftModifier) != 0;
+	const double mx = event->position().x();
+	const double my = event->position().y();
+
+	// 1-click intact section tag selection (checked before freeze & waveform drag)
+	constexpr double kHeaderH = 16.0;
+	constexpr double kTagRowH = 14.0;
+	if (m_packedTagRows > 0 && my >= kHeaderH && my < kHeaderH + static_cast<double>(m_packedTagRows) * kTagRowH)
+	{
+		const int clickedRow = static_cast<int>((my - kHeaderH) / kTagRowH);
+		if (!m_frozen)
+		{
+			emit freezeRequested();
+		}
+		const double clickBeat = xToBeat(mx);
+		for (const auto& pt : m_packedTags)
+		{
+			if (pt.row == clickedRow && clickBeat >= pt.startBeat && clickBeat <= pt.endBeat)
+			{
+				m_selectedTagStateId = pt.span.stateId;
+				setSelectionBeats(pt.startBeat, pt.endBeat);
+				emit tagSpanSelected(pt.span.stateId, pt.span.stateName);
+				event->accept();
+				return;
+			}
+		}
+	}
+
 	if (!m_frozen)
 	{
 		emit freezeRequested();
 	}
 
-	const bool shiftMod = (event->modifiers() & Qt::ShiftModifier) != 0;
-	const double mx = event->position().x();
 	const double hitBeat = xToBeat(mx);
 
 	if (hasSelection())
@@ -529,6 +699,7 @@ void FlowRibbonWidget::mousePressEvent(QMouseEvent* event)
 		constexpr double kHandlePx = 9.0;
 		if (std::abs(mx - sx0) <= kHandlePx)
 		{
+			m_selectedTagStateId = 0;
 			m_dragMode = DragMode::ResizeLeft;
 			m_dragOrigStart = m_selStartBeat;
 			m_dragOrigEnd = m_selEndBeat;
@@ -536,6 +707,7 @@ void FlowRibbonWidget::mousePressEvent(QMouseEvent* event)
 		}
 		if (std::abs(mx - sx1) <= kHandlePx)
 		{
+			m_selectedTagStateId = 0;
 			m_dragMode = DragMode::ResizeRight;
 			m_dragOrigStart = m_selStartBeat;
 			m_dragOrigEnd = m_selEndBeat;
@@ -543,6 +715,7 @@ void FlowRibbonWidget::mousePressEvent(QMouseEvent* event)
 		}
 		if (mx > sx0 + kHandlePx && mx < sx1 - kHandlePx)
 		{
+			m_selectedTagStateId = 0;
 			m_dragMode = DragMode::MoveSelection;
 			m_dragAnchorBeat = hitBeat;
 			m_dragOrigStart = m_selStartBeat;
@@ -551,6 +724,7 @@ void FlowRibbonWidget::mousePressEvent(QMouseEvent* event)
 		}
 	}
 
+	m_selectedTagStateId = 0;
 	m_dragMode = DragMode::NewSelection;
 	m_dragAnchorBeat = snapBeat(hitBeat, shiftMod);
 	m_hasSelection = false;
@@ -560,6 +734,7 @@ void FlowRibbonWidget::mousePressEvent(QMouseEvent* event)
 void FlowRibbonWidget::mouseMoveEvent(QMouseEvent* event)
 {
 	const double mx = event->position().x();
+	const double my = event->position().y();
 	if (m_dragMode == DragMode::PanView)
 	{
 		if (m_frozen && m_frozenSnapshot.valid())
@@ -580,6 +755,22 @@ void FlowRibbonWidget::mouseMoveEvent(QMouseEvent* event)
 
 	if (m_dragMode == DragMode::None)
 	{
+		constexpr double kHeaderH = 16.0;
+		constexpr double kTagRowH = 14.0;
+		if (m_packedTagRows > 0 && my >= kHeaderH && my < kHeaderH + static_cast<double>(m_packedTagRows) * kTagRowH)
+		{
+			const int hoverRow = static_cast<int>((my - kHeaderH) / kTagRowH);
+			const double hoverBeat = xToBeat(mx);
+			for (const auto& pt : m_packedTags)
+			{
+				if (pt.row == hoverRow && hoverBeat >= pt.startBeat && hoverBeat <= pt.endBeat)
+				{
+					setCursor(Qt::PointingHandCursor);
+					return;
+				}
+			}
+		}
+
 		if (hasSelection())
 		{
 			const double sx0 = beatToX(m_selStartBeat);

@@ -103,6 +103,10 @@ AudioEngine::AudioEngine(bool renderOnly)
 	, m_sanitizationEnabled(ConfigManager::inst()->value("audioengine", "sanitizemix", "1").toInt())
 {
 	BufferManager::init( m_framesPerPeriod );
+	if (m_audioRecorder)
+	{
+		m_audioRecorder->prepareBuffers(m_framesPerPeriod);
+	}
 	m_outputBufferRead = std::make_unique<SampleFrame[]>(m_framesPerPeriod);
 	m_outputBufferWrite = std::make_unique<SampleFrame[]>(m_framesPerPeriod);
 
@@ -383,6 +387,30 @@ void AudioEngine::renderStageMix()
 	Mixer *mixer = Engine::mixer();
 	mixer->masterMix(m_outputBufferWrite.get());
 
+	// Direct live input monitoring from Mixer IN strip / Monitor Pill (skipped during offline export
+	// or if an armed SampleTrack is already live-monitoring through its own bus to avoid doubling)
+	if (!isExporting && m_audioRecorder && m_audioRecorder->isDirectMonitorEnabled())
+	{
+		bool trackMonitoring = false;
+		for (const AudioBusHandle* bus : m_audioBusHandles)
+		{
+			if (bus && bus->liveInputMonitor())
+			{
+				trackMonitoring = true;
+				break;
+			}
+		}
+		if (!trackMonitoring)
+		{
+			const f_cnt_t monFrames = std::min(m_framesPerPeriod, m_audioRecorder->monitorFrames());
+			const SampleFrame* monBuf = m_audioRecorder->monitorBuffer();
+			if (monFrames > 0 && monBuf)
+			{
+				MixHelpers::add(m_outputBufferWrite.get(), monBuf, monFrames);
+			}
+		}
+	}
+
 	MixHelpers::multiply(m_outputBufferWrite.get(), m_masterGain, m_framesPerPeriod);
 
 	emit nextAudioBuffer(m_outputBufferRead.get());
@@ -451,6 +479,20 @@ void AudioEngine::swapBuffers()
 
 	if (m_audioRecorder)
 	{
+		Song* song = Engine::getSong();
+		const bool songRunning = song && song->isPlaying() && song->playMode() == Song::PlayMode::Song;
+		if (songRunning)
+		{
+			const tick_t t = song->getPlayPos(Song::PlayMode::Song).getTicks();
+			const int sigNum = std::max(1, song->getTimeSigModel().getNumerator());
+			const double tpb = std::max<double>(1.0,
+				static_cast<double>(TimePos::ticksPerBar(song->getTimeSigModel())) / static_cast<double>(sigNum));
+			m_audioRecorder->setRetroClockContextRT(static_cast<double>(t) / tpb, static_cast<int32_t>(t), true);
+		}
+		else if (m_loopDeck)
+		{
+			m_audioRecorder->setRetroClockContextRT(m_loopDeck->masterBeat(), -1, false);
+		}
 		m_audioRecorder->captureBlock(m_currentInputPeriod.data(), m_framesPerPeriod);
 	}
 

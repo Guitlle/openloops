@@ -45,6 +45,8 @@ namespace lmms
 namespace lmms::gui
 {
 
+class MixerInputStrip;
+
 class LMMS_EXPORT MixerView
 	: public QWidget
 	, public ModelView
@@ -68,6 +70,12 @@ public:
 		return m_mixerChannelViews[index];
 	}
 
+	inline MixerInputStrip* inputStrip() const
+	{
+		return m_inputStrip;
+	}
+
+	void selectInputStrip();
 
 	void setCurrentMixerChannel(MixerChannelView* channel);
 	void setCurrentMixerChannel(int channel);
@@ -115,6 +123,7 @@ private:
 	QVector<MixerChannelView*> m_mixerChannelViews;
 
 	MixerChannelView* m_currentMixerChannel;
+	MixerInputStrip* m_inputStrip = nullptr;
 
 	QScrollArea* channelArea;
 	QHBoxLayout* chLayout;

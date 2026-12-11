@@ -47,6 +47,7 @@
 #include "SampleTrack.h"
 #include "SendButtonIndicator.h"
 #include "Song.h"
+#include "MixerInputStrip.h"
 #include "SubWindow.h"
 #include "TrackContainer.h" // For TrackContainer::TrackList typedef
 #include "embed.h"
@@ -91,6 +92,15 @@ MixerView::MixerView(Mixer* mixer) :
 	m_racksLayout = new QStackedLayout(m_racksWidget);
 	m_racksLayout->setContentsMargins(0, 0, 0, 0);
 	m_racksWidget->setLayout(m_racksLayout);
+
+	// Dedicated pre-capture Audio Input strip ("IN") pinned to the left of Master
+	m_inputStrip = new MixerInputStrip(this, this);
+	if (m_inputStrip->effectRackView())
+	{
+		m_racksLayout->addWidget(m_inputStrip->effectRackView());
+	}
+	connect(m_inputStrip, &MixerInputStrip::stripSelected, this, &MixerView::selectInputStrip);
+	ml->addWidget(m_inputStrip, 0);
 
 	// add master channel
 	m_mixerChannelViews.resize(mixer->numChannels());
@@ -290,8 +300,23 @@ void MixerView::disconnectFromSoloAndMute(int channelIndex)
 }
 
 
+void MixerView::selectInputStrip()
+{
+	if (!m_inputStrip) { return; }
+	m_inputStrip->setSelected(true);
+	if (m_inputStrip->effectRackView())
+	{
+		m_racksLayout->setCurrentWidget(m_inputStrip->effectRackView());
+	}
+	updateAllMixerChannels();
+}
+
 void MixerView::setCurrentMixerChannel(MixerChannelView* channel)
 {
+	if (m_inputStrip)
+	{
+		m_inputStrip->setSelected(false);
+	}
 	// select
 	m_currentMixerChannel = channel;
 	m_racksLayout->setCurrentWidget(m_mixerChannelViews[channel->channelIndex()]->m_effectRackView);
@@ -522,6 +547,10 @@ void MixerView::clear()
 
 void MixerView::updateFaders()
 {
+	if (m_inputStrip)
+	{
+		m_inputStrip->updateMeter();
+	}
 	Mixer * m = getMixer();
 
 	for (int i = 0; i < m_mixerChannelViews.size(); ++i)

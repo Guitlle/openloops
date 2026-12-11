@@ -14,15 +14,19 @@
 #ifndef OPENLOOPS_AUDIO_RECORDER_H
 #define OPENLOOPS_AUDIO_RECORDER_H
 
+#include <QColor>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 
+class QDomDocument;
+class QDomElement;
 class QTimer;
 
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -37,6 +41,8 @@ class QTimer;
 namespace lmms
 {
 
+class AudioBuffer;
+class EffectChain;
 class SampleClip;
 class SampleTrack;
 
@@ -46,6 +52,25 @@ enum class InputChannelMode : int
 	MonoLeft = 1,   // L -> L & R
 	MonoRight = 2,  // R -> L & R
 	MonoSum = 3     // 0.5*(L+R) -> L & R
+};
+
+struct RetroBucketMeta
+{
+	double masterBeat = 0.0;
+	int32_t songTick = -1;
+	uint8_t fromSong = 0;
+};
+
+struct FlowTagSpan
+{
+	uint32_t clipTag = 0;
+	uint32_t stateId = 0;
+	QString stateName;
+	QColor color;
+	uint64_t startRetroFrame = 0;
+	uint64_t endRetroFrame = 0;
+	tick_t startSongTick = 0;
+	tick_t endSongTick = 0;
 };
 
 struct RecordingResult
@@ -73,6 +98,7 @@ public:
 	static constexpr size_t kRetroPeakCapacity = kRetroRingCapacity / kRetroPeakBucketFrames;
 	static constexpr size_t kRetroPeakMask = kRetroPeakCapacity - 1;
 	static constexpr size_t kLiveOverviewBuckets = 256;
+	static constexpr size_t kMaxFlowTagSpans = 64;
 
 	explicit AudioRecorder(QObject* parent = nullptr);
 	~AudioRecorder() override;
@@ -80,12 +106,39 @@ public:
 	AudioRecorder(const AudioRecorder&) = delete;
 	AudioRecorder& operator=(const AudioRecorder&) = delete;
 
+	//! Pre-allocate RT scratch buffers for the configured audio period size (call on main thread).
+	void prepareBuffers(f_cnt_t framesPerPeriod);
+	//! Create Input FX chain once Engine::audioEngine() & Engine::getSong() are initialized.
+	void initInputFxChain();
+	//! Release Input FX chain before Engine teardown.
+	void shutdownInputFxChain();
+
 	// ---- Configuration (safe from GUI/RPC threads) ----
 	void setInputChannelMode(InputChannelMode mode) noexcept;
 	InputChannelMode inputChannelMode() const noexcept;
 
 	void setInputGainDb(float db) noexcept;
 	float inputGainDb() const noexcept;
+
+	//! Pre-capture input conditioning (applies to Song Recording, Flow Ribbon, Loop Deck, and live monitoring).
+	void setDcOffsetFilterEnabled(bool enabled) noexcept;
+	bool isDcOffsetFilterEnabled() const noexcept;
+	void setHpfFreqHz(int hz) noexcept; // 0 = Off, 40, 80, 120
+	int hpfFreqHz() const noexcept;
+	void setPhaseInvertEnabled(bool enabled) noexcept;
+	bool isPhaseInvertEnabled() const noexcept;
+
+	//! Direct live input monitoring (routes conditioned + Input FX signal to Master unless an armed track monitors it).
+	void setDirectMonitorEnabled(bool enabled) noexcept;
+	bool isDirectMonitorEnabled() const noexcept;
+
+	//! Pre-capture Input FX chain (Gate, EQ, Compressor, Amp Sim, CLAP plugins).
+	EffectChain* inputFxChain() const noexcept { return m_inputFxChain.get(); }
+
+	//! Project XML persistence for the Mixer IN strip (conditioning, latency offset, monitor, Input FX chain).
+	void saveSettings(QDomDocument& doc, QDomElement& parent) const;
+	void loadSettings(const QDomElement& elem);
+	void resetInputStrip();
 
 	void setCountInBars(int bars) noexcept;
 	int countInBars() const noexcept;
@@ -109,6 +162,16 @@ public:
 	double retroAvailableSeconds() const noexcept;
 	uint64_t retroWritePos() const noexcept { return m_retroWritePos.load(std::memory_order_acquire); }
 	void clearRetroBuffer() noexcept;
+
+	//! Record musical clock metadata for the current audio block (called from RT thread before/during capture).
+	void setRetroClockContextRT(double masterBeat, int32_t songTick, bool fromSong) noexcept;
+	//! Record an active Song LoopStateClip slice for Flow Ribbon intact-span tagging (wait-free RT).
+	void recordFlowTagSliceRT(uint32_t clipTag, uint32_t stateId, tick_t startSongTick, tick_t endSongTick) noexcept;
+
+	//! Query recorded musical timestamp for a specific retrospective ring frame position.
+	bool lookupRetroMetaAtFrame(uint64_t retroFrame, RetroBucketMeta& outMeta) const noexcept;
+	//! Snapshot of intact Flow Ribbon section spans overlapping [windowStartFrame, windowEndFrame].
+	std::vector<FlowTagSpan> snapshotFlowTagSpans(uint64_t windowStartFrame, uint64_t windowEndFrame) const;
 
 	//! Loop-Recording Auto-Take Lanes: automatically split each loop cycle into sequential Take Lanes (1..N).
 	void setLoopAutoTakeLanes(bool enabled) noexcept;
@@ -138,6 +201,13 @@ public:
 	bool copyRetrospectiveFrames(
 		std::vector<SampleFrame>& out,
 		f_cnt_t requestedFrames,
+		sample_rate_t* outSampleRate = nullptr) const;
+
+	//! Copy an explicit absolute frame range [startRetroFrame, endRetroFrame) from the rolling retro buffer.
+	bool copyRetrospectiveRange(
+		std::vector<SampleFrame>& out,
+		uint64_t startRetroFrame,
+		uint64_t endRetroFrame,
 		sample_rate_t* outSampleRate = nullptr) const;
 
 	//! Lock-free peak envelope bins over the most recent `windowFrames` of the retrospective ring buffer
@@ -190,6 +260,10 @@ public:
 	float inputPeakRight() const noexcept { return m_inputPeakR.load(std::memory_order_relaxed); }
 	void consumeInputPeaks(float& outLeft, float& outRight) noexcept;
 
+	//! Non-destructive smoothed live peaks (safe for multiple meters: Mixer IN strip, Song Editor & Loop Deck pills).
+	float livePeakLeft() const noexcept { return m_livePeakL.load(std::memory_order_relaxed); }
+	float livePeakRight() const noexcept { return m_livePeakR.load(std::memory_order_relaxed); }
+
 	//! Snapshot of recent live recording peak levels for waveform drawing while recording.
 	std::vector<float> liveOverviewSnapshot() const;
 
@@ -197,11 +271,24 @@ signals:
 	void recordingStarted(const QString& wavPath);
 	void recordingStopped(const QString& wavPath, int framesRecorded);
 	void takeAutoSplit(int completedTakeLane, int nextTakeNumber);
+	void inputSettingsChanged();
 
 private:
+	struct RtFlowTagSpan
+	{
+		uint32_t clipTag = 0;
+		uint32_t stateId = 0;
+		uint64_t startRetroFrame = 0;
+		uint64_t endRetroFrame = 0;
+		tick_t startSongTick = 0;
+		tick_t endSongTick = 0;
+		bool valid = false;
+	};
+
 	void writerThreadLoop();
 	void drainRingToDisk(SNDFILE* sf, std::vector<SampleFrame>& chunkBuf);
 	static void atomicMaxFloat(std::atomic<float>& target, float value) noexcept;
+	void updateHpfCoefficients(int hz, sample_rate_t sr) noexcept;
 	bool startRecordingInternal(
 		SampleTrack* targetTrack,
 		const TimePos& startPos,
@@ -215,22 +302,52 @@ private:
 	alignas(64) std::atomic<size_t> m_ringWrite{0};
 	alignas(64) std::atomic<size_t> m_ringRead{0};
 
-	// Lazily allocated lock-free rolling retrospective capture buffer + 512-frame peak cache
+	// Lazily allocated lock-free rolling retrospective capture buffer + 512-frame peak & clock-meta caches
 	mutable std::mutex m_retroAllocMutex;
 	std::vector<SampleFrame> m_retroRing;
 	std::vector<float> m_retroPeakRing;
+	std::vector<RetroBucketMeta> m_retroMetaRing;
 	alignas(64) std::atomic<uint64_t> m_retroWritePos{0};
 	std::atomic<bool> m_retroReady{false};
 	std::atomic<bool> m_retroEnabled{false};
 
-	// Pre-allocated live monitoring scratch buffer (for AudioEngine period)
+	// RT clock metadata & intact Flow Tag spans (fixed-size, zero RT allocations)
+	std::atomic<double> m_rtClockBeat{0.0};
+	std::atomic<int32_t> m_rtSongTick{-1};
+	std::atomic<uint8_t> m_rtFromSong{0};
+	mutable std::mutex m_tagSpanMutex;
+	std::array<RtFlowTagSpan, kMaxFlowTagSpans> m_flowTagSpans{};
+	size_t m_flowTagWriteIdx = 0;
+
+	// Pre-allocated live monitoring scratch buffer & Input FX chain
 	std::vector<SampleFrame> m_monitorBuffer;
 	std::atomic<f_cnt_t> m_monitorFrames{0};
+	std::unique_ptr<EffectChain> m_inputFxChain;
+	std::unique_ptr<AudioBuffer> m_fxScratch;
+
+	// Pre-capture conditioning DSP state (RT thread only)
+	float m_dcPrevInL = 0.0f;
+	float m_dcPrevInR = 0.0f;
+	float m_dcPrevOutL = 0.0f;
+	float m_dcPrevOutR = 0.0f;
+	float m_hpfZ1L = 0.0f;
+	float m_hpfZ2L = 0.0f;
+	float m_hpfZ1R = 0.0f;
+	float m_hpfZ2R = 0.0f;
+	std::atomic<float> m_hpfB0{1.0f};
+	std::atomic<float> m_hpfB1{0.0f};
+	std::atomic<float> m_hpfB2{0.0f};
+	std::atomic<float> m_hpfA1{0.0f};
+	std::atomic<float> m_hpfA2{0.0f};
 
 	// Atomic RT parameters
 	std::atomic<int> m_inputMode{static_cast<int>(InputChannelMode::Stereo)};
 	std::atomic<float> m_inputGainDb{0.0f};
 	std::atomic<float> m_inputGainLinear{1.0f};
+	std::atomic<bool> m_dcFilterEnabled{false};
+	std::atomic<int> m_hpfFreqHz{0};
+	std::atomic<bool> m_phaseInvertEnabled{false};
+	std::atomic<bool> m_directMonitorEnabled{false};
 	std::atomic<int> m_countInBars{0};
 	std::atomic<bool> m_autoThresholdEnabled{false};
 	std::atomic<float> m_autoThresholdDb{-36.0f};
@@ -257,6 +374,8 @@ private:
 	// Atomic metering & counters
 	std::atomic<float> m_inputPeakL{0.0f};
 	std::atomic<float> m_inputPeakR{0.0f};
+	std::atomic<float> m_livePeakL{0.0f};
+	std::atomic<float> m_livePeakR{0.0f};
 	std::atomic<bool> m_recording{false};
 	std::atomic<bool> m_triggered{true};
 	std::atomic<uint64_t> m_countInRemainingFrames{0};

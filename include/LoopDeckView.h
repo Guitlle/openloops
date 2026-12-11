@@ -38,7 +38,9 @@ namespace lmms::gui
 {
 
 class FlowRibbonWidget;
+class InputMonitorPill;
 class PhaseRingWidget;
+class PolarLayerGridWidget;
 
 class LMMS_EXPORT LoopDeckView : public QWidget
 {
@@ -59,6 +61,10 @@ public:
 	bool isTunerEnabled() const { return m_tunerEnabled; }
 	void setTunerEnabled(bool on);
 	FlowRibbonWidget* flowRibbon() const { return m_flowRibbon; }
+	InputMonitorPill* inputMonitorPill() const { return m_inputPill; }
+	QComboBox* flowTargetCombo() const { return m_flowTargetCombo; }
+	PolarLayerGridWidget* polarGrid() const { return m_polarGrid; }
+	QComboBox* routingComboForLoop(uint32_t loopId) const;
 
 protected:
 	void showEvent(QShowEvent* event) override;
@@ -68,18 +74,20 @@ private slots:
 	void rebuildDeck();
 	void rebuildStatesStrip();
 	void refreshInspector();
+	void refreshRoutingCombos();
+	void refreshFlowTargets();
 	void pollTelemetry();
 	void onTapTempoClicked();
 	void onFlowFreezeToggled(bool frozen);
 	void onFlowPreviewToggled(bool on);
-	void onExtractFlowToNewLoop();
-	void onExtractFlowToLayer();
+	void onExtractFlow();
 	void onInputDeviceChanged(int index);
 
 private:
 	QWidget* createLoopCard(uint32_t loopId);
 	QWidget* createLayerPill(uint32_t loopId, const AudioLoopLayer& layer);
 	QWidget* createMidiLayerPill(uint32_t loopId, const MidiLoopLayer& layer);
+	void populateMoveToLoopMenu(QMenu* parentMenu, uint32_t srcLoopId, uint32_t layerId, LoopKind kind);
 	void showCardContextMenu(uint32_t loopId, const QPoint& globalPos);
 	void showStateContextMenu(uint32_t stateId, const QPoint& globalPos);
 	void updateMidiLearnBanner(bool active, const QString& label);
@@ -87,6 +95,7 @@ private:
 	void updateMetronomeUi();
 	void updateFlowButtons();
 	void refreshInputDevices();
+	QString computeMixerSignature() const;
 
 	QPointer<LoopDeckEngine> m_engine;
 	uint32_t m_selectedLoopId = 0;
@@ -114,18 +123,19 @@ private:
 	QPushButton* m_addLoopBtn = nullptr;
 	QLabel* m_statusLabel = nullptr;
 
-	// Live Flow Ribbon strip (audio + MIDI idea stream with bar/step selection, preview & extraction)
+	// Live Flow Ribbon strip (audio + MIDI idea stream with bar/step selection, tags, preview & extraction)
 	QFrame* m_flowBarFrame = nullptr;
 	QLabel* m_flowStatusBadge = nullptr;
-	QLabel* m_inputLevelDot = nullptr;
+	InputMonitorPill* m_inputPill = nullptr;
 	QComboBox* m_inputDeviceCombo = nullptr;
 	QComboBox* m_flowSpanCombo = nullptr;
 	QComboBox* m_flowSnapCombo = nullptr;
 	QComboBox* m_flowKindCombo = nullptr;
 	QPushButton* m_flowFreezeBtn = nullptr;
 	QPushButton* m_flowPreviewBtn = nullptr;
-	QPushButton* m_flowExtractLoopBtn = nullptr;
-	QPushButton* m_flowExtractLayerBtn = nullptr;
+	QPushButton* m_flowAlignBtn = nullptr;
+	QComboBox* m_flowTargetCombo = nullptr;
+	QPushButton* m_flowExtractBtn = nullptr;
 	QPushButton* m_flowClearSelBtn = nullptr;
 	FlowRibbonWidget* m_flowRibbon = nullptr;
 
@@ -155,6 +165,13 @@ private:
 	QWidget* m_cardsContainer = nullptr;
 	QHBoxLayout* m_cardsLayout = nullptr;
 	QHash<uint32_t, QPointer<PhaseRingWidget>> m_ringWidgets;
+	QHash<uint32_t, QPointer<QComboBox>> m_routingCombos;
+	QString m_lastMixerSignature;
+
+	// Collapsible Concentric Polar Layer Grid drawer (interactive per-layer phase sync)
+	QFrame* m_polarDrawer = nullptr;
+	PolarLayerGridWidget* m_polarGrid = nullptr;
+	QComboBox* m_polarGranCombo = nullptr;
 
 	// Selected-loop bottom inspector strip
 	QFrame* m_inspectorFrame = nullptr;
@@ -166,6 +183,7 @@ private:
 	QPushButton* m_inspRevBtn = nullptr;
 	QPushButton* m_inspUndoBtn = nullptr;
 	QPushButton* m_inspPhaseReadoutBtn = nullptr;
+	QPushButton* m_inspPolarBtn = nullptr;
 	QCheckBox* m_inspGateCheck = nullptr;
 	QSpinBox* m_inspGateSteps = nullptr;
 	QSpinBox* m_inspGatePulses = nullptr;

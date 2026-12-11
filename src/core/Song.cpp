@@ -566,6 +566,14 @@ void Song::collectLoopStateSlicesRT(
 		slice.clipStartAgeFrames = std::max(0.0, (ovStart - cStart) * fpt);
 		slice.clipEndRemFrames = std::max(0.0, (cEnd - ovEnd) * fpt);
 		deck->addTimelineSliceRT(slice);
+		if (!m_exporting && ae->audioRecorder())
+		{
+			ae->audioRecorder()->recordFlowTagSliceRT(
+				slice.clipTag,
+				slice.stateId,
+				static_cast<tick_t>(std::llround(ovStart)),
+				static_cast<tick_t>(std::llround(ovEnd)));
+		}
 	}
 }
 
@@ -760,6 +768,10 @@ void Song::playSong()
 	{
 		stop();
 	}
+	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+	{
+		ae->loopDeck()->stopAllLoops();
+	}
 
 	m_metronome.preloadSamples();
 
@@ -790,6 +802,10 @@ void Song::playAndRecord()
 	if (!isStopped())
 	{
 		stop();
+	}
+	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+	{
+		ae->loopDeck()->stopAllLoops();
 	}
 
 	m_metronome.preloadSamples();
@@ -940,6 +956,10 @@ void Song::playPattern()
 	if( isStopped() == false )
 	{
 		stop();
+	}
+	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+	{
+		ae->loopDeck()->stopAllLoops();
 	}
 
 	m_playMode = PlayMode::Pattern;
@@ -1357,6 +1377,10 @@ void Song::clearProject()
 	{
 		ae->loopDeck()->clearAll();
 	}
+	if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
+	{
+		ae->audioRecorder()->resetInputStrip();
+	}
 	m_scriptStore.clear();
 	m_activePatternOverride.store(-1, std::memory_order_release);
 	if (m_queuedPatternIndex.exchange(-1, std::memory_order_acq_rel) >= 0)
@@ -1626,6 +1650,13 @@ void Song::loadProject( const QString & fileName )
 					ae->loopDeck()->loadSettings(node.toElement());
 				}
 			}
+			else if (node.nodeName() == "audioinput")
+			{
+				if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
+				{
+					ae->audioRecorder()->loadSettings(node.toElement());
+				}
+			}
 			else if( getGUI() != nullptr )
 			{
 				if( node.nodeName() == getGUI()->getControllerRackView()->nodeName() )
@@ -1753,6 +1784,10 @@ bool Song::saveProjectFile(const QString & filename, bool withResources)
 	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck() && ae->loopDeck()->hasPersistentState())
 	{
 		ae->loopDeck()->saveSettings(dataFile, dataFile.content());
+	}
+	if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
+	{
+		ae->audioRecorder()->saveSettings(dataFile, dataFile.content());
 	}
 
 	m_savingProject = false;

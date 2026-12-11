@@ -52,6 +52,11 @@ public:
 		double windowEndBeat,
 		int beatsPerBar);
 
+	//! Update intact Song section / LoopState tag spans (auto-packed into compact micro-rows for irregular overlaps)
+	void setTagSpans(std::vector<FlowTagSpan> spans, uint64_t windowStartFrame, uint64_t windowEndFrame);
+	uint32_t selectedTagStateId() const noexcept { return m_selectedTagStateId; }
+	int packedTagRowCount() const noexcept { return m_packedTagRows; }
+
 	//! Freeze the ribbon onto a captured FlowSnapshot so the user can calmly zoom, pan, preview & extract
 	void setFrozenSnapshot(const FlowSnapshot& snap);
 	void unfreeze();
@@ -72,6 +77,7 @@ signals:
 	//! Emitted when user starts dragging a selection while live so the parent can freeze a snapshot immediately
 	void freezeRequested();
 	void selectionChanged(bool hasSelection, double startBeat, double endBeat);
+	void tagSpanSelected(uint32_t stateId, const QString& stateName);
 	void previewToggleRequested();
 
 protected:
@@ -84,6 +90,14 @@ protected:
 	void keyPressEvent(QKeyEvent* event) override;
 
 private:
+	struct PackedTag
+	{
+		FlowTagSpan span;
+		double startBeat = 0.0;
+		double endBeat = 0.0;
+		int row = 0;
+	};
+
 	enum class DragMode
 	{
 		None,
@@ -104,6 +118,7 @@ private:
 	double snapStepBeats(bool shiftMod) const noexcept;
 	double snapBeat(double beat, bool shiftMod) const noexcept;
 	void recomputeFrozenViewPeaks();
+	void rebuildPackedTags();
 
 	double m_windowBars = 8.0;
 	double m_windowEndBeat = 32.0;
@@ -112,6 +127,12 @@ private:
 
 	std::vector<float> m_audioPeaks;
 	std::vector<FlowMidiNote> m_midiNotes;
+	std::vector<FlowTagSpan> m_tagSpans;
+	uint64_t m_tagWinStartFrame = 0;
+	uint64_t m_tagWinEndFrame = 0;
+	std::vector<PackedTag> m_packedTags;
+	int m_packedTagRows = 0;
+	uint32_t m_selectedTagStateId = 0;
 
 	bool m_frozen = false;
 	FlowSnapshot m_frozenSnapshot;
