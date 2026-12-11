@@ -15,10 +15,12 @@
 #ifndef OPENLOOPS_GUI_LOOP_DECK_VIEW_H
 #define OPENLOOPS_GUI_LOOP_DECK_VIEW_H
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QPointer>
 #include <QWidget>
 #include <cstdint>
+#include <vector>
 
 #include "LoopDeck.h"
 #include "lmms_export.h"
@@ -35,6 +37,7 @@ class QSpinBox;
 namespace lmms::gui
 {
 
+class FlowRibbonWidget;
 class PhaseRingWidget;
 
 class LMMS_EXPORT LoopDeckView : public QWidget
@@ -55,6 +58,7 @@ public:
 	void setStageMode(bool on);
 	bool isTunerEnabled() const { return m_tunerEnabled; }
 	void setTunerEnabled(bool on);
+	FlowRibbonWidget* flowRibbon() const { return m_flowRibbon; }
 
 protected:
 	void showEvent(QShowEvent* event) override;
@@ -65,6 +69,10 @@ private slots:
 	void rebuildStatesStrip();
 	void refreshInspector();
 	void pollTelemetry();
+	void onTapTempoClicked();
+	void onFlowFreezeToggled(bool frozen);
+	void onExtractFlowToNewLoop();
+	void onExtractFlowToLayer();
 
 private:
 	QWidget* createLoopCard(uint32_t loopId);
@@ -74,16 +82,24 @@ private:
 	void showStateContextMenu(uint32_t stateId, const QPoint& globalPos);
 	void updateMidiLearnBanner(bool active, const QString& label);
 	void updateMomentaryButtonStyles();
+	void updateMetronomeUi();
+	void updateFlowButtons();
 
 	QPointer<LoopDeckEngine> m_engine;
 	uint32_t m_selectedLoopId = 0;
 	bool m_stageMode = false;
 	bool m_tunerEnabled = false;
 	int m_tunerPollTick = 0;
+	QElapsedTimer m_tapTimer;
+	std::vector<qint64> m_tapTimestamps;
 
 	// Studio top bar controls
 	QFrame* m_topBarFrame = nullptr;
-	QLabel* m_bpmBadge = nullptr;
+	QPushButton* m_playPauseBtn = nullptr;
+	QSpinBox* m_bpmSpin = nullptr;
+	QPushButton* m_tapTempoBtn = nullptr;
+	QPushButton* m_metronomeBtn = nullptr;
+	QLabel* m_beatPulseLabel = nullptr;
 	QComboBox* m_clockCombo = nullptr;
 	QComboBox* m_quantCombo = nullptr;
 	QLabel* m_retroBadge = nullptr;
@@ -93,11 +109,23 @@ private:
 	QPushButton* m_addLoopBtn = nullptr;
 	QLabel* m_statusLabel = nullptr;
 
+	// Live Flow Ribbon strip (audio + MIDI idea stream with bar selection & extraction)
+	QFrame* m_flowBarFrame = nullptr;
+	QLabel* m_flowStatusBadge = nullptr;
+	QComboBox* m_flowSpanCombo = nullptr;
+	QComboBox* m_flowKindCombo = nullptr;
+	QPushButton* m_flowFreezeBtn = nullptr;
+	QPushButton* m_flowExtractLoopBtn = nullptr;
+	QPushButton* m_flowExtractLayerBtn = nullptr;
+	QPushButton* m_flowClearSelBtn = nullptr;
+	FlowRibbonWidget* m_flowRibbon = nullptr;
+
 	// Stage Mode giant header (visible only in Stage Mode)
 	QFrame* m_stageHeader = nullptr;
 	QLabel* m_stageBarBeatLbl = nullptr;
 	QLabel* m_stageBpmLbl = nullptr;
 	QLabel* m_stageStateLbl = nullptr;
+	QPushButton* m_stageClickBtn = nullptr;
 	QPushButton* m_stageTunerBtn = nullptr;
 	QLabel* m_stageTunerLbl = nullptr;
 	QPushButton* m_stageExitBtn = nullptr;

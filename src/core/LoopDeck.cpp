@@ -171,7 +171,54 @@ void LoopDeckEngine::setClockMode(LoopClockMode mode)
 void LoopDeckEngine::setRunning(bool running)
 {
 	m_running.store(running, std::memory_order_release);
+	if (!running)
+	{
+		m_clickEnv = 0.0f;
+		m_beatFlash.store(0.0f, std::memory_order_relaxed);
+	}
 	emit deckChanged();
+}
+
+void LoopDeckEngine::setTempoBpm(double bpm)
+{
+	const double clamped = std::clamp(bpm, 30.0, 300.0);
+	m_lastBpm.store(clamped, std::memory_order_relaxed);
+	if (Song* song = Engine::getSong())
+	{
+		song->tempoModel().setValue(static_cast<int>(std::lround(clamped)));
+	}
+}
+
+double LoopDeckEngine::tempoBpm() const noexcept
+{
+	if (Song* song = Engine::getSong())
+	{
+		const double t = static_cast<double>(song->getTempo());
+		if (t > 0.0) { return t; }
+	}
+	return m_lastBpm.load(std::memory_order_relaxed);
+}
+
+void LoopDeckEngine::setMetronomeEnabled(bool enabled)
+{
+	const bool prev = m_metronomeEnabled.exchange(enabled, std::memory_order_release);
+	if (enabled && !m_running.load(std::memory_order_relaxed))
+	{
+		m_running.store(true, std::memory_order_release);
+	}
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		refreshActiveFlagLocked();
+	}
+	if (prev != enabled)
+	{
+		emit metronomeChanged(enabled);
+	}
+}
+
+void LoopDeckEngine::setMetronomeGain(float gain)
+{
+	m_metronomeGain.store(std::clamp(gain, 0.0f, 1.5f), std::memory_order_relaxed);
 }
 
 int LoopDeckEngine::beatsPerBar() const noexcept
@@ -186,7 +233,9 @@ int LoopDeckEngine::beatsPerBar() const noexcept
 
 void LoopDeckEngine::refreshActiveFlagLocked() noexcept
 {
-	bool any = m_deckOpen.load(std::memory_order_relaxed) || !m_slots.empty();
+	bool any = m_deckOpen.load(std::memory_order_relaxed)
+		|| m_metronomeEnabled.load(std::memory_order_relaxed)
+		|| !m_slots.empty();
 	m_active.store(any, std::memory_order_release);
 }
 
@@ -319,6 +368,14 @@ void LoopDeckEngine::clearAll()
 		m_printSegments.clear();
 		m_printingToSong.store(false, std::memory_order_relaxed);
 		m_masterBeat.store(0.0, std::memory_order_relaxed);
+		m_retroMidiWrite.store(0, std::memory_order_release);
+		m_blockPrevBeat = 0.0;
+		m_blockDeltaBeats = 0.0;
+		m_lastClickBeatIdx = -1;
+		m_clickEnv = 0.0f;
+		m_metronomeEnabled.store(false, std::memory_order_release);
+		m_currentBeatInBar.store(0, std::memory_order_relaxed);
+		m_beatFlash.store(0.0f, std::memory_order_relaxed);
 		refreshActiveFlagLocked();
 		refreshMidiInterestLocked();
 	}
@@ -329,6 +386,7 @@ void LoopDeckEngine::clearAll()
 		m_pendingMidiControlEvents.clear();
 		m_hasPendingMainEvents.store(false, std::memory_order_release);
 	}
+	emit metronomeChanged(false);
 	emit statesChanged();
 	emit midiBindingsChanged();
 	emit deckChanged();
@@ -1057,6 +1115,350 @@ bool LoopDeckEngine::commitRetrospective(uint32_t loopId, double bars)
 	}
 }
 
+std::vector<FlowMidiNote> LoopDeckEngine::recentFlowMidiNotes(double windowBeats, double* outWindowEndBeat) const
+{
+	std::vector<FlowMidiNote> notes;
+	const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
+	if (outWindowEndBeat) { *outWindowEndBeat = nowBeat; }
+	if (windowBeats <= 0.0) { return notes; }
+
+	const double windowStart = nowBeat - windowBeats;
+	const uint64_t w = m_retroMidiWrite.load(std::memory_order_acquire);
+	const uint64_t avail = std::min<uint64_t>(w, static_cast<uint64_t>(kRetroMidiCapacity));
+	const uint64_t startIdx = w - avail;
+
+	struct OpenFlowNote
+	{
+		int key = 60;
+		int velocity = 100;
+		double startBeat = 0.0;
+		InstrumentTrack* track = nullptr;
+	};
+	std::vector<OpenFlowNote> openNotes;
+
+	// Build a set of currently-live InstrumentTrack pointers so we never wrap a deleted raw pointer from the RT ring
+	std::vector<InstrumentTrack*> liveTracks;
+	auto collectLive = [&](TrackContainer* tc) {
+		if (!tc) { return; }
+		for (Track* t : tc->tracks())
+		{
+			if (t && t->type() == Track::Type::Instrument)
+			{
+				liveTracks.push_back(static_cast<InstrumentTrack*>(t));
+			}
+		}
+	};
+	collectLive(Engine::getSong());
+	collectLive(Engine::patternStore());
+	auto resolveLiveTrack = [&](InstrumentTrack* raw) -> InstrumentTrack* {
+		if (!raw) { return nullptr; }
+		return (std::find(liveTracks.begin(), liveTracks.end(), raw) != liveTracks.end()) ? raw : nullptr;
+	};
+
+	for (uint64_t i = 0; i < avail; ++i)
+	{
+		const RetroMidiEvent& ev = m_retroMidiRing[static_cast<size_t>((startIdx + i) & kRetroMidiMask)];
+		if (ev.beat < windowStart - 4.0 || ev.beat > nowBeat + 0.01) { continue; }
+		if (ev.isNoteOn)
+		{
+			if (ev.beat >= windowStart - 0.125)
+			{
+				openNotes.push_back({ev.key, ev.velocity, std::max(windowStart, ev.beat), ev.track});
+			}
+		}
+		else
+		{
+			for (auto it = openNotes.begin(); it != openNotes.end(); ++it)
+			{
+				if (it->key == ev.key && (!ev.track || !it->track || it->track == ev.track))
+				{
+					FlowMidiNote fn;
+					fn.key = it->key;
+					fn.velocity = it->velocity;
+					fn.startBeat = it->startBeat;
+					fn.endBeat = std::max(it->startBeat + 0.0625, std::min(nowBeat, ev.beat));
+					fn.track = resolveLiveTrack(it->track);
+					notes.push_back(fn);
+					openNotes.erase(it);
+					break;
+				}
+			}
+		}
+	}
+
+	for (const auto& open : openNotes)
+	{
+		FlowMidiNote fn;
+		fn.key = open.key;
+		fn.velocity = open.velocity;
+		fn.startBeat = open.startBeat;
+		fn.endBeat = std::max(open.startBeat + 0.0625, nowBeat);
+		fn.track = resolveLiveTrack(open.track);
+		notes.push_back(fn);
+	}
+	return notes;
+}
+
+FlowSnapshot LoopDeckEngine::captureFlowSnapshot(double windowBars) const
+{
+	FlowSnapshot snap;
+	const double clampedBars = std::clamp(windowBars, 1.0, 16.0);
+	snap.beatsPerBar = beatsPerBar();
+	snap.bpm = std::max(20.0, tempoBpm());
+	const double winBeats = clampedBars * static_cast<double>(snap.beatsPerBar);
+
+	double endBeat = m_masterBeat.load(std::memory_order_relaxed);
+	snap.midiNotes = recentFlowMidiNotes(winBeats, &endBeat);
+	snap.windowEndBeat = endBeat;
+	snap.windowStartBeat = endBeat - winBeats;
+
+	sample_rate_t sr = m_lastSampleRate.load(std::memory_order_relaxed);
+	if (AudioRecorder* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr)
+	{
+		if (Engine::audioEngine()->inputSampleRate() > 0)
+		{
+			sr = Engine::audioEngine()->inputSampleRate();
+		}
+		const double winSec = (winBeats / snap.bpm) * 60.0;
+		const f_cnt_t reqFrames = std::max<f_cnt_t>(
+			256, static_cast<f_cnt_t>(std::llround(winSec * static_cast<double>(sr))));
+		rec->copyRetrospectiveFrames(snap.audioFrames, reqFrames, &sr);
+	}
+	snap.sampleRate = sr > 0 ? sr : 48000;
+	return snap;
+}
+
+uint32_t LoopDeckEngine::extractFlowToNewLoop(
+	const FlowSnapshot& snap,
+	double selStartBeat,
+	double selEndBeat,
+	int kindMode,
+	const QString& name)
+{
+	if (!snap.valid() || selEndBeat <= selStartBeat + 0.24) { return 0; }
+
+	const double winBeats = snap.windowBeats();
+	const double s0 = std::clamp(selStartBeat, snap.windowStartBeat, snap.windowEndBeat);
+	const double s1 = std::clamp(selEndBeat, snap.windowStartBeat, snap.windowEndBeat);
+	const double selBeats = s1 - s0;
+	if (selBeats < 0.24 || winBeats <= 1e-6) { return 0; }
+
+	// Gather MIDI notes inside selection
+	std::vector<MidiLoopNote> midiSlice;
+	std::unordered_map<InstrumentTrack*, int> trackVotes;
+	for (const auto& fn : snap.midiNotes)
+	{
+		if (fn.endBeat <= s0 || fn.startBeat >= s1) { continue; }
+		if (fn.startBeat < s0 - 0.08) { continue; }
+		MidiLoopNote n;
+		n.key = fn.key;
+		n.velocity = fn.velocity;
+		n.startBeat = std::clamp(fn.startBeat - s0, 0.0, std::max(0.0, selBeats - 0.0625));
+		const double relEnd = std::clamp(fn.endBeat - s0, n.startBeat + 0.0625, selBeats);
+		n.lengthBeats = std::max(0.0625, relEnd - n.startBeat);
+		midiSlice.push_back(n);
+		if (fn.track)
+		{
+			trackVotes[fn.track.data()]++;
+		}
+	}
+
+	// Gather audio frames inside selection
+	std::vector<SampleFrame> audioSlice;
+	float audioPeak = 0.0f;
+	if (!snap.audioFrames.empty())
+	{
+		const double normStart = std::clamp((s0 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
+		const double normEnd = std::clamp((s1 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
+		const size_t total = snap.audioFrames.size();
+		const size_t f0 = std::min(total, static_cast<size_t>(std::llround(normStart * static_cast<double>(total))));
+		const size_t f1 = std::min(total, static_cast<size_t>(std::llround(normEnd * static_cast<double>(total))));
+		const double selSec = (selBeats / std::max(20.0, snap.bpm)) * 60.0;
+		const size_t targetFrames = std::max<size_t>(
+			256, static_cast<size_t>(std::llround(selSec * static_cast<double>(std::max<sample_rate_t>(8000, snap.sampleRate)))));
+		audioSlice.assign(targetFrames, SampleFrame{0.0f, 0.0f});
+		if (f1 > f0)
+		{
+			const size_t copyCount = std::min(targetFrames, f1 - f0);
+			for (size_t i = 0; i < copyCount; ++i)
+			{
+				const SampleFrame sf = snap.audioFrames[f0 + i];
+				audioSlice[i] = sf;
+				audioPeak = std::max(audioPeak, std::max(std::abs(sf[0]), std::abs(sf[1])));
+			}
+		}
+	}
+
+	// Decide loop kind (Auto prefers audio if live audio signal exists, otherwise MIDI if notes exist)
+	LoopKind chosenKind = LoopKind::Audio;
+	if (kindMode == 1)
+	{
+		chosenKind = LoopKind::Midi;
+	}
+	else if (kindMode == 0)
+	{
+		chosenKind = LoopKind::Audio;
+	}
+	else
+	{
+		if (audioPeak >= 1e-4f) { chosenKind = LoopKind::Audio; }
+		else if (!midiSlice.empty()) { chosenKind = LoopKind::Midi; }
+		else { chosenKind = LoopKind::Audio; }
+	}
+
+	const double bars = selBeats / static_cast<double>(std::max(1, snap.beatsPerBar));
+	const QString barsLabel = QStringLiteral("Flow %1b").arg(bars, 0, 'g', 3);
+
+	if (chosenKind == LoopKind::Midi)
+	{
+		if (midiSlice.empty())
+		{
+			emit statusMessage(tr("No MIDI notes found in the selected Flow range"));
+			return 0;
+		}
+		InstrumentTrack* bestTrack = nullptr;
+		int bestVotes = 0;
+		for (const auto& [trPtr, count] : trackVotes)
+		{
+			if (trPtr && count > bestVotes)
+			{
+				bestTrack = trPtr;
+				bestVotes = count;
+			}
+		}
+		const QString loopName = !name.isEmpty()
+			? name
+			: (bestTrack ? QStringLiteral("%1 (%2)").arg(bestTrack->name(), barsLabel) : barsLabel);
+		const uint32_t newId = addLoop(LoopKind::Midi, loopName, selBeats, 0, bestTrack);
+		if (newId == 0) { return 0; }
+		addMidiLayerDirect(newId, std::move(midiSlice), barsLabel);
+		emit statusMessage(tr("Extracted %1 bar(s) of MIDI from Flow → %2").arg(bars, 0, 'g', 3).arg(loopName));
+		return newId;
+	}
+	else
+	{
+		if (audioSlice.empty() || audioPeak < 1e-6f)
+		{
+			emit statusMessage(tr("Selected Flow range has no audio signal yet"));
+			return 0;
+		}
+		const QString loopName = !name.isEmpty() ? name : barsLabel;
+		const uint32_t newId = addLoop(LoopKind::Audio, loopName, selBeats, 0, nullptr);
+		if (newId == 0) { return 0; }
+		addAudioLayerDirect(newId, std::move(audioSlice), snap.sampleRate, barsLabel, true);
+		emit statusMessage(tr("Extracted %1 bar(s) of audio from Flow → %2").arg(bars, 0, 'g', 3).arg(loopName));
+		return newId;
+	}
+}
+
+bool LoopDeckEngine::extractFlowToLoopLayer(
+	uint32_t loopId,
+	const FlowSnapshot& snap,
+	double selStartBeat,
+	double selEndBeat)
+{
+	LoopSlotConfig cfg;
+	if (!getLoopConfig(loopId, cfg) || !snap.valid() || selEndBeat <= selStartBeat + 0.24) { return false; }
+
+	const double winBeats = snap.windowBeats();
+	const double s0 = std::clamp(selStartBeat, snap.windowStartBeat, snap.windowEndBeat);
+	const double s1 = std::clamp(selEndBeat, snap.windowStartBeat, snap.windowEndBeat);
+	const double selBeats = s1 - s0;
+	if (selBeats < 0.24 || winBeats <= 1e-6) { return false; }
+
+	const double bars = selBeats / static_cast<double>(std::max(1, snap.beatsPerBar));
+	const QString layerLabel = QStringLiteral("Flow %1b").arg(bars, 0, 'g', 3);
+
+	if (cfg.kind == LoopKind::Audio)
+	{
+		if (snap.audioFrames.empty())
+		{
+			emit statusMessage(tr("Flow snapshot has no audio to extract"));
+			return false;
+		}
+		const double normStart = std::clamp((s0 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
+		const double normEnd = std::clamp((s1 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
+		const size_t total = snap.audioFrames.size();
+		const size_t f0 = std::min(total, static_cast<size_t>(std::llround(normStart * static_cast<double>(total))));
+		const size_t f1 = std::min(total, static_cast<size_t>(std::llround(normEnd * static_cast<double>(total))));
+		const double selSec = (selBeats / std::max(20.0, snap.bpm)) * 60.0;
+		const size_t targetFrames = std::max<size_t>(
+			256, static_cast<size_t>(std::llround(selSec * static_cast<double>(std::max<sample_rate_t>(8000, snap.sampleRate)))));
+		std::vector<SampleFrame> audioSlice(targetFrames, SampleFrame{0.0f, 0.0f});
+		float audioPeak = 0.0f;
+		if (f1 > f0)
+		{
+			const size_t copyCount = std::min(targetFrames, f1 - f0);
+			for (size_t i = 0; i < copyCount; ++i)
+			{
+				const SampleFrame sf = snap.audioFrames[f0 + i];
+				audioSlice[i] = sf;
+				audioPeak = std::max(audioPeak, std::max(std::abs(sf[0]), std::abs(sf[1])));
+			}
+		}
+		if (audioPeak < 1e-6f)
+		{
+			emit statusMessage(tr("Selected Flow range has no audio signal yet"));
+			return false;
+		}
+
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			if (LoopSlot* s = findSlotLocked(loopId); s && s->audioLayers.empty())
+			{
+				s->cfg.lengthBeats = selBeats;
+				s->cfg.stepsPerCycle = std::clamp(static_cast<int>(std::lround(selBeats * 4.0)), 2, 64);
+				s->telLengthBeats.store(selBeats, std::memory_order_relaxed);
+			}
+		}
+		const uint32_t lid = addAudioLayerDirect(loopId, std::move(audioSlice), snap.sampleRate, layerLabel, true);
+		if (lid != 0)
+		{
+			emit statusMessage(tr("Added %1 bar(s) from Flow as layer on %2").arg(bars, 0, 'g', 3).arg(cfg.name));
+			return true;
+		}
+		return false;
+	}
+	else
+	{
+		std::vector<MidiLoopNote> midiSlice;
+		for (const auto& fn : snap.midiNotes)
+		{
+			if (fn.endBeat <= s0 || fn.startBeat >= s1 || fn.startBeat < s0 - 0.08) { continue; }
+			if (cfg.instrumentTrack && fn.track && fn.track != cfg.instrumentTrack) { continue; }
+			MidiLoopNote n;
+			n.key = fn.key;
+			n.velocity = fn.velocity;
+			n.startBeat = std::clamp(fn.startBeat - s0, 0.0, std::max(0.0, selBeats - 0.0625));
+			const double relEnd = std::clamp(fn.endBeat - s0, n.startBeat + 0.0625, selBeats);
+			n.lengthBeats = std::max(0.0625, relEnd - n.startBeat);
+			midiSlice.push_back(n);
+		}
+		if (midiSlice.empty())
+		{
+			emit statusMessage(tr("No matching MIDI notes in the selected Flow range"));
+			return false;
+		}
+
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			if (LoopSlot* s = findSlotLocked(loopId); s && s->midiLayers.empty())
+			{
+				s->cfg.lengthBeats = selBeats;
+				s->cfg.stepsPerCycle = std::clamp(static_cast<int>(std::lround(selBeats * 4.0)), 2, 64);
+				s->telLengthBeats.store(selBeats, std::memory_order_relaxed);
+			}
+		}
+		const uint32_t lid = addMidiLayerDirect(loopId, std::move(midiSlice), layerLabel);
+		if (lid != 0)
+		{
+			emit statusMessage(tr("Added %1 bar(s) of MIDI from Flow as layer on %2").arg(bars, 0, 'g', 3).arg(cfg.name));
+			return true;
+		}
+		return false;
+	}
+}
+
 void LoopDeckEngine::closeOpenPrintSegmentLocked(LoopSlot& slot, double endBeat)
 {
 	if (!slot.printSegmentOpen) { return; }
@@ -1737,6 +2139,24 @@ void LoopDeckEngine::processMidiBlockRT(f_cnt_t frames, double bpm, sample_rate_
 	const double nextMaster = prevMaster + deltaBeats;
 	m_masterBeat.store(nextMaster, std::memory_order_relaxed);
 
+	// Publish exact beat window & beat-pulse flash telemetry for metronome & UI pulse dots
+	m_blockPrevBeat = prevMaster;
+	m_blockDeltaBeats = deltaBeats;
+	const int bpb = std::max(1, beatsPerBar());
+	const int64_t prevBeatIdx = static_cast<int64_t>(std::floor(prevMaster));
+	const int64_t nextBeatIdx = static_cast<int64_t>(std::floor(nextMaster));
+	const int curBeatInBar = static_cast<int>(((nextBeatIdx % bpb) + bpb) % bpb);
+	m_currentBeatInBar.store(curBeatInBar, std::memory_order_relaxed);
+	if (nextBeatIdx > prevBeatIdx || (prevMaster < 1e-6 && deltaBeats > 0.0))
+	{
+		m_beatFlash.store(1.0f, std::memory_order_relaxed);
+	}
+	else
+	{
+		const float decay = std::exp(-static_cast<float>(blockSec) * 9.0f);
+		m_beatFlash.store(m_beatFlash.load(std::memory_order_relaxed) * decay, std::memory_order_relaxed);
+	}
+
 	std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
 	if (!lock.owns_lock()) { return; }
 
@@ -2133,6 +2553,101 @@ void LoopDeckEngine::processAudioBlockRT(const SampleFrame* liveInput, f_cnt_t f
 	}
 	m_tapeSpeedCurrent = blockEndTapeSpd;
 	m_tapeSpeedTelemetry.store(m_tapeSpeedCurrent, std::memory_order_relaxed);
+
+	// Built-in Loop Deck Metronome click (bypasses Wash / Tape Stop; suppressed if Song metronome is already clicking)
+	const bool songMetronomeAudible = Engine::getSong()
+		&& Engine::getSong()->isPlaying()
+		&& Engine::getSong()->metronome().active();
+	if (mixer && m_metronomeEnabled.load(std::memory_order_relaxed) && !songMetronomeAudible)
+	{
+		float* outL = m_rtMixScratch->group(0).buffer(0);
+		float* outR = m_rtMixScratch->group(0).buffer(1);
+		// Render into m_washSendScratch (pre-allocated to >= frames) or directly per-frame via synthesizeMetronomeBlock
+		if (m_washSendScratch.size() >= static_cast<size_t>(frames))
+		{
+			const float peak = synthesizeMetronomeBlock(
+				m_washSendScratch.data(), frames, m_blockPrevBeat, m_blockDeltaBeats, sampleRate, beatsPerBar());
+			if (peak > 1e-7f)
+			{
+				for (f_cnt_t f = 0; f < frames; ++f)
+				{
+					outL[f] = m_washSendScratch[static_cast<size_t>(f)][0];
+					outR[f] = m_washSendScratch[static_cast<size_t>(f)][1];
+				}
+				m_rtMixScratch->assumeNonSilent(0);
+				m_rtMixScratch->assumeNonSilent(1);
+				mixer->mixToChannel(*m_rtMixScratch, static_cast<mix_ch_t>(0));
+			}
+		}
+	}
+}
+
+float LoopDeckEngine::synthesizeMetronomeBlock(
+	SampleFrame* out,
+	f_cnt_t frames,
+	double prevBeat,
+	double deltaBeats,
+	sample_rate_t sampleRate,
+	int beatsPerBarArg) noexcept
+{
+	if (!out || frames <= 0 || sampleRate <= 0) { return 0.0f; }
+
+	const float gain = m_metronomeGain.load(std::memory_order_relaxed);
+	const bool enabled = m_metronomeEnabled.load(std::memory_order_relaxed);
+	if (!enabled || gain <= 1e-5f)
+	{
+		std::fill_n(out, static_cast<size_t>(frames), SampleFrame{0.0f, 0.0f});
+		m_clickEnv = 0.0f;
+		return 0.0f;
+	}
+
+	const int bpb = std::max(1, beatsPerBarArg);
+	const double srD = static_cast<double>(sampleRate);
+	const double beatsPerFrame = (frames > 0 && deltaBeats > 0.0)
+		? (deltaBeats / static_cast<double>(frames))
+		: 0.0;
+
+	constexpr float kTwoPi = 6.28318530717958647692f;
+	float peak = 0.0f;
+
+	for (f_cnt_t f = 0; f < frames; ++f)
+	{
+		const double curBeat = prevBeat + beatsPerFrame * static_cast<double>(f);
+		const int64_t beatIdx = static_cast<int64_t>(std::floor(curBeat + 1e-7));
+		if (deltaBeats > 0.0 && beatIdx != m_lastClickBeatIdx)
+		{
+			m_lastClickBeatIdx = beatIdx;
+			const int beatInBar = static_cast<int>(((beatIdx % bpb) + bpb) % bpb);
+			m_clickIsDownbeat = (beatInBar == 0);
+			// Crisp woodblock/clave two-harmonic click: accented downbeat (1500Hz), crisp offbeat (980Hz)
+			const float freqHz = m_clickIsDownbeat ? 1500.0f : 980.0f;
+			const float decaySec = m_clickIsDownbeat ? 0.024f : 0.017f;
+			m_clickPhase = 0.0f;
+			m_clickPhaseInc = kTwoPi * freqHz / static_cast<float>(srD);
+			m_clickDecay = std::exp(-1.0f / std::max(1.0f, decaySec * static_cast<float>(srD)));
+			m_clickEnv = m_clickIsDownbeat ? 0.85f : 0.52f;
+		}
+
+		float sample = 0.0f;
+		if (m_clickEnv > 1e-5f)
+		{
+			const float fundamental = std::sin(m_clickPhase);
+			const float harmonic = std::sin(m_clickPhase * 2.0f) * 0.35f;
+			sample = (fundamental + harmonic) * m_clickEnv * gain;
+			m_clickPhase += m_clickPhaseInc;
+			if (m_clickPhase >= kTwoPi) { m_clickPhase -= kTwoPi; }
+			m_clickEnv *= m_clickDecay;
+		}
+		else
+		{
+			m_clickEnv = 0.0f;
+		}
+
+		out[f][0] = sample;
+		out[f][1] = sample;
+		peak = std::max(peak, std::abs(sample));
+	}
+	return peak;
 }
 
 void LoopDeckEngine::captureLiveMidiRT(InstrumentTrack* track, const MidiEvent& ev) noexcept
@@ -2509,17 +3024,24 @@ bool LoopDeckEngine::loadAudioLayerWav(
 bool LoopDeckEngine::hasPersistentState() const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
-	return !m_slots.empty() || !m_states.empty() || !m_midiBindings.empty();
+	return !m_slots.empty() || !m_states.empty() || !m_midiBindings.empty()
+		|| m_metronomeEnabled.load(std::memory_order_relaxed);
 }
 
 void LoopDeckEngine::saveSettings(QDomDocument& doc, QDomElement& parent) const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
-	if (m_slots.empty() && m_states.empty() && m_midiBindings.empty()) { return; }
+	if (m_slots.empty() && m_states.empty() && m_midiBindings.empty()
+		&& !m_metronomeEnabled.load(std::memory_order_relaxed))
+	{
+		return;
+	}
 
 	QDomElement root = doc.createElement(QStringLiteral("loopdeck"));
 	root.setAttribute(QStringLiteral("quantize"), m_quantizeMode.load(std::memory_order_relaxed));
 	root.setAttribute(QStringLiteral("clockmode"), m_clockMode.load(std::memory_order_relaxed));
+	root.setAttribute(QStringLiteral("metronome"), m_metronomeEnabled.load(std::memory_order_relaxed) ? 1 : 0);
+	root.setAttribute(QStringLiteral("metronome_gain"), static_cast<double>(m_metronomeGain.load(std::memory_order_relaxed)));
 
 	const QDir workDir(ConfigManager::inst()->workingDir());
 
@@ -2643,6 +3165,14 @@ void LoopDeckEngine::loadSettings(const QDomElement& elem)
 
 	m_quantizeMode.store(elem.attribute(QStringLiteral("quantize"), QStringLiteral("2")).toInt(), std::memory_order_relaxed);
 	m_clockMode.store(elem.attribute(QStringLiteral("clockmode"), QStringLiteral("0")).toInt(), std::memory_order_relaxed);
+	m_metronomeEnabled.store(elem.attribute(QStringLiteral("metronome"), QStringLiteral("0")).toInt() != 0, std::memory_order_relaxed);
+	m_metronomeGain.store(
+		std::clamp(static_cast<float>(elem.attribute(QStringLiteral("metronome_gain"), QStringLiteral("0.65")).toDouble()), 0.0f, 1.5f),
+		std::memory_order_relaxed);
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		refreshActiveFlagLocked();
+	}
 
 	const QDir workDir(ConfigManager::inst()->workingDir());
 	std::unordered_map<uint32_t, uint32_t> loopIdMap;

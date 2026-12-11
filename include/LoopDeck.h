@@ -220,6 +220,29 @@ struct LoopExportResult
 	QString message;
 };
 
+struct FlowMidiNote
+{
+	double startBeat = 0.0;
+	double endBeat = 0.0;
+	int key = 60;
+	int velocity = 100;
+	QPointer<InstrumentTrack> track;
+};
+
+struct FlowSnapshot
+{
+	double windowStartBeat = 0.0;
+	double windowEndBeat = 0.0;
+	double bpm = 120.0;
+	sample_rate_t sampleRate = 48000;
+	int beatsPerBar = 4;
+	std::vector<SampleFrame> audioFrames;
+	std::vector<FlowMidiNote> midiNotes;
+
+	bool valid() const noexcept { return windowEndBeat > windowStartBeat; }
+	double windowBeats() const noexcept { return std::max(0.0, windowEndBeat - windowStartBeat); }
+};
+
 class LMMS_EXPORT LoopDeckEngine : public QObject
 {
 	Q_OBJECT
@@ -244,7 +267,7 @@ public:
 	void setDeckOpen(bool open) noexcept;
 	bool isDeckOpen() const noexcept { return m_deckOpen.load(std::memory_order_relaxed); }
 
-	// ---- Global transport / clock / quantize settings ----
+	// ---- Global transport / clock / quantize / metronome settings ----
 	void setQuantizeMode(LoopQuantizeMode mode);
 	LoopQuantizeMode quantizeMode() const noexcept { return static_cast<LoopQuantizeMode>(m_quantizeMode.load(std::memory_order_relaxed)); }
 
@@ -253,6 +276,16 @@ public:
 
 	void setRunning(bool running);
 	bool isRunning() const noexcept { return m_running.load(std::memory_order_relaxed); }
+
+	void setTempoBpm(double bpm);
+	double tempoBpm() const noexcept;
+
+	void setMetronomeEnabled(bool enabled);
+	bool isMetronomeEnabled() const noexcept { return m_metronomeEnabled.load(std::memory_order_relaxed); }
+	void setMetronomeGain(float gain);
+	float metronomeGain() const noexcept { return m_metronomeGain.load(std::memory_order_relaxed); }
+	int currentBeatInBar() const noexcept { return m_currentBeatInBar.load(std::memory_order_relaxed); }
+	float beatFlash() const noexcept { return m_beatFlash.load(std::memory_order_relaxed); }
 
 	double masterBeat() const noexcept { return m_masterBeat.load(std::memory_order_relaxed); }
 	int beatsPerBar() const noexcept;
@@ -287,8 +320,24 @@ public:
 	uint32_t addAudioLayerDirect(uint32_t loopId, std::vector<SampleFrame> samples, sample_rate_t sr, const QString& layerName = QString(), bool saveToDisk = true);
 	uint32_t addMidiLayerDirect(uint32_t loopId, std::vector<MidiLoopNote> notes, const QString& layerName = QString());
 
-	// ---- Retrospective Commit (-2b / -4b / -8b) ----
+	// ---- Retrospective Commit (-2b / -4b / -8b) & Live Flow Ribbon Extraction ----
 	bool commitRetrospective(uint32_t loopId, double bars = 4.0);
+	std::vector<FlowMidiNote> recentFlowMidiNotes(double windowBeats, double* outWindowEndBeat = nullptr) const;
+	FlowSnapshot captureFlowSnapshot(double windowBars = 8.0) const;
+	//! Extract [selStartBeat, selEndBeat) from a FlowSnapshot into a new playing Loop Card.
+	//! kindMode: -1 = Auto (Audio if live audio signal present, else MIDI if notes present), 0 = Audio, 1 = MIDI.
+	uint32_t extractFlowToNewLoop(
+		const FlowSnapshot& snap,
+		double selStartBeat,
+		double selEndBeat,
+		int kindMode = -1,
+		const QString& name = QString());
+	//! Extract [selStartBeat, selEndBeat) from a FlowSnapshot as a new peelable overdub layer on loopId.
+	bool extractFlowToLoopLayer(
+		uint32_t loopId,
+		const FlowSnapshot& snap,
+		double selStartBeat,
+		double selEndBeat);
 
 	// ---- Live Print to Song & Direct Export ----
 	void setPrintToSongEnabled(bool enabled);
@@ -301,6 +350,14 @@ public:
 	void processMidiBlockRT(f_cnt_t frames, double bpm, sample_rate_t sampleRate) noexcept;
 	void processAudioBlockRT(const SampleFrame* liveInput, f_cnt_t frames, sample_rate_t sampleRate) noexcept;
 	void captureLiveMidiRT(InstrumentTrack* track, const MidiEvent& ev) noexcept;
+	//! Sample-accurate RT metronome click synthesizer (zero allocations; returns peak amplitude rendered)
+	float synthesizeMetronomeBlock(
+		SampleFrame* out,
+		f_cnt_t frames,
+		double prevBeat,
+		double deltaBeats,
+		sample_rate_t sampleRate,
+		int beatsPerBarArg) noexcept;
 
 	// ---- Phase 2: Latched Performance States (Intro / Verse / Chorus / Bridge) ----
 	uint32_t captureState(const QString& name = QString());
@@ -360,6 +417,7 @@ signals:
 	void midiBindingsChanged();
 	void midiLearnChanged(bool active, const QString& label);
 	void tempoDetected(double bpm, int bars);
+	void metronomeChanged(bool enabled);
 	void printToSongChanged(bool active);
 	void statusMessage(const QString& msg);
 
@@ -552,6 +610,20 @@ private:
 	std::atomic<sample_rate_t> m_lastSampleRate{48000};
 	std::atomic<bool> m_printingToSong{false};
 	std::atomic<bool> m_hasPendingMainEvents{false};
+
+	// Phase 3: Built-in Loop Deck Metronome (RT-safe click synth + visual beat pulse)
+	std::atomic<bool> m_metronomeEnabled{false};
+	std::atomic<float> m_metronomeGain{0.65f};
+	std::atomic<int> m_currentBeatInBar{0};
+	std::atomic<float> m_beatFlash{0.0f};
+	double m_blockPrevBeat = 0.0;
+	double m_blockDeltaBeats = 0.0;
+	int64_t m_lastClickBeatIdx = -1;
+	float m_clickEnv = 0.0f;
+	float m_clickDecay = 0.996f;
+	float m_clickPhase = 0.0f;
+	float m_clickPhaseInc = 0.0f;
+	bool m_clickIsDownbeat = false;
 
 	double m_printStartBeat = 0.0;
 	std::vector<PrintSegment> m_printSegments;

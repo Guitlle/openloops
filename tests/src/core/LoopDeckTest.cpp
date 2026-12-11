@@ -31,6 +31,7 @@
 #include "AudioRecorder.h"
 #include "ConfigManager.h"
 #include "Engine.h"
+#include "FlowRibbonWidget.h"
 #include "InstrumentTrack.h"
 #include "LoopDeck.h"
 #include "LoopDeckView.h"
@@ -887,6 +888,222 @@ private slots:
 		QVERIFY(out.contains("LOOPDECK_RPC_OK"));
 
 		server.stop();
+	}
+
+	void testMetronomeSynthesisTempoAndPersistence()
+	{
+		auto* deck = Engine::audioEngine()->loopDeck();
+		deck->clearAll();
+		deck->setDeckOpen(false);
+		QCOMPARE(deck->isActiveRT(), false);
+
+		// 1. Tempo control syncs directly with Song tempo
+		deck->setTempoBpm(128.0);
+		QCOMPARE(static_cast<int>(std::lround(deck->tempoBpm())), 128);
+		QCOMPARE(Engine::getSong()->getTempo(), 128);
+		deck->setTempoBpm(120.0);
+
+		// 2. Enabling metronome activates RT processing even with 0 loops & auto-runs clock
+		deck->setRunning(false);
+		deck->setMetronomeGain(0.8f);
+		deck->setMetronomeEnabled(true);
+		QCOMPARE(deck->isMetronomeEnabled(), true);
+		QCOMPARE(deck->isRunning(), true);
+		QCOMPARE(deck->isActiveRT(), true);
+
+		const sample_rate_t sr = Engine::audioEngine()->outputSampleRate();
+		const f_cnt_t block = Engine::audioEngine()->framesPerPeriod();
+		std::vector<SampleFrame> clickBuf(static_cast<size_t>(block));
+
+		// Paused (deltaBeats == 0) must not trigger a click
+		const float pausedPeak = deck->synthesizeMetronomeBlock(clickBuf.data(), block, 0.0, 0.0, sr, 4);
+		QVERIFY2(pausedPeak < 1e-6f, qPrintable(QStringLiteral("Paused click leaked: %1").arg(pausedPeak)));
+
+		// Downbeat (beat 0) must be accented louder than offbeat (beat 1)
+		const double blockBeats = (static_cast<double>(block) / static_cast<double>(sr)) * (120.0 / 60.0);
+		const float downbeatPeak = deck->synthesizeMetronomeBlock(clickBuf.data(), block, 0.0, blockBeats, sr, 4);
+		QVERIFY2(downbeatPeak > 0.35f, qPrintable(QStringLiteral("Downbeat click too quiet: %1").arg(downbeatPeak)));
+
+		// Let downbeat decay before beat 1
+		for (int i = 1; i < 40; ++i)
+		{
+			deck->synthesizeMetronomeBlock(clickBuf.data(), block, blockBeats * i, blockBeats, sr, 4);
+		}
+		const float offbeatPeak = deck->synthesizeMetronomeBlock(clickBuf.data(), block, 1.0, blockBeats, sr, 4);
+		QVERIFY2(offbeatPeak > 0.15f, qPrintable(QStringLiteral("Offbeat click too quiet: %1").arg(offbeatPeak)));
+		QVERIFY2(downbeatPeak > offbeatPeak * 1.25f,
+			qPrintable(QStringLiteral("Expected downbeat accent > offbeat: %1 vs %2").arg(downbeatPeak).arg(offbeatPeak)));
+
+		// Disabled metronome outputs pure silence
+		deck->setMetronomeEnabled(false);
+		const float mutedPeak = deck->synthesizeMetronomeBlock(clickBuf.data(), block, 2.0, blockBeats, sr, 4);
+		QVERIFY(mutedPeak < 1e-6f);
+
+		// 3. Full RT audio path with 0 loops injects click into Master channel 0
+		deck->clearAll();
+		deck->setMetronomeGain(0.75f);
+		deck->setMetronomeEnabled(true);
+		Engine::mixer()->prepareMasterMix();
+		deck->processMidiBlockRT(block, 120.0, sr);
+		deck->processAudioBlockRT(nullptr, block, sr);
+		float masterPeak = 0.0f;
+		const auto& masterBuf = Engine::mixer()->mixerChannel(0)->m_buffer;
+		const auto chL = masterBuf.buffer(0);
+		for (f_cnt_t f = 0; f < block; ++f) { masterPeak = std::max(masterPeak, std::abs(chL[f])); }
+		QVERIFY2(masterPeak > 0.15f, qPrintable(QStringLiteral("Metronome missing in master mix: %1").arg(masterPeak)));
+		QCOMPARE(deck->currentBeatInBar(), 0);
+		QVERIFY(deck->beatFlash() > 0.5f);
+
+		// 4. XML round-trip persists metronome enabled & gain
+		QDomDocument doc(QStringLiteral("test"));
+		QDomElement root = doc.createElement(QStringLiteral("root"));
+		doc.appendChild(root);
+		deck->saveSettings(doc, root);
+		const QDomElement savedEl = root.firstChildElement(QStringLiteral("loopdeck"));
+		QVERIFY(!savedEl.isNull());
+
+		deck->clearAll();
+		QCOMPARE(deck->isMetronomeEnabled(), false);
+
+		deck->loadSettings(savedEl);
+		QCOMPARE(deck->isMetronomeEnabled(), true);
+		QVERIFY(std::abs(deck->metronomeGain() - 0.75f) < 0.02f);
+
+		deck->clearAll();
+	}
+
+	void testFlowRibbonAudioMidiExtractionAndWidget()
+	{
+		auto* ae = Engine::audioEngine();
+		auto* rec = ae->audioRecorder();
+		auto* deck = ae->loopDeck();
+		auto* song = Engine::getSong();
+		deck->clearAll();
+		deck->setDeckOpen(true);
+		deck->setTempoBpm(120.0);
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+
+		const sample_rate_t sr = ae->inputSampleRate() > 0 ? ae->inputSampleRate() : 48000;
+		const f_cnt_t block = 256;
+		rec->setRetroCaptureEnabled(true);
+		rec->setLatencyCompEnabled(false);
+
+		// Create an InstrumentTrack so MIDI flow extraction can auto-bind to it
+		auto* inst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(inst != nullptr);
+		inst->setName(QStringLiteral("FlowKeys"));
+
+		// Simulate 4 bars (16 beats = 8 seconds at 120 BPM):
+		// First 2 bars quiet audio, last 2 bars loud 330Hz audio + MIDI chord riff!
+		const size_t twoBarFrames = static_cast<size_t>(sr * 4); // 4.0 seconds = 2 bars at 120 BPM
+		const std::vector<SampleFrame> silence(static_cast<size_t>(block), SampleFrame{0.0f, 0.0f});
+		const auto tone = makeSineLoop(static_cast<size_t>(block), 330.0, sr, 0.65f);
+
+		const int twoBarBlocks = static_cast<int>(twoBarFrames / static_cast<size_t>(block));
+		for (int b = 0; b < twoBarBlocks; ++b)
+		{
+			deck->processMidiBlockRT(block, 120.0, sr);
+			rec->captureBlock(silence.data(), block);
+		}
+
+		const double riffStartBeat = deck->masterBeat();
+		for (int b = 0; b < twoBarBlocks; ++b)
+		{
+			if (b == 10)
+			{
+				deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOn, 0, 60, 108, nullptr, MidiEvent::Source::External));
+				deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOn, 0, 64, 102, nullptr, MidiEvent::Source::External));
+			}
+			else if (b == 80)
+			{
+				deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOff, 0, 60, 0, nullptr, MidiEvent::Source::External));
+				deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOff, 0, 64, 0, nullptr, MidiEvent::Source::External));
+				deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOn, 0, 67, 114, nullptr, MidiEvent::Source::External));
+			}
+			else if (b == 160)
+			{
+				deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOff, 0, 67, 0, nullptr, MidiEvent::Source::External));
+			}
+			deck->processMidiBlockRT(block, 120.0, sr);
+			rec->captureBlock(tone.data(), block);
+		}
+		const double riffEndBeat = deck->masterBeat();
+
+		// 1. AudioRecorder peak computation distinguishes quiet vs loud halves
+		std::vector<float> peaks;
+		QVERIFY(rec->computeRetrospectivePeaks(peaks, 64, static_cast<f_cnt_t>(twoBarFrames * 2)));
+		QCOMPARE(static_cast<int>(peaks.size()), 64);
+		float firstQuarterPeak = 0.0f;
+		float lastQuarterPeak = 0.0f;
+		for (int i = 0; i < 16; ++i) { firstQuarterPeak = std::max(firstQuarterPeak, peaks[static_cast<size_t>(i)]); }
+		for (int i = 48; i < 64; ++i) { lastQuarterPeak = std::max(lastQuarterPeak, peaks[static_cast<size_t>(i)]); }
+		QVERIFY2(firstQuarterPeak < 0.05f, qPrintable(QStringLiteral("Expected quiet start, got %1").arg(firstQuarterPeak)));
+		QVERIFY2(lastQuarterPeak > 0.45f, qPrintable(QStringLiteral("Expected loud end, got %1").arg(lastQuarterPeak)));
+
+		// 2. Capture frozen FlowSnapshot (8 bars) and verify both audio + MIDI present
+		const FlowSnapshot snap = deck->captureFlowSnapshot(8.0);
+		QVERIFY(snap.valid());
+		QVERIFY(!snap.audioFrames.empty());
+		QVERIFY(snap.midiNotes.size() >= 3);
+
+		// 3. Extract Audio loop from the loud 2-bar region (forced Audio = 0)
+		const double selStart = std::floor(riffStartBeat);
+		const double selEnd = std::min(snap.windowEndBeat, selStart + 8.0);
+		const uint32_t audioLoopId = deck->extractFlowToNewLoop(snap, selStart, selEnd, 0);
+		QVERIFY(audioLoopId != 0);
+		std::vector<AudioLoopLayer> aLayers;
+		QVERIFY(deck->getAudioLayers(audioLoopId, aLayers));
+		QCOMPARE(static_cast<int>(aLayers.size()), 1);
+		QVERIFY(aLayers[0].samples && aLayers[0].samples->size() > 10000);
+		QCOMPARE(deck->telemetry(audioLoopId).state, LoopTransportState::Playing);
+
+		// 4. Extract MIDI loop from the same region (forced MIDI = 1) -> auto-binds to FlowKeys!
+		const uint32_t midiLoopId = deck->extractFlowToNewLoop(snap, selStart, selEnd, 1);
+		QVERIFY(midiLoopId != 0);
+		LoopSlotConfig mCfg;
+		QVERIFY(deck->getLoopConfig(midiLoopId, mCfg));
+		QCOMPARE(mCfg.kind, LoopKind::Midi);
+		QCOMPARE(mCfg.instrumentTrack.data(), inst);
+		std::vector<MidiLoopLayer> mLayers;
+		QVERIFY(deck->getMidiLayers(midiLoopId, mLayers));
+		QCOMPARE(static_cast<int>(mLayers.size()), 1);
+		QVERIFY(mLayers[0].notes.size() >= 3);
+
+		// 5. Extract selection as a second layer on the existing audio loop
+		QVERIFY(deck->extractFlowToLoopLayer(audioLoopId, snap, selStart, selEnd));
+		QVERIFY(deck->getAudioLayers(audioLoopId, aLayers));
+		QCOMPARE(static_cast<int>(aLayers.size()), 2);
+
+		// 6. Verify FlowRibbonWidget + full LoopDeckView render cleanly (with optional PNG dump)
+		deck->setMetronomeEnabled(true);
+		gui::LoopDeckView view(deck);
+		view.resize(980, 520);
+		view.show();
+		QCoreApplication::processEvents();
+
+		auto* ribbon = view.findChild<gui::FlowRibbonWidget*>();
+		QVERIFY(ribbon != nullptr);
+		ribbon->setFrozenSnapshot(snap);
+		ribbon->setSelectionBeats(selStart, selEnd);
+		QCOMPARE(ribbon->isFrozen(), true);
+		QCOMPARE(ribbon->hasSelection(), true);
+		QCoreApplication::processEvents();
+
+		const QByteArray flowDump = qgetenv("OPENLOOPS_DUMP_LOOPDECK_FLOW_PNG");
+		if (!flowDump.isEmpty())
+		{
+			view.grab().save(QString::fromUtf8(flowDump));
+		}
+
+		ribbon->unfreeze();
+		QCOMPARE(ribbon->isFrozen(), false);
+		QCOMPARE(ribbon->hasSelection(), false);
+
+		view.hide();
+		deck->clearAll();
+		song->removeTrack(inst);
+		delete inst;
+		Q_UNUSED(riffEndBeat);
 	}
 };
 

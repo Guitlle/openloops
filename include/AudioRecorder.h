@@ -66,7 +66,7 @@ class LMMS_EXPORT AudioRecorder : public QObject
 public:
 	static constexpr size_t kDiskRingCapacity = 262144; // 2^18 frames (~5.46s @ 48 kHz)
 	static constexpr size_t kDiskRingMask = kDiskRingCapacity - 1;
-	static constexpr size_t kRetroRingCapacity = 1048576; // 2^20 frames (~21.8s @ 48 kHz / 23.8s @ 44.1 kHz)
+	static constexpr size_t kRetroRingCapacity = 2097152; // 2^21 frames (~43.7s @ 48 kHz / 47.5s @ 44.1 kHz)
 	static constexpr size_t kRetroRingMask = kRetroRingCapacity - 1;
 	static constexpr size_t kLiveOverviewBuckets = 256;
 
@@ -103,6 +103,7 @@ public:
 	void setRetroCaptureEnabled(bool enabled) noexcept;
 	bool isRetroCaptureEnabled() const noexcept;
 	double retroAvailableSeconds() const noexcept;
+	uint64_t retroWritePos() const noexcept { return m_retroWritePos.load(std::memory_order_acquire); }
 	void clearRetroBuffer() noexcept;
 
 	//! Loop-Recording Auto-Take Lanes: automatically split each loop cycle into sequential Take Lanes (1..N).
@@ -129,11 +130,20 @@ public:
 		const QString& outputDir = {});
 
 	//! Copy up to `requestedFrames` of recent audio from the rolling retrospective ring buffer into memory
-	//! (used by Loop Deck's Commit -2b/-4b/-8b without intermediate disk I/O).
+	//! (used by Loop Deck's Commit -2b/-4b/-8b and Flow Ribbon without intermediate disk I/O).
 	bool copyRetrospectiveFrames(
 		std::vector<SampleFrame>& out,
 		f_cnt_t requestedFrames,
 		sample_rate_t* outSampleRate = nullptr) const;
+
+	//! Lock-free peak envelope bins over the most recent `windowFrames` of the retrospective ring buffer
+	//! for live Flow Ribbon visualization (zero audio-thread stalls).
+	bool computeRetrospectivePeaks(
+		std::vector<float>& outPeaks,
+		size_t numBins,
+		f_cnt_t windowFrames,
+		sample_rate_t* outSampleRate = nullptr,
+		uint64_t* outEndWritePos = nullptr) const;
 
 	// ---- Recording lifecycle (call from main/control thread) ----
 	bool startRecording(

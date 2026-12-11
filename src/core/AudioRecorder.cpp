@@ -347,6 +347,60 @@ bool AudioRecorder::copyRetrospectiveFrames(
 	return true;
 }
 
+bool AudioRecorder::computeRetrospectivePeaks(
+	std::vector<float>& outPeaks,
+	size_t numBins,
+	f_cnt_t windowFrames,
+	sample_rate_t* outSampleRate,
+	uint64_t* outEndWritePos) const
+{
+	outPeaks.assign(numBins, 0.0f);
+	AudioEngine* ae = Engine::audioEngine();
+	const sample_rate_t sr = (ae && ae->inputSampleRate() > 0)
+		? ae->inputSampleRate()
+		: (m_sampleRate > 0 ? m_sampleRate : 44100);
+	if (outSampleRate) { *outSampleRate = sr; }
+
+	const uint64_t w = m_retroWritePos.load(std::memory_order_acquire);
+	if (outEndWritePos) { *outEndWritePos = w; }
+	if (numBins == 0 || windowFrames <= 0) { return false; }
+
+	const uint64_t maxSafe = static_cast<uint64_t>(kRetroRingCapacity - 16384);
+	const uint64_t avail = std::min<uint64_t>(w, maxSafe);
+	if (avail == 0) { return false; }
+
+	const uint64_t latencyShift = static_cast<uint64_t>(effectiveLatencyCompFrames(sr));
+	const uint64_t endPos = (avail > latencyShift) ? (w - latencyShift) : w;
+	const uint64_t usableAvail = (avail > latencyShift) ? (avail - latencyShift) : avail;
+	const uint64_t winU = static_cast<uint64_t>(windowFrames);
+	const uint64_t want = std::min<uint64_t>(usableAvail, winU);
+	if (want == 0) { return false; }
+
+	const uint64_t startIdx = endPos - want;
+	const uint64_t padLead = winU - want;
+	const double framesPerBin = static_cast<double>(winU) / static_cast<double>(numBins);
+	const uint64_t stride = std::max<uint64_t>(1u, static_cast<uint64_t>(framesPerBin / 64.0));
+
+	for (size_t b = 0; b < numBins; ++b)
+	{
+		const uint64_t binStart = static_cast<uint64_t>(static_cast<double>(b) * framesPerBin);
+		const uint64_t binEnd = std::min<uint64_t>(
+			winU, static_cast<uint64_t>(static_cast<double>(b + 1) * framesPerBin));
+		if (binEnd <= padLead || binEnd <= binStart) { continue; }
+
+		const uint64_t s0 = (binStart > padLead) ? (binStart - padLead) : 0u;
+		const uint64_t s1 = std::min<uint64_t>(want, binEnd - padLead);
+		float peak = 0.0f;
+		for (uint64_t i = s0; i < s1; i += stride)
+		{
+			const SampleFrame& sf = m_retroRing[static_cast<size_t>((startIdx + i) & kRetroRingMask)];
+			peak = std::max(peak, std::max(std::abs(sf[0]), std::abs(sf[1])));
+		}
+		outPeaks[b] = std::min(1.0f, peak);
+	}
+	return true;
+}
+
 RecordingResult AudioRecorder::dumpRetrospectiveCapture(
 	SampleTrack* targetTrack,
 	double maxSeconds,
