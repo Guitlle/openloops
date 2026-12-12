@@ -94,9 +94,16 @@ OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments
 
 ## EQ & Filters
 
-### `ParametricEq` — 8-Band Visual Parametric EQ
-* 8 independent bands (Bell, Low Shelf, High Shelf, Low Cut, High Cut, Notch) with interactive frequency response curve and off-RT-thread FFT spectrum analyzer.
-* Performance-optimized: bands start disabled by default and flat `0 dB` bands auto-bypass cleanly.
+### `ParametricEq` — 8-Band Dynamic & Mid/Side Visual Parametric EQ
+* **8 freely assignable bands** (Bell, Low Shelf, High Shelf, High Pass, Low Pass, Notch, Band Pass, and **Tilt Shelf**) with **12 / 24 / 36 / 48 dB/oct** slopes and interactive vector response curves.
+* **Per-Band Dynamic EQ:** Independent sidechain detector per band with **Range** (`-18..+18 dB` downward compression or upward expansion), **Threshold** (`-60..0 dB`), **Speed** (`Fast / Medium / Slow`), live animated dynamic gain ribbons on the graph, and a real-time dB reduction/expansion meter (`Shift+Wheel` on any node adjusts Dynamic Range directly).
+* **Per-Band Stereo Placement:** Route any band to **Stereo**, **Mid**, **Side**, **Left**, or **Right** (with `M`/`S`/`L`/`R` node badges and a dashed violet Side composite curve).
+* **Resonance Hunter (Solo Audition):** Hold `Alt+Drag` on any node — or toggle **Solo** — to audition only that band's isolated frequency slice while sweeping.
+* **Musical Pitch Ruler & Note Snap:** Bottom piano/octave strip (`C1..C9`), live nearest-note readout (`260.0 Hz · C4`), and `♪` Note-Snap (`Ctrl+Drag`) to lock frequencies to exact chromatic semitones.
+* **Modern Mixing Polish:** Global **Scale** (`-100..200%`, including full curve inversion), loudness-matched **Auto-Gain**, and an off-RT-thread Pre/Post FFT analyzer with **4.5 dB/oct Pink Tilt**, **Peak Hold**, and **Freeze**.
+* Performance-optimized: bands start disabled by default and flat static bands auto-bypass cleanly; legacy LMMS `Eq` remains available separately for classic presets and `.mmpz` compatibility.
+
+![OpenLoops Dynamic Visual Parametric EQ](images/parametric_eq.png)
 
 ### `AutoFilter` — Resonant ZDF SVF with Drive, LFO & Envelope Follower
 * Zero-Delay-Feedback State Variable Filter for warm analog sweeps, auto-wah, and rhythmic filter modulation.

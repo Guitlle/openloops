@@ -1,5 +1,5 @@
 /*
- * ParametricEqView.h - High-DPI vector interactive UI for Visual Parametric EQ
+ * ParametricEqView.h - High-DPI vector interactive UI for OpenLoops Dynamic Visual Parametric EQ
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -28,10 +28,26 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QLabel;
 class QPushButton;
 
 namespace lmms::gui
 {
+
+class DynamicGainMeter : public QWidget
+{
+	Q_OBJECT
+public:
+	explicit DynamicGainMeter(QWidget* parent = nullptr);
+
+	void setDynamicGainDb(float db);
+
+protected:
+	void paintEvent(QPaintEvent* event) override;
+
+private:
+	float m_dynDb = 0.0f;
+};
 
 class ParametricEqCanvas : public QWidget
 {
@@ -42,10 +58,20 @@ public:
 	int selectedBand() const { return m_selectedBand; }
 	void setSelectedBand(int idx);
 
+	void setShowPeakHold(bool on);
+	bool showPeakHold() const noexcept { return m_showPeakHold; }
+	void resetPeakHold();
+
+	void setSpectrumFrozen(bool frozen);
+	bool isSpectrumFrozen() const noexcept { return m_spectrumFrozen; }
+
 	static QColor bandColor(int idx);
+	static QString formatMusicalNote(double freqHz);
 
 signals:
 	void bandSelected(int idx);
+	void liveDynamicUpdated(float selectedBandDynDb);
+	void soloStateChanged();
 
 protected:
 	void paintEvent(QPaintEvent* event) override;
@@ -72,10 +98,14 @@ private:
 	int m_selectedBand = 2;
 	int m_hoveredBand = -1;
 	int m_draggingBand = -1;
+	bool m_altSoloDrag = false;
+	bool m_showPeakHold = true;
+	bool m_spectrumFrozen = false;
 	QTimer m_timer;
 
 	std::array<float, LockFreeSpectrumTap::kNumBins> m_preSmoothed{};
 	std::array<float, LockFreeSpectrumTap::kNumBins> m_postSmoothed{};
+	std::array<float, LockFreeSpectrumTap::kNumBins> m_peakHold{};
 };
 
 class ParametricEqView : public EffectControlDialog
@@ -83,6 +113,7 @@ class ParametricEqView : public EffectControlDialog
 	Q_OBJECT
 public:
 	explicit ParametricEqView(ParametricEqControls* controls);
+	~ParametricEqView() override;
 
 private slots:
 	void selectBand(int idx);
@@ -94,14 +125,32 @@ private:
 
 	std::array<QPushButton*, ParametricEqControls::kNumBands> m_bandButtons{};
 	QCheckBox* m_enableCheck = nullptr;
+	QPushButton* m_soloBtn = nullptr;
 	QComboBox* m_typeCombo = nullptr;
 	QComboBox* m_slopeCombo = nullptr;
+	QComboBox* m_stereoCombo = nullptr;
 	QDoubleSpinBox* m_freqSpin = nullptr;
+	QLabel* m_noteLabel = nullptr;
+	QPushButton* m_noteSnapBtn = nullptr;
 	QDoubleSpinBox* m_gainSpin = nullptr;
 	QDoubleSpinBox* m_qSpin = nullptr;
-	QDoubleSpinBox* m_outGainSpin = nullptr;
+
+	// Dynamic EQ inspector row
+	QDoubleSpinBox* m_dynRangeSpin = nullptr;
+	QDoubleSpinBox* m_dynThreshSpin = nullptr;
+	QComboBox* m_dynSpeedCombo = nullptr;
+	DynamicGainMeter* m_dynMeter = nullptr;
+	QLabel* m_autoGainReadout = nullptr;
+
+	// Top bar controls
 	QCheckBox* m_preSpecCheck = nullptr;
 	QCheckBox* m_postSpecCheck = nullptr;
+	QPushButton* m_tiltBtn = nullptr;
+	QPushButton* m_peakBtn = nullptr;
+	QPushButton* m_freezeBtn = nullptr;
+	QDoubleSpinBox* m_scaleSpin = nullptr;
+	QPushButton* m_autoGainBtn = nullptr;
+	QDoubleSpinBox* m_outGainSpin = nullptr;
 
 	int m_selectedBand = 2;
 	bool m_syncing = false;
