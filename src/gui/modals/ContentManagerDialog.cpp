@@ -20,12 +20,15 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
+#include <QMenu>
 #include <QPushButton>
+#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 
 #include "ClapManager.h"
 #include "Engine.h"
+#include "Vst3Manager.h"
 
 namespace lmms::gui
 {
@@ -43,21 +46,15 @@ ContentManagerDialog::ContentManagerDialog(QWidget* parent)
 	m_categoryFilter->addItem(tr("All Categories"), "");
 	m_categoryFilter->addItem(tr("SoundFonts"), "soundfont");
 	m_categoryFilter->addItem(tr("CLAP Plugins"), "clap_plugin");
+	m_categoryFilter->addItem(tr("VST3 Plugins"), "vst3_plugin");
 	m_categoryFilter->addItem(tr("Sample Packs"), "sample_pack");
 	topBar->addWidget(m_categoryFilter);
 
 	m_searchBox = new QLineEdit(this);
-	m_searchBox->setPlaceholderText(tr("Filter SoundFonts, CLAP synths, effects..."));
+	m_searchBox->setPlaceholderText(tr("Filter SoundFonts, CLAP/VST3 synths, effects..."));
 	topBar->addWidget(m_searchBox, 1);
 
-	auto* importBtn = new QPushButton(tr("Import .deb / .zip / .clap / .sf2..."), this);
-	importBtn->setToolTip(tr("Extract and install CLAP plugins (plus factory data) or SoundFonts from a local .deb, .zip, .tar.*, .clap, .sf2, or .sf3 file"));
-	connect(importBtn, &QPushButton::clicked, this, [this]() {
-		const QStringList files = QFileDialog::getOpenFileNames(
-			this,
-			tr("Import Plugin Package or SoundFont"),
-			QDir::homePath() + QStringLiteral("/Downloads"),
-			tr("Plugin Packages & SoundFonts (*.deb *.zip *.tar.gz *.tgz *.tar.xz *.tar.zst *.clap *.sf2 *.sf3);;All Files (*)"));
+	auto importFiles = [this](const QStringList& files) {
 		if (files.isEmpty()) { return; }
 
 		QStringList summary;
@@ -72,6 +69,10 @@ ContentManagerDialog::ContentManagerDialog(QWidget* parent)
 				for (const QString& c : res.installedClapFiles)
 				{
 					summary.append(tr("CLAP: %1").arg(QFileInfo(c).fileName()));
+				}
+				for (const QString& v : res.installedVst3Bundles)
+				{
+					summary.append(tr("VST3: %1").arg(QFileInfo(v).fileName()));
 				}
 				for (const QString& sf : res.installedSoundfonts)
 				{
@@ -92,7 +93,7 @@ ContentManagerDialog::ContentManagerDialog(QWidget* parent)
 		{
 			m_statusLabel->setText(tr("Imported %1 item(s).").arg(summary.size()));
 			QMessageBox::information(this, tr("Import Complete"),
-				tr("Imported into OpenLoops Studio:\n\n• %1\n\nNewly added CLAP instruments and effects are available immediately in the Instrument Plugins sidebar and Mixer → Add Effect.")
+				tr("Imported into OpenLoops Studio:\n\n• %1\n\nNewly added CLAP and VST3 instruments and effects are available immediately in the Instrument Plugins sidebar and Mixer → Add Effect.")
 					.arg(summary.join(QStringLiteral("\n• "))));
 		}
 		if (!errors.isEmpty())
@@ -101,19 +102,49 @@ ContentManagerDialog::ContentManagerDialog(QWidget* parent)
 			QMessageBox::warning(this, tr("Import Warning"), errors.join(QStringLiteral("\n")));
 		}
 		populateTable();
+	};
+
+	auto* importBtn = new QToolButton(this);
+	importBtn->setText(tr("Import Package..."));
+	importBtn->setPopupMode(QToolButton::MenuButtonPopup);
+	importBtn->setToolTip(tr("Extract and install CLAP/VST3 plugins (plus factory data) or SoundFonts from a local .deb, .zip, .tar.*, .7z, .clap, .vst3, .sf2, or .sf3 file"));
+	auto pickFiles = [this, importFiles]() {
+		importFiles(QFileDialog::getOpenFileNames(
+			this,
+			tr("Import Plugin Package or SoundFont"),
+			QDir::homePath() + QStringLiteral("/Downloads"),
+			tr("Plugin Packages & SoundFonts (*.deb *.zip *.tar.gz *.tgz *.tar.xz *.tar.zst *.7z *.clap *.vst3 *.sf2 *.sf3);;All Files (*)")));
+	};
+	connect(importBtn, &QToolButton::clicked, this, pickFiles);
+	auto* importMenu = new QMenu(importBtn);
+	importMenu->addAction(tr("Import package / plugin file..."), this, pickFiles);
+	importMenu->addAction(tr("Import VST3 bundle folder..."), this, [this, importFiles]() {
+		const QString dir = QFileDialog::getExistingDirectory(this, tr("Select a .vst3 Bundle Folder"),
+			QDir::homePath() + QStringLiteral("/Downloads"));
+		if (!dir.isEmpty()) { importFiles({dir}); }
 	});
+	importBtn->setMenu(importMenu);
 	topBar->addWidget(importBtn);
 
-	auto* rescanBtn = new QPushButton(tr("Rescan CLAP"), this);
-	rescanBtn->setToolTip(tr("Rescan ~/.clap, /usr/lib/clap, and OpenLoops plugin folders"));
+	auto* rescanBtn = new QPushButton(tr("Rescan Plugins"), this);
+	rescanBtn->setToolTip(tr("Rescan CLAP (~/.clap, /usr/lib/clap) and VST3 (~/.vst3, /usr/lib/vst3) folders plus OpenLoops plugin folders"));
 	connect(rescanBtn, &QPushButton::clicked, this, [this]() {
+		int clapCount = 0;
+		int vst3Count = 0;
 		if (auto* clapMgr = Engine::getClapManager())
 		{
 			clapMgr->addSearchPath(m_manager.clapDir());
 			clapMgr->scanPlugins();
-			m_statusLabel->setText(tr("CLAP scan complete: %1 plugin(s) discovered.")
-				.arg(clapMgr->plugins().size()));
+			clapCount = static_cast<int>(clapMgr->plugins().size());
 		}
+		if (auto* vst3Mgr = Engine::getVst3Manager())
+		{
+			vst3Mgr->addSearchPath(m_manager.vst3Dir());
+			vst3Mgr->scanPlugins();
+			vst3Count = static_cast<int>(vst3Mgr->plugins().size());
+		}
+		m_statusLabel->setText(tr("Plugin scan complete: %1 CLAP, %2 VST3 plugin(s) discovered.")
+			.arg(clapCount).arg(vst3Count));
 	});
 	topBar->addWidget(rescanBtn);
 	root->addLayout(topBar);

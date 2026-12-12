@@ -142,6 +142,178 @@
         "any": ""
       },
       "sha256": ""
+    },
+    {
+      "id": "vst3.chow_tape_model",
+      "name": "CHOW Tape Model (VST3)",
+      "category": "vst3_plugin",
+      "version": "2.11.4",
+      "license": "GPL-3.0",
+      "size_mb": 4.9,
+      "description": "Physical model of an analog reel-to-reel tape machine (hysteresis saturation, wow & flutter, tape loss) for warm, glued mixes.",
+      "homepage": "https://github.com/jatinchowdhury18/AnalogTapeModel",
+      "install_filename": "CHOWTapeModel.vst3",
+      "platform_urls": {
+        "linux_x86_64": "https://github.com/jatinchowdhury18/AnalogTapeModel/releases/download/v2.11.4/ChowTapeModel-Linux-x64-2.11.4.deb"
+      },
+      "platform_sha256": {
+        "linux_x86_64": "71aaae1c454ac83ac16b248d4cc99c12bf6d11452a87376fcb6b1e79060e3a5c"
+      },
+      "sha256": ""
+    },
+    {
+      "id": "vst3.byod",
+      "name": "BYOD — Build Your Own Distortion (VST3)",
+      "category": "vst3_plugin",
+      "version": "1.3.0",
+      "license": "GPL-3.0",
+      "size_mb": 21.2,
+      "description": "Modular guitar pedalboard: drag together amp sims, overdrives, fuzz, EQ, delay, chorus and neural amp models in any order.",
+      "homepage": "https://github.com/Chowdhury-DSP/BYOD",
+      "install_filename": "BYOD.vst3",
+      "platform_urls": {
+        "linux_x86_64": "https://github.com/Chowdhury-DSP/BYOD/releases/download/v1.3.0/BYOD-Linux-x64-1.3.0.deb"
+      },
+      "platform_sha256": {
+        "linux_x86_64": "c1803ae57b717bab04ef2072c10284bcb7d44fbe352d42645075b0c6875c9aeb"
+      },
+      "sha256": ""
+    },
+    {
+      "id": "vst3.aida_x",
+      "name": "AIDA-X Neural Amp Modeler (VST3)",
+      "category": "vst3_plugin",
+      "version": "1.1.0",
+      "license": "GPL-3.0",
+      "size_mb": 1.9,
+      "description": "Neural amp & pedal capture player (RTNeural) — loads AIDA-X / NAM-style .json amp models plus cabinet impulse responses.",
+      "homepage": "https://github.com/AidaDSP/AIDA-X",
+      "install_filename": "AIDA-X.vst3",
+      "platform_urls": {
+        "linux_x86_64": "https://github.com/AidaDSP/AIDA-X/releases/download/1.1.0/AIDA-X-1.1.0-linux-x86_64.tar.xz"
+      },
+      "platform_sha256": {
+        "linux_x86_64": "292b94f635e8adec95f23280fc94f1b6dd954b8a9440f3e51b7e9faa8bdbe543"
+      },
+      "sha256": ""
+    },
+    {
+      "id": "vst3.geonkick",
+      "name": "Geonkick Percussion Synth (VST3)",
+      "category": "vst3_plugin",
+      "version": "3.9.2",
+      "license": "GPL-3.0",
+      "size_mb": 3.6,
+      "description": "Percussion synthesizer for kicks, snares, claps, toms and hi-hats with layered oscillators/noise, envelopes and a 16-pad kit.",
+      "homepage": "https://github.com/Geonkick-Synthesizer/geonkick",
+      "install_filename": "Geonkick.vst3",
+      "platform_urls": {
+        "linux_x86_64": "https://github.com/Geonkick-Synthesizer/geonkick/releases/download/v3.9.2/GNULinux_binaries_v3.9.2_basic.zip"
+      },
+      "platform_sha256": {
+        "linux_x86_64": "20e9ada64a360bab70ff97b4b1b7ac3d0d56644e5d25bc20850783f1bf675780"
+      },
+      "sha256": ""
+    },
+    {
+      "id": "vst3.vaporizer2",
+      "name": "Vaporizer2 Hybrid Wavetable Synth (VST3)",
+      "category": "vst3_plugin",
+      "version": "3.5.0",
+      "license": "GPL-3.0",
+      "size_mb": 0.0,
+      "description": "Hybrid wavetable / additive / subtractive synthesizer with 1,000+ factory presets. No prebuilt Linux binary on GitHub yet — opens the project page (build via build_linux.sh or your distro/AUR package).",
+      "homepage": "https://github.com/VASTDynamics/Vaporizer2",
+      "install_filename": "Vaporizer2.vst3",
+      "platform_urls": {},
+      "platform_sha256": {},
+      "sha256": ""
+    },
+    {
+      "id": "vst3.sfizz",
+      "name": "sfizz SFZ Sampler (VST3)",
+      "category": "vst3_plugin",
+      "version": "1.2.3",
+      "license": "BSD-2-Clause",
+      "size_mb": 0.0,
+      "description": "Fast SFZ sample-library player for multisampled pianos, orchestral and drum kits. Linux builds are distributed via openSUSE Build Service / distro packages — opens the download page.",
+      "homepage": "https://sfz.tools/sfizz/downloads",
+      "install_filename": "sfizz.vst3",
+      "platform_urls": {},
+      "platform_sha256": {},
+      "sha256": ""
+    },
+    {
+      "id": "vst3.cardinal",
+      "name": "Cardinal Modular Synth (VST3)",
+      "category": "vst3_plugin",
+      "version": "26.02",
+      "license": "GPL-3.0",
+      "size_mb": 1062.3,
+      "description": "Self-contained virtual modular (VCV Rack based) with 1,300+ open-source modules — installs Cardinal, CardinalSynth and CardinalFX. Large download (~1 GB).",
+      "homepage": "https://github.com/DISTRHO/Cardinal",
+      "install_filename": "Cardinal.vst3",
+      "platform_urls": {
+        "linux_x86_64": "https://github.com/DISTRHO/Cardinal/releases/download/26.02/Cardinal-linux-x86_64-26.02.tar.gz"
+      },
+      "platform_sha256": {
+        "linux_x86_64": "657df0beeec04184de7359cbd3e173a36eeab78077e1e26da81405632f98ec25"
+      },
+      "sha256": ""
+    },
+    {
+      "id": "vst3.dpf_plugins",
+      "name": "DISTRHO DPF-Plugins Collection (VST3)",
+      "category": "vst3_plugin",
+      "version": "1.7",
+      "license": "ISC / GPL / LGPL (mixed)",
+      "size_mb": 9.4,
+      "description": "DISTRHO collection: 3-Band EQ & Splitter, Kars (Karplus-Strong synth), Nekobi (TB-303 style bass), MVerb, PingPongPan, Ma* reverb/bitcrush/pitch effects and more.",
+      "homepage": "https://github.com/DISTRHO/DPF-Plugins",
+      "install_filename": "MVerb.vst3",
+      "platform_urls": {
+        "linux_x86_64": "https://github.com/DISTRHO/DPF-Plugins/releases/download/v1.7/DPF-Plugins-v1.7-linux-x86_64.tar.xz"
+      },
+      "platform_sha256": {
+        "linux_x86_64": "8088e362f9f68fea179abe9f96b83fca07693224ffcf46837c24ff8b59b119cb"
+      },
+      "sha256": ""
+    },
+    {
+      "id": "vst3.lsp_plugins",
+      "name": "LSP Plugins (VST3)",
+      "category": "vst3_plugin",
+      "version": "1.2.37",
+      "license": "LGPL-3.0",
+      "size_mb": 36.9,
+      "description": "Linux Studio Plugins: 200+ mixing & mastering processors — parametric/graphic EQs, compressors, limiters, gates, multiband dynamics, convolution reverb, analyzers and samplers. Requires 7z (p7zip) to extract.",
+      "homepage": "https://lsp-plug.in/",
+      "install_filename": "lsp-plugins.vst3",
+      "platform_urls": {
+        "linux_x86_64": "https://github.com/lsp-plugins/lsp-plugins/releases/download/1.2.37/lsp-plugins-1.2.37-Linux-x86_64.7z"
+      },
+      "platform_sha256": {
+        "linux_x86_64": "bbdfbfce4591ea07e7ac9dac0b1aca8ea7ccf9d850aafbf9ac0a347a1340ee55"
+      },
+      "sha256": ""
+    },
+    {
+      "id": "vst3.zl_equalizer",
+      "name": "ZL Equalizer 2 (VST3)",
+      "category": "vst3_plugin",
+      "version": "1.4.2",
+      "license": "AGPL-3.0",
+      "size_mb": 10.3,
+      "description": "Dynamic equalizer with up to 16 bands, side-chain, mid/side & left/right processing and a real-time spectrum analyzer.",
+      "homepage": "https://github.com/ZL-Audio/ZLEqualizer",
+      "install_filename": "ZL Equalizer 2.vst3",
+      "platform_urls": {
+        "linux_x86_64": "https://github.com/ZL-Audio/ZLEqualizer/releases/download/1.4.2/ZL.Equalizer.2-1.4.2-Linux-x86-64.zip"
+      },
+      "platform_sha256": {
+        "linux_x86_64": "2484e7c6037c1e2d2409e5c6cc37c7ae4bbeadc8ec5ab6d1fbbb4084002a5963"
+      },
+      "sha256": ""
     }
   ]
 }

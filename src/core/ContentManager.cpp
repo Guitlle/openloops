@@ -1,5 +1,5 @@
 /*
- * ContentManager.cpp - Manifest-driven SoundFont, CLAP plugin & sample pack installer
+ * ContentManager.cpp - Manifest-driven SoundFont, CLAP/VST3 plugin & sample pack installer
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -13,6 +13,7 @@
 
 #include "ContentManager.h"
 
+#include <algorithm>
 #include <memory>
 
 #include <QCryptographicHash>
@@ -36,6 +37,7 @@
 #include "ClapManager.h"
 #include "ConfigManager.h"
 #include "Engine.h"
+#include "Vst3Manager.h"
 
 namespace lmms
 {
@@ -78,12 +80,14 @@ QString ContentManager::currentPlatformKey()
 
 QString ContentManager::soundfontDir() const { return m_baseDir + "/soundfonts"; }
 QString ContentManager::clapDir() const { return m_baseDir + "/clap"; }
+QString ContentManager::vst3Dir() const { return m_baseDir + "/vst3"; }
 QString ContentManager::samplePackDir() const { return m_baseDir + "/samples"; }
 
 QString ContentManager::targetDirForCategory(const QString& category) const
 {
 	if (category == "soundfont") { return soundfontDir(); }
 	if (category == "clap_plugin") { return clapDir(); }
+	if (category == "vst3_plugin") { return vst3Dir(); }
 	if (category == "sample_pack") { return samplePackDir(); }
 	return m_baseDir + "/other";
 }
@@ -239,6 +243,7 @@ bool isPackageArchiveName(const QString& fileName)
 		|| lower.endsWith(QStringLiteral(".tar.xz"))
 		|| lower.endsWith(QStringLiteral(".tar.zst"))
 		|| lower.endsWith(QStringLiteral(".tar.bz2"))
+		|| lower.endsWith(QStringLiteral(".7z"))
 		|| lower.endsWith(QStringLiteral(".tar"));
 }
 
@@ -391,7 +396,7 @@ bool ContentManager::installItem(const QString& id)
 					return;
 				}
 
-				const ImportResult imported = importLocalPackage(archivePath);
+				const ImportResult imported = importLocalPackage(archivePath, importKindsForCategory(item.category));
 				QFile::remove(archivePath);
 				if (!imported.ok)
 				{
@@ -401,6 +406,7 @@ bool ContentManager::installItem(const QString& id)
 
 				QStringList allFiles;
 				allFiles.append(imported.installedClapFiles);
+				allFiles.append(imported.installedVst3Bundles);
 				allFiles.append(imported.installedSoundfonts);
 				const QString primaryPath = !allFiles.isEmpty() ? allFiles.first() : QString();
 
@@ -482,6 +488,16 @@ bool ContentManager::uninstallItem(const QString& id)
 		if (auto* clapMgr = Engine::getClapManager())
 		{
 			clapMgr->scanPlugins();
+		}
+	}
+	const bool touchedVst3 = category == "vst3_plugin"
+		|| std::any_of(pathsToRemove.cbegin(), pathsToRemove.cend(),
+			[](const QString& p) { return p.endsWith(QStringLiteral(".vst3"), Qt::CaseInsensitive); });
+	if (touchedVst3)
+	{
+		if (auto* vst3Mgr = Engine::getVst3Manager())
+		{
+			vst3Mgr->scanPlugins();
 		}
 	}
 
@@ -567,9 +583,42 @@ bool extractDebTo(const QString& debPath, const QString& stagingDir)
 	return runCommand(QStringLiteral("bsdtar"), {QStringLiteral("-xf"), dataArchive, QStringLiteral("-C"), stagingDir});
 }
 
+bool isElfFile(const QString& path)
+{
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly)) { return false; }
+	return f.read(4) == QByteArray("\x7f" "ELF", 4);
+}
+
+//! True if @p path is a VST3 bundle containing a binary for this CPU's Linux
+//! architecture (Contents/<arch>-linux/*.so), or a legacy flat ELF .vst3 file.
+bool hasLinuxVst3Binary(const QString& path)
+{
+	const QFileInfo fi(path);
+	if (fi.isFile()) { return isElfFile(path); }
+	if (!fi.isDir()) { return false; }
+#if defined(__aarch64__)
+	const QString archDir = QStringLiteral("aarch64-linux");
+#elif defined(__i386__)
+	const QString archDir = QStringLiteral("i386-linux");
+#else
+	const QString archDir = QStringLiteral("x86_64-linux");
+#endif
+	const QDir binDir(path + QStringLiteral("/Contents/") + archDir);
+	return binDir.exists() && !binDir.entryList({QStringLiteral("*.so")}, QDir::Files).isEmpty();
+}
+
 } // namespace
 
-ContentManager::ImportResult ContentManager::importLocalPackage(const QString& filePath)
+unsigned ContentManager::importKindsForCategory(const QString& category)
+{
+	if (category == "clap_plugin") { return ImportClap | ImportSoundfonts; }
+	if (category == "vst3_plugin") { return ImportVst3; }
+	if (category == "soundfont") { return ImportSoundfonts; }
+	return ImportAll;
+}
+
+ContentManager::ImportResult ContentManager::importLocalPackage(const QString& filePath, unsigned kinds)
 {
 	ImportResult res;
 	const QFileInfo fi(filePath);
@@ -618,10 +667,43 @@ ContentManager::ImportResult ContentManager::importLocalPackage(const QString& f
 		}
 	};
 
-	// Direct single-file imports (.clap, .sf2, .sf3)
+	auto installVst3Entry = [&](const QFileInfo& entry) {
+		QDir().mkpath(vst3Dir());
+		const QString dst = vst3Dir() + "/" + entry.fileName();
+		if (entry.isDir())
+		{
+			QDir(dst).removeRecursively();
+			if (copyDirectoryRecursive(entry.absoluteFilePath(), dst))
+			{
+				res.installedVst3Bundles.append(dst);
+			}
+		}
+		else
+		{
+			// Legacy flat single-file .vst3 (.so renamed)
+			QFile::remove(dst);
+			if (QFile::copy(entry.absoluteFilePath(), dst))
+			{
+				QFile::setPermissions(dst, QFile::permissions(entry.absoluteFilePath())
+					| QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+				res.installedVst3Bundles.append(dst);
+			}
+		}
+	};
+
+	// Direct single-file / bundle imports (.clap, .vst3, .sf2, .sf3)
 	if (lower.endsWith(QStringLiteral(".clap")))
 	{
 		installClapEntry(fi);
+	}
+	else if (lower.endsWith(QStringLiteral(".vst3")))
+	{
+		if (!hasLinuxVst3Binary(fi.absoluteFilePath()))
+		{
+			res.error = QStringLiteral("%1 does not contain a Linux VST3 binary").arg(fi.fileName());
+			return res;
+		}
+		installVst3Entry(fi);
 	}
 	else if (lower.endsWith(QStringLiteral(".sf2")) || lower.endsWith(QStringLiteral(".sf3")))
 	{
@@ -629,7 +711,7 @@ ContentManager::ImportResult ContentManager::importLocalPackage(const QString& f
 	}
 	else
 	{
-		// Archive / package extraction (.deb, .zip, .tar.*)
+		// Archive / package extraction (.deb, .zip, .tar.*, .7z)
 		QTemporaryDir staging;
 		if (!staging.isValid())
 		{
@@ -654,32 +736,58 @@ ContentManager::ImportResult ContentManager::importLocalPackage(const QString& f
 			extracted = runCommand(QStringLiteral("tar"), {QStringLiteral("-xf"), fi.absoluteFilePath(), QStringLiteral("-C"), staging.path()})
 				|| runCommand(QStringLiteral("bsdtar"), {QStringLiteral("-xf"), fi.absoluteFilePath(), QStringLiteral("-C"), staging.path()});
 		}
+		else if (lower.endsWith(QStringLiteral(".7z")))
+		{
+			const QString outArg = QStringLiteral("-o") + staging.path();
+			extracted = runCommand(QStringLiteral("7z"), {QStringLiteral("x"), QStringLiteral("-y"), outArg, fi.absoluteFilePath()})
+				|| runCommand(QStringLiteral("7za"), {QStringLiteral("x"), QStringLiteral("-y"), outArg, fi.absoluteFilePath()})
+				|| runCommand(QStringLiteral("7zr"), {QStringLiteral("x"), QStringLiteral("-y"), outArg, fi.absoluteFilePath()})
+				|| runCommand(QStringLiteral("bsdtar"), {QStringLiteral("-xf"), fi.absoluteFilePath(), QStringLiteral("-C"), staging.path()});
+		}
 		else
 		{
-			res.error = QStringLiteral("Unsupported package format: %1 (expected .deb, .zip, .tar.*, .clap, .sf2, or .sf3)").arg(fi.fileName());
+			res.error = QStringLiteral("Unsupported package format: %1 (expected .deb, .zip, .tar.*, .7z, .clap, .vst3, .sf2, or .sf3)").arg(fi.fileName());
 			return res;
 		}
 
 		if (!extracted)
 		{
-			res.error = QStringLiteral("Failed to extract package: %1 (ensure dpkg-deb/ar/tar/unzip is installed)").arg(fi.fileName());
+			res.error = QStringLiteral("Failed to extract package: %1 (ensure dpkg-deb/ar/tar/unzip/7z is installed)").arg(fi.fileName());
 			return res;
 		}
 
-		// Recursively collect any *.clap, *.sf2, *.sf3 inside the extracted tree
+		// Recursively collect any *.clap, *.vst3, *.sf2, *.sf3 inside the extracted tree
+		QStringList vst3BundlePrefixes;
 		QDirIterator it(staging.path(), QDir::AllEntries | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
 		while (it.hasNext())
 		{
 			it.next();
 			const QFileInfo entry = it.fileInfo();
+			const QString entryPath = entry.absoluteFilePath();
+
+			// Skip anything nested inside an already-installed VST3 bundle
+			const bool insideBundle = std::any_of(vst3BundlePrefixes.cbegin(), vst3BundlePrefixes.cend(),
+				[&entryPath](const QString& prefix) { return entryPath.startsWith(prefix); });
+			if (insideBundle) { continue; }
+
 			const QString nameLower = entry.fileName().toLower();
-			if (nameLower.endsWith(QStringLiteral(".clap")))
+			if (nameLower.endsWith(QStringLiteral(".vst3")))
 			{
-				installClapEntry(entry);
+				// Never descend into a bundle looking for other plugin kinds
+				if (entry.isDir()) { vst3BundlePrefixes.append(entryPath + "/"); }
+				// Ignore Windows/macOS-only bundles shipped in multi-platform archives
+				if ((kinds & ImportVst3) && hasLinuxVst3Binary(entryPath))
+				{
+					installVst3Entry(entry);
+				}
+			}
+			else if (nameLower.endsWith(QStringLiteral(".clap")))
+			{
+				if (kinds & ImportClap) { installClapEntry(entry); }
 			}
 			else if (entry.isFile() && (nameLower.endsWith(QStringLiteral(".sf2")) || nameLower.endsWith(QStringLiteral(".sf3"))))
 			{
-				installSoundfontEntry(entry);
+				if (kinds & ImportSoundfonts) { installSoundfontEntry(entry); }
 			}
 		}
 
@@ -709,9 +817,9 @@ ContentManager::ImportResult ContentManager::importLocalPackage(const QString& f
 		}
 	}
 
-	if (res.installedClapFiles.isEmpty() && res.installedSoundfonts.isEmpty())
+	if (res.installedClapFiles.isEmpty() && res.installedVst3Bundles.isEmpty() && res.installedSoundfonts.isEmpty())
 	{
-		res.error = QStringLiteral("No .clap plugins or .sf2/.sf3 SoundFonts were found inside %1").arg(fi.fileName());
+		res.error = QStringLiteral("No .clap / .vst3 plugins or .sf2/.sf3 SoundFonts were found inside %1").arg(fi.fileName());
 		return res;
 	}
 
@@ -724,6 +832,19 @@ ContentManager::ImportResult ContentManager::importLocalPackage(const QString& f
 			for (const QString& clapFile : res.installedClapFiles)
 			{
 				clapMgr->scanPluginFile(clapFile);
+			}
+		}
+	}
+
+	// Same for VST3 bundles (crash-isolated subprocess probe, results cached)
+	if (!res.installedVst3Bundles.isEmpty())
+	{
+		if (auto* vst3Mgr = Engine::getVst3Manager())
+		{
+			vst3Mgr->addSearchPath(vst3Dir());
+			for (const QString& bundle : res.installedVst3Bundles)
+			{
+				vst3Mgr->scanBundle(bundle);
 			}
 		}
 	}
@@ -748,6 +869,14 @@ void ContentManager::applyPostInstallHooks(const ContentItem& item, const QStrin
 		{
 			clapMgr->addSearchPath(clapDir());
 			clapMgr->scanPluginFile(destPath);
+		}
+	}
+	else if (item.category == "vst3_plugin")
+	{
+		if (auto* vst3Mgr = Engine::getVst3Manager())
+		{
+			vst3Mgr->addSearchPath(vst3Dir());
+			vst3Mgr->scanBundle(destPath);
 		}
 	}
 }

@@ -30,7 +30,7 @@ struct LMMS_EXPORT ContentItem
 {
 	QString id;
 	QString name;
-	QString category; // "soundfont", "clap_plugin", "sample_pack"
+	QString category; // "soundfont", "clap_plugin", "vst3_plugin", "sample_pack"
 	QString version;
 	QString license;
 	QString description;
@@ -68,6 +68,7 @@ public:
 	QString baseDir() const { return m_baseDir; }
 	QString soundfontDir() const;
 	QString clapDir() const;
+	QString vst3Dir() const;
 	QString samplePackDir() const;
 	QString targetDirForCategory(const QString& category) const;
 
@@ -89,14 +90,28 @@ public:
 		bool ok = false;
 		QString error;
 		QStringList installedClapFiles;
+		QStringList installedVst3Bundles;
 		QStringList installedSoundfonts;
 		QStringList installedDataDirs;
 	};
 
-	// Install / Uninstall / Local package import (.deb, .zip, .tar.*, .clap, .sf2, .sf3)
+	//! Which plugin/content kinds to pick out of an extracted package
+	enum ImportKind : unsigned
+	{
+		ImportClap = 1u << 0,
+		ImportVst3 = 1u << 1,
+		ImportSoundfonts = 1u << 2,
+		ImportAll = ImportClap | ImportVst3 | ImportSoundfonts
+	};
+	//! Catalog items only install the format they advertise (e.g. a "vst3_plugin"
+	//! .deb that also ships a .clap installs just the VST3 bundle)
+	static unsigned importKindsForCategory(const QString& category);
+
+	// Install / Uninstall / Local package import
+	// (.deb, .zip, .tar.*, .7z, .clap, .vst3 bundle, .sf2, .sf3)
 	bool installItem(const QString& id);
 	bool uninstallItem(const QString& id);
-	ImportResult importLocalPackage(const QString& filePath);
+	ImportResult importLocalPackage(const QString& filePath, unsigned kinds = ImportAll);
 
 signals:
 	void catalogLoaded(int itemCount);

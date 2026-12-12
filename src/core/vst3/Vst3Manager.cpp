@@ -138,6 +138,8 @@ QStringList Vst3Manager::defaultSearchPaths()
 	const QString home = QDir::homePath();
 	const QStringList standardLinuxPaths = {
 		home + QStringLiteral("/.vst3"),
+		// Bundles installed by the OpenLoops Content Manager
+		home + QStringLiteral("/.local/share/openloops/vst3"),
 		QStringLiteral("/usr/local/lib/vst3"),
 		QStringLiteral("/usr/lib/vst3"),
 		QStringLiteral("/usr/lib/x86_64-linux-gnu/vst3"),

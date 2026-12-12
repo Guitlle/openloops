@@ -28,6 +28,7 @@
 #include "ConfigManager.h"
 #include "ContentManager.h"
 #include "Engine.h"
+#include "Vst3Manager.h"
 
 using namespace lmms;
 
@@ -299,6 +300,157 @@ private slots:
 		QVERIFY(!mgrReloaded.isInstalled("test.clap_suite"));
 		QVERIFY(!QFileInfo::exists(clapA));
 		QVERIFY(!QFileInfo::exists(clapB));
+	}
+
+	void starterCatalogHasVst3Items()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		ContentManager mgr(tmp.path());
+		QVERIFY(mgr.loadCatalogFromFile(QStringLiteral(OPENLOOPS_CATALOG_PATH)));
+
+		const QStringList ids = {
+			"vst3.chow_tape_model", "vst3.byod", "vst3.aida_x", "vst3.geonkick", "vst3.vaporizer2",
+			"vst3.sfizz", "vst3.cardinal", "vst3.dpf_plugins", "vst3.lsp_plugins", "vst3.zl_equalizer"
+		};
+		for (const QString& id : ids)
+		{
+			const ContentItem* item = mgr.findItem(id);
+			QVERIFY2(item != nullptr, qPrintable(id));
+			QCOMPARE(item->category, QString("vst3_plugin"));
+			QVERIFY(!item->homepage.isEmpty());
+#if !defined(_WIN32) && !defined(__APPLE__)
+			// Homepage-only items (no prebuilt Linux binary) must not advertise a hash
+			if (item->hasDirectDownload()) { QCOMPARE(item->sha256.size(), 64); }
+#endif
+		}
+		QCOMPARE(mgr.targetDirForCategory("vst3_plugin"), mgr.vst3Dir());
+		QCOMPARE(ContentManager::importKindsForCategory("vst3_plugin"), unsigned(ContentManager::ImportVst3));
+	}
+
+	void installVst3ArchiveAndUninstall()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString srcBundle = QCoreApplication::applicationDirPath() + "/vst3_test_plugins/openloops_test_vst3.vst3";
+		const QString srcClap = QCoreApplication::applicationDirPath() + "/clap_test_plugins/openloops_test_clap.clap";
+		QVERIFY(QFileInfo(srcBundle).isDir());
+		QVERIFY(QFileInfo::exists(srcClap));
+
+		// Archive layout like DPF/AIDA-X releases: a Linux VST3 bundle + a CLAP sibling,
+		// plus a Windows-only bundle that must be ignored
+		const QString pkgRoot = tmp.path() + "/archive_root/TestSuite-1.0";
+		QVERIFY(QDir().mkpath(pkgRoot));
+		QCOMPARE(QProcess::execute("cp", {"-a", srcBundle, pkgRoot + "/TestVst3Synth.vst3"}), 0);
+		QVERIFY(QFile::copy(srcClap, pkgRoot + "/TestVst3Synth.clap"));
+		QVERIFY(QDir().mkpath(pkgRoot + "/WinOnly.vst3/Contents/x86_64-win"));
+		{
+			QFile f(pkgRoot + "/WinOnly.vst3/Contents/x86_64-win/WinOnly.vst3");
+			QVERIFY(f.open(QIODevice::WriteOnly));
+			f.write("MZ-not-a-linux-binary");
+		}
+
+		const QString tgzPath = tmp.path() + "/vst3-suite-1.0.tar.gz";
+		QCOMPARE(QProcess::execute("tar", {"-czf", tgzPath, "-C", tmp.path() + "/archive_root", "."}), 0);
+		const QString tgzSha = sha256File(tgzPath);
+
+		const QString platKey = ContentManager::currentPlatformKey();
+		QJsonArray items;
+		items.append(QJsonObject{
+			{"id", "test.vst3_suite"},
+			{"name", "Test VST3 Suite"},
+			{"category", "vst3_plugin"},
+			{"version", "1.0.0"},
+			{"license", "MIT"},
+			{"install_filename", "TestVst3Synth.vst3"},
+			{"platform_urls", QJsonObject{{platKey, QUrl::fromLocalFile(tgzPath).toString()}}},
+			{"platform_sha256", QJsonObject{{platKey, tgzSha}}}
+		});
+
+		auto* vst3Mgr = Engine::getVst3Manager();
+		QVERIFY(vst3Mgr != nullptr);
+		vst3Mgr->setCacheFilePath(tmp.path() + "/vst3_cache.json");
+		vst3Mgr->setScannerExecutable(QCoreApplication::applicationDirPath() + "/../openloops-vst3-scanner");
+
+		const QString installRoot = tmp.path() + "/openloops_vst3_install";
+		ContentManager mgr(installRoot);
+		QVERIFY(mgr.loadCatalogFromJson(QJsonDocument(QJsonObject{{"items", items}}).toJson()));
+
+		Engine::getClapManager()->clear();
+		QSignalSpy okSpy(&mgr, &ContentManager::installFinished);
+		QSignalSpy failSpy(&mgr, &ContentManager::installFailed);
+		QVERIFY(mgr.installItem("test.vst3_suite"));
+		QVERIFY(okSpy.wait(15000));
+		QCOMPARE(failSpy.count(), 0);
+		QVERIFY(mgr.isInstalled("test.vst3_suite"));
+
+		const QString installedBundle = mgr.vst3Dir() + "/TestVst3Synth.vst3";
+		QVERIFY(QFileInfo(installedBundle).isDir());
+		QVERIFY(QFileInfo(installedBundle + "/Contents/x86_64-linux/openloops_test_vst3.so").isExecutable());
+		// Category filter: the CLAP sibling and the Windows-only bundle are not installed
+		QVERIFY(!QFileInfo::exists(mgr.clapDir() + "/TestVst3Synth.clap"));
+		QVERIFY(!QFileInfo::exists(mgr.vst3Dir() + "/WinOnly.vst3"));
+		QCOMPARE(mgr.installedPath("test.vst3_suite"), installedBundle);
+
+		// Plugin was scanned immediately into the VST3 manager
+		QVERIFY(vst3Mgr->getPluginInfo("A1B2C3D4E5F647899012345678900001") != nullptr);
+
+		// Direct .vst3 bundle-folder import (manual import path)
+		{
+			ContentManager importMgr(tmp.path() + "/openloops_vst3_direct");
+			const auto res = importMgr.importLocalPackage(srcBundle);
+			QVERIFY2(res.ok, qPrintable(res.error));
+			QCOMPARE(res.installedVst3Bundles.size(), 1);
+			const auto bad = importMgr.importLocalPackage(pkgRoot + "/WinOnly.vst3");
+			QVERIFY(!bad.ok);
+		}
+
+		ContentManager mgrReloaded(installRoot);
+		QVERIFY(mgrReloaded.isInstalled("test.vst3_suite"));
+		QVERIFY(mgrReloaded.uninstallItem("test.vst3_suite"));
+		QVERIFY(!QFileInfo::exists(installedBundle));
+		vst3Mgr->addSearchPath(mgr.vst3Dir());
+		vst3Mgr->scanPlugins();
+		// Remaining discovery may still find the plugin elsewhere (e.g. ~/.vst3), but never in the removed dir
+		if (const auto* info = vst3Mgr->getPluginInfo("A1B2C3D4E5F647899012345678900001"))
+		{
+			QVERIFY(!QString::fromStdString(info->bundlePath).startsWith(mgr.vst3Dir()));
+		}
+	}
+
+	//! Opt-in smoke test against real downloaded release archives (.deb/.zip/.tar.xz/.7z).
+	//! Set OPENLOOPS_VST3_SMOKE_DIR to a folder containing catalog downloads to run it.
+	void importRealVst3ReleaseArchives()
+	{
+		const QString smokeDir = qEnvironmentVariable("OPENLOOPS_VST3_SMOKE_DIR");
+		if (smokeDir.isEmpty()) { QSKIP("OPENLOOPS_VST3_SMOKE_DIR not set"); }
+
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		auto* vst3Mgr = Engine::getVst3Manager();
+		QVERIFY(vst3Mgr != nullptr);
+		vst3Mgr->setCacheFilePath(tmp.path() + "/vst3_cache.json");
+		vst3Mgr->setScannerExecutable(QCoreApplication::applicationDirPath() + "/../openloops-vst3-scanner");
+
+		ContentManager mgr(tmp.path() + "/smoke_install");
+		const QFileInfoList archives = QDir(smokeDir).entryInfoList(QDir::Files, QDir::Name);
+		QVERIFY(!archives.isEmpty());
+		for (const QFileInfo& fi : archives)
+		{
+			const auto res = mgr.importLocalPackage(fi.absoluteFilePath(), ContentManager::ImportVst3);
+			QVERIFY2(res.ok, qPrintable(fi.fileName() + ": " + res.error));
+			QVERIFY2(!res.installedVst3Bundles.isEmpty(), qPrintable(fi.fileName()));
+			qInfo().noquote() << fi.fileName() << "->" << res.installedVst3Bundles.join(", ");
+		}
+
+		size_t discovered = 0;
+		for (const auto& [id, info] : vst3Mgr->plugins())
+		{
+			if (QString::fromStdString(info.bundlePath).startsWith(mgr.vst3Dir())) { ++discovered; }
+		}
+		qInfo() << "Discovered VST3 classes from smoke archives:" << discovered;
+		QVERIFY(discovered >= static_cast<size_t>(archives.size()));
 	}
 };
 
