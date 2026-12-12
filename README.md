@@ -14,9 +14,20 @@ OpenLoops aims to be a fast, modern, scriptable open-source evolution of LMMS's 
 
 1. **Lean Qt 6 / C++20 Core & `.olp` Projects:** Strips ~70k+ LOC of legacy plugins, bundled LADSPA suites, Qt 5 compatibility, Wine/VST2 bridges, and redundant submodules from LMMS `master`, using `.olp` as the default format with one-way LMMS `.mmp`/`.mmpz` import.
 2. **Bitwig-Style Inline Modulators & FoxDot-Inspired MIDI FX:** Collapsible per-track **`MOD`** drawer (LFO, Macro, Env Follower, Step Seq, Random) with glowing **`⊕`** click-drag mapping onto any knob or Mixer Fader, live cyan/amber knob arcs, and native non-destructive **`CLAP_EVENT_PARAM_MOD`**; plus a stackable 7-device **`MIDI FX`** rack (`Scale Lock`, `Chord & Strum`, `Arpeggiator`, `Probability & Humanize`, `Note Echo`, `Stutter`, `Follow Track`) with `When` cycle gates and 1-click **Bake to MIDI**.
-3. **Global 100-Step Undo/Redo, Polymetric Pattern Editor & Groove Designer:** Unified 100-step session undo/redo with toolbar pill & dockable `Undo History` panel (`Ctrl+Shift+H`), modern vector step sequencer with per-track polymeter (`1..128` steps), polyrhythm, global swing, inline Step Graph Editor, and the 8-style **Rhythm & Groove Designer**.
-4. **RT-Safe Audio Recording, Comping & Clip Editor:** Live multi-backend capture with zero-restart Input Device hot-swap (ALSA/JACK/PortAudio/SDL), Take Lanes & Swipe Comping, Auto-Crossfades, Auto Punch-In/Out, Retrospective Capture, audible Bar 1 Count-In, WSOLA Time-Stretch/Pitch-Shift, Transient Auto-Slice, and unified 100-step undoable Audio Clip Editor.
-5. **Native CLAP Hosting, Preset Browser, DAG PDC & Scriptability:** Built-in CLAP instrument & effect hosting with searchable `CLAP_PRESET_DISCOVERY` / `.clapstate` Preset Selector, full-graph DAG PDC & Aux 3/4 sidechain sends, non-destructive **Track Freeze**, 1-click **Content & Plugin Manager**, plus local JSON-RPC 2.0 (`openloops-rpc`), `openloops-cli`, and zero-dependency Python live-coding SDK (`python/openloops.py`).
+3. **Live Performance Loop Deck, Flow Ribbon & Polar Layer Grid:** Opt-in, zero-overhead live audio & MIDI looper with circular Phase Rings, peelable overdub layers (movable between loops and live-editable in the Audio Editor), **Flow Ribbon** rolling idea capture with intact overlapping section tags and **Align as Played** extraction to any Loop or Song Track, concentric **Polar Layer Grid** (`Polar Sync`) for drag-to-slip layer alignment, Latched States mapped 1-to-1 to live-linked **Song Editor Virtual Pattern** rows, Momentary FX (`Fill`, `Wash`, `Tape Stop`), MIDI footswitch gestures, and distraction-free **Stage Mode (`F11`)** with Silent Tuner.
+4. **Global 100-Step Undo/Redo, Polymetric Pattern Editor & Groove Designer:** Unified 100-step session undo/redo with toolbar pill & dockable `Undo History` panel (`Ctrl+Shift+H`), modern vector step sequencer with per-track polymeter (`1..128` steps), polyrhythm, global swing, inline Step Graph Editor, and the 8-style **Rhythm & Groove Designer**.
+5. **Dedicated Mixer `IN` Strip, RT-Safe Recording, Comping & Clip Editor:** Pinned pre-capture **Mixer `IN` channel strip** (DC Offset Removal, Rumble HPF, Phase Invert, Gain, Direct Monitor, Auto + Custom Latency Offset, and full Input FX chain) paired with live **`IN` Monitor Pills** in Song Editor and Loop Deck; multi-backend zero-restart Input Device hot-swap (ALSA/JACK/PortAudio/SDL), Take Lanes & Swipe Comping, Auto-Crossfades, Auto Punch-In/Out, Retrospective Capture, audible Bar 1 Count-In, WSOLA Time-Stretch/Pitch-Shift, Transient Auto-Slice, and unified 100-step undoable Audio Clip Editor.
+6. **Native CLAP Hosting, Preset Browser, DAG PDC & Scriptability:** Built-in CLAP instrument & effect hosting with searchable `CLAP_PRESET_DISCOVERY` / `.clapstate` Preset Selector, full-graph DAG PDC & Aux 3/4 sidechain sends, non-destructive **Track Freeze**, 1-click **Content & Plugin Manager**, plus local JSON-RPC 2.0 (`openloops-rpc`), `openloops-cli`, and zero-dependency Python live-coding SDK (`python/openloops.py`).
+
+## Screenshots
+
+### Live Performance Loop Deck (Flow Ribbon, Overlapping State Tags & Polar Layer Grid)
+![OpenLoops Studio Loop Deck](docs/images/loop_deck.png)
+
+### Song Editor Virtual Pattern Rows & Pinned Mixer `IN` Pre-Capture Strip
+| Song Editor Virtual Pattern States & `IN` Pill | Mixer Pinned `IN` Strip & Input FX Chain |
+| :---: | :---: |
+| ![Song Editor Loop States](docs/images/loop_state_song.png) | ![Mixer Input Strip](docs/images/mixer_input_strip.png) |
 
 ## Curated Built-in Plugins (37)
 
@@ -42,9 +53,9 @@ Or extract the portable `.tar.gz` archive (uses your system Qt 6 & audio librari
 | :--- | :--- |
 | [CHANGELOG.md](CHANGELOG.md) | Complete list of new plugins, workflow tools, engine upgrades, and fixes since forking LMMS |
 | [docs/PLUGINS.md](docs/PLUGINS.md) | Reference guide for all 37 built-in instruments, effects, parameters, PDC, and Aux 3/4 sidechain support |
-| [docs/WORKFLOWS.md](docs/WORKFLOWS.md) | Producer guide: Inline Modulators, MIDI FX Rack, Global 100-Step Undo, Pattern Editor, Groove Designer, live recording & comping, Audio Clip Tools, Automation, Track Freeze, Sidechain & CLAP |
+| [docs/WORKFLOWS.md](docs/WORKFLOWS.md) | Producer guide (with screenshots): Loop Deck, Flow Ribbon & Polar Grid, Mixer `IN` Strip, Inline Modulators, MIDI FX Rack, Global 100-Step Undo, Pattern Editor, Groove Designer, live recording & comping, Audio Clip Tools, Automation, Track Freeze, Sidechain & CLAP |
 | [docs/CLI_AND_SCRIPTING.md](docs/CLI_AND_SCRIPTING.md) | Full `openloops-cli`, Python live-coding SDK (`python/openloops.py`), examples (`python/examples/`), and JSON-RPC 2.0 protocol reference |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Developer guide: Qt 6 / C++20 build, 32-suite headless CTest workflow, RT-safety rules, DAG PDC, Linux packaging, and plugin authoring |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Developer guide: Qt 6 / C++20 build, 34-suite headless CTest workflow, RT-safety rules, Loop Deck & Input DSP subsystems, DAG PDC, Linux packaging, and plugin authoring |
 
 ## Building & Testing (Qt 6 + C++20)
 
@@ -90,7 +101,7 @@ See [docs/CLI_AND_SCRIPTING.md](docs/CLI_AND_SCRIPTING.md) and runnable scripts 
 
 * **`v0.1.0-alpha.1`:** Initial lean Qt 6 / C++20 fork, native CLAP host, 8-band Visual `ParametricEq`, full-graph DAG PDC, Track Freeze, Groove Designer, Content Manager, and `openloops-rpc` / `openloops-cli` / Python SDK.
 * **`v0.1.0-alpha.2`:** **37 curated built-in plugins**, **Pattern Editor Overhaul**, **RT-safe Live Audio Recording, Comping & Audio Clip Editor**, **pure `QSplitter`/`QTabWidget` Studio Workspace & Wayland polish**, **Automation Tier 1 & 2**, **Piano Roll Slide & Slice**, and **automated Linux AppImage & `.tar.gz` release packaging** (29/29 CTest suites).
-* **`main` (`v0.1.0-alpha.3` in progress):** **Bitwig-Style Inline Modulator System** (LFO, Macro, Env Follower, Step Seq, Random, live cyan/amber knob & fader rings, native `CLAP_EVENT_PARAM_MOD`, `track.mod`), **Global 100-Step Undo/Redo & Dockable `Undo History`**, **FoxDot-Inspired Stackable MIDI FX Rack & Bake-to-MIDI**, **CLAP Preset Browser & 1-Click Starter Catalog**, **8-style Groove Designer**, **`DrumRack` Per-Pad Mixer Routing**, **`LOMM (OTT)` 9 Factory Presets**, **60 fps Automation polish**, and **`.olp` default project format** (**32/32** CTest suites green, 0 compiler warnings). Next up: VST3 host adapter, Clang `-DWANT_RTSAN=ON` CI verification, and macOS/Windows release packaging.
+* **`main` (`v0.1.0-alpha.3` in progress):** **Live Performance Loop Deck** (circular Phase Rings, Flow Ribbon with overlapping section tags & Align-as-Played extraction to any Loop or Song Track, concentric Polar Layer Grid, Latched States ↔ Song Editor Virtual Pattern rows, Momentary FX, Stage Mode & Silent Tuner, MIDI footswitch gestures), **Pinned Mixer `IN` Pre-Capture Strip & Live Monitor Pills** (DC removal, HPF, Phase, Input FX chain, Latency Comp), **Bitwig-Style Inline Modulator System** (LFO, Macro, Env Follower, Step Seq, Random, live cyan/amber knob & fader rings, native `CLAP_EVENT_PARAM_MOD`, `track.mod`), **Global 100-Step Undo/Redo & Dockable `Undo History`**, **FoxDot-Inspired Stackable MIDI FX Rack & Bake-to-MIDI**, **CLAP Preset Browser & 1-Click Starter Catalog**, **8-style Groove Designer**, **`DrumRack` Per-Pad Mixer Routing**, **`LOMM (OTT)` 9 Factory Presets**, **60 fps Automation polish**, and **`.olp` default project format** (**34/34** CTest suites green, 0 compiler warnings). Next up: VST3 host adapter, Clang `-DWANT_RTSAN=ON` CI verification, and macOS/Windows release packaging.
 * **`v0.2.0-alpha.1`:** Self-contained `.olp` project bundles and expanded multi-track comping workflows.
 
 ## License & Attribution

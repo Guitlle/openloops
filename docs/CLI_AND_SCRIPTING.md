@@ -177,6 +177,7 @@ with Studio() as s:
 * `P[0, 2, 4]` — composable scale-degree pattern with `+ int`, `+ (0, 2, 4)` chord lacing, `.reverse()`, `.rotate()`, `.stutter()`, and `.in_scale(root, kind)`
 * `track.midifx` — fluent live MIDI FX rack proxy (`.scale()`, `.chord()`, `.arp()`, `.humanize()`, `.echo()`, `.stutter()`, `.follow()`, `.every(N, fx_type, ...)`, `.bake()`)
 * `track.mod` — fluent Bitwig-style inline modulator rack proxy (`.lfo()`, `.macro()`, `.env_follower()`, `.step()`, `.random()`, `.map(param, depth)`, `.unmap()`, `.set()`, `.remove()`, `.clear()`)
+* `s.loopdeck()` — live Loop Deck controller (`.status()`, `.add()`, `.remove()`, `.primary()`, `.mute()`, `.stop()`, `.undo_layer()`, `.commit_retro()`, `.set_layer()`, `.export_song()`, `.capture_state()`, `.recall_state()`, `.momentary()`, `.bind_midi()`)
 * `chord(root, quality="min7")` — `maj`, `min`, `dim`, `aug`, `sus2`, `sus4`, `maj7`, `min7`, `dom7`, `min9`, `maj9`
 * `euclid(pulses, steps, rotation=0)` — Bjorklund Euclidean step string (uppercase `X`, `!`, `*` in step strings apply 1.25× velocity accents)
 
@@ -199,5 +200,6 @@ Newline-delimited JSON-RPC 2.0 over a Unix domain stream socket (`AF_UNIX`, `SOC
 * **Tracks, Patterns & Automation:** `add_track`, `set_pattern`, `pattern_steps`, `list_params`, `set_param`, `set_track_mix`, `set_automation`, `list_groove_styles`, `generate_groove`, `freeze_track`, `unfreeze_track`
 * **MIDI FX Rack:** `list_midifx`, `add_midifx`, `set_midifx`, `remove_midifx`, `move_midifx`, `clear_midifx`, `bake_midifx`
 * **Inline Modulators:** `list_modulators`, `add_modulator`, `set_modulator`, `remove_modulator`, `map_modulator`, `unmap_modulator`, `clear_modulators`
+* **Live Loop Deck:** `loopdeck_status`, `loopdeck_add`, `loopdeck_remove`, `loopdeck_action`, `loopdeck_commit_retro`, `loopdeck_set_layer`, `loopdeck_export_song`, `loopdeck_state`, `loopdeck_momentary`, `loopdeck_bind_midi`
 * **Mixer & FX Chains:** `create_mixer_channel`, `list_mixer`, `set_mixer_channel`, `add_send`, `remove_send`, `add_effect`, `list_effects`, `set_effect_param`, `remove_effect`
 * **Recording, Comping & Audio:** `record_status`, `record_start`, `record_stop`, `record_split_take`, `record_dump_retro`, `track_arm`, `track_take_lanes`, `track_comp_take`, `clip_audio_tools`, `consolidate`

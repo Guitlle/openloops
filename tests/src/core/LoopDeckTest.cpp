@@ -694,6 +694,8 @@ private slots:
 		const QByteArray stageDump = qgetenv("OPENLOOPS_DUMP_STAGE_PNG");
 		if (!stageDump.isEmpty())
 		{
+			view.resize(1100, 500);
+			QCoreApplication::processEvents();
 			view.grab().save(QString::fromUtf8(stageDump));
 		}
 

@@ -132,7 +132,19 @@ Click the **`MOD`** pill in the top bar of any Instrument Track window (or progr
 
 ---
 
-## 5. Mixer, Aux 3/4 Sidechaining & Automatic DAG PDC
+## 5. Mixer, Dedicated Pre-Capture `IN` Strip, Aux 3/4 Sidechaining & Automatic DAG PDC
+
+### Dedicated Pre-Capture `IN` Strip & Live Monitor Pills
+OpenLoops Studio pins a dedicated **`IN`** channel strip on the far left of the Mixer (next to `Master`) so you can condition live microphone, guitar, or synth hardware input *before* it reaches Song recording, the Loop Deck, the Flow Ribbon, or live monitoring:
+
+![Mixer Pre-Capture IN Strip](images/mixer_input_strip.png)
+
+* **Channel Routing & Gain:** Choose `Stereo`, `Mono L`, `Mono R`, or `Mono Sum`, and trim **Input Gain** (`-24..+24 dB`) with a live stereo meter.
+* **Signal Conditioning:** One-click **DC Offset Removal (`DC`)**, **Rumble High-Pass Filter (`HPF`: Off / 40 / 80 / 120 Hz)**, and **Phase Invert (`Ø`)**.
+* **Direct Monitoring (`MON`):** Audition your conditioned + Input FX signal directly through Master (automatically skipped if an armed `SampleTrack` is already live-monitoring or during offline song export).
+* **Latency Compensation (`Lat Auto` + Custom `ms`):** Toggle automatic round-trip latency compensation and dial a custom fine latency offset (`-250..+250 ms`) persisted right in your `.olp` project.
+* **Pre-Capture Input FX Chain:** Click the `IN` strip to open its dedicated **Effects Chain** rack in the Mixer — insert `NoiseGate`, `ParametricEq`, `Compressor`, or any CLAP amp sim / preamp to shape the input signal before capture.
+* **Live `IN` Monitor Pill (Song Editor & Loop Deck):** Both the Song Editor toolbar and Loop Deck bar feature a compact **`IN [meter] MON`** pill — click **`MON`** to toggle direct monitoring from anywhere, or click **`IN`** / the live meter to jump straight to the Mixer `IN` strip.
 
 ### Mixer Strip Utilities
 Every mixer channel strip includes quick-access utilities:
@@ -172,7 +184,7 @@ Open via **`Tools → Content & Plugin Manager...`**:
 
 ## 7. Dockable & Tabbed Workspace, Layouts, Command Palette (`Ctrl+K`) & Live Telemetry
 
-* **Dockable & Tabbed Studio Panels:** All core studio editors (`Song Editor`, `Mixer`, `Piano Roll`, `Pattern Editor`, `Automation Editor`, `Undo History`, `Controller Rack`, `Project Notes`) run inside a native split-pane & tabbed workspace by default:
+* **Dockable & Tabbed Studio Panels:** All core studio editors (`Song Editor`, `Mixer`, `Piano Roll`, `Pattern Editor`, `Loop Deck`, `Automation Editor`, `Undo History`, `Controller Rack`, `Project Notes`) run inside a native split-pane & tabbed workspace by default:
   * **Drag to Split:** Drag any panel's slim title bar to the top, bottom, left, or right edge of another panel to split the workspace with a draggable divider.
   * **Drag to Tab:** Drop a panel onto the center of another panel to stack them with a clean top tab bar (for example, `Piano Roll | Automation Editor`).
   * **Float / Multi-Monitor:** Drag a panel outside the workspace, click its title-bar float button (`⧉`), or double-click its title bar to undock it onto another monitor; double-click or drag it back to re-dock.
@@ -193,3 +205,52 @@ Open via **`Tools → Content & Plugin Manager...`**:
   * **Master Peak / Clip Pill:** Shows live peak hold in dBFS and latches red on `CLIP`; click to reset.
   * **PDC Pill:** Shows total Master DAG PDC latency in milliseconds (hover for sample count, click to open Mixer).
   * **REC Pill:** Shows `ARMED`, `COUNT`, `WAIT IN`, or live `REC MM:SS` timer; click to open Audio Recorder & Editor.
+
+---
+
+## 8. Live Performance Loop Deck, Flow Ribbon & Virtual Pattern States
+
+Open the opt-in **Loop Deck** from **`View → Loop Deck`** (or `Ctrl+K → Loop Deck`). When the Loop Deck is closed and idle, its engine and capture ring consume zero audio-thread overhead — classic linear LMMS/OpenLoops workflows stay untouched.
+
+![OpenLoops Studio Loop Deck with Flow Ribbon and Polar Layer Grid](images/loop_deck.png)
+
+### Exclusive Transport & Built-In Metronome
+* **Exclusive Song ↔ Loop Deck Playback:** Starting live Loop Deck playback, recording, or recalling a State automatically stops Song Editor playback; pressing Play in the Song Editor automatically stops live Loop Deck slots while playing any Virtual Pattern State blocks arranged on the Song timeline.
+* **Tempo, Tap Tempo & Click:** Dial BPM directly, tap **`Tap`** in time, or toggle **`Click`** (right-click for Soft / Medium / Loud click level) with live bar/beat pulse dots and **`Locked`** or **`Free → Auto-BPM`** clock modes.
+
+### Audio & MIDI Loop Cards and Peelable Overdub Layers
+* **Circular Phase Rings:** Click any loop's Phase Ring to cycle **`Record → Play → Overdub`** quantized to `Free`, `1 Beat`, `1 Bar`, or `Cycle`. Drag the ring's phase handle to rotate phase non-destructively.
+* **Flexible Lengths & Polymeter:** Choose open-ended **`Auto`** length (adopts the exact bars you played) or fixed **`1–64` Bars** and polymetric cycles like **`7/16`**.
+* **Live-Synced Routing:** Route Audio loops to any **Mixer Channel** (live-synced as channels are added, removed, or renamed) and MIDI loops to any **Instrument Track**.
+* **Peelable Overdub Layers:** Every overdub pass lands as an independent layer (`L0`, `L1`, `L2`…) with instant mute dot, volume trim, **`↗` Open in Audio Editor** (live write-back with Global Undo), phase slip (`±1 Step` / Reset), reverse/half/double speed, **`Move Layer to Loop ▸`** (move to any compatible loop or split into a new loop with automatic State migration), and **`Split Layer to Song Track`**.
+* **Loop Inspector:** Select any loop card to adjust length, `1/2x`/`2x`/`Rev`, beat/step phase slip, `Sync` to master clock, Euclidean rhythmic **`Gate`**, **`Export to Song`** / **`Export Lanes`**, or toggle **`Polar Sync`**.
+
+### Flow Ribbon (Scrolling Idea Stream, Intact Overlapping Tags & Aligned Extraction)
+The **Flow Ribbon** continuously records up to **64 bars** of live Audio + MIDI history so you can jam freely without pressing Record and harvest your best takes afterward:
+* **Freeze, Zoom & Audition:** Drag across any bars (or click **`Freeze`**) to pause scrolling, mouse-wheel zoom and `Alt`/middle-drag pan across up to 64 bars, adjust snap (`Bar`, `Beat`, `1/8`, `1/16`, `Free`; hold `Shift` for finer snap), and press **`Space`** (or **`▶ Preview`**) to audition your selection in a seamless loop before extracting.
+* **Intact Overlapping Section Tags:** When you jam over Song Editor Virtual Pattern States (even irregular overlapping sections like an 8-bar `Verse` overlapped by a 2-bar `Fill`), the Flow Ribbon records each section as an intact color-coded span auto-packed into compact micro-rows above the waveform. Click any tag pill once to select its full span cleanly.
+* **Align as Played (`Align`):** Enabled by default — stores musical clock metadata with the rolling capture so extracting a phrase preserves its exact played phase inside loops (including placing a shorter 2-bar fill in-position inside a 4-bar or 8-bar loop with micro-faded edges) or drops it at its exact recorded Song timeline tick.
+* **Flexible Target Selector:** Choose where to send your selection directly from the Flow bar: **`→ New Loop`**, **`→ Layer: <Any Loop>`**, **`→ New Song Track`**, or **`→ Song: <Existing Audio/MIDI Track>`**, then click **`Extract`**.
+
+### Concentric Polar Layer Grid (`Polar Sync`)
+Click **`Polar Sync`** in the Loop Deck inspector to open the interactive **Polar Layer Grid**:
+* Each layer in the selected loop (`L0`, `L1`, `L2`…) is rendered as a concentric ring of polar cells lit by its real audio energy or MIDI hits, swept by a live radial playhead needle.
+* Switch grid resolution between **`Auto`**, **`Steps`**, **`Beats`**, and **`Bars`**.
+* **Drag any ring clockwise or counter-clockwise** to slip that layer's phase live by step/beat/bar (`Shift`-drag for fine 1/16th steps; **right-click** a ring to reset its phase to `0`).
+
+### Latched States, Momentary FX & Song Editor Virtual Pattern Rows
+* **States & Momentary FX:** Click **`+ New State`** to capture your current loop/layer mutes and transforms as a named section (`Intro`, `Verse`, `Chorus`, `Bridge`…). When you tweak layers on an active State, it highlights amber (`● Verse*`) and enables **`Save "Verse"`** to update it cleanly. Hold **`Fill`** (16th stutter), **`Wash`** (stereo shimmer swell), or **`Tape Stop`** (exponential brake + phase snap-back) for live performance transitions, or click **`MIDI Learn`** to bind hardware footswitches (`Tap` = Rec/Play/Overdub, `Double-Tap` = Stop, `Hold` = Undo Layer) and pads.
+* **Live-Linked Virtual Pattern Rows in Song Editor:** Every Loop Deck State automatically appears as its own **Virtual Pattern** row (`Intro`, `Verse`, `Chorus`…) in the Song Editor:
+
+![Loop Deck Virtual Pattern Rows in Song Editor](images/loop_state_song.png)
+
+  * Place, resize, trim, or duplicate State blocks just like standard Pattern clips — editing a State in the Loop Deck updates every block live, and renaming works two-way.
+  * **Exact Solo Routing:** Soloing a Virtual Pattern row plays only that State's Audio loops and referenced MIDI instruments (respecting explicit instrument mutes while silencing unrelated clips).
+  * **Right-Click Options:** Jump directly to **`Edit State in Loop Deck`**, or choose **`Unpack to Editable Tracks`** to convert any Virtual Pattern block into standard editable `SampleClip` / `MidiClip` blocks on normal tracks.
+
+### Distraction-Free Stage Mode (`F11`) & Silent Pitch Tuner
+Press **`F11`** (or click **`Stage`**) to switch the Loop Deck into full-focus **Stage Mode**:
+
+![OpenLoops Studio Loop Deck Stage Mode](images/loop_deck_stage.png)
+
+* Strips editing toolbars and expands the Phase Rings to **180 px** alongside a giant **`BAR · BEAT`** counter, BPM badge, **`NEXT: <STATE> >Xb`** quantized countdown, **`Click`** toggle, and a live off-RT **`Tuner`** (`A4 · +0¢`) reading directly from your audio input. Press **`F11`** or **`Esc`** to return to Studio Split view.

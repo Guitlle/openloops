@@ -6,6 +6,15 @@ All notable changes in **OpenLoops Studio** (forked from LMMS `master` / post-`1
 
 ## [Unreleased]
 
+### Live Performance Loop Deck, Flow Ribbon, Polar Layer Grid & Mixer `IN` Strip
+* **Opt-In RT-Safe Loop Deck (`LoopDeckEngine`, `LoopDeckView`, `PhaseRingWidget`):**
+  * Circular Phase Rings with quantized `Record → Play → Overdub`, open-ended `Auto` or `1–64` bar / polymetric (`7/16`) cycles, peelable overdub layers (mute, gain, reverse, half/double speed, live Audio Editor write-back with Global Undo, `Move Layer to Loop ▸` with State migration), Euclidean rhythmic Gate, built-in Metronome + Tap Tempo, live-synced Mixer channel & Instrument routing dropdowns, and exclusive Song Editor ↔ Loop Deck transport.
+  * **Flow Ribbon (`FlowRibbonWidget`):** Up to 64 bars of always-listening rolling Audio + MIDI history with freeze/zoom/pan, loopable audition preview (`Space`), intact overlapping Song section tag spans (`FlowTagSpan`) auto-packed into compact micro-rows, 1-click tag selection, **Align as Played** phase/tick preservation (including shorter phrases placed in-position inside longer loops), and flexible target extraction (`→ New Loop`, `→ Layer: <Any Loop>`, `→ New Song Track`, `→ Song: <Existing Track>`).
+  * **Concentric Polar Layer Grid (`PolarLayerGridWidget`):** Collapsible `Polar Sync` drawer displaying concentric energy/note rings per layer with live radial playhead needle, `Auto / Steps / Beats / Bars` grid, and drag-to-slip phase alignment (`Shift` fine step, right-click reset 0).
+  * **Latched States, Momentary FX, Virtual Pattern Song Rows & Stage Mode (`LoopStateTrack`, `LoopStateClip`):** Editable named States (`Save "<State>"`) mapped 1-to-1 to live-linked Virtual Pattern rows in the Song Editor (with exact Solo MIDI routing, two-way rename sync, and `Unpack to Editable Tracks`), Momentary FX (`Fill`, `Wash`, `Tape Stop`), MIDI Learn footswitch gestures, distraction-free **Stage Mode (`F11`)** with 180 px rings & Silent Pitch Tuner, `<loopdeck>` XML persistence, 10 JSON-RPC methods, and `Studio.loopdeck()` Python SDK.
+* **Dedicated Pre-Capture Mixer `IN` Strip & Live Monitor Pills (`MixerInputStrip`, `InputMonitorPill`, `AudioRecorder`):**
+  * Pinned `IN` channel strip on the far left of the Mixer with Stereo/Mono routing, Input Gain, **DC Offset Removal**, **Rumble HPF** (40/80/120 Hz), **Phase Invert (`Ø`)**, **Direct Monitor (`MON`)**, **Auto + Custom Latency Offset (ms)**, full pre-capture **Input FX Chain**, `<audioinput>` XML persistence, and live **`IN` Monitor Pills** in both the Song Editor and Loop Deck bars.
+
 ### Bitwig-Style Inline Modulator System
 * **RT-Safe Per-Track Modulator Engine (`ModulatorRack`, `ModulationRouter`, `AutomatableModel`):**
   * Additive, non-destructive multi-source modulation on `AutomatableModel` (linear and logarithmic scales, untouched `baseValue()`, automatic zipper-free `valueBuffer()` interpolation, and lock-free fast-path teardown with zero audio-thread allocations).
@@ -32,7 +41,7 @@ All notable changes in **OpenLoops Studio** (forked from LMMS `master` / post-`1
 * **`.olp` Project Format & In-App Floating Plugin Overlays:** Default `.olp` project format with one-way LMMS `.mmp`/`.mmpz` import (ignoring legacy `chordcreator`/`arpeggiator` tags cleanly) and in-app floating Instrument/FX overlays inside `StudioDockWorkspace`.
 * **Linux Audio Backend & Recording Hardening:** Filtered unpaced ALSA null sinks, automatic fallback across real backends without persisting `Dummy`, auto-reopen playback device, count-in race fix, off-RT metronome preload, and automatic mute of armed track while recording.
 * **Live-Coding Examples & Expanded RPC/CLI:** Added `python/examples/psytrance.py` (32-bar 142 BPM Full-On Psytrance track) alongside `python/examples/acid_jam.py`; exposed Pattern Editor targeting, FX chains, automation clips, and project save over RPC/CLI/SDK.
-* **Verification:** **32/32** headless CTest suites passing (100%) with **0 compiler warnings** under Qt 6 / C++20.
+* **Verification:** **34/34** headless CTest suites passing (100%) with **0 compiler warnings** under Qt 6 / C++20.
 
 ---
 
