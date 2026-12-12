@@ -38,6 +38,7 @@
 namespace lmms
 {
 
+class AutomationTrack;
 class TimePos;
 class TrackContainer;
 class Clip;
@@ -265,6 +266,20 @@ public:
 	
 	BoolModel* getMutedModel();
 
+	bool canOwnAutomationLanes() const
+	{
+		return m_type == Type::Instrument || m_type == Type::Sample;
+	}
+
+	bool automationLanesExpanded() const
+	{
+		return m_automationLanesExpanded;
+	}
+
+	void setAutomationLanesExpanded(bool expanded);
+	std::vector<AutomationTrack*> ownedAutomationTracks() const;
+	void notifyAutomationLanesChanged() { emit automationLanesChanged(); }
+
 public slots:
 	virtual void setName(const QString& newName);
 
@@ -316,6 +331,7 @@ protected:
 
 private:
 	bool m_mutedBeforeSolo;
+	bool m_automationLanesExpanded = false;
 
 	clipVector m_clips;
 
@@ -331,6 +347,7 @@ signals:
 	void nameChanged();
 	void clipAdded( lmms::Clip * );
 	void colorChanged();
+	void automationLanesChanged();
 } ;
 
 

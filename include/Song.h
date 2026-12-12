@@ -508,6 +508,7 @@ public:
 	bool hasLoopStateTracks() const noexcept { return m_loopStateTrackCount.load(std::memory_order_relaxed) > 0; }
 	bool hasSoloedLoopStateTrack() const noexcept { return m_hasSoloedLoopStateTrack.load(std::memory_order_relaxed); }
 	void updateLoopStateSoloState();
+	void notifyLastTouchedModelChanged(AutomatableModel* model) { emit lastTouchedModelChanged(model); }
 
 signals:
 	void projectLoaded();
@@ -524,6 +525,7 @@ signals:
 	void scaleListChanged(int index);
 	void keymapListChanged(int index);
 	void queuedPatternChanged(int patternIndex);
+	void lastTouchedModelChanged(lmms::AutomatableModel* model);
 } ;
 
 

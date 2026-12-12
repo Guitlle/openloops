@@ -19,11 +19,18 @@
 #include <QDomDocument>
 #include <QtTest>
 
+#include "AudioBusHandle.h"
 #include "AutomationClip.h"
 #include "AutomationTrack.h"
 #include "ClapControlBase.h"
 #include "ClapManager.h"
+#include "EffectChain.h"
 #include "Engine.h"
+#include "InstrumentSoundShaping.h"
+#include "InstrumentTrack.h"
+#include "PatternStore.h"
+#include "ProjectJournal.h"
+#include "SampleTrack.h"
 #include "Song.h"
 
 using namespace lmms;
@@ -346,6 +353,177 @@ private slots:
 		clip.deleteNodes({0, 48});
 		QCOMPARE(clip.getTimeMap().size(), 1);
 		QVERIFY(clip.getTimeMap().contains(192));
+	}
+
+	void testLastTouchedModelTracking()
+	{
+		AutomatableModel::setLastTouchedModel(nullptr);
+		QCOMPARE(AutomatableModel::lastTouchedModel(), nullptr);
+
+		FloatModel m1(0.2f, 0.0f, 1.0f, 0.01f, nullptr, QStringLiteral("Cutoff"));
+		FloatModel m2(0.5f, 0.0f, 1.0f, 0.01f, nullptr, QStringLiteral("Resonance"));
+
+		// Manual edit updates lastTouchedModel
+		m1.setValue(0.6f, false);
+		QCOMPARE(AutomatableModel::lastTouchedModel(), &m1);
+
+		// Automated playback update must NOT overwrite lastTouchedModel
+		m2.setValue(0.8f, true);
+		QCOMPARE(AutomatableModel::lastTouchedModel(), &m1);
+
+		// Manual edit on second model updates lastTouchedModel
+		m2.setValue(0.9f, false);
+		QCOMPARE(AutomatableModel::lastTouchedModel(), &m2);
+
+		// Destroying lastTouchedModel clears pointer safely
+		{
+			FloatModel temp(0.1f, 0.0f, 1.0f, 0.01f, nullptr, QStringLiteral("TempParam"));
+			temp.setValue(0.4f, false);
+			QCOMPARE(AutomatableModel::lastTouchedModel(), &temp);
+		}
+		QCOMPARE(AutomatableModel::lastTouchedModel(), nullptr);
+	}
+
+	void testCollapsibleLanesSongAndPattern()
+	{
+		auto* song = Engine::getSong();
+		auto* ps = Engine::patternStore();
+		QVERIFY(song != nullptr);
+		QVERIFY(ps != nullptr);
+
+		// 1. Song InstrumentTrack & SampleTrack owner discovery + sub-lane creation
+		auto* songInst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		auto* songSample = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(songInst != nullptr);
+		QVERIFY(songSample != nullptr);
+		songInst->setName(QStringLiteral("Lead Synth"));
+		songSample->setName(QStringLiteral("Vocals"));
+
+		QCOMPARE(AutomationClip::findOwnerTrackForModel(songInst->volumeModel()), static_cast<Track*>(songInst));
+		QCOMPARE(AutomationClip::findOwnerTrackForModel(&songInst->soundShaping()->getFilterCutModel()), static_cast<Track*>(songInst));
+		QCOMPARE(AutomationClip::findOwnerTrackForModel(songSample->volumeModel()), static_cast<Track*>(songSample));
+		// Global Song parameter has no owning Instrument/Sample track
+		QCOMPARE(AutomationClip::findOwnerTrackForModel(&song->tempoModel()), nullptr);
+
+		// Creating a lane attaches it as an expanded sub-lane under songInst
+		AutomationTrack* instLane = AutomationClip::ensureAutomationLaneForModel(songInst->volumeModel());
+		QVERIFY(instLane != nullptr);
+		QCOMPARE(instLane->trackContainer(), static_cast<TrackContainer*>(song));
+		QCOMPARE(instLane->ownerTrack(), static_cast<Track*>(songInst));
+		QVERIFY(instLane->isSubLane());
+		QCOMPARE(instLane->targetModel(), static_cast<AutomatableModel*>(songInst->volumeModel()));
+		QVERIFY(songInst->automationLanesExpanded());
+		QCOMPARE(songInst->ownedAutomationTracks().size(), size_t{1});
+		QCOMPARE(instLane->getClips().size(), size_t{1});
+
+		// Deduplication: calling again returns the exact same sub-lane
+		AutomationTrack* instLaneAgain = AutomationClip::ensureAutomationLaneForModel(songInst->volumeModel());
+		QCOMPARE(instLaneAgain, instLane);
+		QCOMPARE(songInst->ownedAutomationTracks().size(), size_t{1});
+
+		// Collapsing does NOT mute automation playback evaluation
+		auto* songClip = dynamic_cast<AutomationClip*>(instLane->getClips().front());
+		QVERIFY(songClip != nullptr);
+		songClip->putValue(TimePos(0), 25.0f, false, true);
+		songClip->putValue(TimePos(192), 175.0f, false, true);
+		songInst->setAutomationLanesExpanded(false);
+		QVERIFY(!songInst->automationLanesExpanded());
+		const auto songAutoVals = song->automatedValuesAt(TimePos(96), -1);
+		QVERIFY(songAutoVals.contains(songInst->volumeModel()));
+		QVERIFY(std::fabs(songAutoVals[songInst->volumeModel()] - 100.0f) < 1.0f);
+
+		// 2. PatternStore InstrumentTrack sub-lane creation + evaluation
+		auto* patInst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		QVERIFY(patInst != nullptr);
+		patInst->setName(QStringLiteral("Kick"));
+		QCOMPARE(AutomationClip::findOwnerTrackForModel(patInst->panningModel()), static_cast<Track*>(patInst));
+
+		AutomationTrack* patLane = AutomationClip::ensureAutomationLaneForModel(patInst->panningModel());
+		QVERIFY(patLane != nullptr);
+		QCOMPARE(patLane->trackContainer(), static_cast<TrackContainer*>(ps));
+		QCOMPARE(patLane->ownerTrack(), static_cast<Track*>(patInst));
+		QVERIFY(patLane->isSubLane());
+		QVERIFY(patInst->automationLanesExpanded());
+		QCOMPARE(patInst->ownedAutomationTracks().size(), size_t{1});
+
+		const int curPat = ps->currentPattern();
+		QVERIFY(curPat >= 0 && curPat < patLane->numOfClips());
+		auto* patClip = dynamic_cast<AutomationClip*>(patLane->getClip(curPat));
+		QVERIFY(patClip != nullptr);
+		QVERIFY(patClip->hasAutomation());
+		patClip->putValue(TimePos(0), -50.0f, false, true);
+		patClip->putValue(TimePos(192), 50.0f, false, true);
+		patInst->setAutomationLanesExpanded(false);
+		const auto patAutoVals = ps->automatedValuesAt(TimePos(96), curPat);
+		QVERIFY(patAutoVals.contains(patInst->panningModel()));
+		QVERIFY(std::fabs(patAutoVals[patInst->panningModel()] - 0.0f) < 1.0f);
+
+		// 3. Deleting parent track automatically removes its owned sub-lanes
+		QPointer<AutomationTrack> safeSongLane(instLane);
+		QPointer<AutomationTrack> safePatLane(patLane);
+		delete songInst;
+		delete songSample;
+		delete patInst;
+		QVERIFY(safeSongLane.isNull());
+		QVERIFY(safePatLane.isNull());
+	}
+
+	void testCollapsibleLanesXmlRoundTrip()
+	{
+		auto* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+
+		auto* origTrack = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(origTrack != nullptr);
+		origTrack->setName(QStringLiteral("Bassline"));
+
+		AutomationTrack* origLane = AutomationClip::ensureAutomationLaneForModel(origTrack->volumeModel());
+		QVERIFY(origLane != nullptr);
+		QVERIFY(origTrack->automationLanesExpanded());
+
+		// Serialize both tracks to XML
+		QDomDocument doc;
+		QDomElement root = doc.createElement("testcontainer");
+		doc.appendChild(root);
+		origTrack->saveState(doc, root);
+		origLane->saveState(doc, root);
+
+		// Delete originals (parent deletes owned sub-lane too)
+		QPointer<AutomationTrack> safeOrigLane(origLane);
+		delete origTrack;
+		QVERIFY(safeOrigLane.isNull());
+
+		// Recreate from XML and resolve IDs + owners
+		Track* restoredOwner = nullptr;
+		AutomationTrack* restoredLane = nullptr;
+		for (QDomElement el = root.firstChildElement(); !el.isNull(); el = el.nextSiblingElement())
+		{
+			Track* created = Track::create(el, song);
+			QVERIFY(created != nullptr);
+			if (created->type() == Track::Type::Instrument)
+			{
+				restoredOwner = created;
+			}
+			else if (created->type() == Track::Type::Automation)
+			{
+				restoredLane = dynamic_cast<AutomationTrack*>(created);
+			}
+		}
+		AutomationClip::resolveAllIDs();
+
+		QVERIFY(restoredOwner != nullptr);
+		QVERIFY(restoredLane != nullptr);
+		QCOMPARE(restoredLane->ownerTrack(), restoredOwner);
+		QVERIFY(restoredLane->isSubLane());
+		QVERIFY(restoredOwner->automationLanesExpanded());
+		QCOMPARE(restoredOwner->ownedAutomationTracks().size(), size_t{1});
+		QVERIFY(restoredLane->targetModel() != nullptr);
+		QCOMPARE(restoredLane->targetModel(), static_cast<AutomatableModel*>(dynamic_cast<InstrumentTrack*>(restoredOwner)->volumeModel()));
+
+		// Clean up
+		QPointer<AutomationTrack> safeRestoredLane(restoredLane);
+		delete restoredOwner;
+		QVERIFY(safeRestoredLane.isNull());
 	}
 };
 

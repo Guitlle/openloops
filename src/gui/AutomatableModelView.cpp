@@ -27,12 +27,15 @@
 
 #include "AutomatableModelView.h"
 #include "AutomationClip.h"
+#include "AutomationTrack.h"
+#include "AutomationTrackView.h"
 #include "ControllerConnectionDialog.h"
 #include "ControllerConnection.h"
 #include "embed.h"
 #include "GuiApplication.h"
 #include "KeyboardShortcuts.h"
 #include "MainWindow.h"
+#include "PatternStore.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "TextFloat.h"
@@ -88,7 +91,7 @@ void AutomatableModelView::addDefaultActions( QMenu* menu )
 	menu->addSeparator();
 
 	menu->addAction( embed::getIconPixmap( "automation" ),
-						AutomatableModel::tr( "Create &automation clip" ),
+						AutomatableModel::tr( "Show &automation lane" ),
 						amvSlots, SLOT(createAutomationClip()));
 
 	if (model->isLinked())
@@ -272,11 +275,18 @@ void AutomatableModelViewSlots::createAutomationClip()
 		}
 	}
 
-	if (auto* clip = AutomationClip::createAutomationClipForModel(m, startPos, clipLen))
+	if (AutomationTrack* lane = AutomationClip::ensureAutomationLaneForModel(m, nullptr, true, startPos, clipLen))
 	{
+		AutomationTrackView::revealAutomationLane(lane);
+		const QString editorName = (lane->trackContainer() == Engine::patternStore())
+			? AutomatableModel::tr("Pattern Editor")
+			: AutomatableModel::tr("Song Editor");
+		const QString where = lane->ownerTrack()
+			? AutomatableModel::tr("%1 (%2)").arg(lane->ownerTrack()->name(), editorName)
+			: editorName;
 		TextFloat::displayMessage(
-			AutomatableModel::tr("Automation Clip Created"),
-			AutomatableModel::tr("Added \"%1\" to Song Editor (drag nodes or midpoint handles inline)").arg(clip->name()),
+			AutomatableModel::tr("Automation Lane Ready"),
+			AutomatableModel::tr("Showing \"%1\" under %2 (drag nodes or curve handles inline)").arg(lane->name(), where),
 			embed::getIconPixmap("automation"), 2800);
 	}
 }

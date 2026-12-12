@@ -181,6 +181,8 @@ public:
 
 public slots:
 	void realignTracks();
+	void syncAutomationSubLanes();
+	void toggleAllAutomationLanes();
 	lmms::gui::TrackView * createTrackView( lmms::Track * _t );
 	void deleteTrackView( lmms::gui::TrackView * _tv );
 
@@ -230,6 +232,7 @@ private:
 	int m_maxTrackHeadWidth = -1;
 
 	RubberBand * m_rubberBand;
+	bool m_syncingSubLanes = false;
 
 signals:
 	void positionChanged( const lmms::TimePos & _pos );

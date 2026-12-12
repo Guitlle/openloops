@@ -286,6 +286,14 @@ void TrackOperationsWidget::updateMenu()
 		toMenu->addMenu(mixerMenu);
 	}
 
+	if (Track* track = m_trackView->getTrack(); track && track->canOwnAutomationLanes())
+	{
+		QMenu* autoMenu = AutomationTrackView::buildAddAutomationLaneMenu(track, toMenu);
+		autoMenu->setTitle(tr("Automation Lanes"));
+		autoMenu->setIcon(embed::getIconPixmap("automation", 16, 16));
+		toMenu->addMenu(autoMenu);
+	}
+
 	if (auto trackView = dynamic_cast<InstrumentTrackView*>(m_trackView))
 	{
 		if (auto* instTrack = dynamic_cast<InstrumentTrack*>(m_trackView->getTrack());

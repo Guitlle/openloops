@@ -65,6 +65,16 @@ public:
 		return &m_mixerChannelModel;
 	}
 
+	inline FloatModel* volumeModel()
+	{
+		return &m_volumeModel;
+	}
+
+	inline FloatModel* panningModel()
+	{
+		return &m_panningModel;
+	}
+
 	inline AudioBusHandle* audioBusHandle()
 	{
 		return &m_audioBusHandle;

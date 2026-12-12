@@ -28,23 +28,54 @@
 
 #include "TrackView.h"
 
+class QLabel;
+class QMenu;
+class QToolButton;
+
 namespace lmms
 {
 
+class AutomatableModel;
 class AutomationTrack;
+class Track;
 
 namespace gui
 {
 
+class TrackLabelButton;
 
 class AutomationTrackView : public TrackView
 {
+	Q_OBJECT
 public:
 	AutomationTrackView( AutomationTrack* at, TrackContainerView* tcv );
 	~AutomationTrackView() override = default;
 
 	void dragEnterEvent( QDragEnterEvent * _dee ) override;
 	void dropEvent( QDropEvent * _de ) override;
+
+	//! @brief Builds a popup menu for adding/revealing automation sub-lanes on an InstrumentTrack or SampleTrack
+	static QMenu* buildAddAutomationLaneMenu(Track* track, QWidget* parent);
+
+	//! @brief Reveals an AutomationTrack in Song Editor or Pattern Editor and scrolls it into view
+	static void revealAutomationLane(AutomationTrack* lane);
+
+	//! @brief One-click helper to automate the globally most-recently-tweaked parameter
+	static AutomationTrack* automateLastTouched(Track* preferredOwner = nullptr, QWidget* feedbackParent = nullptr);
+
+protected:
+	void paintEvent(QPaintEvent* pe) override;
+
+private slots:
+	void updateSubLaneAppearance();
+
+private:
+	static constexpr int SubLaneDefaultHeight = 48;
+
+	TrackLabelButton* m_tlb = nullptr;
+	QLabel* m_indentBadge = nullptr;
+	QToolButton* m_addLaneBtn = nullptr;
+	QToolButton* m_removeLaneBtn = nullptr;
 } ;
 
 

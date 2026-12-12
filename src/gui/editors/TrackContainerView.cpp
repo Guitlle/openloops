@@ -35,6 +35,7 @@
 #include "TrackContainer.h"
 #include "AudioEngine.h"
 #include "AutomationClip.h"
+#include "AutomationTrack.h"
 #include "DataFile.h"
 #include "MainWindow.h"
 #include "FileBrowser.h"
@@ -172,7 +173,20 @@ TrackView * TrackContainerView::addTrackView( TrackView * _tv )
 	m_scrollLayout->addWidget( _tv );
 	connect(this, &TrackContainerView::positionChanged,
 		_tv->getTrackContentWidget(), &TrackContentWidget::changePosition);
-	realignTracks();
+	if (Track* track = _tv->getTrack())
+	{
+		if (track->canOwnAutomationLanes())
+		{
+			connect(track, &Track::automationLanesChanged,
+				this, &TrackContainerView::syncAutomationSubLanes, Qt::UniqueConnection);
+		}
+		if (auto* at = dynamic_cast<AutomationTrack*>(track))
+		{
+			connect(at, &AutomationTrack::ownerTrackChanged,
+				this, &TrackContainerView::syncAutomationSubLanes, Qt::UniqueConnection);
+		}
+	}
+	syncAutomationSubLanes();
 	return( _tv );
 }
 
@@ -209,6 +223,65 @@ void TrackContainerView::moveTrackView( TrackView * trackView, int indexTo )
 	int indexFrom = m_trackViews.indexOf( trackView );
 	if ( indexFrom == indexTo ) { return; }
 
+	// Sub-lanes stay anchored inside their owner track's contiguous sub-lane block
+	if (auto* movingAt = dynamic_cast<AutomationTrack*>(trackView->getTrack());
+		movingAt && movingAt->isSubLane())
+	{
+		Track* owner = movingAt->ownerTrack();
+		int blockStart = -1;
+		int blockEnd = -1;
+		for (int i = 0; i < m_trackViews.size(); ++i)
+		{
+			if (auto* at = dynamic_cast<AutomationTrack*>(m_trackViews[i]->getTrack());
+				at && at->ownerTrack() == owner)
+			{
+				if (blockStart < 0) { blockStart = i; }
+				blockEnd = i;
+			}
+		}
+		if (blockStart < 0 || indexTo < blockStart || indexTo > blockEnd)
+		{
+			return;
+		}
+	}
+	else
+	{
+		// When moving a top-level track across another track that has sub-lanes,
+		// leap cleanly past that neighbor's sub-lane group so sub-lanes stay paired.
+		if (indexTo > indexFrom)
+		{
+			while (indexTo < m_trackViews.size() - 1)
+			{
+				auto* at = dynamic_cast<AutomationTrack*>(m_trackViews[indexTo]->getTrack());
+				if (at && at->isSubLane() && at->ownerTrack() != trackView->getTrack())
+				{
+					++indexTo;
+				}
+				else
+				{
+					break;
+				}
+			}
+		}
+		else if (indexTo < indexFrom)
+		{
+			while (indexTo > 0)
+			{
+				auto* at = dynamic_cast<AutomationTrack*>(m_trackViews[indexTo]->getTrack());
+				if (at && at->isSubLane())
+				{
+					--indexTo;
+				}
+				else
+				{
+					break;
+				}
+			}
+		}
+	}
+
+	if (indexFrom == indexTo) { return; }
+
 	PatternTrack::swapPatternTracks( trackView->getTrack(),
 			m_trackViews[indexTo]->getTrack() );
 
@@ -219,7 +292,7 @@ void TrackContainerView::moveTrackView( TrackView * trackView, int indexTo )
 
 	m_trackViews.move( indexFrom, indexTo );
 
-	realignTracks();
+	syncAutomationSubLanes();
 }
 
 
@@ -272,11 +345,128 @@ void TrackContainerView::realignTracks()
 {
 	for (const auto& trackView : m_trackViews)
 	{
-		trackView->show();
-		trackView->update();
+		if (auto* at = dynamic_cast<AutomationTrack*>(trackView->getTrack());
+			at && at->isSubLane())
+		{
+			const bool shouldShow = at->ownerTrack() && at->ownerTrack()->automationLanesExpanded();
+			trackView->setVisible(shouldShow);
+			if (shouldShow)
+			{
+				trackView->update();
+			}
+		}
+		else
+		{
+			trackView->show();
+			trackView->update();
+		}
 	}
 
 	emit tracksRealigned();
+}
+
+
+void TrackContainerView::syncAutomationSubLanes()
+{
+	if (m_syncingSubLanes) { return; }
+	m_syncingSubLanes = true;
+
+	// Build desired grouping: each non-sub-lane TrackView followed immediately by its owned AutomationTrackViews
+	QList<TrackView*> desired;
+	desired.reserve(m_trackViews.size());
+	QList<TrackView*> placedSubLanes;
+
+	for (TrackView* tv : m_trackViews)
+	{
+		if (!tv) { continue; }
+		auto* at = dynamic_cast<AutomationTrack*>(tv->getTrack());
+		if (at && at->isSubLane())
+		{
+			continue;
+		}
+		desired.push_back(tv);
+		Track* owner = tv->getTrack();
+		if (owner && owner->canOwnAutomationLanes())
+		{
+			for (TrackView* subTv : m_trackViews)
+			{
+				if (!subTv) { continue; }
+				if (auto* subAt = dynamic_cast<AutomationTrack*>(subTv->getTrack());
+					subAt && subAt->ownerTrack() == owner)
+				{
+					desired.push_back(subTv);
+					placedSubLanes.push_back(subTv);
+				}
+			}
+		}
+	}
+
+	// Preserve any sub-lane whose owner view has not yet been constructed
+	for (TrackView* tv : m_trackViews)
+	{
+		if (tv && !desired.contains(tv) && !placedSubLanes.contains(tv))
+		{
+			desired.push_back(tv);
+		}
+	}
+
+	if (desired != m_trackViews)
+	{
+		m_trackViews = desired;
+		for (int i = 0; i < m_trackViews.size(); ++i)
+		{
+			TrackView* tv = m_trackViews[i];
+			m_scrollLayout->removeWidget(tv);
+			m_scrollLayout->insertWidget(i, tv);
+			if (m_tc && tv->getTrack())
+			{
+				const auto& tracks = m_tc->tracks();
+				auto it = std::find(tracks.begin(), tracks.end(), tv->getTrack());
+				if (it != tracks.end())
+				{
+					const int curIdx = static_cast<int>(std::distance(tracks.begin(), it));
+					const int clampedTarget = std::clamp(i, 0, static_cast<int>(tracks.size()) - 1);
+					if (curIdx != clampedTarget)
+					{
+						m_tc->moveTrack(tv->getTrack(), clampedTarget);
+					}
+				}
+			}
+		}
+	}
+
+	m_syncingSubLanes = false;
+	realignTracks();
+}
+
+
+void TrackContainerView::toggleAllAutomationLanes()
+{
+	if (!m_tc) { return; }
+
+	bool anyExpanded = false;
+	bool anyWithLanes = false;
+	for (Track* track : m_tc->tracks())
+	{
+		if (track && track->canOwnAutomationLanes() && !track->ownedAutomationTracks().empty())
+		{
+			anyWithLanes = true;
+			if (track->automationLanesExpanded())
+			{
+				anyExpanded = true;
+			}
+		}
+	}
+	if (!anyWithLanes) { return; }
+
+	const bool targetExpanded = !anyExpanded;
+	for (Track* track : m_tc->tracks())
+	{
+		if (track && track->canOwnAutomationLanes() && !track->ownedAutomationTracks().empty())
+		{
+			track->setAutomationLanesExpanded(targetExpanded);
+		}
+	}
 }
 
 
@@ -321,6 +511,16 @@ void TrackContainerView::deleteTrackView( TrackView * _tv )
 	{
 		trackName = t->name();
 		t->saveState(savedTrack, savedTrack.content());
+		if (t->canOwnAutomationLanes())
+		{
+			for (AutomationTrack* subLane : t->ownedAutomationTracks())
+			{
+				if (subLane)
+				{
+					subLane->saveState(savedTrack, savedTrack.content());
+				}
+			}
+		}
 		recordUndo = !savedTrack.content().firstChildElement().isNull();
 	}
 
@@ -341,11 +541,17 @@ void TrackContainerView::deleteTrackView( TrackView * _tv )
 			label,
 			[safeTc, savedTrack, restoredPtr]() mutable {
 				if (!safeTc) { return; }
-				const QDomElement el = savedTrack.content().firstChildElement();
+				QDomElement el = savedTrack.content().firstChildElement();
 				if (el.isNull()) { return; }
-				Track* recreated = Track::create(el, safeTc.data());
+				Track* primary = nullptr;
+				while (!el.isNull())
+				{
+					Track* recreated = Track::create(el, safeTc.data());
+					if (!primary) { primary = recreated; }
+					el = el.nextSiblingElement();
+				}
 				AutomationClip::resolveAllIDs();
-				*restoredPtr = recreated;
+				*restoredPtr = primary;
 			},
 			[safeTc, safeView, restoredPtr]() {
 				if (!safeTc || !(*restoredPtr)) { return; }
@@ -384,6 +590,7 @@ const TrackView * TrackContainerView::trackViewAt( const int _y ) const
 
 	for (const auto& trackView : m_trackViews)
 	{
+		if (trackView->isHidden()) { continue; }
 		const int y_cnt1 = y_cnt;
 		y_cnt += trackView->height();
 		if (abs_y >= y_cnt1 && abs_y < y_cnt) { return trackView; }
@@ -583,7 +790,8 @@ unsigned int TrackContainerView::totalHeightOfTracks() const
 	unsigned int heightSum = 0;
 	for (auto & trackView : m_trackViews)
 	{
-		heightSum += trackView->getTrack()->getHeight();
+		if (trackView->isHidden()) { continue; }
+		heightSum += trackView->height();
 	}
 	return heightSum;
 }

@@ -32,23 +32,31 @@
 
 #include "AudioEngine.h"
 #include "AudioRecorder.h"
+#include "AutomationClip.h"
+#include "AutomationTrack.h"
+#include "AutomationTrackView.h"
 #include "ClipView.h"
 #include "ComboBoxModel.h"
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "GuiApplication.h"
 #include "InputMonitorPill.h"
+#include "InstrumentSoundShaping.h"
 #include "InstrumentTrack.h"
 #include "LoopDeck.h"
 #include "LoopDeckView.h"
 #include "LoopStateClip.h"
 #include "LoopStateTrack.h"
+#include "MainWindow.h"
 #include "MidiClip.h"
 #include "Mixer.h"
 #include "MixerChannelView.h"
 #include "MixerInputStrip.h"
 #include "MixerView.h"
 #include "Note.h"
+#include "PatternEditor.h"
+#include "PatternStore.h"
+#include "SampleTrack.h"
 #include "Song.h"
 #include "SongEditor.h"
 #include "TimePos.h"
@@ -571,6 +579,148 @@ private slots:
 		QCOMPARE(chCombo->count(), countBefore);
 
 		deck->clearAll();
+	}
+
+	void collapsibleAutomationLanesGui()
+	{
+		Song* song = Engine::getSong();
+		PatternStore* ps = Engine::patternStore();
+		SongEditorWindow* seWin = m_gui->songEditor();
+		PatternEditorWindow* peWin = m_gui->patternEditor();
+		QVERIFY(song != nullptr && ps != nullptr && seWin != nullptr && peWin != nullptr);
+
+		SongEditor* se = seWin->m_editor;
+		PatternEditor* pe = peWin->m_editor;
+
+		// ---- 1. Song Editor collapsible sub-lanes ----
+		song->clearProject();
+		QCoreApplication::processEvents();
+
+		auto* synthTrack = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		auto* audioTrack = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(synthTrack != nullptr && audioTrack != nullptr);
+		synthTrack->setName(QStringLiteral("Analog Lead"));
+		audioTrack->setName(QStringLiteral("Guitar Bus"));
+		QCoreApplication::processEvents();
+
+		// Tweak filter cutoff manually -> becomes lastTouchedModel -> 1-click automateLastTouched()
+		auto* cutoffModel = &synthTrack->soundShaping()->getFilterCutModel();
+		cutoffModel->setValue(1800.0f, false);
+		QCOMPARE(AutomatableModel::lastTouchedModel(), static_cast<AutomatableModel*>(cutoffModel));
+
+		AutomationTrack* cutoffLane = AutomationTrackView::automateLastTouched();
+		QVERIFY(cutoffLane != nullptr);
+		QCOMPARE(cutoffLane->ownerTrack(), static_cast<Track*>(synthTrack));
+		QCoreApplication::processEvents();
+
+		// Add a second lane (Volume) under synthTrack
+		AutomationTrack* volLane = AutomationClip::ensureAutomationLaneForModel(synthTrack->volumeModel());
+		QVERIFY(volLane != nullptr);
+		AutomationTrackView::revealAutomationLane(volLane);
+		QCoreApplication::processEvents();
+
+		// Shape interesting curves so visual preview looks realistic
+		if (auto* c1 = dynamic_cast<AutomationClip*>(cutoffLane->getClips().front()))
+		{
+			c1->applyShape(AutomationClip::ShapeType::RampUp, 1.0f, 0.15f, 0.9f, 0, 768);
+			c1->setCurveBend(TimePos(0), -0.45f);
+		}
+		if (auto* c2 = dynamic_cast<AutomationClip*>(volLane->getClips().front()))
+		{
+			c2->applyShape(AutomationClip::ShapeType::SidechainPump, 1.0f, 0.25f, 0.95f, 0, 768);
+		}
+
+		// Verify visual ordering in SongEditor: synthTrack is immediately followed by its 2 visible sub-lanes, THEN audioTrack!
+		const auto& seViews = se->trackViews();
+		int idxSynth = -1, idxCutoff = -1, idxVol = -1, idxAudio = -1;
+		for (int i = 0; i < seViews.size(); ++i)
+		{
+			Track* trk = seViews[i]->getTrack();
+			if (trk == synthTrack) { idxSynth = i; }
+			else if (trk == cutoffLane) { idxCutoff = i; }
+			else if (trk == volLane) { idxVol = i; }
+			else if (trk == audioTrack) { idxAudio = i; }
+		}
+		QVERIFY(idxSynth >= 0 && idxCutoff == idxSynth + 1 && idxVol == idxSynth + 2);
+		QVERIFY(idxAudio > idxVol);
+		QVERIFY(!seViews[idxCutoff]->isHidden());
+		QVERIFY(!seViews[idxVol]->isHidden());
+
+		// Optional screenshot of Song Editor with expanded collapsible lanes
+		const QString shotDir = qEnvironmentVariable("OPENLOOPS_AUTO_SCREENSHOT_DIR");
+		if (!shotDir.isEmpty())
+		{
+			if (auto* mw = m_gui->mainWindow()) { mw->resize(1280, 760); }
+			seWin->resize(1060, 320);
+			seWin->show();
+			QCoreApplication::processEvents();
+			seWin->grab().save(shotDir + QStringLiteral("/song_auto_lanes_preview.png"));
+		}
+
+		// Collapse via toggleAllAutomationLanes() -> both sub-lanes hide, parent tracks stay visible
+		se->toggleAllAutomationLanes();
+		QCoreApplication::processEvents();
+		QVERIFY(!synthTrack->automationLanesExpanded());
+		QVERIFY(seViews[idxCutoff]->isHidden());
+		QVERIFY(seViews[idxVol]->isHidden());
+		QVERIFY(!seViews[idxSynth]->isHidden());
+		QVERIFY(!seViews[idxAudio]->isHidden());
+
+		// Expand again via toggleAllAutomationLanes() -> both sub-lanes reappear
+		se->toggleAllAutomationLanes();
+		QCoreApplication::processEvents();
+		QVERIFY(synthTrack->automationLanesExpanded());
+		QVERIFY(!seViews[idxCutoff]->isHidden());
+		QVERIFY(!seViews[idxVol]->isHidden());
+
+		// ---- 2. Pattern Editor collapsible sub-lanes ----
+		auto* patDrum = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		auto* patBass = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		QVERIFY(patDrum != nullptr && patBass != nullptr);
+		patDrum->setName(QStringLiteral("Acid Bass"));
+		patBass->setName(QStringLiteral("Hi-Hat"));
+		QCoreApplication::processEvents();
+
+		patDrum->panningModel()->setValue(-20.0f, false);
+		AutomationTrack* patPanLane = AutomationTrackView::automateLastTouched();
+		QVERIFY(patPanLane != nullptr);
+		QCOMPARE(patPanLane->trackContainer(), static_cast<TrackContainer*>(ps));
+		QCOMPARE(patPanLane->ownerTrack(), static_cast<Track*>(patDrum));
+		QCoreApplication::processEvents();
+
+		if (auto* pc = dynamic_cast<AutomationClip*>(patPanLane->getClip(ps->currentPattern())))
+		{
+			pc->applyShape(AutomationClip::ShapeType::SineLfo, 1.0f, 0.1f, 0.9f, 0, 192);
+		}
+
+		const auto& peViews = pe->trackViews();
+		int idxPatDrum = -1, idxPatLane = -1, idxPatBass = -1;
+		for (int i = 0; i < peViews.size(); ++i)
+		{
+			Track* trk = peViews[i]->getTrack();
+			if (trk == patDrum) { idxPatDrum = i; }
+			else if (trk == patPanLane) { idxPatLane = i; }
+			else if (trk == patBass) { idxPatBass = i; }
+		}
+		QVERIFY(idxPatDrum >= 0 && idxPatLane == idxPatDrum + 1 && idxPatBass > idxPatLane);
+		QVERIFY(!peViews[idxPatLane]->isHidden());
+
+		if (!shotDir.isEmpty())
+		{
+			peWin->resize(980, 320);
+			peWin->show();
+			QCoreApplication::processEvents();
+			peWin->grab().save(shotDir + QStringLiteral("/pattern_auto_lanes_preview.png"));
+		}
+
+		// Collapse in Pattern Editor
+		pe->toggleAllAutomationLanes();
+		QCoreApplication::processEvents();
+		QVERIFY(!patDrum->automationLanesExpanded());
+		QVERIFY(peViews[idxPatLane]->isHidden());
+
+		song->clearProject();
+		QCoreApplication::processEvents();
 	}
 };
 

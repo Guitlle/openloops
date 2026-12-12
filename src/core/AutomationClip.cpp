@@ -32,14 +32,18 @@
 #include <limits>
 #include <unordered_set>
 
+#include "AudioBusHandle.h"
 #include "AutomationNode.h"
 #include "AutomationClipView.h"
 #include "AutomationTrack.h"
+#include "EffectChain.h"
+#include "InstrumentTrack.h"
 #include "KeyboardShortcuts.h"
 #include "LocaleHelper.h"
 #include "Note.h"
 #include "PatternStore.h"
 #include "ProjectJournal.h"
+#include "SampleTrack.h"
 #include "Song.h"
 
 
@@ -1068,6 +1072,253 @@ AutomationClip* AutomationClip::createAutomationClipForModel(
 }
 
 
+Track* AutomationClip::findOwnerTrackForModel(const AutomatableModel* model)
+{
+	if (!model) { return nullptr; }
+
+	const EffectChain* foundChain = nullptr;
+	const QObject* cur = model;
+	while (cur)
+	{
+		if (const auto* track = dynamic_cast<const Track*>(cur))
+		{
+			if (track->canOwnAutomationLanes())
+			{
+				return const_cast<Track*>(track);
+			}
+			return nullptr;
+		}
+		if (!foundChain)
+		{
+			foundChain = dynamic_cast<const EffectChain*>(cur);
+		}
+		cur = cur->parent();
+	}
+
+	if (foundChain)
+	{
+		auto searchContainer = [foundChain](TrackContainer* tc) -> Track* {
+			if (!tc) { return nullptr; }
+			for (Track* track : tc->tracks())
+			{
+				if (auto* it = dynamic_cast<InstrumentTrack*>(track))
+				{
+					if (it->audioBusHandle() && it->audioBusHandle()->effects() == foundChain)
+					{
+						return it;
+					}
+				}
+				else if (auto* st = dynamic_cast<SampleTrack*>(track))
+				{
+					if (st->audioBusHandle() && st->audioBusHandle()->effects() == foundChain)
+					{
+						return st;
+					}
+				}
+			}
+			return nullptr;
+		};
+
+		if (Track* owner = searchContainer(Engine::getSong())) { return owner; }
+		if (Track* owner = searchContainer(Engine::patternStore())) { return owner; }
+	}
+
+	return nullptr;
+}
+
+
+AutomationTrack* AutomationClip::findAutomationLaneForModel(const AutomatableModel* model, const Track* owner)
+{
+	if (!model) { return nullptr; }
+
+	TrackContainer* tc = owner ? owner->trackContainer() : Engine::getSong();
+	if (!tc) { return nullptr; }
+
+	for (Track* track : tc->tracks())
+	{
+		auto* at = dynamic_cast<AutomationTrack*>(track);
+		if (!at) { continue; }
+		if (owner && at->ownerTrack() != owner) { continue; }
+		if (!owner && at->ownerTrack() != nullptr) { continue; }
+
+		if (at->targetModel() == model)
+		{
+			return at;
+		}
+		for (Clip* clip : at->getClips())
+		{
+			if (auto* ac = dynamic_cast<AutomationClip*>(clip))
+			{
+				for (const auto& obj : ac->objects())
+				{
+					if (obj == model)
+					{
+						return at;
+					}
+				}
+			}
+		}
+	}
+	return nullptr;
+}
+
+
+AutomationTrack* AutomationClip::ensureAutomationLaneForModel(
+	AutomatableModel* model,
+	Track* explicitOwner,
+	bool createInitialClip,
+	TimePos startPos,
+	TimePos length)
+{
+	auto* song = Engine::getSong();
+	if (!model || !song) { return nullptr; }
+
+	Track* owner = explicitOwner ? explicitOwner : findOwnerTrackForModel(model);
+	if (owner && !owner->canOwnAutomationLanes())
+	{
+		owner = nullptr;
+	}
+
+	TrackContainer* tc = owner ? owner->trackContainer() : static_cast<TrackContainer*>(song);
+	if (!tc) { return nullptr; }
+
+	auto buildLaneLabel = [model, owner]() -> QString {
+		if (owner)
+		{
+			QString shortName = model->displayName().trimmed();
+			if (!shortName.isEmpty())
+			{
+				return shortName;
+			}
+		}
+		QString full = model->fullDisplayName();
+		if (full.isEmpty())
+		{
+			full = model->displayName();
+		}
+		if (owner && !owner->name().isEmpty())
+		{
+			const int lastSep = full.lastIndexOf(QLatin1Char('>'));
+			if (lastSep >= 0 && lastSep + 1 < full.size())
+			{
+				full = full.mid(lastSep + 1).trimmed();
+			}
+		}
+		if (full.isEmpty())
+		{
+			full = tr("Automation");
+		}
+		return full;
+	};
+
+	const bool isPatternStore = (tc == Engine::patternStore());
+	const QString label = buildLaneLabel();
+
+	AutomationTrack* autoTrack = findAutomationLaneForModel(model, owner);
+	if (!autoTrack)
+	{
+		autoTrack = dynamic_cast<AutomationTrack*>(Track::create(Track::Type::Automation, tc));
+		if (!autoTrack) { return nullptr; }
+
+		autoTrack->setName(label);
+		autoTrack->setTargetModel(model);
+		if (owner)
+		{
+			autoTrack->setOwnerTrack(owner);
+		}
+	}
+	else if (!autoTrack->targetModel())
+	{
+		autoTrack->setTargetModel(model);
+	}
+
+	if (createInitialClip)
+	{
+		const float initialVal = model->inverseScaledValue(model->value<float>());
+
+		if (isPatternStore)
+		{
+			auto* ps = Engine::patternStore();
+			const int numPats = std::max(1, ps->numOfPatterns());
+			if (autoTrack->numOfClips() < numPats)
+			{
+				autoTrack->createClipsForPattern(numPats - 1);
+			}
+
+			// Ensure all pattern clips on this lane are linked to model
+			for (Clip* c : autoTrack->getClips())
+			{
+				if (auto* ac = dynamic_cast<AutomationClip*>(c))
+				{
+					ac->setProgressionType(ProgressionType::Linear);
+					ac->addObject(model, false);
+					if (ac->Clip::name().isEmpty())
+					{
+						ac->setName(label);
+					}
+				}
+			}
+
+			// Seed an immediately editable linear curve on the currently active pattern
+			const int curPat = std::clamp(ps->currentPattern(), 0, std::max(0, autoTrack->numOfClips() - 1));
+			if (auto* curClip = dynamic_cast<AutomationClip*>(autoTrack->getClip(curPat)))
+			{
+				const TimePos patLen = TimePos(std::max<bar_t>(1, ps->lengthOfPattern(curPat)), 0);
+				if (!curClip->hasAutomation())
+				{
+					curClip->setProgressionType(ProgressionType::Linear);
+					curClip->putValue(TimePos(0), initialVal, false, true);
+					curClip->putValue(patLen, initialVal, false, true);
+					curClip->changeLength(patLen);
+				}
+			}
+		}
+		else
+		{
+			// Song Editor: if lane has no clips yet, seed one spanning loop range or default length
+			if (autoTrack->getClips().empty())
+			{
+				TimePos clipStart = std::max(TimePos(0), startPos);
+				TimePos clipLen = std::max(TimePos(1, 0), length);
+				if (startPos == TimePos(0) && length == TimePos(4, 0))
+				{
+					if (const auto& timeline = song->getTimeline(Song::PlayMode::Song); timeline.loopEnabled())
+					{
+						const TimePos loopStart = timeline.loopBegin();
+						const TimePos loopEnd = timeline.loopEnd();
+						if (loopEnd > loopStart)
+						{
+							clipStart = loopStart;
+							clipLen = std::max(TimePos(1, 0), TimePos(loopEnd - loopStart));
+						}
+					}
+				}
+
+				if (auto* clip = dynamic_cast<AutomationClip*>(autoTrack->createClip(clipStart)))
+				{
+					clip->setProgressionType(ProgressionType::Linear);
+					clip->setName(label);
+					clip->addObject(model, false);
+					clip->clear();
+					clip->putValue(TimePos(0), initialVal, false, true);
+					clip->putValue(clipLen, initialVal, false, true);
+					clip->changeLength(clipLen);
+					clip->setAutoResize(false);
+				}
+			}
+		}
+	}
+
+	if (owner)
+	{
+		owner->setAutomationLanesExpanded(true);
+	}
+
+	song->setModified();
+	return autoTrack;
+}
+
+
 void AutomationClip::applyShape(
 	ShapeType shape,
 	float cyclesPerBar,
@@ -1510,6 +1761,8 @@ void AutomationClip::resolveAllIDs()
 			}
 		}
 	}
+
+	AutomationTrack::resolveAllOwners();
 }
 
 

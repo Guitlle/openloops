@@ -27,17 +27,26 @@
 #ifndef LMMS_AUTOMATION_TRACK_H
 #define LMMS_AUTOMATION_TRACK_H
 
+#include <QPointer>
+
 #include "Track.h"
 
 namespace lmms
 {
+
+class AutomatableModel;
+
+namespace gui
+{
+class AutomationTrackView;
+}
 
 class LMMS_EXPORT AutomationTrack : public Track
 {
 	Q_OBJECT
 public:
 	AutomationTrack( TrackContainer* tc, bool _hidden = false );
-	~AutomationTrack() override = default;
+	~AutomationTrack() override;
 
 	bool play( const TimePos & _start, const f_cnt_t _frames,
 						const f_cnt_t _frame_base, int _clip_num = -1 ) override;
@@ -53,8 +62,30 @@ public:
 	void saveTrackSpecificSettings(QDomDocument& doc, QDomElement& parent, bool presetMode) override;
 	void loadTrackSpecificSettings( const QDomElement & _this ) override;
 
+	//! @brief Optional parent track (InstrumentTrack/SampleTrack) when displayed as a collapsible sub-lane
+	Track* ownerTrack() const { return m_ownerTrack.data(); }
+	void setOwnerTrack(Track* owner);
+	bool isSubLane() const { return !m_ownerTrack.isNull(); }
+
+	//! @brief Primary target parameter for this lane (auto-attached to newly created clips)
+	AutomatableModel* targetModel() const { return m_targetModel.data(); }
+	void setTargetModel(AutomatableModel* model);
+
+	//! @brief Resolves pending owner_track_id and target_model_id attributes after XML restore
+	static void resolveAllOwners();
+
+signals:
+	void ownerTrackChanged();
+	void targetModelChanged();
+
 private:
-	friend class AutomationTrackView;
+	QPointer<Track> m_ownerTrack;
+	jo_id_t m_pendingOwnerTrackId = 0;
+	QPointer<AutomatableModel> m_targetModel;
+	jo_id_t m_pendingTargetModelId = 0;
+
+	friend class Track;
+	friend class gui::AutomationTrackView;
 
 } ;
 

@@ -30,6 +30,7 @@
 #include "Track.h"
 
 #include <QDomElement>
+#include <QPointer>
 #include <QVariant>
 
 #include <algorithm>
@@ -68,6 +69,20 @@ Track::Track(Type type, TrackContainer* tc)
 
 Track::~Track()
 {
+	// Clean up any AutomationTrack sub-lanes owned by this track before removing ourselves
+	std::vector<QPointer<AutomationTrack>> ownedLanes;
+	if (m_trackContainer && canOwnAutomationLanes())
+	{
+		for (AutomationTrack* lane : ownedAutomationTracks())
+		{
+			if (lane)
+			{
+				lane->m_ownerTrack = nullptr;
+				ownedLanes.push_back(lane);
+			}
+		}
+	}
+
 	lock();
 	emit destroyedTrack();
 
@@ -78,6 +93,14 @@ Track::~Track()
 
 	m_trackContainer->removeTrack( this );
 	unlock();
+
+	for (auto& lanePtr : ownedLanes)
+	{
+		if (lanePtr)
+		{
+			delete lanePtr.data();
+		}
+	}
 }
 
 
@@ -185,6 +208,16 @@ void Track::saveTrack(QDomDocument& doc, QDomElement& element, bool presetMode)
 	{
 		element.setAttribute("color", m_color->name());
 	}
+
+	if (!presetMode && canOwnAutomationLanes())
+	{
+		element.setAttribute("track_id", ProjectJournal::idToSave(id()));
+	}
+
+	if (!presetMode && m_automationLanesExpanded)
+	{
+		element.setAttribute("automation_lanes_expanded", "1");
+	}
 	
 	QDomElement tsDe = doc.createElement( nodeName() );
 	// let actual track (InstrumentTrack, PatternTrack, SampleTrack etc.) save its settings
@@ -224,6 +257,21 @@ void Track::loadTrack(const QDomElement& element, bool presetMode)
 	if (element.hasAttribute("color"))
 	{
 		setColor(QColor{element.attribute("color")});
+	}
+
+	if (!presetMode)
+	{
+		if (element.hasAttribute("track_id"))
+		{
+			const jo_id_t rawId = element.attribute("track_id").toInt();
+			const jo_id_t restoredId = ProjectJournal::idFromSave(rawId);
+			if (auto* pj = Engine::projectJournal();
+				pj && restoredId != 0 && !pj->journallingObject(restoredId))
+			{
+				changeID(restoredId);
+			}
+		}
+		m_automationLanesExpanded = element.attribute("automation_lanes_expanded", "0").toInt() != 0;
 	}
 
 	if (presetMode)
@@ -560,6 +608,43 @@ void Track::setName(const QString& newName)
 		
 		emit nameChanged();
 	}
+}
+
+
+void Track::setAutomationLanesExpanded(bool expanded)
+{
+	if (!canOwnAutomationLanes())
+	{
+		expanded = false;
+	}
+	if (m_automationLanesExpanded == expanded)
+	{
+		return;
+	}
+	m_automationLanesExpanded = expanded;
+	if (auto* song = Engine::getSong(); song && !song->isLoadingProject())
+	{
+		song->setModified();
+	}
+	emit automationLanesChanged();
+}
+
+
+std::vector<AutomationTrack*> Track::ownedAutomationTracks() const
+{
+	std::vector<AutomationTrack*> result;
+	if (!m_trackContainer || !canOwnAutomationLanes())
+	{
+		return result;
+	}
+	for (Track* t : m_trackContainer->tracks())
+	{
+		if (auto* at = dynamic_cast<AutomationTrack*>(t); at && at->ownerTrack() == this)
+		{
+			result.push_back(at);
+		}
+	}
+	return result;
 }
 
 } // namespace lmms

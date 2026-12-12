@@ -31,6 +31,7 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include "AutomationTrackView.h"
 #include "ClipView.h"
 #include "ConfigManager.h"
 #include "DeprecationHelper.h"
@@ -147,6 +148,39 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	connect(_t, &SampleTrack::takeLanesChanged, this, &SampleTrackView::updateTakeLanesLayout);
 	m_takeLanesButton->show();
 
+	m_autoLanesButton = new QToolButton(getTrackSettingsWidget());
+	m_autoLanesButton->setText(tr("A"));
+	m_autoLanesButton->setCheckable(true);
+	m_autoLanesButton->setChecked(_t->automationLanesExpanded());
+	m_autoLanesButton->setFixedHeight(18);
+	m_autoLanesButton->setMinimumWidth(18);
+	m_autoLanesButton->setContextMenuPolicy(Qt::CustomContextMenu);
+	m_autoLanesButton->setToolTip(tr("Automation Lanes — Left-click to toggle (or add first lane), Right-click to add parameter lane"));
+	connect(m_autoLanesButton, &QToolButton::clicked, this, [this]() {
+		Track* track = model();
+		if (!track) { return; }
+		if (track->ownedAutomationTracks().empty())
+		{
+			updateAutomationLanesButton();
+			QMenu* menu = AutomationTrackView::buildAddAutomationLaneMenu(track, m_autoLanesButton);
+			menu->exec(m_autoLanesButton->mapToGlobal(QPoint(0, m_autoLanesButton->height())));
+			menu->deleteLater();
+		}
+		else
+		{
+			track->setAutomationLanesExpanded(!track->automationLanesExpanded());
+		}
+	});
+	connect(m_autoLanesButton, &QToolButton::customContextMenuRequested, this, [this](const QPoint&) {
+		Track* track = model();
+		if (!track) { return; }
+		QMenu* menu = AutomationTrackView::buildAddAutomationLaneMenu(track, m_autoLanesButton);
+		menu->exec(m_autoLanesButton->mapToGlobal(QPoint(0, m_autoLanesButton->height())));
+		menu->deleteLater();
+	});
+	connect(_t, &Track::automationLanesChanged, this, &SampleTrackView::updateAutomationLanesButton);
+	m_autoLanesButton->show();
+
 	auto masterLayout = new QVBoxLayout(getTrackSettingsWidget());
 	masterLayout->setContentsMargins(0, 1, 0, 0);
 	auto layout = new QHBoxLayout();
@@ -156,6 +190,7 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	layout->addWidget(m_armButton);
 	layout->addWidget(m_monitorButton);
 	layout->addWidget(m_takeLanesButton);
+	layout->addWidget(m_autoLanesButton);
 	layout->addWidget(m_mixerChannelNumber);
 	layout->addWidget(m_activityIndicator);
 	layout->addWidget(m_volumeKnob);
@@ -173,6 +208,7 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_window = new SampleTrackWindow(this);
 	m_window->toggleVisibility(false);
 	updateTakeLanesLayout();
+	updateAutomationLanesButton();
 }
 
 
@@ -374,6 +410,42 @@ void SampleTrackView::updateTakeLanesLayout()
 		cv->update();
 	}
 	update();
+}
+
+
+void SampleTrackView::updateAutomationLanesButton()
+{
+	if (!m_autoLanesButton) { return; }
+	Track* track = model();
+	const int laneCount = track ? static_cast<int>(track->ownedAutomationTracks().size()) : 0;
+	const bool expanded = track && track->automationLanesExpanded() && laneCount > 0;
+
+	QSignalBlocker b(m_autoLanesButton);
+	m_autoLanesButton->setChecked(expanded);
+	if (laneCount > 0)
+	{
+		m_autoLanesButton->setText(QStringLiteral("A%1").arg(laneCount));
+		m_autoLanesButton->setFixedSize(24, 18);
+		m_autoLanesButton->setStyleSheet(QStringLiteral(
+			"QToolButton { background: #1e293b; color: #38bdf8; border: 1px solid #38bdf8; border-radius: 3px; font-weight: bold; font-size: 9px; padding: 0px; }"
+			"QToolButton:hover { background: #0369a1; color: #ffffff; }"
+			"QToolButton:checked { background: #0284c7; color: #ffffff; border-color: #7dd3fc; }"));
+		m_autoLanesButton->setToolTip(
+			tr("%1 Automation Lane(s) — Left-click to %2, Right-click to add another parameter")
+				.arg(laneCount)
+				.arg(expanded ? tr("collapse") : tr("expand")));
+	}
+	else
+	{
+		m_autoLanesButton->setText(tr("A"));
+		m_autoLanesButton->setFixedSize(18, 18);
+		m_autoLanesButton->setStyleSheet(QStringLiteral(
+			"QToolButton { background: #2a2e35; color: #9ea6b2; border: 1px solid #404752; border-radius: 3px; font-weight: bold; font-size: 10px; padding: 0px; }"
+			"QToolButton:hover { border-color: #38bdf8; color: #ffffff; }"
+			"QToolButton:checked { background: #0284c7; color: #ffffff; border-color: #38bdf8; }"));
+		m_autoLanesButton->setToolTip(
+			tr("Automation Lanes — Click to add an automation sub-lane for this track"));
+	}
 }
 
 

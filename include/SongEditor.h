@@ -34,6 +34,7 @@
 #include "TrackContainerView.h"
 
 class QLabel;
+class QPushButton;
 class QScrollBar;
 
 namespace lmms
@@ -257,6 +258,8 @@ private:
 
 	QAction* m_insertBarAction;
 	QAction* m_removeBarAction;
+	QPushButton* m_autoLastTouchedBtn = nullptr;
+	QPushButton* m_toggleLanesBtn = nullptr;
 };
 
 } // namespace gui

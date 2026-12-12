@@ -92,6 +92,7 @@ private slots:
 	void createMixerLine();
 	void corruptStateUpdate();
 	void updateTakeLanesLayout();
+	void updateAutomationLanesButton();
 
 
 private:
@@ -103,6 +104,7 @@ private:
 	QToolButton* m_armButton = nullptr;
 	QToolButton* m_monitorButton = nullptr;
 	QToolButton* m_takeLanesButton = nullptr;
+	QToolButton* m_autoLanesButton = nullptr;
 
 	TrackLabelButton * m_tlb;
 

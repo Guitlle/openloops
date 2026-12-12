@@ -282,6 +282,20 @@ public:
 		TimePos startPos = TimePos(0),
 		TimePos length = TimePos(4, 0));
 
+	//! @brief Discovers the owning InstrumentTrack or SampleTrack (Song or PatternStore) for any AutomatableModel
+	static Track* findOwnerTrackForModel(const AutomatableModel* model);
+
+	//! @brief Finds an existing AutomationTrack targeting model (matching owner when specified)
+	static AutomationTrack* findAutomationLaneForModel(const AutomatableModel* model, const Track* owner = nullptr);
+
+	//! @brief Creates or reveals a collapsible AutomationTrack lane for model (under its owning track in Song or PatternStore, or top-level in Song if global/Mixer)
+	static AutomationTrack* ensureAutomationLaneForModel(
+		AutomatableModel* model,
+		Track* explicitOwner = nullptr,
+		bool createInitialClip = true,
+		TimePos startPos = TimePos(0),
+		TimePos length = TimePos(4, 0));
+
 public slots:
 	void clear();
 	void objectDestroyed( lmms::jo_id_t );

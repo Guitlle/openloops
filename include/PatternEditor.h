@@ -177,6 +177,8 @@ private:
 	ComboBox* m_patternComboBox;
 	QSpinBox* m_swingSpin = nullptr;
 	QPushButton* m_graphToggleBtn = nullptr;
+	QPushButton* m_autoLastTouchedBtn = nullptr;
+	QPushButton* m_toggleLanesBtn = nullptr;
 	QLabel* m_stepsBadgeLabel = nullptr;
 };
 

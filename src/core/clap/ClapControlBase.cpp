@@ -190,6 +190,7 @@ void ClapControlBase::recordLastTweaked(size_t index)
 	{
 		router->notifyModelTweaked(m_params[index].model.get());
 	}
+	AutomatableModel::setLastTouchedModel(m_params[index].model.get());
 }
 
 void ClapControlBase::buildParamModels()

@@ -324,8 +324,7 @@ bool AutomationClipView::canInlineEdit() const
 	{
 		return false;
 	}
-	if (m_trackView->trackContainerView()->fixedClips()
-		|| m_trackView->trackContainerView()->knifeMode())
+	if (m_trackView->trackContainerView()->knifeMode())
 	{
 		return false;
 	}

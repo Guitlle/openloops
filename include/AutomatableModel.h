@@ -29,6 +29,7 @@
 #include <cmath>
 #include <QMap>
 #include <QMutex>
+#include <QPointer>
 
 #include "JournallingObject.h"
 #include "Model.h"
@@ -364,6 +365,12 @@ public:
 	{
 		s_periodCounter = 0;
 	}
+
+	//! @brief Returns the most recently manually-tweaked AutomatableModel (null if none or destroyed)
+	static AutomatableModel* lastTouchedModel();
+
+	//! @brief Explicitly records the most recently manually-tweaked AutomatableModel
+	static void setLastTouchedModel(AutomatableModel* model);
 
 	bool useControllerValue() const
 	{

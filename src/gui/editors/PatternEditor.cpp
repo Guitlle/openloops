@@ -40,6 +40,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "AutomationTrackView.h"
 #include "ClipView.h"
 #include "ComboBox.h"
 #include "DataFile.h"
@@ -1189,6 +1190,49 @@ PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 	grooveBtn->setFixedHeight(24);
 	connect(grooveBtn, &QPushButton::clicked, this, &PatternEditorWindow::openGrooveDesigner);
 	trackAndStepActionsToolBar->addWidget(grooveBtn);
+
+	m_autoLastTouchedBtn = new QPushButton(tr("Auto"), m_toolBar);
+	m_autoLastTouchedBtn->setStyleSheet(patternToolBtnStyle);
+	m_autoLastTouchedBtn->setFixedHeight(24);
+	m_autoLastTouchedBtn->setMaximumWidth(96);
+	m_autoLastTouchedBtn->setToolTip(
+		tr("Automate Last Touched Parameter — turn any synth, FX, or CLAP knob, then click to open its collapsible lane"));
+	connect(m_autoLastTouchedBtn, &QPushButton::clicked, this, [this]() {
+		AutomationTrackView::automateLastTouched(nullptr, this);
+	});
+	auto updateAutoLastBtn = [this](AutomatableModel* m) {
+		if (!m_autoLastTouchedBtn) { return; }
+		if (m && !m->displayName().isEmpty())
+		{
+			QString shortName = m->displayName();
+			if (shortName.size() > 9) { shortName = shortName.left(8) + QStringLiteral("…"); }
+			m_autoLastTouchedBtn->setText(tr("+%1").arg(shortName));
+			m_autoLastTouchedBtn->setToolTip(
+				tr("Show collapsible automation lane for last-touched parameter: %1").arg(m->fullDisplayName()));
+		}
+		else
+		{
+			m_autoLastTouchedBtn->setText(tr("Auto"));
+			m_autoLastTouchedBtn->setToolTip(
+				tr("Automate Last Touched Parameter — turn any synth, FX, or CLAP knob, then click to open its collapsible lane"));
+		}
+	};
+	if (auto* song = Engine::getSong())
+	{
+		connect(song, &Song::lastTouchedModelChanged, this, updateAutoLastBtn);
+	}
+	updateAutoLastBtn(AutomatableModel::lastTouchedModel());
+	trackAndStepActionsToolBar->addWidget(m_autoLastTouchedBtn);
+
+	m_toggleLanesBtn = new QPushButton(tr("A▾"), m_toolBar);
+	m_toggleLanesBtn->setFixedSize(26, 24);
+	m_toggleLanesBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #1B2230; color: #38BDF8; border: 1px solid #334155; "
+		"border-radius: 4px; padding: 0px; font-weight: 700; font-size: 11px; }"
+		"QPushButton:hover { background: #263244; color: #F8FAFC; border-color: #38BDF8; }"));
+	m_toggleLanesBtn->setToolTip(tr("Expand / collapse all track automation sub-lanes in Pattern Editor"));
+	connect(m_toggleLanesBtn, &QPushButton::clicked, m_editor, &TrackContainerView::toggleAllAutomationLanes);
+	trackAndStepActionsToolBar->addWidget(m_toggleLanesBtn);
 
 	trackAndStepActionsToolBar->addSeparator();
 

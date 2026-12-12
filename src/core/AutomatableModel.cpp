@@ -30,16 +30,68 @@
 
 #include "AudioEngine.h"
 #include "AutomationClip.h"
+#include "ComboBoxModel.h"
 #include "ControllerConnection.h"
 #include "LocaleHelper.h"
 #include "ModulatorRack.h"
+#include "PatternStore.h"
 #include "ProjectJournal.h"
 #include "Song.h"
+#include "Track.h"
 
 namespace lmms
 {
 
 long AutomatableModel::s_periodCounter = 0;
+static QPointer<AutomatableModel> s_lastTouchedModel;
+
+namespace
+{
+bool isTrackableAutomationParameter(const AutomatableModel* model)
+{
+	if (!model || model->isDefaultConstructed())
+	{
+		return false;
+	}
+	if (model->parent() && model->parent()->isWidgetType())
+	{
+		return false;
+	}
+	// Exclude PatternStore's pattern-selector combo box and unnamed orphan UI models
+	if (dynamic_cast<const ComboBoxModel*>(model) && model->parentModel() == Engine::patternStore())
+	{
+		return false;
+	}
+	if (!model->parentModel() && model->displayName().isEmpty())
+	{
+		return false;
+	}
+	return true;
+}
+} // namespace
+
+
+AutomatableModel* AutomatableModel::lastTouchedModel()
+{
+	return s_lastTouchedModel.data();
+}
+
+void AutomatableModel::setLastTouchedModel(AutomatableModel* model)
+{
+	if (model && !isTrackableAutomationParameter(model))
+	{
+		return;
+	}
+	if (s_lastTouchedModel == model)
+	{
+		return;
+	}
+	s_lastTouchedModel = model;
+	if (auto* song = Engine::getSong())
+	{
+		song->notifyLastTouchedModelChanged(model);
+	}
+}
 
 
 
@@ -73,6 +125,15 @@ AutomatableModel::AutomatableModel(
 
 AutomatableModel::~AutomatableModel()
 {
+	if (s_lastTouchedModel == this)
+	{
+		s_lastTouchedModel = nullptr;
+		if (auto* song = Engine::getSong())
+		{
+			song->notifyLastTouchedModelChanged(nullptr);
+		}
+	}
+
 	if (auto* router = ModulationRouter::instance())
 	{
 		router->unregisterModel(this);
@@ -316,7 +377,19 @@ void AutomatableModel::setValue(const float value, const bool isAutomated)
 		return;
 	}
 
-	if (!isAutomated) { addJournalCheckPoint(); }
+	if (!isAutomated)
+	{
+		const auto* song = Engine::getSong();
+		const auto* journal = Engine::projectJournal();
+		const bool isTrackSolo = (dynamic_cast<const Track*>(parent()) != nullptr && displayName() == tr("Solo"));
+		if (!isTrackSolo
+			&& (!song || !song->isLoadingProject())
+			&& (!journal || !journal->isApplyingHistory()))
+		{
+			setLastTouchedModel(this);
+		}
+		addJournalCheckPoint();
+	}
 
 	// set value for this and the other linked models
 	setValueInternal(value);
