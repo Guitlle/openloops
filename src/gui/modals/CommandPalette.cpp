@@ -15,6 +15,7 @@
 
 #include "AudioEngine.h"
 #include "ClapManager.h"
+#include "Vst3Manager.h"
 #include "Effect.h"
 #include "EffectChain.h"
 #include "Engine.h"
@@ -129,6 +130,51 @@ void appendClapEffectToActiveChannel(const QString& clapId)
 	key.name = clapId;
 	key.attributes[QStringLiteral("id")] = clapId;
 	auto* fx = Effect::instantiate(QStringLiteral("clapeffect"), &ch->m_fxChain, &key);
+	if (fx && fx->isOkay())
+	{
+		ch->m_fxChain.appendEffect(fx);
+		if (auto* mixer = Engine::mixer())
+		{
+			mixer->recalculateLatencyCompensation();
+		}
+	}
+	else
+	{
+		delete fx;
+	}
+}
+
+void addVst3InstrumentTrack(const QString& vst3Id, const QString& displayName)
+{
+	auto* song = Engine::getSong();
+	if (!song) { return; }
+
+	auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+	if (!track) { return; }
+
+	Plugin::Descriptor::SubPluginFeatures::Key key;
+	key.name = vst3Id;
+	key.attributes[QStringLiteral("id")] = vst3Id;
+	track->loadInstrument(QStringLiteral("vst3instrument"), &key, false);
+	if (!displayName.isEmpty())
+	{
+		track->setName(displayName);
+	}
+	if (auto* gui = getGUI(); gui && gui->mainWindow())
+	{
+		gui->mainWindow()->toggleSongEditorWin(true);
+	}
+}
+
+void appendVst3EffectToActiveChannel(const QString& vst3Id)
+{
+	auto* ch = activeMixerChannel();
+	if (!ch) { return; }
+
+	Plugin::Descriptor::SubPluginFeatures::Key key;
+	key.name = vst3Id;
+	key.attributes[QStringLiteral("id")] = vst3Id;
+	auto* fx = Effect::instantiate(QStringLiteral("vst3effect"), &ch->m_fxChain, &key);
 	if (fx && fx->isOkay())
 	{
 		ch->m_fxChain.appendEffect(fx);
@@ -260,6 +306,7 @@ QColor CommandPalette::categoryColor(const QString& category)
 	if (category == QLatin1String("INSTRUMENT")) { return QColor(245, 158, 11); }  // amber
 	if (category == QLatin1String("FX -> MIXER")) { return QColor(56, 189, 248); } // sky cyan
 	if (category == QLatin1String("CLAP")) { return QColor(168, 85, 247); }        // purple
+	if (category == QLatin1String("VST3")) { return QColor(20, 184, 166); }        // teal
 	if (category == QLatin1String("LAYOUT")) { return QColor(16, 185, 129); }      // emerald
 	if (category == QLatin1String("TOOL")) { return QColor(244, 63, 94); }         // rose
 	if (category == QLatin1String("VIEW")) { return QColor(99, 102, 241); }        // indigo
@@ -364,7 +411,7 @@ void CommandPalette::rebuildDefaultItems()
 		{
 			if (!desc || !desc->name) { continue; }
 			const QString name = QString::fromLatin1(desc->name);
-			if (name == QLatin1String("clapinstrument") || name == QLatin1String("lv2instrument"))
+			if (name == QLatin1String("clapinstrument") || name == QLatin1String("vst3instrument") || name == QLatin1String("lv2instrument"))
 			{
 				continue;
 			}
@@ -391,7 +438,7 @@ void CommandPalette::rebuildDefaultItems()
 		{
 			if (!desc || !desc->name) { continue; }
 			const QString name = QString::fromLatin1(desc->name);
-			if (name == QLatin1String("clapeffect") || name == QLatin1String("lv2effect"))
+			if (name == QLatin1String("clapeffect") || name == QLatin1String("vst3effect") || name == QLatin1String("lv2effect"))
 			{
 				continue;
 			}
@@ -440,6 +487,47 @@ void CommandPalette::rebuildDefaultItems()
 				});
 			}
 		}
+	}
+
+	// 5b. Discovered VST3 Instruments & Effects
+	if (auto* vst3Mgr = Engine::getVst3Manager())
+	{
+		for (const auto& [idStr, info] : vst3Mgr->plugins())
+		{
+			const QString vst3Id = QString::fromStdString(idStr);
+			const QString display = QString::fromStdString(info.name);
+			const QString vendor = QString::fromStdString(info.vendor);
+			if (info.isInstrument())
+			{
+				items.push_back({
+					QStringLiteral("vst3.inst.") + vst3Id,
+					tr("Add VST3 Instrument: %1").arg(display),
+					vendor.isEmpty() ? vst3Id : QStringLiteral("%1 · %2").arg(vendor, vst3Id),
+					QStringLiteral("VST3"),
+					QString(),
+					[vst3Id, display]() { addVst3InstrumentTrack(vst3Id, display); }
+				});
+			}
+			else if (info.isEffect())
+			{
+				items.push_back({
+					QStringLiteral("vst3.fx.") + vst3Id,
+					tr("Add VST3 Effect: %1").arg(display),
+					vendor.isEmpty() ? vst3Id : QStringLiteral("%1 · %2").arg(vendor, vst3Id),
+					QStringLiteral("VST3"),
+					QString(),
+					[vst3Id]() { appendVst3EffectToActiveChannel(vst3Id); }
+				});
+			}
+		}
+		items.push_back({
+			QStringLiteral("vst3.rescan"),
+			tr("Rescan VST3 Plugins (Clear Blacklist)"),
+			tr("Re-scan Linux VST3 folders and retry any previously blacklisted bundles"),
+			QStringLiteral("VST3"),
+			QString(),
+			[vst3Mgr]() { vst3Mgr->scanPlugins(true); }
+		});
 	}
 
 	// 6. Editor Views & Session Actions

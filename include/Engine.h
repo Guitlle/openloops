@@ -94,6 +94,11 @@ public:
 		return s_clapManager;
 	}
 
+	static class Vst3Manager * getVst3Manager()
+	{
+		return s_vst3Manager;
+	}
+
 	static class OpenLoopsRpcServer * getRpcServer()
 	{
 		return s_rpcServer;
@@ -154,6 +159,7 @@ private:
 	static class Lv2Manager* s_lv2Manager;
 #endif
 	static class ClapManager* s_clapManager;
+	static class Vst3Manager* s_vst3Manager;
 	static class OpenLoopsRpcServer* s_rpcServer;
 	static Ladspa2LMMS* s_ladspaManager;
 	static void* s_dndPluginKey;

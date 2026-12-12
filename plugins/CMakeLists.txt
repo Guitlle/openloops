@@ -13,6 +13,9 @@ include_directories(
 	"${CMAKE_BINARY_DIR}/src"
 	"${CMAKE_SOURCE_DIR}/src/3rdparty/clap/include"
 )
+include_directories(SYSTEM
+	"${CMAKE_SOURCE_DIR}/src/3rdparty/vst3"
+)
 
 # See cmake/modules/PluginList.cmake
 FOREACH(PLUGIN ${PLUGIN_LIST})

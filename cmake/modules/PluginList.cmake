@@ -56,6 +56,8 @@ SET(LMMS_PLUGIN_LIST
 	# I/O & Open Plugin Formats
 	ClapEffect
 	ClapInstrument
+	Vst3Effect
+	Vst3Instrument
 	Lv2Effect
 	Lv2Instrument
 	MidiExport

@@ -37,6 +37,7 @@
 #include <QVBoxLayout>
 
 #include "ClapManager.h"
+#include "Vst3Manager.h"
 #include "embed.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
@@ -82,12 +83,16 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 	m_searchBar->addAction(embed::getIconPixmap("zoom"), QLineEdit::LeadingPosition);
 
 	auto rescanBtn = new QPushButton(tr("Rescan"), m_view);
-	rescanBtn->setToolTip(tr("Rescan CLAP plugin folders without restarting"));
+	rescanBtn->setToolTip(tr("Rescan CLAP & VST3 plugin folders without restarting (clears VST3 blacklist)"));
 	rescanBtn->setFixedHeight(24);
 	connect(rescanBtn, &QPushButton::clicked, this, []() {
 		if (auto* clapMgr = Engine::getClapManager())
 		{
 			clapMgr->scanPlugins();
+		}
+		if (auto* vst3Mgr = Engine::getVst3Manager())
+		{
+			vst3Mgr->scanPlugins(true /* clearBlacklistFirst */);
 		}
 	});
 
@@ -106,6 +111,10 @@ PluginBrowser::PluginBrowser( QWidget * _parent ) :
 	if (auto* clapMgr = Engine::getClapManager())
 	{
 		connect(clapMgr, &ClapManager::pluginsChanged, this, &PluginBrowser::refreshPlugins);
+	}
+	if (auto* vst3Mgr = Engine::getVst3Manager())
+	{
+		connect(vst3Mgr, &Vst3Manager::pluginsChanged, this, &PluginBrowser::refreshPlugins);
 	}
 
 	view_layout->addWidget( hint );
@@ -226,7 +235,8 @@ void PluginBrowser::addPlugins()
 			// Create a root node for this plugin and add the subplugins under it
 			const auto root = addRoot(desc->displayName);
 			for (const auto& key : subPluginKeys) { addPlugin(key, root); }
-			if (!subPluginKeys.isEmpty() && qstricmp(desc->displayName, "CLAP") == 0)
+			if (!subPluginKeys.isEmpty()
+				&& (qstricmp(desc->displayName, "CLAP") == 0 || qstricmp(desc->displayName, "VST3") == 0))
 			{
 				root->setExpanded(true);
 			}
@@ -352,9 +362,9 @@ void PluginDescWidget::openInNewInstrumentTrack(QString value)
 {
 	TrackContainer* tc = Engine::getSong();
 	auto it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, tc));
-	if (value == "clapinstrument")
+	if (value == "clapinstrument" || value == "vst3instrument")
 	{
-		// Per CLAP spec, plugin create/init/activate/params/timer_support MUST run on the main GUI thread
+		// Per CLAP and VST3 specs, plugin create/init/activate/controller MUST run on the main GUI thread
 		it->loadInstrument(value, &m_pluginKey, false);
 	}
 	else

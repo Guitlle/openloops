@@ -37,6 +37,7 @@
 #include "AutomationClipView.h"
 #include "AutomationTrack.h"
 #include "EffectChain.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "KeyboardShortcuts.h"
 #include "LocaleHelper.h"
@@ -1085,6 +1086,14 @@ Track* AutomationClip::findOwnerTrackForModel(const AutomatableModel* model)
 			if (track->canOwnAutomationLanes())
 			{
 				return const_cast<Track*>(track);
+			}
+			return nullptr;
+		}
+		if (const auto* inst = dynamic_cast<const Instrument*>(cur))
+		{
+			if (auto* it = inst->instrumentTrack(); it && it->canOwnAutomationLanes())
+			{
+				return it;
 			}
 			return nullptr;
 		}

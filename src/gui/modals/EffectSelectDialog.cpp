@@ -108,8 +108,8 @@ EffectSelectDialog::EffectSelectDialog(QWidget* parent) :
 
 	QVBoxLayout* leftSectionLayout = new QVBoxLayout();
 
-	QStringList buttonLabels = { tr("All"), "LMMS", "LADSPA", "LV2", "VST" };
-	QStringList buttonSearchString = { "", "LMMS", "LADSPA", "LV2", "VST" };
+	QStringList buttonLabels = { tr("All"), "LMMS", "CLAP", "VST3", "LV2", "LADSPA" };
+	QStringList buttonSearchString = { "", "LMMS", "CLAP", "VST3", "LV2", "LADSPA" };
 
 	for (int i = 0; i < buttonLabels.size(); ++i)
 	{

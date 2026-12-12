@@ -1367,7 +1367,8 @@ QList<QPair<QString, QString>> InstrumentTrack::findPresetsForInstrument(const Q
 {
 	QList<QPair<QString, QString>> out;
 	const QString target = pluginName.trimmed().toLower();
-	if (target.isEmpty() || target == QLatin1String("clapinstrument") || target == QLatin1String("lv2instrument"))
+	if (target.isEmpty() || target == QLatin1String("clapinstrument")
+		|| target == QLatin1String("vst3instrument") || target == QLatin1String("lv2instrument"))
 	{
 		return out;
 	}

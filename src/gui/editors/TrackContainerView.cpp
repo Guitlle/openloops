@@ -690,9 +690,9 @@ void TrackContainerView::dropEvent( QDropEvent * _de )
 	if( type == "instrument" )
 	{
 		auto it = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, m_tc));
-		if (value == "clapinstrument")
+		if (value == "clapinstrument" || value == "vst3instrument")
 		{
-			// Per CLAP spec, plugin create/init/activate/params/timer_support MUST run on the main GUI thread
+			// Per CLAP and VST3 specs, plugin create/init/activate/controller MUST run on the main GUI thread
 			it->loadInstrument(value, nullptr, true /* DnD */);
 		}
 		else

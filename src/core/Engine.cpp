@@ -39,6 +39,7 @@
 #include "Song.h"
 #include "BandLimitedWave.h"
 #include "Oscillator.h"
+#include "Vst3Manager.h"
 
 namespace lmms
 {
@@ -53,6 +54,7 @@ ProjectJournal * Engine::s_projectJournal = nullptr;
 Lv2Manager * Engine::s_lv2Manager = nullptr;
 #endif
 ClapManager * Engine::s_clapManager = nullptr;
+Vst3Manager * Engine::s_vst3Manager = nullptr;
 OpenLoopsRpcServer * Engine::s_rpcServer = nullptr;
 Ladspa2LMMS * Engine::s_ladspaManager = nullptr;
 void* Engine::s_dndPluginKey = nullptr;
@@ -87,6 +89,8 @@ void Engine::init( bool renderOnly )
 #endif
 	s_clapManager = new ClapManager;
 	s_clapManager->scanPlugins();
+	s_vst3Manager = new Vst3Manager;
+	s_vst3Manager->scanPlugins();
 	s_ladspaManager = new Ladspa2LMMS;
 
 	s_projectJournal->setJournalling( true );
@@ -134,6 +138,7 @@ void Engine::destroy()
 	deleteHelper( &s_lv2Manager );
 #endif
 	deleteHelper( &s_clapManager );
+	deleteHelper( &s_vst3Manager );
 	deleteHelper( &s_ladspaManager );
 
 	//delete ConfigManager::inst();

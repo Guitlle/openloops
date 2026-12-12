@@ -49,6 +49,9 @@ INCLUDE_DIRECTORIES(
 	"${CMAKE_SOURCE_DIR}/include"
 	"${CMAKE_SOURCE_DIR}/src/3rdparty/clap/include"
 )
+include_directories(SYSTEM
+	"${CMAKE_SOURCE_DIR}/src/3rdparty/vst3"
+)
 
 IF(WIN32 AND MSVC)
 	SET(WINRC "${CMAKE_BINARY_DIR}/lmms.rc")
@@ -215,3 +218,18 @@ IF(NOT WIN32 AND NOT LMMS_BUILD_APPLE)
 ENDIF()
 
 INSTALL(TARGETS lmms RUNTIME DESTINATION "${BIN_DIR}")
+
+ADD_EXECUTABLE(openloops-vst3-scanner
+	core/vst3/Vst3ScannerMain.cpp
+	core/vst3/Vst3Iids.cpp
+	3rdparty/vst3/pluginterfaces/base/funknown.cpp
+)
+TARGET_INCLUDE_DIRECTORIES(openloops-vst3-scanner PRIVATE
+	"${CMAKE_SOURCE_DIR}/src/core/vst3"
+)
+TARGET_INCLUDE_DIRECTORIES(openloops-vst3-scanner SYSTEM PRIVATE
+	"${CMAKE_SOURCE_DIR}/src/3rdparty/vst3"
+)
+TARGET_LINK_LIBRARIES(openloops-vst3-scanner PRIVATE ${CMAKE_DL_LIBS})
+TARGET_COMPILE_FEATURES(openloops-vst3-scanner PRIVATE cxx_std_20)
+INSTALL(TARGETS openloops-vst3-scanner RUNTIME DESTINATION "${BIN_DIR}")

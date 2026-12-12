@@ -124,6 +124,13 @@ set(LMMS_SRCS
 	core/clap/ClapPluginInstance.cpp
 	core/clap/ClapSubPluginFeatures.cpp
 
+	core/vst3/Vst3ControlBase.cpp
+	core/vst3/Vst3Iids.cpp
+	core/vst3/Vst3Manager.cpp
+	core/vst3/Vst3PluginInstance.cpp
+	core/vst3/Vst3SubPluginFeatures.cpp
+	3rdparty/vst3/pluginterfaces/base/funknown.cpp
+
 	core/rpc/OpenLoopsRpcServer.cpp
 
 	core/lv2/Lv2Basics.cpp

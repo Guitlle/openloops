@@ -37,6 +37,7 @@ set(LMMS_TESTS
 	src/core/TimelineTest.cpp
 	src/core/TrackFreezeTest.cpp
 	src/core/UiBatchATest.cpp
+	src/core/Vst3HostTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
@@ -48,6 +49,30 @@ set_target_properties(openloops_test_clap PROPERTIES
 	PREFIX ""
 	SUFFIX ".clap"
 	LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/clap_test_plugins"
+)
+
+# Spec-compliant Linux VST3 test plugin bundles (good + intentionally crashing) used by Vst3HostTest
+set(OPENLOOPS_VST3_ARCH_DIR "${CMAKE_SYSTEM_PROCESSOR}-linux")
+add_library(openloops_test_vst3 MODULE
+	vst3_test_plugin/OpenLoopsTestVst3.cpp
+	"${CMAKE_SOURCE_DIR}/src/3rdparty/vst3/pluginterfaces/base/funknown.cpp"
+)
+target_include_directories(openloops_test_vst3 SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/src/3rdparty/vst3")
+target_compile_features(openloops_test_vst3 PRIVATE cxx_std_20)
+set_target_properties(openloops_test_vst3 PROPERTIES
+	PREFIX ""
+	SUFFIX ".so"
+	LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/vst3_test_plugins/openloops_test_vst3.vst3/Contents/${OPENLOOPS_VST3_ARCH_DIR}"
+)
+
+add_library(openloops_crash_vst3 MODULE
+	vst3_test_plugin/OpenLoopsCrashVst3.cpp
+)
+target_compile_features(openloops_crash_vst3 PRIVATE cxx_std_20)
+set_target_properties(openloops_crash_vst3 PROPERTIES
+	PREFIX ""
+	SUFFIX ".so"
+	LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/vst3_test_plugins/openloops_crash_vst3.vst3/Contents/${OPENLOOPS_VST3_ARCH_DIR}"
 )
 
 foreach(LMMS_TEST_SRC IN LISTS LMMS_TESTS)
@@ -115,6 +140,8 @@ add_dependencies(TrackFreezeTest openloops_test_clap clapinstrument)
 set_target_properties(TrackFreezeTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(UiBatchATest drumrack loficolor)
 set_target_properties(UiBatchATest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(Vst3HostTest openloops-vst3-scanner openloops_test_vst3 openloops_crash_vst3 vst3instrument vst3effect)
+set_target_properties(Vst3HostTest PROPERTIES ENABLE_EXPORTS ON)
 
 # On-demand live network E2E test (excluded from default build and CTest suite)
 add_executable(ContentManagerLiveE2ETest EXCLUDE_FROM_ALL e2e/ContentManagerLiveE2ETest.cpp)
