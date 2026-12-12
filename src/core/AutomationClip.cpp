@@ -1127,11 +1127,16 @@ Track* AutomationClip::findOwnerTrackForModel(const AutomatableModel* model)
 }
 
 
-AutomationTrack* AutomationClip::findAutomationLaneForModel(const AutomatableModel* model, const Track* owner)
+AutomationTrack* AutomationClip::findAutomationLaneForModel(
+	const AutomatableModel* model,
+	const Track* owner,
+	const TrackContainer* explicitContainer)
 {
 	if (!model) { return nullptr; }
 
-	TrackContainer* tc = owner ? owner->trackContainer() : Engine::getSong();
+	const TrackContainer* tc = explicitContainer
+		? explicitContainer
+		: (owner ? owner->trackContainer() : static_cast<const TrackContainer*>(Engine::getSong()));
 	if (!tc) { return nullptr; }
 
 	for (Track* track : tc->tracks())
@@ -1168,7 +1173,8 @@ AutomationTrack* AutomationClip::ensureAutomationLaneForModel(
 	Track* explicitOwner,
 	bool createInitialClip,
 	TimePos startPos,
-	TimePos length)
+	TimePos length,
+	TrackContainer* explicitContainer)
 {
 	auto* song = Engine::getSong();
 	if (!model || !song) { return nullptr; }
@@ -1178,8 +1184,14 @@ AutomationTrack* AutomationClip::ensureAutomationLaneForModel(
 	{
 		owner = nullptr;
 	}
+	if (explicitContainer && owner && owner->trackContainer() != explicitContainer)
+	{
+		owner = nullptr;
+	}
 
-	TrackContainer* tc = owner ? owner->trackContainer() : static_cast<TrackContainer*>(song);
+	TrackContainer* tc = explicitContainer
+		? explicitContainer
+		: (owner ? owner->trackContainer() : static_cast<TrackContainer*>(song));
 	if (!tc) { return nullptr; }
 
 	auto buildLaneLabel = [model, owner]() -> QString {
@@ -1214,7 +1226,7 @@ AutomationTrack* AutomationClip::ensureAutomationLaneForModel(
 	const bool isPatternStore = (tc == Engine::patternStore());
 	const QString label = buildLaneLabel();
 
-	AutomationTrack* autoTrack = findAutomationLaneForModel(model, owner);
+	AutomationTrack* autoTrack = findAutomationLaneForModel(model, owner, tc);
 	if (!autoTrack)
 	{
 		autoTrack = dynamic_cast<AutomationTrack*>(Track::create(Track::Type::Automation, tc));

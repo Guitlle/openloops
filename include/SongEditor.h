@@ -36,6 +36,7 @@
 class QLabel;
 class QPushButton;
 class QScrollBar;
+class QToolButton;
 
 namespace lmms
 {
@@ -260,6 +261,7 @@ private:
 	QAction* m_removeBarAction;
 	QPushButton* m_autoLastTouchedBtn = nullptr;
 	QPushButton* m_toggleLanesBtn = nullptr;
+	QToolButton* m_autoRecBtn = nullptr;
 };
 
 } // namespace gui

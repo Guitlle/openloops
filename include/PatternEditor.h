@@ -33,6 +33,7 @@ class QComboBox;
 class QLabel;
 class QPushButton;
 class QSpinBox;
+class QToolButton;
 
 namespace lmms
 {
@@ -179,6 +180,7 @@ private:
 	QPushButton* m_graphToggleBtn = nullptr;
 	QPushButton* m_autoLastTouchedBtn = nullptr;
 	QPushButton* m_toggleLanesBtn = nullptr;
+	QToolButton* m_autoRecBtn = nullptr;
 	QLabel* m_stepsBadgeLabel = nullptr;
 };
 

@@ -191,6 +191,13 @@ void ClapControlBase::recordLastTweaked(size_t index)
 		router->notifyModelTweaked(m_params[index].model.get());
 	}
 	AutomatableModel::setLastTouchedModel(m_params[index].model.get());
+	if (auto* song = Engine::getSong(); song && song->isAutomationRecordingActive())
+	{
+		if (auto* m = m_params[index].model.get())
+		{
+			song->recordLiveAutomationTouch(m, m->baseValue(), false);
+		}
+	}
 }
 
 void ClapControlBase::buildParamModels()

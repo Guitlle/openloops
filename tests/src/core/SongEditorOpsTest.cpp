@@ -646,15 +646,17 @@ private slots:
 		QVERIFY(!seViews[idxCutoff]->isHidden());
 		QVERIFY(!seViews[idxVol]->isHidden());
 
-		// Optional screenshot of Song Editor with expanded collapsible lanes
+		// Optional screenshot of Song Editor with expanded collapsible lanes & armed Auto Rec
 		const QString shotDir = qEnvironmentVariable("OPENLOOPS_AUTO_SCREENSHOT_DIR");
 		if (!shotDir.isEmpty())
 		{
+			song->setAutomationRecordMode(Song::AutomationRecordMode::Latch);
 			if (auto* mw = m_gui->mainWindow()) { mw->resize(1280, 760); }
 			seWin->resize(1060, 320);
 			seWin->show();
 			QCoreApplication::processEvents();
 			seWin->grab().save(shotDir + QStringLiteral("/song_auto_lanes_preview.png"));
+			song->setAutomationRecordMode(Song::AutomationRecordMode::Off);
 		}
 
 		// Collapse via toggleAllAutomationLanes() -> both sub-lanes hide, parent tracks stay visible

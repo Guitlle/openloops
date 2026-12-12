@@ -29,6 +29,8 @@
 #include <QInputDialog>
 
 #include "CaptionMenu.h"
+#include "Engine.h"
+#include "Song.h"
 
 
 namespace lmms::gui
@@ -75,6 +77,11 @@ void AutomatableSlider::mousePressEvent( QMouseEvent * _me )
 		{
 			thisModel->addJournalCheckPoint();
 			thisModel->saveJournallingState(false);
+			if (auto* song = Engine::getSong(); song && song->isAutomationRecordingActive())
+			{
+				song->setAutomationModelHeld(thisModel, true);
+				song->recordLiveAutomationTouch(thisModel, thisModel->baseValue<float>(), false);
+			}
 		}
 
 		m_showStatus = true;
@@ -95,6 +102,10 @@ void AutomatableSlider::mouseReleaseEvent( QMouseEvent * _me )
 	if (thisModel)
 	{
 		thisModel->restoreJournallingState();
+		if (auto* song = Engine::getSong())
+		{
+			song->setAutomationModelHeld(thisModel, false);
+		}
 	}
 
 	m_showStatus = false;

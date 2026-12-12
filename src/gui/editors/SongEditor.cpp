@@ -31,10 +31,12 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMdiArea>
+#include <QMenu>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSlider>
 #include <QTimeLine>
+#include <QToolButton>
 
 #include <algorithm>
 #include <set>
@@ -1182,14 +1184,82 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	trackActionsToolBar->addAction( m_addSampleTrackAction );
 	trackActionsToolBar->addAction( m_addAutomationTrackAction );
 
+	m_autoRecBtn = new QToolButton(m_toolBar);
+	m_autoRecBtn->setCheckable(true);
+	m_autoRecBtn->setFixedHeight(24);
+	m_autoRecBtn->setContextMenuPolicy(Qt::CustomContextMenu);
+	m_autoRecBtn->setStyleSheet(QStringLiteral(
+		"QToolButton { background: #1B2230; color: #F87171; border: 1px solid #475569; "
+		"border-radius: 4px; padding: 0px 5px; font-weight: 700; font-size: 11px; }"
+		"QToolButton:hover { border-color: #EF4444; color: #FFFFFF; }"
+		"QToolButton:checked { background: #DC2626; color: #FFFFFF; border-color: #FCA5A5; }"));
+	auto syncAutoRecUi = [this](int modeInt) {
+		if (!m_autoRecBtn) { return; }
+		const auto mode = static_cast<Song::AutomationRecordMode>(modeInt);
+		QSignalBlocker b(m_autoRecBtn);
+		m_autoRecBtn->setChecked(mode != Song::AutomationRecordMode::Off);
+		if (mode == Song::AutomationRecordMode::Touch)
+		{
+			m_autoRecBtn->setText(tr("●T"));
+			m_autoRecBtn->setToolTip(tr("Automation Record: TOUCH — move any knob (mouse, keyboard, CLAP, or MIDI) during playback; releases back to curve on let-go.\nRight-click to switch Latch / Touch."));
+		}
+		else if (mode == Song::AutomationRecordMode::Latch)
+		{
+			m_autoRecBtn->setText(tr("●L"));
+			m_autoRecBtn->setToolTip(tr("Automation Record: LATCH — move any knob (mouse, keyboard, CLAP, or MIDI) during playback to record continuously until Stop.\nRight-click to switch Latch / Touch."));
+		}
+		else
+		{
+			m_autoRecBtn->setText(tr("●A"));
+			m_autoRecBtn->setToolTip(tr("Arm Live Automation Recording (mouse, keyboard, CLAP UI, or MIDI controller).\nLeft-click to arm/disarm, Right-click to choose Latch or Touch mode."));
+		}
+	};
+	connect(m_autoRecBtn, &QToolButton::clicked, this, [song]() {
+		if (song) { song->toggleAutomationRecord(); }
+	});
+	connect(m_autoRecBtn, &QToolButton::customContextMenuRequested, this, [this, song](const QPoint&) {
+		if (!song) { return; }
+		QMenu menu(m_autoRecBtn);
+		const auto cur = song->automationRecordMode();
+		auto* actOff = menu.addAction(tr("Off"));
+		actOff->setCheckable(true);
+		actOff->setChecked(cur == Song::AutomationRecordMode::Off);
+		connect(actOff, &QAction::triggered, this, [song]() { song->setAutomationRecordMode(Song::AutomationRecordMode::Off); });
+
+		auto* actLatch = menu.addAction(tr("Latch (record continuously once touched until Stop)"));
+		actLatch->setCheckable(true);
+		actLatch->setChecked(cur == Song::AutomationRecordMode::Latch);
+		connect(actLatch, &QAction::triggered, this, [song]() { song->setAutomationRecordMode(Song::AutomationRecordMode::Latch); });
+
+		auto* actTouch = menu.addAction(tr("Touch (record while moving/holding, release back to curve)"));
+		actTouch->setCheckable(true);
+		actTouch->setChecked(cur == Song::AutomationRecordMode::Touch);
+		connect(actTouch, &QAction::triggered, this, [song]() { song->setAutomationRecordMode(Song::AutomationRecordMode::Touch); });
+
+		menu.exec(m_autoRecBtn->mapToGlobal(QPoint(0, m_autoRecBtn->height())));
+	});
+	connect(song, &Song::automationRecordModeChanged, this, syncAutoRecUi);
+	syncAutoRecUi(static_cast<int>(song->automationRecordMode()));
+	trackActionsToolBar->addWidget(m_autoRecBtn);
+
+	m_toggleLanesBtn = new QPushButton(tr("A▾"), m_toolBar);
+	m_toggleLanesBtn->setFixedSize(26, 24);
+	m_toggleLanesBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #1B2230; color: #38BDF8; border: 1px solid #334155; "
+		"border-radius: 4px; padding: 0px; font-weight: 700; font-size: 11px; }"
+		"QPushButton:hover { background: #263244; color: #F8FAFC; border-color: #38BDF8; }"));
+	m_toggleLanesBtn->setToolTip(tr("Expand / collapse all track automation sub-lanes in Song Editor"));
+	connect(m_toggleLanesBtn, &QPushButton::clicked, m_editor, &TrackContainerView::toggleAllAutomationLanes);
+	trackActionsToolBar->addWidget(m_toggleLanesBtn);
+
 	const QString songAutoBtnStyle = QStringLiteral(
 		"QPushButton { background: #1E293B; color: #E2E8F0; border: 1px solid #38BDF8; "
-		"border-radius: 4px; padding: 1px 6px; font-weight: 600; font-size: 11px; }"
+		"border-radius: 4px; padding: 1px 5px; font-weight: 600; font-size: 11px; }"
 		"QPushButton:hover { background: #0284C7; color: #F8FAFC; }");
 
-	m_autoLastTouchedBtn = new QPushButton(tr("Auto"), m_toolBar);
+	m_autoLastTouchedBtn = new QPushButton(tr("+A"), m_toolBar);
 	m_autoLastTouchedBtn->setFixedHeight(24);
-	m_autoLastTouchedBtn->setMaximumWidth(104);
+	m_autoLastTouchedBtn->setMaximumWidth(86);
 	m_autoLastTouchedBtn->setStyleSheet(songAutoBtnStyle);
 	m_autoLastTouchedBtn->setToolTip(
 		tr("Automate Last Touched Parameter — turn any synth, FX, CLAP, or mixer knob, then click to open its collapsible lane"));
@@ -1201,14 +1271,14 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 		if (m && !m->displayName().isEmpty())
 		{
 			QString shortName = m->displayName();
-			if (shortName.size() > 9) { shortName = shortName.left(8) + QStringLiteral("…"); }
+			if (shortName.size() > 8) { shortName = shortName.left(7) + QStringLiteral("…"); }
 			m_autoLastTouchedBtn->setText(tr("+%1").arg(shortName));
 			m_autoLastTouchedBtn->setToolTip(
 				tr("Show collapsible automation lane for last-touched parameter: %1").arg(m->fullDisplayName()));
 		}
 		else
 		{
-			m_autoLastTouchedBtn->setText(tr("Auto"));
+			m_autoLastTouchedBtn->setText(tr("+A"));
 			m_autoLastTouchedBtn->setToolTip(
 				tr("Automate Last Touched Parameter — turn any synth, FX, CLAP, or mixer knob, then click to open its collapsible lane"));
 		}
@@ -1216,16 +1286,6 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	connect(song, &Song::lastTouchedModelChanged, this, updateAutoLastBtn);
 	updateAutoLastBtn(AutomatableModel::lastTouchedModel());
 	trackActionsToolBar->addWidget(m_autoLastTouchedBtn);
-
-	m_toggleLanesBtn = new QPushButton(tr("A▾"), m_toolBar);
-	m_toggleLanesBtn->setFixedSize(26, 24);
-	m_toggleLanesBtn->setStyleSheet(QStringLiteral(
-		"QPushButton { background: #1B2230; color: #38BDF8; border: 1px solid #334155; "
-		"border-radius: 4px; padding: 0px; font-weight: 700; font-size: 11px; }"
-		"QPushButton:hover { background: #263244; color: #F8FAFC; border-color: #38BDF8; }"));
-	m_toggleLanesBtn->setToolTip(tr("Expand / collapse all track automation sub-lanes in Song Editor"));
-	connect(m_toggleLanesBtn, &QPushButton::clicked, m_editor, &TrackContainerView::toggleAllAutomationLanes);
-	trackActionsToolBar->addWidget(m_toggleLanesBtn);
 
 
 	// Edit actions

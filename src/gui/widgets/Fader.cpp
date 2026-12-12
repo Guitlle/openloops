@@ -51,6 +51,9 @@
 #include <QPainter>
 #include <QPainterPath>  // IWYU pragma: keep
 
+#include "Engine.h"
+#include "Song.h"
+
 #include "lmms_math.h"
 #include "CaptionMenu.h"
 #include "ConfigManager.h"
@@ -309,6 +312,15 @@ void Fader::mousePressEvent(QMouseEvent* mouseEvent)
 			setVolumeByLocalPixelValue(localY);
 		}
 
+		if (auto* thisModel = model())
+		{
+			if (auto* song = Engine::getSong(); song && song->isAutomationRecordingActive())
+			{
+				song->setAutomationModelHeld(thisModel, true);
+				song->recordLiveAutomationTouch(thisModel, thisModel->baseValue(), false);
+			}
+		}
+
 		updateTextFloat();
 		s_textFloat->show();
 
@@ -365,6 +377,10 @@ void Fader::mouseReleaseEvent(QMouseEvent* mouseEvent)
 		if (thisModel)
 		{
 			thisModel->restoreJournallingState();
+			if (auto* song = Engine::getSong())
+			{
+				song->setAutomationModelHeld(thisModel, false);
+			}
 		}
 	}
 

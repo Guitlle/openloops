@@ -30,10 +30,19 @@
 #include <QMessageBox>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <unordered_map>
+#include <unordered_set>
+
+#include <QMetaObject>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QPointer>
 
 #include "AudioRecorder.h"
 #include "AutomationTrack.h"
+#include "AutomationTrackView.h"
 #include "AutomationEditor.h"
 #include "ConfigManager.h"
 #include "ControllerRackView.h"
@@ -67,6 +76,55 @@ namespace lmms
 
 tick_t TimePos::s_ticksPerBar = DefaultTicksPerBar;
 
+struct Song::AutomationRecordSession
+{
+	struct PendingPoint
+	{
+		QPointer<AutomatableModel> model;
+		tick_t tick = 0;
+		float invVal = 0.0f;
+		Song::PlayMode playMode = Song::PlayMode::Song;
+		int patternIndex = 0;
+	};
+
+	struct ActiveModelState
+	{
+		QPointer<AutomatableModel> model;
+		float lastInvVal = 0.0f;
+		tick_t lastSampledTick = -1;
+		int64_t lastTouchMs = 0;
+		bool held = false;
+		bool fromMidi = false;
+	};
+
+	QMutex mutex;
+	std::unordered_map<const AutomatableModel*, ActiveModelState> activeModels;
+	std::vector<PendingPoint> pendingPoints;
+	std::atomic<bool> flushScheduled{false};
+
+	// Main-thread-only session tracking (cleared on Stop / Pause / Mode Off / clearProject)
+	std::unordered_map<const AutomatableModel*, QPointer<AutomationClip>> activeClipByModel;
+	std::unordered_map<const AutomationClip*, tick_t> lastWrittenTickByClip;
+	std::unordered_set<const AutomationClip*> checkpointedClips;
+	std::unordered_set<const AutomationTrack*> revealedLanes;
+	std::vector<QPointer<AutomationClip>> modifiedClips;
+
+	static int64_t nowMs()
+	{
+		using namespace std::chrono;
+		return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+	}
+
+	void clearMainThreadState()
+	{
+		activeClipByModel.clear();
+		lastWrittenTickByClip.clear();
+		checkpointedClips.clear();
+		revealedLanes.clear();
+		modifiedClips.clear();
+	}
+};
+
 
 
 Song::Song() :
@@ -99,7 +157,8 @@ Song::Song() :
 	m_loopMidiClip( false ),
 	m_loopRenderCount(1),
 	m_loopRenderRemaining(1),
-	m_oldAutomatedValues()
+	m_oldAutomatedValues(),
+	m_autoRecSession(std::make_unique<AutomationRecordSession>())
 {
 	connect( &m_tempoModel, SIGNAL(dataChanged()),
 			this, SLOT(setTempo()), Qt::DirectConnection );
@@ -146,6 +205,14 @@ Song::Song() :
 Song::~Song()
 {
 	m_playing = false;
+	m_autoRecMode.store(static_cast<int>(AutomationRecordMode::Off), std::memory_order_release);
+	if (m_autoRecSession)
+	{
+		QMutexLocker lock(&m_autoRecSession->mutex);
+		m_autoRecSession->activeModels.clear();
+		m_autoRecSession->pendingPoints.clear();
+		m_autoRecSession->clearMainThreadState();
+	}
 	delete m_globalAutomationTrack;
 }
 
@@ -615,29 +682,99 @@ void Song::processAutomations(const TrackList &tracklist, TimePos timeStart, f_c
 	Track::clipVector clips;
 	for (Track* track : tracks)
 	{
-		if (track->type() == Track::Type::Automation) {
-			track->getClipsInRange(clips, 0, timeStart);
+		if (track->type() == Track::Type::Automation)
+		{
+			if (clipNum >= 0)
+			{
+				if (clipNum < track->numOfClips())
+				{
+					clips.push_back(track->getClip(clipNum));
+				}
+			}
+			else
+			{
+				track->getClipsInRange(clips, 0, timeStart);
+			}
 		}
 	}
 
-	// Process recording
+	// Process legacy per-clip recording (now works in both Song and Pattern modes)
+	const tick_t patLenTicks = (clipNum >= 0)
+		? std::max<tick_t>(1, Engine::patternStore()->lengthOfPattern(clipNum) * TimePos::ticksPerBar())
+		: 0;
 	for (Clip* clip : clips)
 	{
 		auto p = dynamic_cast<AutomationClip *>(clip);
-		TimePos relTime = timeStart - p->startPosition();
-		if (p->isRecording() && relTime >= 0 && relTime < p->length())
+		if (!p || !p->isRecording()) { continue; }
+		TimePos relTime = (clipNum >= 0)
+			? TimePos(((timeStart.getTicks() % patLenTicks) + patLenTicks) % patLenTicks)
+			: TimePos(timeStart - p->startPosition());
+		if (relTime >= 0 && relTime < p->length())
 		{
 			const AutomatableModel* recordedModel = p->firstObject();
-			// The automation system really needs to be reworked.
-			// For whatever reason, the values in an automation clip are stored in un-un-scaled format, so if you
-			// are automating a log knob, when you draw an curve, the values being stored are not the actual values the
-			// knob will take, but instead the unscaled version of the unscaled numbers. The tooltip shows the number you expect, but if you double-click,
-			// you can see that the true values are stored by their inverse scaled value....which is wrong, since they weren't scaled in the first place...?
-			// Anyhow, in the meantime before we redo the automation system, when recording automations, we have to get the inverseScaledValue
-			// and store that so that when playing it back, it scales the value correctly.
 			p->recordValue(relTime, recordedModel->inverseScaledValue(recordedModel->value<float>()));
-
 			recordedModels << recordedModel;
+		}
+	}
+
+	// Process live Touch/Latch automation recording (zero overhead when mode == Off)
+	const AutomationRecordMode recMode = automationRecordMode();
+	if (recMode != AutomationRecordMode::Off && m_playing && !m_exporting && m_autoRecSession)
+	{
+		bool shouldScheduleFlush = false;
+		const int64_t nowMs = AutomationRecordSession::nowMs();
+		const tick_t sampleTick = (clipNum >= 0 && patLenTicks > 0)
+			? (((timeStart.getTicks() % patLenTicks) + patLenTicks) % patLenTicks)
+			: timeStart.getTicks();
+
+		{
+			QMutexLocker lock(&m_autoRecSession->mutex);
+			for (auto it = m_autoRecSession->activeModels.begin(); it != m_autoRecSession->activeModels.end(); )
+			{
+				auto& state = it->second;
+				AutomatableModel* m = state.model.data();
+				if (!m)
+				{
+					it = m_autoRecSession->activeModels.erase(it);
+					continue;
+				}
+
+				if (recMode == AutomationRecordMode::Touch && !state.held && (nowMs - state.lastTouchMs) > 300)
+				{
+					it = m_autoRecSession->activeModels.erase(it);
+					continue;
+				}
+
+				recordedModels << m;
+
+				const float rawLive = (state.fromMidi && m->controllerConnection())
+					? m->controllerValue(0)
+					: m->baseValue<float>();
+				const float invVal = m->inverseScaledValue(rawLive);
+				const bool valChanged = std::fabs(invVal - state.lastInvVal) > 1e-4f * std::max(1.0f, m->range());
+				const bool tickAdvanced = (state.lastSampledTick < 0)
+					|| (sampleTick != state.lastSampledTick && (valChanged || std::abs(sampleTick - state.lastSampledTick) >= 12));
+
+				if (tickAdvanced)
+				{
+					state.lastInvVal = invVal;
+					state.lastSampledTick = sampleTick;
+					m_autoRecSession->pendingPoints.push_back({
+						state.model,
+						sampleTick,
+						invVal,
+						m_playMode,
+						(clipNum >= 0) ? clipNum : 0
+					});
+					shouldScheduleFlush = true;
+				}
+				++it;
+			}
+		}
+
+		if (shouldScheduleFlush && !m_autoRecSession->flushScheduled.exchange(true, std::memory_order_acq_rel))
+		{
+			QMetaObject::invokeMethod(this, "flushPendingAutomationPoints", Qt::QueuedConnection);
 		}
 	}
 
@@ -670,6 +807,359 @@ void Song::processAutomations(const TrackList &tracklist, TimePos timeStart, f_c
 			model->setValue(model->scaledValue(it.value()), true);
 		}
 	}
+}
+
+
+void Song::setAutomationRecordMode(AutomationRecordMode mode)
+{
+	const int prev = m_autoRecMode.exchange(static_cast<int>(mode), std::memory_order_acq_rel);
+	if (mode != AutomationRecordMode::Off)
+	{
+		m_lastActiveAutoRecMode = mode;
+	}
+	if (prev == static_cast<int>(mode))
+	{
+		return;
+	}
+	if (mode == AutomationRecordMode::Off)
+	{
+		finishAutomationRecordingSession();
+	}
+	emit automationRecordModeChanged(static_cast<int>(mode));
+}
+
+
+void Song::toggleAutomationRecord()
+{
+	if (isAutomationRecordEnabled())
+	{
+		setAutomationRecordMode(AutomationRecordMode::Off);
+	}
+	else
+	{
+		setAutomationRecordMode(m_lastActiveAutoRecMode == AutomationRecordMode::Off
+			? AutomationRecordMode::Latch
+			: m_lastActiveAutoRecMode);
+	}
+}
+
+
+void Song::recordLiveAutomationTouch(AutomatableModel* model, float rawValue, bool fromMidiController)
+{
+	if (!model || !m_autoRecSession || !isAutomationRecordingActive())
+	{
+		return;
+	}
+
+	if (fromMidiController)
+	{
+		model->setUseControllerValue(true);
+	}
+
+	const PlayMode mode = m_playMode;
+	int patIdx = 0;
+	tick_t tick = getPlayPos(mode).getTicks();
+	if (mode == PlayMode::Pattern)
+	{
+		auto* ps = Engine::patternStore();
+		patIdx = ps ? ps->currentPattern() : 0;
+		const tick_t patLen = ps ? std::max<tick_t>(1, ps->lengthOfPattern(patIdx) * TimePos::ticksPerBar()) : TimePos::ticksPerBar();
+		tick = ((tick % patLen) + patLen) % patLen;
+	}
+
+	const float invVal = model->inverseScaledValue(rawValue);
+	const int64_t nowMs = AutomationRecordSession::nowMs();
+
+	{
+		QMutexLocker lock(&m_autoRecSession->mutex);
+		auto& state = m_autoRecSession->activeModels[model];
+		state.model = model;
+		state.lastInvVal = invVal;
+		state.lastSampledTick = tick;
+		state.lastTouchMs = nowMs;
+		if (fromMidiController)
+		{
+			state.fromMidi = true;
+		}
+		m_autoRecSession->pendingPoints.push_back({
+			QPointer<AutomatableModel>(model),
+			tick,
+			invVal,
+			mode,
+			patIdx
+		});
+	}
+
+	if (!m_autoRecSession->flushScheduled.exchange(true, std::memory_order_acq_rel))
+	{
+		QMetaObject::invokeMethod(this, "flushPendingAutomationPoints", Qt::QueuedConnection);
+	}
+}
+
+
+void Song::setAutomationModelHeld(AutomatableModel* model, bool held)
+{
+	if (!model || !m_autoRecSession) { return; }
+
+	bool shouldFlushRelease = false;
+	{
+		QMutexLocker lock(&m_autoRecSession->mutex);
+		auto it = m_autoRecSession->activeModels.find(model);
+		if (held)
+		{
+			auto& state = m_autoRecSession->activeModels[model];
+			state.model = model;
+			state.held = true;
+			state.lastTouchMs = AutomationRecordSession::nowMs();
+		}
+		else if (it != m_autoRecSession->activeModels.end())
+		{
+			it->second.held = false;
+			if (automationRecordMode() == AutomationRecordMode::Touch)
+			{
+				// Write final release value then release control back to existing automation
+				if (isAutomationRecordingActive())
+				{
+					const PlayMode mode = m_playMode;
+					int patIdx = 0;
+					tick_t tick = getPlayPos(mode).getTicks();
+					if (mode == PlayMode::Pattern)
+					{
+						auto* ps = Engine::patternStore();
+						patIdx = ps ? ps->currentPattern() : 0;
+						const tick_t patLen = ps ? std::max<tick_t>(1, ps->lengthOfPattern(patIdx) * TimePos::ticksPerBar()) : TimePos::ticksPerBar();
+						tick = ((tick % patLen) + patLen) % patLen;
+					}
+					const float invVal = model->inverseScaledValue(model->baseValue<float>());
+					m_autoRecSession->pendingPoints.push_back({
+						QPointer<AutomatableModel>(model),
+						tick,
+						invVal,
+						mode,
+						patIdx
+					});
+					shouldFlushRelease = true;
+				}
+				m_autoRecSession->activeModels.erase(it);
+			}
+		}
+	}
+
+	if (shouldFlushRelease && !m_autoRecSession->flushScheduled.exchange(true, std::memory_order_acq_rel))
+	{
+		QMetaObject::invokeMethod(this, "flushPendingAutomationPoints", Qt::QueuedConnection);
+	}
+}
+
+
+void Song::flushPendingAutomationPoints()
+{
+	if (!m_autoRecSession) { return; }
+	m_autoRecSession->flushScheduled.store(false, std::memory_order_release);
+
+	std::vector<AutomationRecordSession::PendingPoint> batch;
+	{
+		QMutexLocker lock(&m_autoRecSession->mutex);
+		batch.swap(m_autoRecSession->pendingPoints);
+	}
+	if (batch.empty()) { return; }
+
+	bool anyModified = false;
+	for (const auto& pt : batch)
+	{
+		AutomatableModel* model = pt.model.data();
+		if (!model) { continue; }
+
+		const bool isPattern = (pt.playMode == PlayMode::Pattern);
+		TrackContainer* targetContainer = isPattern
+			? static_cast<TrackContainer*>(Engine::patternStore())
+			: static_cast<TrackContainer*>(this);
+		if (!targetContainer) { continue; }
+
+		Track* detectedOwner = AutomationClip::findOwnerTrackForModel(model);
+		Track* owner = (detectedOwner && detectedOwner->trackContainer() == targetContainer)
+			? detectedOwner
+			: nullptr;
+
+		AutomationTrack* lane = AutomationClip::ensureAutomationLaneForModel(
+			model, owner, false, TimePos(0), TimePos(4, 0), targetContainer);
+		if (!lane) { continue; }
+
+		if (m_autoRecSession->revealedLanes.insert(lane).second)
+		{
+			if (owner) { owner->setAutomationLanesExpanded(true); }
+			if (gui::getGUI() != nullptr)
+			{
+				gui::AutomationTrackView::revealAutomationLane(lane);
+			}
+		}
+
+		AutomationClip* targetClip = nullptr;
+		tick_t relTick = 0;
+
+		if (isPattern)
+		{
+			auto* ps = Engine::patternStore();
+			const int numPats = std::max(1, ps->numOfPatterns());
+			if (lane->numOfClips() < numPats)
+			{
+				lane->createClipsForPattern(numPats - 1);
+			}
+			const int patIdx = std::clamp(pt.patternIndex, 0, std::max(0, lane->numOfClips() - 1));
+			targetClip = dynamic_cast<AutomationClip*>(lane->getClip(patIdx));
+			if (targetClip)
+			{
+				const tick_t patLen = std::max<tick_t>(1, ps->lengthOfPattern(patIdx) * TimePos::ticksPerBar());
+				targetClip->setProgressionType(AutomationClip::ProgressionType::Linear);
+				targetClip->addObject(model, false);
+				if (targetClip->length() < patLen)
+				{
+					targetClip->changeLength(TimePos(patLen));
+				}
+				relTick = std::clamp<tick_t>(pt.tick, 0, patLen);
+			}
+		}
+		else
+		{
+			// Song mode: reuse active recording clip for this model or an existing overlapping clip
+			auto activeIt = m_autoRecSession->activeClipByModel.find(model);
+			if (activeIt != m_autoRecSession->activeClipByModel.end() && activeIt->second)
+			{
+				AutomationClip* c = activeIt->second.data();
+				if (c->getTrack() == lane
+					&& pt.tick >= c->startPosition().getTicks()
+					&& pt.tick <= c->endPosition().getTicks() + TimePos::ticksPerBar() * 2)
+				{
+					targetClip = c;
+				}
+			}
+
+			if (!targetClip)
+			{
+				for (Clip* c : lane->getClips())
+				{
+					auto* ac = dynamic_cast<AutomationClip*>(c);
+					if (!ac) { continue; }
+					if (pt.tick >= ac->startPosition().getTicks() && pt.tick <= ac->endPosition().getTicks())
+					{
+						targetClip = ac;
+						break;
+					}
+				}
+			}
+
+			if (!targetClip)
+			{
+				const TimePos clipStart = TimePos(pt.tick).toAbsoluteBar();
+				targetClip = dynamic_cast<AutomationClip*>(lane->createClip(clipStart));
+				if (targetClip)
+				{
+					targetClip->clear();
+					targetClip->setProgressionType(AutomationClip::ProgressionType::Linear);
+					targetClip->addObject(model, false);
+					targetClip->setName(lane->name());
+					targetClip->setAutoResize(false);
+					const tick_t neededLen = std::max<tick_t>(
+						TimePos::ticksPerBar(),
+						TimePos(pt.tick - clipStart.getTicks() + 1).nextFullBar() * TimePos::ticksPerBar());
+					targetClip->changeLength(TimePos(neededLen));
+				}
+			}
+
+			if (targetClip)
+			{
+				targetClip->setProgressionType(AutomationClip::ProgressionType::Linear);
+				targetClip->addObject(model, false);
+				const tick_t clipStartTick = targetClip->startPosition().getTicks();
+				relTick = std::max<tick_t>(0, pt.tick - clipStartTick);
+				if (relTick >= targetClip->length().getTicks())
+				{
+					const tick_t grown = std::max<tick_t>(
+						TimePos::ticksPerBar(),
+						TimePos(relTick + 1).nextFullBar() * TimePos::ticksPerBar());
+					targetClip->changeLength(TimePos(grown));
+				}
+				m_autoRecSession->activeClipByModel[model] = targetClip;
+			}
+		}
+
+		if (!targetClip) { continue; }
+
+		// Single Undo checkpoint per clip per recording pass
+		if (m_autoRecSession->checkpointedClips.insert(targetClip).second)
+		{
+			targetClip->addJournalCheckPoint();
+			m_autoRecSession->modifiedClips.push_back(targetClip);
+		}
+
+		// Overwrite sweep: remove stale nodes strictly between lastWrittenTick and relTick
+		const tick_t adjustedRelTick = std::max<tick_t>(0, relTick - targetClip->startTimeOffset().getTicks());
+		auto lastIt = m_autoRecSession->lastWrittenTickByClip.find(targetClip);
+		if (lastIt != m_autoRecSession->lastWrittenTickByClip.end())
+		{
+			const tick_t prevTick = lastIt->second;
+			if (adjustedRelTick > prevTick && (adjustedRelTick - prevTick) <= TimePos::ticksPerBar() * 2)
+			{
+				std::vector<int> staleTicks;
+				for (auto mapIt = targetClip->getTimeMap().constBegin(); mapIt != targetClip->getTimeMap().constEnd(); ++mapIt)
+				{
+					const int t = mapIt.key();
+					if (t > prevTick && t < adjustedRelTick)
+					{
+						staleTicks.push_back(t);
+					}
+				}
+				if (!staleTicks.empty())
+				{
+					targetClip->deleteNodes(staleTicks);
+				}
+			}
+		}
+
+		targetClip->putValue(TimePos(adjustedRelTick), pt.invVal, false, true);
+		m_autoRecSession->lastWrittenTickByClip[targetClip] = adjustedRelTick;
+		anyModified = true;
+	}
+
+	if (anyModified)
+	{
+		setModified();
+	}
+}
+
+
+void Song::finishAutomationRecordingSession()
+{
+	if (!m_autoRecSession) { return; }
+
+	flushPendingAutomationPoints();
+
+	{
+		QMutexLocker lock(&m_autoRecSession->mutex);
+		for (auto& [ptr, state] : m_autoRecSession->activeModels)
+		{
+			if (AutomatableModel* m = state.model.data())
+			{
+				m->setUseControllerValue(true);
+			}
+		}
+		m_autoRecSession->activeModels.clear();
+		m_autoRecSession->pendingPoints.clear();
+	}
+
+	// Gently simplify recorded curves so dense raw points become crisp editable nodes
+	for (auto& clipPtr : m_autoRecSession->modifiedClips)
+	{
+		if (AutomationClip* clip = clipPtr.data())
+		{
+			if (clip->getTimeMap().size() >= 4)
+			{
+				clip->simplifyNodes(0.008f);
+			}
+		}
+	}
+
+	m_autoRecSession->clearMainThreadState();
 }
 
 void Song::processMetronome(size_t bufferOffset)
@@ -1101,6 +1591,7 @@ void Song::togglePause()
 		m_playing = false;
 		m_paused = true;
 		Engine::audioEngine()->clear();
+		finishAutomationRecordingSession();
 	}
 
 	m_vstSyncController.setPlaybackState( m_playing );
@@ -1190,6 +1681,8 @@ void Song::stop()
 	m_playMode = PlayMode::None;
 
 	Engine::audioEngine()->doneChangeInModel();
+
+	finishAutomationRecordingSession();
 
 	if (recorderActive)
 	{
@@ -1346,6 +1839,14 @@ void Song::clearProject()
 	if( m_playing )
 	{
 		stop();
+	}
+	setAutomationRecordMode(AutomationRecordMode::Off);
+	if (m_autoRecSession)
+	{
+		QMutexLocker lock(&m_autoRecSession->mutex);
+		m_autoRecSession->activeModels.clear();
+		m_autoRecSession->pendingPoints.clear();
+		m_autoRecSession->clearMainThreadState();
 	}
 
 	for (auto i = std::size_t{0}; i < PlayModeCount; i++)

@@ -383,6 +383,9 @@ public slots:
 	void unlinkControllerConnection();
 	void setUseControllerValue(bool b = true);
 
+private slots:
+	void onControllerValueChanged();
+
 
 protected:
 	AutomatableModel(

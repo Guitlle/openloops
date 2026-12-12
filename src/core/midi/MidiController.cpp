@@ -85,6 +85,7 @@ void MidiController::processInEvent(const MidiEvent& event, const TimePos& time,
 				unsigned char val = event.controllerValue();
 				m_previousValue = m_lastValue;
 				m_lastValue = static_cast<float>(val) / 127.0f;
+				m_bufferLastUpdated = -1;
 				emit valueChanged();
 			}
 			break;

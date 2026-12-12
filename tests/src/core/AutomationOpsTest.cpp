@@ -24,10 +24,13 @@
 #include "AutomationTrack.h"
 #include "ClapControlBase.h"
 #include "ClapManager.h"
+#include "ControllerConnection.h"
 #include "EffectChain.h"
 #include "Engine.h"
 #include "InstrumentSoundShaping.h"
 #include "InstrumentTrack.h"
+#include "MidiController.h"
+#include "MidiEvent.h"
 #include "PatternStore.h"
 #include "ProjectJournal.h"
 #include "SampleTrack.h"
@@ -524,6 +527,124 @@ private slots:
 		QPointer<AutomationTrack> safeRestoredLane(restoredLane);
 		delete restoredOwner;
 		QVERIFY(safeRestoredLane.isNull());
+	}
+
+	void testLiveAutomationRecordingMouseMidiAndPattern()
+	{
+		auto* song = Engine::getSong();
+		auto* ps = Engine::patternStore();
+		QVERIFY(song != nullptr && ps != nullptr);
+
+		// ---- 1. Song Mode Manual (Mouse/Keyboard) Latch Recording ----
+		auto* songInst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(songInst != nullptr);
+		songInst->setName(QStringLiteral("RecSynth"));
+
+		song->setAutomationRecordMode(Song::AutomationRecordMode::Latch);
+		QCOMPARE(song->automationRecordMode(), Song::AutomationRecordMode::Latch);
+		song->playSong();
+		QVERIFY(song->isAutomationRecordingActive());
+
+		song->setPlayPos(TimePos(0), Song::PlayMode::Song);
+		songInst->volumeModel()->setValue(20.0f, false);
+		song->setPlayPos(TimePos(96), Song::PlayMode::Song);
+		songInst->volumeModel()->setValue(100.0f, false);
+		song->setPlayPos(TimePos(192), Song::PlayMode::Song);
+		songInst->volumeModel()->setValue(180.0f, false);
+		song->flushPendingAutomationPoints();
+		song->stop();
+
+		AutomationTrack* volLane = AutomationClip::findAutomationLaneForModel(songInst->volumeModel(), songInst, song);
+		QVERIFY(volLane != nullptr);
+		QCOMPARE(volLane->ownerTrack(), static_cast<Track*>(songInst));
+		QVERIFY(songInst->automationLanesExpanded());
+		QVERIFY(!volLane->getClips().empty());
+
+		const auto valsAfterSongRec = song->automatedValuesAt(TimePos(96), -1);
+		QVERIFY(valsAfterSongRec.contains(songInst->volumeModel()));
+		QVERIFY(std::fabs(valsAfterSongRec[songInst->volumeModel()] - 100.0f) < 5.0f);
+
+		// ---- 2. Physical MIDI Controller (CC 74) Live Recording ----
+		struct TestMidiController : public MidiController
+		{
+			explicit TestMidiController(Model* parent) : MidiController(parent)
+			{
+				m_midiPort.setInputChannel(1);
+				m_midiPort.setInputController(74);
+			}
+		};
+		auto* midiCtrl = new TestMidiController(song);
+		auto* cc = new ControllerConnection(midiCtrl);
+		songInst->panningModel()->setControllerConnection(cc);
+
+		song->setAutomationRecordMode(Song::AutomationRecordMode::Latch);
+		song->playSong();
+		song->setPlayPos(TimePos(0), Song::PlayMode::Song);
+		midiCtrl->processInEvent(MidiEvent(MidiControlChange, 0, 74, 0), TimePos(0));
+		song->setPlayPos(TimePos(96), Song::PlayMode::Song);
+		midiCtrl->processInEvent(MidiEvent(MidiControlChange, 0, 74, 64), TimePos(96));
+		song->setPlayPos(TimePos(192), Song::PlayMode::Song);
+		midiCtrl->processInEvent(MidiEvent(MidiControlChange, 0, 74, 127), TimePos(192));
+		song->flushPendingAutomationPoints();
+		song->stop();
+
+		QCOMPARE(AutomatableModel::lastTouchedModel(), static_cast<AutomatableModel*>(songInst->panningModel()));
+		AutomationTrack* panLane = AutomationClip::findAutomationLaneForModel(songInst->panningModel(), songInst, song);
+		QVERIFY(panLane != nullptr);
+		QCOMPARE(panLane->ownerTrack(), static_cast<Track*>(songInst));
+		const auto panStart = song->automatedValuesAt(TimePos(0), -1);
+		const auto panEnd = song->automatedValuesAt(TimePos(192), -1);
+		QVERIFY(panStart.contains(songInst->panningModel()));
+		QVERIFY(panEnd.contains(songInst->panningModel()));
+		QVERIFY(panStart[songInst->panningModel()] < -90.0f);
+		QVERIFY(panEnd[songInst->panningModel()] > 90.0f);
+
+		// ---- 3. Touch Mode Overwrite Sweep Preserves Outside Region ----
+		song->setAutomationRecordMode(Song::AutomationRecordMode::Touch);
+		song->playSong();
+		song->setPlayPos(TimePos(48), Song::PlayMode::Song);
+		song->setAutomationModelHeld(songInst->volumeModel(), true);
+		songInst->volumeModel()->setValue(150.0f, false);
+		song->setPlayPos(TimePos(144), Song::PlayMode::Song);
+		songInst->volumeModel()->setValue(150.0f, false);
+		song->setAutomationModelHeld(songInst->volumeModel(), false);
+		song->flushPendingAutomationPoints();
+		song->stop();
+
+		const auto sweptMid = song->automatedValuesAt(TimePos(96), -1);
+		const auto keptStart = song->automatedValuesAt(TimePos(0), -1);
+		QVERIFY(std::fabs(sweptMid[songInst->volumeModel()] - 150.0f) < 5.0f);
+		QVERIFY(std::fabs(keptStart[songInst->volumeModel()] - 20.0f) < 5.0f);
+
+		// ---- 4. Pattern Editor Live Recording ----
+		auto* patInst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		QVERIFY(patInst != nullptr);
+		patInst->setName(QStringLiteral("PatLead"));
+
+		song->setAutomationRecordMode(Song::AutomationRecordMode::Latch);
+		song->playPattern();
+		QVERIFY(song->isAutomationRecordingActive());
+		const int curPat = ps->currentPattern();
+
+		song->setPlayPos(TimePos(0), Song::PlayMode::Pattern);
+		patInst->volumeModel()->setValue(40.0f, false);
+		song->setPlayPos(TimePos(96), Song::PlayMode::Pattern);
+		patInst->volumeModel()->setValue(160.0f, false);
+		song->flushPendingAutomationPoints();
+		song->stop();
+
+		AutomationTrack* patLane = AutomationClip::findAutomationLaneForModel(patInst->volumeModel(), patInst, ps);
+		QVERIFY(patLane != nullptr);
+		QCOMPARE(patLane->trackContainer(), static_cast<TrackContainer*>(ps));
+		QCOMPARE(patLane->ownerTrack(), static_cast<Track*>(patInst));
+		const auto patVals = ps->automatedValuesAt(TimePos(96), curPat);
+		QVERIFY(patVals.contains(patInst->volumeModel()));
+		QVERIFY(std::fabs(patVals[patInst->volumeModel()] - 160.0f) < 5.0f);
+
+		// Cleanup
+		song->setAutomationRecordMode(Song::AutomationRecordMode::Off);
+		delete songInst;
+		delete patInst;
 	}
 };
 

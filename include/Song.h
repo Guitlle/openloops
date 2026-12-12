@@ -510,6 +510,43 @@ public:
 	void updateLoopStateSoloState();
 	void notifyLastTouchedModelChanged(AutomatableModel* model) { emit lastTouchedModelChanged(model); }
 
+	enum class AutomationRecordMode : int
+	{
+		Off = 0,
+		Touch = 1,
+		Latch = 2
+	};
+
+	AutomationRecordMode automationRecordMode() const noexcept
+	{
+		return static_cast<AutomationRecordMode>(m_autoRecMode.load(std::memory_order_acquire));
+	}
+	bool isAutomationRecordEnabled() const noexcept
+	{
+		return automationRecordMode() != AutomationRecordMode::Off;
+	}
+	bool isAutomationRecordingActive() const noexcept
+	{
+		return isAutomationRecordEnabled()
+			&& m_playing
+			&& !m_exporting
+			&& (m_playMode == PlayMode::Song || m_playMode == PlayMode::Pattern);
+	}
+	void setAutomationRecordMode(AutomationRecordMode mode);
+	void toggleAutomationRecord();
+	void recordLiveAutomationTouch(AutomatableModel* model, float rawValue, bool fromMidiController = false);
+	void setAutomationModelHeld(AutomatableModel* model, bool held);
+	void finishAutomationRecordingSession();
+
+public slots:
+	void flushPendingAutomationPoints();
+
+private:
+	struct AutomationRecordSession;
+	std::unique_ptr<AutomationRecordSession> m_autoRecSession;
+	std::atomic<int> m_autoRecMode{0};
+	AutomationRecordMode m_lastActiveAutoRecMode = AutomationRecordMode::Latch;
+
 signals:
 	void projectLoaded();
 	void playbackStateChanged();
@@ -526,6 +563,7 @@ signals:
 	void keymapListChanged(int index);
 	void queuedPatternChanged(int patternIndex);
 	void lastTouchedModelChanged(lmms::AutomatableModel* model);
+	void automationRecordModeChanged(int mode);
 } ;
 
 

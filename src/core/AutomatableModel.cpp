@@ -379,14 +379,18 @@ void AutomatableModel::setValue(const float value, const bool isAutomated)
 
 	if (!isAutomated)
 	{
-		const auto* song = Engine::getSong();
 		const auto* journal = Engine::projectJournal();
+		auto* song = Engine::getSong();
 		const bool isTrackSolo = (dynamic_cast<const Track*>(parent()) != nullptr && displayName() == tr("Solo"));
 		if (!isTrackSolo
 			&& (!song || !song->isLoadingProject())
 			&& (!journal || !journal->isApplyingHistory()))
 		{
 			setLastTouchedModel(this);
+			if (song && song->isAutomationRecordingActive() && isTrackableAutomationParameter(this))
+			{
+				song->recordLiveAutomationTouch(this, fittedValue(value), false);
+			}
 		}
 		addJournalCheckPoint();
 	}
@@ -591,9 +595,30 @@ void AutomatableModel::setControllerConnection( ControllerConnection* c )
 	{
 		QObject::connect( m_controllerConnection, SIGNAL(valueChanged()),
 				this, SIGNAL(dataChanged()), Qt::DirectConnection );
+		QObject::connect( m_controllerConnection, SIGNAL(valueChanged()),
+				this, SLOT(onControllerValueChanged()), Qt::DirectConnection );
 		QObject::connect( m_controllerConnection, SIGNAL(destroyed()), this, SLOT(unlinkControllerConnection()));
 		m_valueChanged = true;
 		emit dataChanged();
+	}
+}
+
+
+void AutomatableModel::onControllerValueChanged()
+{
+	if (!m_controllerConnection) { return; }
+	Controller* ctrl = m_controllerConnection->getController();
+	if (!ctrl || ctrl->type() != Controller::ControllerType::Midi)
+	{
+		return;
+	}
+	if (!isTrackableAutomationParameter(this)) { return; }
+
+	setLastTouchedModel(this);
+	if (auto* song = Engine::getSong(); song && song->isAutomationRecordingActive())
+	{
+		const int sampleOffset = std::max(0, m_valueBuffer.length() - 1);
+		song->recordLiveAutomationTouch(this, controllerValue(sampleOffset), true);
 	}
 }
 

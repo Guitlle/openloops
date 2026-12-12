@@ -35,6 +35,7 @@
 #include "DeprecationHelper.h"
 #include "CaptionMenu.h"
 #include "ControllerConnection.h"
+#include "Engine.h"
 #include "GuiApplication.h"
 #include "KeyboardShortcuts.h"
 #include "LocaleHelper.h"
@@ -42,6 +43,7 @@
 #include "ModulatorRack.h"
 #include "ProjectJournal.h"
 #include "SimpleTextFloat.h"
+#include "Song.h"
 #include "StringPairDrag.h"
 
 
@@ -240,6 +242,11 @@ void FloatModelEditorBase::mousePressEvent(QMouseEvent * me)
 		{
 			thisModel->addJournalCheckPoint();
 			thisModel->saveJournallingState(false);
+			if (auto* song = Engine::getSong(); song && song->isAutomationRecordingActive())
+			{
+				song->setAutomationModelHeld(thisModel, true);
+				song->recordLiveAutomationTouch(thisModel, thisModel->baseValue<float>(), false);
+			}
 		}
 
 		m_lastMousePos = position(me);
@@ -334,6 +341,10 @@ void FloatModelEditorBase::mouseReleaseEvent(QMouseEvent* event)
 		if (thisModel)
 		{
 			thisModel->restoreJournallingState();
+			if (auto* song = Engine::getSong())
+			{
+				song->setAutomationModelHeld(thisModel, false);
+			}
 		}
 	}
 

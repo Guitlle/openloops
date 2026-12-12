@@ -39,6 +39,7 @@ namespace lmms
 
 class AutomationTrack;
 class TimePos;
+class TrackContainer;
 
 namespace gui
 {
@@ -285,16 +286,20 @@ public:
 	//! @brief Discovers the owning InstrumentTrack or SampleTrack (Song or PatternStore) for any AutomatableModel
 	static Track* findOwnerTrackForModel(const AutomatableModel* model);
 
-	//! @brief Finds an existing AutomationTrack targeting model (matching owner when specified)
-	static AutomationTrack* findAutomationLaneForModel(const AutomatableModel* model, const Track* owner = nullptr);
+	//! @brief Finds an existing AutomationTrack targeting model (matching owner and optional container when specified)
+	static AutomationTrack* findAutomationLaneForModel(
+		const AutomatableModel* model,
+		const Track* owner = nullptr,
+		const TrackContainer* explicitContainer = nullptr);
 
-	//! @brief Creates or reveals a collapsible AutomationTrack lane for model (under its owning track in Song or PatternStore, or top-level in Song if global/Mixer)
+	//! @brief Creates or reveals a collapsible AutomationTrack lane for model (under its owning track in Song or PatternStore, or top-level in explicitContainer/Song)
 	static AutomationTrack* ensureAutomationLaneForModel(
 		AutomatableModel* model,
 		Track* explicitOwner = nullptr,
 		bool createInitialClip = true,
 		TimePos startPos = TimePos(0),
-		TimePos length = TimePos(4, 0));
+		TimePos length = TimePos(4, 0),
+		TrackContainer* explicitContainer = nullptr);
 
 public slots:
 	void clear();
