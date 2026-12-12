@@ -303,6 +303,7 @@ void MixerView::disconnectFromSoloAndMute(int channelIndex)
 void MixerView::selectInputStrip()
 {
 	if (!m_inputStrip) { return; }
+	m_inputStripSelected = true;
 	m_inputStrip->setSelected(true);
 	if (m_inputStrip->effectRackView())
 	{
@@ -313,6 +314,7 @@ void MixerView::selectInputStrip()
 
 void MixerView::setCurrentMixerChannel(MixerChannelView* channel)
 {
+	m_inputStripSelected = false;
 	if (m_inputStrip)
 	{
 		m_inputStrip->setSelected(false);
@@ -458,6 +460,29 @@ void MixerView::renameChannel(int index)
 
 void MixerView::keyPressEvent(QKeyEvent * e)
 {
+	if (m_inputStripSelected)
+	{
+		switch (e->key())
+		{
+			case Qt::Key_Right:
+				if (!(e->modifiers() & Qt::AltModifier) && !m_mixerChannelViews.isEmpty())
+				{
+					setCurrentMixerChannel(0);
+				}
+				break;
+			case Qt::Key_Insert:
+				if (e->modifiers() & Qt::ShiftModifier)
+				{
+					addNewChannel();
+				}
+				break;
+			default:
+				e->ignore();
+				break;
+		}
+		return;
+	}
+
 	auto adjustCurrentFader = [this](const Qt::KeyboardModifiers& modifiers, Fader::AdjustmentDirection direction)
 	{
 		auto* mixerChannel = currentMixerChannel();
@@ -477,6 +502,10 @@ void MixerView::keyPressEvent(QKeyEvent * e)
 			if (e->modifiers() & Qt::AltModifier)
 			{
 				moveChannelLeft(m_currentMixerChannel->channelIndex());
+			}
+			else if (m_currentMixerChannel->channelIndex() == 0 && m_inputStrip)
+			{
+				selectInputStrip();
 			}
 			else
 			{

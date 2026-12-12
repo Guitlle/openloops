@@ -777,6 +777,51 @@ private slots:
 			}
 		}
 		QVERIFY(foundVerse && foundFill);
+
+		// 7. HPF seqlock rapid frequency switching & IIR filter state reset on disable/re-enable (no NaN/ringing pop)
+		rec->resetInputStrip();
+		rec->setDcOffsetFilterEnabled(true);
+		rec->setHpfFreqHz(40);
+		std::vector<SampleFrame> dcStep(static_cast<size_t>(fpp), SampleFrame{0.75f, 0.75f});
+		std::vector<SampleFrame> zeros(static_cast<size_t>(fpp), SampleFrame{0.0f, 0.0f});
+		rec->captureBlock(dcStep.data(), fpp);
+		rec->setHpfFreqHz(80);
+		rec->captureBlock(dcStep.data(), fpp);
+		rec->setHpfFreqHz(120);
+		rec->captureBlock(dcStep.data(), fpp);
+		// Verify finite output after rapid transitions
+		for (f_cnt_t i = 0; i < rec->monitorFrames(); ++i)
+		{
+			QVERIFY(std::isfinite(rec->monitorBuffer()[i][0]));
+			QVERIFY(std::isfinite(rec->monitorBuffer()[i][1]));
+		}
+		// Disable filters for 1 block -> IIR memory must zero cleanly, so re-enabling on pure silence produces exact 0
+		rec->setDcOffsetFilterEnabled(false);
+		rec->setHpfFreqHz(0);
+		rec->captureBlock(zeros.data(), fpp);
+		rec->setDcOffsetFilterEnabled(true);
+		rec->setHpfFreqHz(120);
+		rec->captureBlock(zeros.data(), fpp);
+		float residualPeak = 0.0f;
+		for (f_cnt_t i = 0; i < rec->monitorFrames(); ++i)
+		{
+			residualPeak = std::max(residualPeak, std::abs(rec->monitorBuffer()[i][0]));
+		}
+		QVERIFY2(residualPeak < 1e-6f, qPrintable(QStringLiteral("Stale IIR memory leaked on re-enable: %1").arg(residualPeak)));
+
+		// 8. Atomic endPos reported identically by copyRetrospectiveFrames & computeRetrospectivePeaks
+		rec->resetInputStrip();
+		rec->setLatencyCompEnabled(true);
+		rec->setLatencyOffsetMs(10.0f);
+		std::vector<SampleFrame> copied;
+		uint64_t copyEndPos = 0;
+		QVERIFY(rec->copyRetrospectiveFrames(copied, fpp, nullptr, &copyEndPos));
+		std::vector<float> peaks;
+		uint64_t peakEndPos = 0;
+		QVERIFY(rec->computeRetrospectivePeaks(peaks, 32, fpp, nullptr, &peakEndPos));
+		QCOMPARE(copyEndPos, peakEndPos);
+		QVERIFY(copyEndPos > 0);
+
 		rec->resetInputStrip();
 	}
 };

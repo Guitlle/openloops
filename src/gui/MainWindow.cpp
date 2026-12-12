@@ -1398,6 +1398,11 @@ void MainWindow::toggleMixerWin()
 	toggleWindow( getGUI()->mixerView() );
 }
 
+void MainWindow::showMixerWin()
+{
+	toggleWindow(getGUI()->mixerView(), true);
+}
+
 
 
 void MainWindow::toggleMicrotunerWin()

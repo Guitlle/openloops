@@ -180,20 +180,12 @@ void InputMonitorPill::syncState()
 void InputMonitorPill::openInputStripInMixer()
 {
 	if (!getGUI()) { return; }
+	if (auto* mw = getGUI()->mainWindow())
+	{
+		mw->showMixerWin();
+	}
 	if (auto* mv = getGUI()->mixerView())
 	{
-		if (mv->parentWidget() && !mv->parentWidget()->isVisible())
-		{
-			if (auto* mw = getGUI()->mainWindow())
-			{
-				mw->toggleMixerWin();
-			}
-		}
-		else if (mv->parentWidget())
-		{
-			mv->parentWidget()->show();
-			mv->parentWidget()->raise();
-		}
 		mv->selectInputStrip();
 	}
 }

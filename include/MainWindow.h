@@ -209,6 +209,7 @@ public slots:
 	void toggleProjectNotesWin();
 	void toggleMicrotunerWin();
 	void toggleMixerWin();
+	void showMixerWin();
 	void togglePianoRollWin(bool forceShow = false);
 	void toggleControllerRack();
 	void toggleUndoHistoryWin();

@@ -23,7 +23,9 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
+#include <QKeyEvent>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -42,6 +44,7 @@
 #include "LoopStateTrack.h"
 #include "MidiClip.h"
 #include "Mixer.h"
+#include "MixerChannelView.h"
 #include "MixerInputStrip.h"
 #include "MixerView.h"
 #include "Note.h"
@@ -460,15 +463,55 @@ private slots:
 			mv->hide();
 		}
 
-		// Selecting Master channel deselects IN strip
+		// Selecting Master channel deselects IN strip; clicking Master AGAIN after re-selecting IN must exit IN cleanly!
 		mv->setCurrentMixerChannel(0);
 		QCOMPARE(inStrip->isSelected(), false);
+		QCOMPARE(mv->isInputStripSelected(), false);
 
-		// 2. Song Editor toolbar hosts live InputMonitorPill
+		mv->selectInputStrip();
+		QCOMPARE(mv->isInputStripSelected(), true);
+		QCOMPARE(inStrip->isSelected(), true);
+
+		// Simulate left-clicking Master (channel 0) while IN is selected -> must return to Master!
+		MixerChannelView* masterView = mv->channelView(0);
+		QVERIFY(masterView != nullptr);
+		QMouseEvent clickMaster(QEvent::MouseButtonPress, QPointF(10.0, 10.0), masterView->mapToGlobal(QPointF(10.0, 10.0)),
+			Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(masterView, &clickMaster);
+		QCOMPARE(mv->isInputStripSelected(), false);
+		QCOMPARE(inStrip->isSelected(), false);
+
+		// Left from Master enters IN; Right from IN returns to Master
+		QKeyEvent keyLeft(QEvent::KeyPress, Qt::Key_Left, Qt::NoModifier);
+		mv->keyPressEvent(&keyLeft);
+		QCOMPARE(mv->isInputStripSelected(), true);
+		QKeyEvent keyRight(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+		mv->keyPressEvent(&keyRight);
+		QCOMPARE(mv->isInputStripSelected(), false);
+		QCOMPARE(mv->currentMixerChannel(), masterView);
+
+		// Pressing Delete while IN strip is selected must NOT delete previously selected mixer channel!
+		const int tempCh = mv->addNewChannel();
+		mv->setCurrentMixerChannel(tempCh);
+		const int chCountWithTemp = Engine::mixer()->numChannels();
+		mv->selectInputStrip();
+		QCOMPARE(mv->isInputStripSelected(), true);
+		QKeyEvent keyDel(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+		mv->keyPressEvent(&keyDel);
+		QCOMPARE(Engine::mixer()->numChannels(), chCountWithTemp);
+		mv->deleteChannel(tempCh);
+
+		// 2. Song Editor toolbar hosts live InputMonitorPill and clicking openInputStripInMixer focuses Mixer IN
 		auto* songPill = m_gui->songEditor()->findChild<InputMonitorPill*>();
 		QVERIFY2(songPill != nullptr, "Expected InputMonitorPill in SongEditorWindow toolbar");
+		mv->setCurrentMixerChannel(0);
+		QCOMPARE(mv->isInputStripSelected(), false);
+		songPill->openInputStripInMixer();
+		QCoreApplication::processEvents();
+		QCOMPARE(mv->isInputStripSelected(), true);
 
-		// 3. Adding a new Mixer channel immediately updates Audio Loop Card's routing dropdown!
+		// 3. Adding a new Mixer channel immediately updates Audio Loop Card's routing dropdown,
+		//    and adding a Song SampleTrack immediately updates Flow Ribbon's target dropdown!
 		LoopDeckEngine* deck = Engine::audioEngine()->loopDeck();
 		QVERIFY(deck != nullptr);
 		deck->clearAll();
@@ -486,7 +529,18 @@ private slots:
 		QCOMPARE(chCombo->count(), countBefore + 1);
 		QVERIFY(chCombo->findData(newChIdx) >= 0);
 
-		// Cleanup created channel
+		// Adding a Song SampleTrack must appear in Flow target dropdown on next pollTelemetry()
+		Track* extraSongTrack = Track::create(Track::Type::Sample, Engine::getSong());
+		QVERIFY(extraSongTrack != nullptr);
+		extraSongTrack->setName(QStringLiteral("LiveVox"));
+		QVERIFY(QMetaObject::invokeMethod(&deckView, "pollTelemetry", Qt::DirectConnection));
+		const QString extraKey = QStringLiteral("song:%1").arg(reinterpret_cast<quintptr>(extraSongTrack));
+		QVERIFY2(deckView.flowTargetCombo() && deckView.flowTargetCombo()->findData(extraKey) >= 0,
+			"Expected newly added Song SampleTrack to appear in LoopDeckView Flow target dropdown");
+
+		// Cleanup created channel & track
+		Engine::getSong()->removeTrack(extraSongTrack);
+		delete extraSongTrack;
 		Engine::mixer()->deleteChannel(newChIdx);
 		QCoreApplication::processEvents();
 		QCOMPARE(chCombo->count(), countBefore);

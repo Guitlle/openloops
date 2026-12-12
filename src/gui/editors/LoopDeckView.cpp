@@ -1978,13 +1978,42 @@ QString LoopDeckView::computeMixerSignature() const
 	if (Mixer* mixer = Engine::mixer())
 	{
 		const int numCh = mixer->numChannels();
-		sig.reserve(numCh * 16);
+		sig.reserve(numCh * 16 + 128);
 		for (int ch = 0; ch < numCh; ++ch)
 		{
 			sig += QString::number(ch);
 			sig += QLatin1Char(':');
 			sig += mixer->mixerChannel(ch)->m_name;
 			sig += QLatin1Char('|');
+		}
+	}
+	sig += QLatin1Char('#');
+	if (Song* song = Engine::getSong())
+	{
+		for (Track* t : song->tracks())
+		{
+			if (!t) { continue; }
+			if (t->type() == Track::Type::Sample || t->type() == Track::Type::Instrument)
+			{
+				sig += QString::number(reinterpret_cast<quintptr>(t), 16);
+				sig += QLatin1Char(':');
+				sig += t->name();
+				sig += QLatin1Char('|');
+			}
+		}
+	}
+	sig += QLatin1Char('@');
+	if (PatternStore* ps = Engine::patternStore())
+	{
+		for (Track* t : ps->tracks())
+		{
+			if (t && t->type() == Track::Type::Instrument)
+			{
+				sig += QString::number(reinterpret_cast<quintptr>(t), 16);
+				sig += QLatin1Char(':');
+				sig += t->name();
+				sig += QLatin1Char('|');
+			}
 		}
 	}
 	return sig;
@@ -2352,13 +2381,14 @@ void LoopDeckView::pollTelemetry()
 {
 	if (!m_engine) { return; }
 
-	// Catch mixer channel renames / structural updates automatically
-	if (!m_stageMode && !m_routingCombos.isEmpty())
+	// Catch mixer channel & Song/Pattern track renames / structural updates automatically
+	if (!m_stageMode)
 	{
 		const QString curSig = computeMixerSignature();
 		if (curSig != m_lastMixerSignature)
 		{
 			refreshRoutingCombos();
+			refreshFlowTargets();
 		}
 	}
 
@@ -2418,8 +2448,8 @@ void LoopDeckView::pollTelemetry()
 
 			std::vector<float> audioPeaks;
 			std::vector<FlowTagSpan> tagSpans;
-			uint64_t winStartFrame = 0;
-			uint64_t winEndFrame = 0;
+			int64_t winStartFrame = 0;
+			int64_t winEndFrame = 0;
 			if (rec)
 			{
 				const sample_rate_t sr = (Engine::audioEngine() && Engine::audioEngine()->inputSampleRate() > 0)
@@ -2428,12 +2458,15 @@ void LoopDeckView::pollTelemetry()
 				const double winSec = (winBeats / std::max(20.0, static_cast<double>(bpm))) * 60.0;
 				const f_cnt_t winFrames = std::max<f_cnt_t>(
 					256, static_cast<f_cnt_t>(std::llround(winSec * static_cast<double>(sr))));
-				rec->computeRetrospectivePeaks(audioPeaks, 260, winFrames);
-				winEndFrame = rec->retroWritePos();
-				winStartFrame = (winEndFrame > static_cast<uint64_t>(winFrames))
-					? (winEndFrame - static_cast<uint64_t>(winFrames))
-					: 0;
-				tagSpans = rec->snapshotFlowTagSpans(winStartFrame, winEndFrame);
+				uint64_t endPosU = 0;
+				rec->computeRetrospectivePeaks(audioPeaks, 260, winFrames, nullptr, &endPosU);
+				winEndFrame = static_cast<int64_t>(endPosU);
+				winStartFrame = winEndFrame - static_cast<int64_t>(winFrames);
+				if (endPosU > 0)
+				{
+					const uint64_t queryStart = static_cast<uint64_t>(std::max<int64_t>(0, winStartFrame));
+					tagSpans = rec->snapshotFlowTagSpans(queryStart, endPosU);
+				}
 			}
 			m_flowRibbon->updateLiveData(std::move(audioPeaks), std::move(midiNotes), winEndBeat, bpb);
 			m_flowRibbon->setTagSpans(std::move(tagSpans), winStartFrame, winEndFrame);

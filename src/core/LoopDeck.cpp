@@ -286,16 +286,26 @@ void LoopDeckEngine::playAllLoops()
 
 void LoopDeckEngine::stopAllLoops()
 {
+	bool anyChanged = false;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
+		if (m_running.exchange(false, std::memory_order_acq_rel))
+		{
+			anyChanged = true;
+		}
 		for (auto& s : m_slots)
 		{
 			if (!s) { continue; }
+			const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty();
+			const LoopTransportState targetState = hasLayers ? LoopTransportState::Stopped : LoopTransportState::Empty;
+			if (s->state != targetState || s->pending != LoopPendingAction::None)
+			{
+				anyChanged = true;
+			}
 			silencePlayingMidiNotesRT(*s);
 			closeOpenPrintSegmentLocked(*s, nowBeat);
-			const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty();
-			s->state = hasLayers ? LoopTransportState::Stopped : LoopTransportState::Empty;
+			s->state = targetState;
 			s->pending = LoopPendingAction::None;
 			s->pendingTriggerBeat = -1.0;
 			s->phaseBeats = 0.0;
@@ -306,8 +316,12 @@ void LoopDeckEngine::stopAllLoops()
 			s->telState.store(static_cast<int>(s->state), std::memory_order_relaxed);
 			s->telPending.store(static_cast<int>(LoopPendingAction::None), std::memory_order_relaxed);
 		}
+		refreshActiveFlagLocked();
 	}
-	emit deckChanged();
+	if (anyChanged)
+	{
+		emit deckChanged();
+	}
 }
 
 void LoopDeckEngine::syncAllLoopsPhase()
@@ -822,6 +836,14 @@ bool LoopDeckEngine::triggerPrimaryAction(uint32_t loopId)
 			? static_cast<float>(s->pendingTriggerBeat - nowBeat)
 			: 0.0f;
 		s->telBeatsUntilPending.store(until, std::memory_order_relaxed);
+		if (s->state != LoopTransportState::Empty && s->state != LoopTransportState::Stopped)
+		{
+			m_running.store(true, std::memory_order_release);
+		}
+		else if (s->pending != LoopPendingAction::None)
+		{
+			m_running.store(true, std::memory_order_release);
+		}
 		refreshActiveFlagLocked();
 	}
 	processPendingMainThreadEvents();
@@ -1142,7 +1164,11 @@ uint32_t LoopDeckEngine::moveLayerToLoop(uint32_t srcLoopId, uint32_t layerId, u
 			{
 				dst->cfg.lengthBeats = src->cfg.lengthBeats;
 				dst->cfg.stepsPerCycle = src->cfg.stepsPerCycle;
+				dst->cfg.phaseOffsetBeats = src->cfg.phaseOffsetBeats;
 				dst->telLengthBeats.store(dst->cfg.lengthBeats, std::memory_order_relaxed);
+				dst->telPhaseOffsetFrac.store(
+					static_cast<float>(wrapPositive(dst->cfg.phaseOffsetBeats, dst->cfg.lengthBeats) / std::max(kMinLoopBeats, dst->cfg.lengthBeats)),
+					std::memory_order_relaxed);
 			}
 		}
 		else
@@ -1157,7 +1183,11 @@ uint32_t LoopDeckEngine::moveLayerToLoop(uint32_t srcLoopId, uint32_t layerId, u
 			{
 				dst->cfg.lengthBeats = src->cfg.lengthBeats;
 				dst->cfg.stepsPerCycle = src->cfg.stepsPerCycle;
+				dst->cfg.phaseOffsetBeats = src->cfg.phaseOffsetBeats;
 				dst->telLengthBeats.store(dst->cfg.lengthBeats, std::memory_order_relaxed);
+				dst->telPhaseOffsetFrac.store(
+					static_cast<float>(wrapPositive(dst->cfg.phaseOffsetBeats, dst->cfg.lengthBeats) / std::max(kMinLoopBeats, dst->cfg.lengthBeats)),
+					std::memory_order_relaxed);
 			}
 		}
 
@@ -1225,6 +1255,11 @@ uint32_t LoopDeckEngine::moveLayerToLoop(uint32_t srcLoopId, uint32_t layerId, u
 					created.gateEnabled = dst->cfg.gateEnabled;
 					st.loops.push_back(std::move(created));
 					dstEntry = &st.loops.back();
+				}
+				else if (dstWasEmpty && srcWasActive && !migratedLayer.muted)
+				{
+					dstEntry->active = true;
+					dstEntry->stopped = false;
 				}
 				dstEntry->layers.push_back(migratedLayer);
 				statesUpdated = true;
@@ -1726,15 +1761,14 @@ FlowSnapshot LoopDeckEngine::captureFlowSnapshot(double windowBars) const
 		const double winSec = (winBeats / snap.bpm) * 60.0;
 		const f_cnt_t reqFrames = std::max<f_cnt_t>(
 			256, static_cast<f_cnt_t>(std::llround(winSec * static_cast<double>(sr))));
-		const uint64_t endW = rec->retroWritePos();
-		rec->copyRetrospectiveFrames(snap.audioFrames, reqFrames, &sr);
-		snap.retroEndWritePos = endW;
-		snap.retroStartWritePos = (endW >= static_cast<uint64_t>(reqFrames))
-			? (endW - static_cast<uint64_t>(reqFrames))
-			: 0u;
-		if (snap.retroEndWritePos > snap.retroStartWritePos)
+		uint64_t endW = 0;
+		rec->copyRetrospectiveFrames(snap.audioFrames, reqFrames, &sr, &endW);
+		snap.retroEndWritePos = static_cast<int64_t>(endW);
+		snap.retroStartWritePos = snap.retroEndWritePos - static_cast<int64_t>(reqFrames);
+		if (endW > 0)
 		{
-			snap.tagSpans = rec->snapshotFlowTagSpans(snap.retroStartWritePos, snap.retroEndWritePos);
+			const uint64_t spanQueryStart = static_cast<uint64_t>(std::max<int64_t>(0, snap.retroStartWritePos));
+			snap.tagSpans = rec->snapshotFlowTagSpans(spanQueryStart, endW);
 		}
 	}
 	snap.sampleRate = sr > 0 ? sr : 48000;
@@ -1764,11 +1798,11 @@ uint32_t LoopDeckEngine::extractFlowToNewLoop(
 		if (AudioRecorder* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr)
 		{
 			const double normStart = std::clamp((s0 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
-			const uint64_t winFrames = snap.retroEndWritePos - snap.retroStartWritePos;
-			const uint64_t selRetroFrame = snap.retroStartWritePos
-				+ static_cast<uint64_t>(std::llround(normStart * static_cast<double>(winFrames)));
+			const double winFrames = static_cast<double>(snap.retroEndWritePos - snap.retroStartWritePos);
+			const int64_t selRetroFrame = snap.retroStartWritePos
+				+ static_cast<int64_t>(std::llround(normStart * winFrames));
 			RetroBucketMeta meta;
-			if (rec->lookupRetroMetaAtFrame(selRetroFrame, meta) && meta.fromSong)
+			if (selRetroFrame >= 0 && rec->lookupRetroMetaAtFrame(static_cast<uint64_t>(selRetroFrame), meta) && meta.fromSong)
 			{
 				playedStartBeat = meta.masterBeat;
 			}
@@ -1920,11 +1954,11 @@ bool LoopDeckEngine::extractFlowToLoopLayer(
 		if (AudioRecorder* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr)
 		{
 			const double normStart = std::clamp((s0 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
-			const uint64_t winFrames = snap.retroEndWritePos - snap.retroStartWritePos;
-			const uint64_t selRetroFrame = snap.retroStartWritePos
-				+ static_cast<uint64_t>(std::llround(normStart * static_cast<double>(winFrames)));
+			const double winFrames = static_cast<double>(snap.retroEndWritePos - snap.retroStartWritePos);
+			const int64_t selRetroFrame = snap.retroStartWritePos
+				+ static_cast<int64_t>(std::llround(normStart * winFrames));
 			RetroBucketMeta meta;
-			if (rec->lookupRetroMetaAtFrame(selRetroFrame, meta) && meta.fromSong)
+			if (selRetroFrame >= 0 && rec->lookupRetroMetaAtFrame(static_cast<uint64_t>(selRetroFrame), meta) && meta.fromSong)
 			{
 				playedStartBeat = meta.masterBeat;
 			}
@@ -2136,11 +2170,11 @@ LoopExportResult LoopDeckEngine::extractFlowToSongTrack(
 		if (AudioRecorder* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr)
 		{
 			const double normStart = std::clamp((s0 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
-			const uint64_t winFrames = snap.retroEndWritePos - snap.retroStartWritePos;
-			const uint64_t selRetroFrame = snap.retroStartWritePos
-				+ static_cast<uint64_t>(std::llround(normStart * static_cast<double>(winFrames)));
+			const double winFrames = static_cast<double>(snap.retroEndWritePos - snap.retroStartWritePos);
+			const int64_t selRetroFrame = snap.retroStartWritePos
+				+ static_cast<int64_t>(std::llround(normStart * winFrames));
 			RetroBucketMeta meta;
-			if (rec->lookupRetroMetaAtFrame(selRetroFrame, meta) && meta.fromSong && meta.songTick >= 0)
+			if (selRetroFrame >= 0 && rec->lookupRetroMetaAtFrame(static_cast<uint64_t>(selRetroFrame), meta) && meta.fromSong && meta.songTick >= 0)
 			{
 				dropPos = TimePos(meta.songTick);
 			}
@@ -4907,12 +4941,17 @@ std::vector<LoopDeckState> LoopDeckEngine::states() const
 
 bool LoopDeckEngine::recallState(uint32_t stateId)
 {
+	if (Song* song = Engine::getSong(); song && song->isPlaying())
+	{
+		song->stop();
+	}
 	bool immediate = false;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		const LoopDeckState* st = findStateLocked(stateId);
 		if (!st) { return false; }
 
+		m_running.store(true, std::memory_order_release);
 		const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
 		if (quantizeMode() == LoopQuantizeMode::Free)
 		{
@@ -4942,6 +4981,7 @@ bool LoopDeckEngine::recallState(uint32_t stateId)
 				m_beatsUntilQueuedState.store(static_cast<float>(trigBeat - nowBeat), std::memory_order_relaxed);
 			}
 		}
+		refreshActiveFlagLocked();
 	}
 	emit statesChanged();
 	if (immediate) { emit deckChanged(); }

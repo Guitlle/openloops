@@ -548,6 +548,13 @@ void PolarLayerGridWidget::mouseMoveEvent(QMouseEvent* event)
 		return;
 	}
 
+	const QPointF center = wheelCenter();
+	if (std::hypot(event->position().x() - center.x(), event->position().y() - center.y()) < 8.0)
+	{
+		event->accept();
+		return;
+	}
+
 	const double angle = pointAngleRadians(event->position());
 	double deltaRad = angle - m_dragStartAngle;
 	if (deltaRad > std::numbers::pi) { deltaRad -= 2.0 * std::numbers::pi; }

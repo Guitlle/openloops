@@ -53,7 +53,7 @@ public:
 		int beatsPerBar);
 
 	//! Update intact Song section / LoopState tag spans (auto-packed into compact micro-rows for irregular overlaps)
-	void setTagSpans(std::vector<FlowTagSpan> spans, uint64_t windowStartFrame, uint64_t windowEndFrame);
+	void setTagSpans(std::vector<FlowTagSpan> spans, int64_t windowStartFrame, int64_t windowEndFrame);
 	uint32_t selectedTagStateId() const noexcept { return m_selectedTagStateId; }
 	int packedTagRowCount() const noexcept { return m_packedTagRows; }
 
@@ -128,8 +128,8 @@ private:
 	std::vector<float> m_audioPeaks;
 	std::vector<FlowMidiNote> m_midiNotes;
 	std::vector<FlowTagSpan> m_tagSpans;
-	uint64_t m_tagWinStartFrame = 0;
-	uint64_t m_tagWinEndFrame = 0;
+	int64_t m_tagWinStartFrame = 0;
+	int64_t m_tagWinEndFrame = 0;
 	std::vector<PackedTag> m_packedTags;
 	int m_packedTagRows = 0;
 	uint32_t m_selectedTagStateId = 0;

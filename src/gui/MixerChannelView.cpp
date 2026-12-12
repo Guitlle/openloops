@@ -249,7 +249,7 @@ void MixerChannelView::paintEvent(QPaintEvent*)
 	static constexpr auto outerBorderSize = 1;
 
 	const auto channel = mixerChannel();
-	const auto isActive = m_mixerView->currentMixerChannel() == this;
+	const auto isActive = !m_mixerView->isInputStripSelected() && m_mixerView->currentMixerChannel() == this;
 	const auto width = rect().width();
 	const auto height = rect().height();
 	auto painter = QPainter{this};
@@ -271,7 +271,10 @@ void MixerChannelView::paintEvent(QPaintEvent*)
 
 void MixerChannelView::mousePressEvent(QMouseEvent*)
 {
-	if (m_mixerView->currentMixerChannel() != this) { m_mixerView->setCurrentMixerChannel(this); }
+	if (m_mixerView->isInputStripSelected() || m_mixerView->currentMixerChannel() != this)
+	{
+		m_mixerView->setCurrentMixerChannel(this);
+	}
 }
 
 void MixerChannelView::mouseDoubleClickEvent(QMouseEvent*)

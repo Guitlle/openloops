@@ -75,7 +75,7 @@ void FlowRibbonWidget::updateLiveData(
 	update();
 }
 
-void FlowRibbonWidget::setTagSpans(std::vector<FlowTagSpan> spans, uint64_t windowStartFrame, uint64_t windowEndFrame)
+void FlowRibbonWidget::setTagSpans(std::vector<FlowTagSpan> spans, int64_t windowStartFrame, int64_t windowEndFrame)
 {
 	if (m_frozen) { return; }
 	m_tagSpans = std::move(spans);
@@ -91,54 +91,53 @@ void FlowRibbonWidget::rebuildPackedTags()
 	m_packedTagRows = 0;
 
 	const auto& spans = m_frozen ? m_frozenSnapshot.tagSpans : m_tagSpans;
-	const uint64_t fStart = m_frozen ? m_frozenSnapshot.retroStartWritePos : m_tagWinStartFrame;
-	const uint64_t fEnd = m_frozen ? m_frozenSnapshot.retroEndWritePos : m_tagWinEndFrame;
-	if (spans.empty() || fEnd <= fStart) { return; }
-
-	const double fullStart = fullStartBeat();
-	const double fullSpan = std::max(1.0, fullEndBeat() - fullStart);
-	const double frameSpan = static_cast<double>(fEnd - fStart);
-
-	std::vector<FlowTagSpan> sortedSpans = spans;
-	std::sort(sortedSpans.begin(), sortedSpans.end(), [](const FlowTagSpan& a, const FlowTagSpan& b) {
-		if (a.startRetroFrame != b.startRetroFrame) { return a.startRetroFrame < b.startRetroFrame; }
-		return a.endRetroFrame > b.endRetroFrame;
-	});
-
-	constexpr int kMaxTagRows = 3;
-	std::array<double, kMaxTagRows> rowEndBeat{};
-	rowEndBeat.fill(-1e12);
-
-	for (const auto& sp : sortedSpans)
+	const int64_t fStart = m_frozen ? m_frozenSnapshot.retroStartWritePos : m_tagWinStartFrame;
+	const int64_t fEnd = m_frozen ? m_frozenSnapshot.retroEndWritePos : m_tagWinEndFrame;
+	if (!spans.empty() && fEnd > fStart)
 	{
-		if (sp.endRetroFrame <= fStart || sp.startRetroFrame >= fEnd) { continue; }
-		const double n0 = std::clamp(
-			(sp.startRetroFrame > fStart ? static_cast<double>(sp.startRetroFrame - fStart) : 0.0) / frameSpan,
-			0.0, 1.0);
-		const double n1 = std::clamp(
-			(sp.endRetroFrame > fStart ? static_cast<double>(sp.endRetroFrame - fStart) : 0.0) / frameSpan,
-			0.0, 1.0);
-		if (n1 <= n0 + 1e-4) { continue; }
+		const double fullStart = fullStartBeat();
+		const double fullSpan = std::max(1.0, fullEndBeat() - fullStart);
+		const double frameSpan = static_cast<double>(fEnd - fStart);
 
-		PackedTag pt;
-		pt.span = sp;
-		pt.startBeat = fullStart + n0 * fullSpan;
-		pt.endBeat = fullStart + n1 * fullSpan;
+		std::vector<FlowTagSpan> sortedSpans = spans;
+		std::sort(sortedSpans.begin(), sortedSpans.end(), [](const FlowTagSpan& a, const FlowTagSpan& b) {
+			if (a.startRetroFrame != b.startRetroFrame) { return a.startRetroFrame < b.startRetroFrame; }
+			return a.endRetroFrame > b.endRetroFrame;
+		});
 
-		int assignedRow = -1;
-		for (int r = 0; r < kMaxTagRows; ++r)
+		constexpr int kMaxTagRows = 3;
+		std::array<double, kMaxTagRows> rowEndBeat{};
+		rowEndBeat.fill(-1e12);
+
+		for (const auto& sp : sortedSpans)
 		{
-			if (pt.startBeat >= rowEndBeat[static_cast<size_t>(r)] - 0.02)
+			const int64_t spStart = static_cast<int64_t>(sp.startRetroFrame);
+			const int64_t spEnd = static_cast<int64_t>(sp.endRetroFrame);
+			if (spEnd <= fStart || spStart >= fEnd) { continue; }
+			const double n0 = std::clamp(static_cast<double>(spStart - fStart) / frameSpan, 0.0, 1.0);
+			const double n1 = std::clamp(static_cast<double>(spEnd - fStart) / frameSpan, 0.0, 1.0);
+			if (n1 <= n0 + 1e-4) { continue; }
+
+			PackedTag pt;
+			pt.span = sp;
+			pt.startBeat = fullStart + n0 * fullSpan;
+			pt.endBeat = fullStart + n1 * fullSpan;
+
+			int assignedRow = -1;
+			for (int r = 0; r < kMaxTagRows; ++r)
 			{
-				assignedRow = r;
-				break;
+				if (pt.startBeat >= rowEndBeat[static_cast<size_t>(r)] - 0.02)
+				{
+					assignedRow = r;
+					break;
+				}
 			}
+			if (assignedRow < 0) { assignedRow = kMaxTagRows - 1; }
+			pt.row = assignedRow;
+			rowEndBeat[static_cast<size_t>(assignedRow)] = std::max(rowEndBeat[static_cast<size_t>(assignedRow)], pt.endBeat);
+			m_packedTagRows = std::max(m_packedTagRows, assignedRow + 1);
+			m_packedTags.push_back(std::move(pt));
 		}
-		if (assignedRow < 0) { assignedRow = kMaxTagRows - 1; }
-		pt.row = assignedRow;
-		rowEndBeat[static_cast<size_t>(assignedRow)] = std::max(rowEndBeat[static_cast<size_t>(assignedRow)], pt.endBeat);
-		m_packedTagRows = std::max(m_packedTagRows, assignedRow + 1);
-		m_packedTags.push_back(std::move(pt));
 	}
 
 	const int desiredMinH = 76 + m_packedTagRows * 14;

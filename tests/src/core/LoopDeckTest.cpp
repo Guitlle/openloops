@@ -1227,6 +1227,7 @@ private slots:
 
 		// Circular phase offset test: place a loud burst at beat 1 (quarter of a 4-beat loop),
 		// set phaseOffsetBeats = +1.0 -> burst must play immediately at phase 0!
+		if (auto* dev = ae->audioDev()) { dev->stopProcessing(); }
 		deck->clearAll();
 		deck->setQuantizeMode(LoopQuantizeMode::Free);
 		const size_t fourBeatFrames = static_cast<size_t>(sr * 2); // 4 beats at 120 BPM = 2.0 sec
@@ -1253,6 +1254,7 @@ private slots:
 			shiftedPeak = std::max(shiftedPeak, std::max(std::abs(mixedOut[static_cast<size_t>(f)][0]),
 				std::abs(mixedOut[static_cast<size_t>(f)][1])));
 		}
+		if (auto* dev = ae->audioDev()) { dev->startProcessing(); }
 		QVERIFY2(shiftedPeak > 0.25f, qPrintable(QStringLiteral("Phase-shifted burst did not play at beat 0: %1").arg(shiftedPeak)));
 
 		// Per-layer phase offset + stopAllLoops / playAllLoops synced launch + XML round-trip
@@ -2103,8 +2105,101 @@ private slots:
 			QVERIFY2(std::abs(layersA[0].phaseOffsetBeats - 8.0) < 0.05,
 				qPrintable(QStringLiteral("Expected continuous 8-beat Polar drag, got phaseOffsetBeats=%1")
 					.arg(layersA[0].phaseOffsetBeats)));
+
+			// Dragging across the exact center hub must NOT cause wild phase jumps
+			const double phaseBeforeCenter = layersA[0].phaseOffsetBeats;
+			const QPointF pStart = ptAtDeg(90.0);
+			QMouseEvent pressC(QEvent::MouseButtonPress, pStart, pg->mapToGlobal(pStart), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+			QApplication::sendEvent(pg, &pressC);
+			QMouseEvent moveC(QEvent::MouseMove, center, pg->mapToGlobal(center), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+			QApplication::sendEvent(pg, &moveC);
+			QMouseEvent relC(QEvent::MouseButtonRelease, center, pg->mapToGlobal(center), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+			QApplication::sendEvent(pg, &relC);
+			QVERIFY(deck->getAudioLayers(loopA, layersA));
+			QVERIFY(std::abs(layersA[0].phaseOffsetBeats - phaseBeforeCenter) < 0.05);
+		}
+
+		// 5. FlowRibbonWidget height collapses back when unfreezing / clearing tags, AND early-session
+		//    (endPos < windowFrames) Flow tags align strictly to the right-justified portion of the ribbon
+		const int expandedMinH = view.flowRibbon()->minimumHeight();
+		QVERIFY(expandedMinH > 76);
+		view.flowRibbon()->unfreeze();
+		view.flowRibbon()->setTagSpans({}, 0, 0);
+		QCOMPARE(view.flowRibbon()->packedTagRowCount(), 0);
+		QCOMPARE(view.flowRibbon()->minimumHeight(), 76);
+
+		{
+			// Simulate early session: only 4 bars (192000 frames @ 48k) exist inside a 16-bar (768000 frames) Flow window
+			FlowSnapshot earlySnap;
+			earlySnap.windowStartBeat = 0.0;
+			earlySnap.windowEndBeat = 64.0;
+			earlySnap.bpm = 120.0;
+			earlySnap.sampleRate = 48000;
+			earlySnap.beatsPerBar = 4;
+			earlySnap.retroEndWritePos = 192000;
+			earlySnap.retroStartWritePos = 192000 - 768000; // -576000 (right-justified 4 bars)
+			earlySnap.audioFrames.assign(768000, SampleFrame{0.0f, 0.0f});
+			FlowTagSpan earlyTag;
+			earlyTag.clipTag = 99;
+			earlyTag.stateId = stVerseId;
+			earlyTag.stateName = QStringLiteral("EarlyVerse");
+			earlyTag.startRetroFrame = 0;
+			earlyTag.endRetroFrame = 192000;
+			earlySnap.tagSpans.push_back(earlyTag);
+
+			view.flowRibbon()->setFrozenSnapshot(earlySnap);
+			QCOMPARE(view.flowRibbon()->packedTagRowCount(), 1);
+			// Click on the right quarter (x = 87.5% of width, row 0 in tag band) -> selects beats 48..64, NOT 0..64!
+			const QPointF tagPt(static_cast<double>(view.flowRibbon()->width()) * 0.875, 22.0);
+			QMouseEvent clickTag(QEvent::MouseButtonPress, tagPt, view.flowRibbon()->mapToGlobal(tagPt),
+				Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+			QApplication::sendEvent(view.flowRibbon(), &clickTag);
+			QVERIFY(view.flowRibbon()->hasSelection());
+			QVERIFY2(std::abs(view.flowRibbon()->selectionStartBeat() - 48.0) < 0.2,
+				qPrintable(QStringLiteral("Early-session Flow tag stretched to startBeat=%1 instead of 48.0")
+					.arg(view.flowRibbon()->selectionStartBeat())));
+			QVERIFY2(std::abs(view.flowRibbon()->selectionEndBeat() - 64.0) < 0.2,
+				qPrintable(QStringLiteral("Early-session Flow tag endBeat=%1 instead of 64.0")
+					.arg(view.flowRibbon()->selectionEndBeat())));
 		}
 		view.hide();
+
+		// 6. Quiet stopAllLoops() when idle must NOT emit spurious deckChanged() and clears m_activeRT
+		deck->stopAllLoops();
+		QCOMPARE(deck->isRunning(), false);
+		QSignalSpy deckSpy(deck, &LoopDeckEngine::deckChanged);
+		deck->stopAllLoops();
+		QCOMPARE(deckSpy.count(), 0);
+
+		// 7. moveLayerToLoop into an empty loop preserves phaseOffsetBeats and activates existing State dstEntry
+		const uint32_t emptyDst = deck->addLoop(LoopKind::Audio, QStringLiteral("EmptyDst"), 16.0);
+		QVERIFY(emptyDst != 0);
+		deck->playAllLoops();
+		QVERIFY(deck->isRunning());
+		QVERIFY(deck->setLoopPhaseOffset(loopA, 3.0));
+		const uint32_t stMoveCheck = deck->captureState(QStringLiteral("MoveCheck"));
+		QVERIFY(deck->getAudioLayers(loopA, layersA));
+		QVERIFY(!layersA.empty());
+		const uint32_t movedLayerId = layersA[0].id;
+		QCOMPARE(deck->moveLayerToLoop(loopA, movedLayerId, emptyDst), emptyDst);
+		LoopSlotConfig emptyDstCfg;
+		QVERIFY(deck->getLoopConfig(emptyDst, emptyDstCfg));
+		QVERIFY(std::abs(emptyDstCfg.phaseOffsetBeats - 3.0) < 0.01);
+		bool dstActivatedInState = false;
+		for (const auto& st : deck->states())
+		{
+			if (st.id == stMoveCheck)
+			{
+				for (const auto& le : st.loops)
+				{
+					if (le.loopId == emptyDst && le.active && !le.stopped)
+					{
+						dstActivatedInState = true;
+					}
+				}
+			}
+		}
+		QVERIFY2(dstActivatedInState, "Expected migrated State entry for previously empty destination loop to become active");
 
 		if (dev) { dev->startProcessing(); }
 		deck->clearAll();

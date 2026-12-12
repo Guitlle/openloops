@@ -201,7 +201,8 @@ public:
 	bool copyRetrospectiveFrames(
 		std::vector<SampleFrame>& out,
 		f_cnt_t requestedFrames,
-		sample_rate_t* outSampleRate = nullptr) const;
+		sample_rate_t* outSampleRate = nullptr,
+		uint64_t* outEndWritePos = nullptr) const;
 
 	//! Copy an explicit absolute frame range [startRetroFrame, endRetroFrame) from the rolling retro buffer.
 	bool copyRetrospectiveRange(
@@ -334,11 +335,18 @@ private:
 	float m_hpfZ2L = 0.0f;
 	float m_hpfZ1R = 0.0f;
 	float m_hpfZ2R = 0.0f;
-	std::atomic<float> m_hpfB0{1.0f};
-	std::atomic<float> m_hpfB1{0.0f};
-	std::atomic<float> m_hpfB2{0.0f};
-	std::atomic<float> m_hpfA1{0.0f};
-	std::atomic<float> m_hpfA2{0.0f};
+	struct HpfCoeffs
+	{
+		float b0 = 1.0f;
+		float b1 = 0.0f;
+		float b2 = 0.0f;
+		float a1 = 0.0f;
+		float a2 = 0.0f;
+	};
+	std::atomic<uint32_t> m_hpfSeq{0};
+	HpfCoeffs m_hpfCoeffs{};
+	HpfCoeffs m_rtHpfCoeffs{};
+	std::atomic<bool> m_filterResetRequested{false};
 
 	// Atomic RT parameters
 	std::atomic<int> m_inputMode{static_cast<int>(InputChannelMode::Stereo)};

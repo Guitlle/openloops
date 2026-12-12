@@ -75,6 +75,11 @@ public:
 		return m_inputStrip;
 	}
 
+	inline bool isInputStripSelected() const
+	{
+		return m_inputStripSelected;
+	}
+
 	void selectInputStrip();
 
 	void setCurrentMixerChannel(MixerChannelView* channel);
@@ -124,6 +129,7 @@ private:
 
 	MixerChannelView* m_currentMixerChannel;
 	MixerInputStrip* m_inputStrip = nullptr;
+	bool m_inputStripSelected = false;
 
 	QScrollArea* channelArea;
 	QHBoxLayout* chLayout;

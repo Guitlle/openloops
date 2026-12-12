@@ -102,8 +102,10 @@ void AudioRecorder::shutdownInputFxChain()
 {
 	if (m_inputFxChain)
 	{
+		if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
 		m_inputFxChain->clear();
 		m_inputFxChain.reset();
+		if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
 	}
 }
 
@@ -112,7 +114,10 @@ void AudioRecorder::prepareBuffers(f_cnt_t framesPerPeriod)
 	if (framesPerPeriod <= 0) { return; }
 	if (!m_fxScratch || m_fxScratch->frames() != framesPerPeriod)
 	{
-		m_fxScratch = std::make_unique<AudioBuffer>(framesPerPeriod, DEFAULT_CHANNELS);
+		auto nextScratch = std::make_unique<AudioBuffer>(framesPerPeriod, DEFAULT_CHANNELS);
+		if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
+		m_fxScratch = std::move(nextScratch);
+		if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
 	}
 	const int hz = m_hpfFreqHz.load(std::memory_order_relaxed);
 	if (hz > 0)
@@ -128,33 +133,30 @@ void AudioRecorder::prepareBuffers(f_cnt_t framesPerPeriod)
 
 void AudioRecorder::updateHpfCoefficients(int hz, sample_rate_t sr) noexcept
 {
-	if (hz <= 0 || sr <= 0)
+	HpfCoeffs next{};
+	if (hz > 0 && sr > 0)
 	{
-		m_hpfB0.store(1.0f, std::memory_order_relaxed);
-		m_hpfB1.store(0.0f, std::memory_order_relaxed);
-		m_hpfB2.store(0.0f, std::memory_order_relaxed);
-		m_hpfA1.store(0.0f, std::memory_order_relaxed);
-		m_hpfA2.store(0.0f, std::memory_order_relaxed);
-		return;
+		// 2nd-order Butterworth high-pass biquad (Q = 1 / sqrt(2))
+		const double fc = std::clamp(static_cast<double>(hz), 10.0, static_cast<double>(sr) * 0.45);
+		const double w0 = 2.0 * std::numbers::pi * fc / static_cast<double>(sr);
+		const double cosW0 = std::cos(w0);
+		const double sinW0 = std::sin(w0);
+		const double alpha = sinW0 / std::numbers::sqrt2;
+		const double a0 = 1.0 + alpha;
+		next.b0 = static_cast<float>(((1.0 + cosW0) * 0.5) / a0);
+		next.b1 = static_cast<float>((-(1.0 + cosW0)) / a0);
+		next.b2 = static_cast<float>(((1.0 + cosW0) * 0.5) / a0);
+		next.a1 = static_cast<float>((-2.0 * cosW0) / a0);
+		next.a2 = static_cast<float>((1.0 - alpha) / a0);
 	}
-	// 2nd-order Butterworth high-pass biquad (Q = 1 / sqrt(2))
-	const double fc = std::clamp(static_cast<double>(hz), 10.0, static_cast<double>(sr) * 0.45);
-	const double w0 = 2.0 * std::numbers::pi * fc / static_cast<double>(sr);
-	const double cosW0 = std::cos(w0);
-	const double sinW0 = std::sin(w0);
-	const double alpha = sinW0 / std::numbers::sqrt2;
-	const double a0 = 1.0 + alpha;
-	const double b0 = ((1.0 + cosW0) * 0.5) / a0;
-	const double b1 = (-(1.0 + cosW0)) / a0;
-	const double b2 = ((1.0 + cosW0) * 0.5) / a0;
-	const double a1 = (-2.0 * cosW0) / a0;
-	const double a2 = (1.0 - alpha) / a0;
 
-	m_hpfB0.store(static_cast<float>(b0), std::memory_order_relaxed);
-	m_hpfB1.store(static_cast<float>(b1), std::memory_order_relaxed);
-	m_hpfB2.store(static_cast<float>(b2), std::memory_order_relaxed);
-	m_hpfA1.store(static_cast<float>(a1), std::memory_order_relaxed);
-	m_hpfA2.store(static_cast<float>(a2), std::memory_order_relaxed);
+	// Seqlock publish: odd sequence while writing, even + release when complete (zero coefficient tearing)
+	const uint32_t seq = m_hpfSeq.load(std::memory_order_relaxed);
+	m_hpfSeq.store(seq + 1u, std::memory_order_release);
+	std::atomic_thread_fence(std::memory_order_acq_rel);
+	m_hpfCoeffs = next;
+	std::atomic_thread_fence(std::memory_order_release);
+	m_hpfSeq.store(seq + 2u, std::memory_order_release);
 }
 
 void AudioRecorder::setInputChannelMode(InputChannelMode mode) noexcept
@@ -223,6 +225,16 @@ bool AudioRecorder::isPhaseInvertEnabled() const noexcept
 
 void AudioRecorder::setDirectMonitorEnabled(bool enabled) noexcept
 {
+	if (enabled)
+	{
+		if (AudioEngine* ae = Engine::audioEngine())
+		{
+			if (AudioDevice* dev = ae->audioDev(); dev && !dev->supportsCapture())
+			{
+				dev->ensureCaptureReady();
+			}
+		}
+	}
 	m_directMonitorEnabled.store(enabled, std::memory_order_relaxed);
 	emit inputSettingsChanged();
 }
@@ -234,6 +246,7 @@ bool AudioRecorder::isDirectMonitorEnabled() const noexcept
 
 void AudioRecorder::resetInputStrip()
 {
+	m_filterResetRequested.store(true, std::memory_order_release);
 	setInputChannelMode(InputChannelMode::Stereo);
 	setInputGainDb(0.0f);
 	setDcOffsetFilterEnabled(false);
@@ -270,6 +283,7 @@ void AudioRecorder::saveSettings(QDomDocument& doc, QDomElement& parent) const
 void AudioRecorder::loadSettings(const QDomElement& elem)
 {
 	if (elem.isNull()) { return; }
+	m_filterResetRequested.store(true, std::memory_order_release);
 	const int modeInt = std::clamp(elem.attribute(QStringLiteral("mode"), QStringLiteral("0")).toInt(), 0, 3);
 	setInputChannelMode(static_cast<InputChannelMode>(modeInt));
 	setInputGainDb(elem.attribute(QStringLiteral("gain_db"), QStringLiteral("0")).toFloat());
@@ -281,12 +295,14 @@ void AudioRecorder::loadSettings(const QDomElement& elem)
 	setLatencyOffsetMs(elem.attribute(QStringLiteral("latency_offset_ms"), QStringLiteral("0")).toFloat());
 	if (m_inputFxChain)
 	{
+		if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
 		m_inputFxChain->clear();
 		const QDomElement fxEl = elem.firstChildElement(m_inputFxChain->nodeName());
 		if (!fxEl.isNull())
 		{
 			m_inputFxChain->restoreState(fxEl);
 		}
+		if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
 	}
 	emit inputSettingsChanged();
 }
@@ -643,9 +659,11 @@ void AudioRecorder::notifyLoopWrapRT(tick_t loopBeginTick) noexcept
 bool AudioRecorder::copyRetrospectiveFrames(
 	std::vector<SampleFrame>& out,
 	f_cnt_t requestedFrames,
-	sample_rate_t* outSampleRate) const
+	sample_rate_t* outSampleRate,
+	uint64_t* outEndWritePos) const
 {
 	out.clear();
+	if (outEndWritePos) { *outEndWritePos = 0; }
 	AudioEngine* ae = Engine::audioEngine();
 	const sample_rate_t sr = (ae && ae->inputSampleRate() > 0)
 		? ae->inputSampleRate()
@@ -661,6 +679,7 @@ bool AudioRecorder::copyRetrospectiveFrames(
 
 	const uint64_t latencyShift = static_cast<uint64_t>(effectiveLatencyCompFrames(sr));
 	const uint64_t endPos = (avail > latencyShift) ? (w - latencyShift) : w;
+	if (outEndWritePos) { *outEndWritePos = endPos; }
 	const uint64_t usableAvail = (avail > latencyShift) ? (avail - latencyShift) : avail;
 	const uint64_t want = std::min<uint64_t>(usableAvail, static_cast<uint64_t>(requestedFrames));
 	if (want == 0) { return false; }
@@ -743,15 +762,23 @@ bool AudioRecorder::computeRetrospectivePeaks(
 	}
 
 	const uint64_t w = m_retroWritePos.load(std::memory_order_acquire);
-	if (outEndWritePos) { *outEndWritePos = w; }
-	if (numBins == 0 || windowFrames <= 0) { return false; }
+	if (numBins == 0 || windowFrames <= 0)
+	{
+		if (outEndWritePos) { *outEndWritePos = w; }
+		return false;
+	}
 
 	const uint64_t maxSafe = static_cast<uint64_t>(kRetroRingCapacity - 16384);
 	const uint64_t avail = std::min<uint64_t>(w, maxSafe);
-	if (avail == 0) { return false; }
+	if (avail == 0)
+	{
+		if (outEndWritePos) { *outEndWritePos = w; }
+		return false;
+	}
 
 	const uint64_t latencyShift = static_cast<uint64_t>(effectiveLatencyCompFrames(sr));
 	const uint64_t endPos = (avail > latencyShift) ? (w - latencyShift) : w;
+	if (outEndWritePos) { *outEndWritePos = endPos; }
 	const uint64_t usableAvail = (avail > latencyShift) ? (avail - latencyShift) : avail;
 	const uint64_t winU = static_cast<uint64_t>(windowFrames);
 	const uint64_t want = std::min<uint64_t>(usableAvail, winU);
@@ -1341,11 +1368,39 @@ void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcep
 		* (m_phaseInvertEnabled.load(std::memory_order_relaxed) ? -1.0f : 1.0f);
 	const bool dcOn = m_dcFilterEnabled.load(std::memory_order_relaxed);
 	const bool hpfOn = (m_hpfFreqHz.load(std::memory_order_acquire) > 0);
-	const float b0 = m_hpfB0.load(std::memory_order_relaxed);
-	const float b1 = m_hpfB1.load(std::memory_order_relaxed);
-	const float b2 = m_hpfB2.load(std::memory_order_relaxed);
-	const float a1 = m_hpfA1.load(std::memory_order_relaxed);
-	const float a2 = m_hpfA2.load(std::memory_order_relaxed);
+	if (m_filterResetRequested.exchange(false, std::memory_order_acq_rel))
+	{
+		m_dcPrevInL = m_dcPrevInR = m_dcPrevOutL = m_dcPrevOutR = 0.0f;
+		m_hpfZ1L = m_hpfZ2L = m_hpfZ1R = m_hpfZ2R = 0.0f;
+	}
+	if (!dcOn)
+	{
+		m_dcPrevInL = m_dcPrevInR = m_dcPrevOutL = m_dcPrevOutR = 0.0f;
+	}
+	if (!hpfOn)
+	{
+		m_hpfZ1L = m_hpfZ2L = m_hpfZ1R = m_hpfZ2R = 0.0f;
+	}
+	else
+	{
+		// Lock-free seqlock read: only adopt new 5-tuple when writer is not mid-update
+		const uint32_t seq0 = m_hpfSeq.load(std::memory_order_acquire);
+		if ((seq0 & 1u) == 0u)
+		{
+			const HpfCoeffs candidate = m_hpfCoeffs;
+			std::atomic_thread_fence(std::memory_order_acquire);
+			const uint32_t seq1 = m_hpfSeq.load(std::memory_order_acquire);
+			if (seq0 == seq1)
+			{
+				m_rtHpfCoeffs = candidate;
+			}
+		}
+	}
+	const float b0 = m_rtHpfCoeffs.b0;
+	const float b1 = m_rtHpfCoeffs.b1;
+	const float b2 = m_rtHpfCoeffs.b2;
+	const float a1 = m_rtHpfCoeffs.a1;
+	const float a2 = m_rtHpfCoeffs.a2;
 
 	constexpr float kDcR = 0.9992f; // ~6 Hz @ 48 kHz 1-pole DC blocker
 

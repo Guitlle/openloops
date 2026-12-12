@@ -243,8 +243,8 @@ struct FlowSnapshot
 	double bpm = 120.0;
 	sample_rate_t sampleRate = 48000;
 	int beatsPerBar = 4;
-	uint64_t retroStartWritePos = 0;
-	uint64_t retroEndWritePos = 0;
+	int64_t retroStartWritePos = 0;
+	int64_t retroEndWritePos = 0;
 	std::vector<SampleFrame> audioFrames;
 	std::vector<FlowMidiNote> midiNotes;
 	std::vector<FlowTagSpan> tagSpans;
