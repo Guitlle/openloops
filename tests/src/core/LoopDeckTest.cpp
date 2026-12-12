@@ -2040,13 +2040,50 @@ private slots:
 
 		// Optional visual preview dump for inspection
 		const QByteArray dumpPath = qgetenv("OPENLOOPS_DUMP_LOOPDECK_UPGRADE_PNG");
+		view.show();
+		QCoreApplication::processEvents();
 		if (!dumpPath.isEmpty())
 		{
-			view.show();
-			QCoreApplication::processEvents();
 			view.grab().save(QString::fromUtf8(dumpPath));
-			view.hide();
 		}
+
+		// Regression test: continuous multi-beat drag on PolarLayerGridWidget must NOT stop after 1 beat
+		// when LoopDeckEngine::loopStateChanged -> LoopDeckView::refreshInspector -> setTarget() fires!
+		{
+			auto* pg = view.polarGrid();
+			QVERIFY(pg != nullptr && pg->isVisible());
+			const double side = std::min(static_cast<double>(pg->width()) * 0.56, static_cast<double>(pg->height()) - 8.0);
+			const QPointF center(10.0 + side * 0.5, static_cast<double>(pg->height()) * 0.5);
+			const double maxR = std::max(28.0, (std::min(static_cast<double>(pg->width()) * 0.56, static_cast<double>(pg->height()) - 10.0)) * 0.46);
+			const double minR = std::max(14.0, maxR * 0.24);
+			const double ring0MidR = minR + (maxR - minR) * 0.25;
+
+			auto ptAtDeg = [&](double cwDegFromTop) -> QPointF {
+				const double rad = cwDegFromTop * std::numbers::pi / 180.0;
+				return QPointF(center.x() + std::sin(rad) * ring0MidR, center.y() - std::cos(rad) * ring0MidR);
+			};
+
+			// Press at 0 deg (12 o'clock) and drag clockwise in 22.5-deg steps (1 beat each) up to 180 deg (8 beats)
+			const QPointF p0 = ptAtDeg(0.0);
+			QMouseEvent pressEv(QEvent::MouseButtonPress, p0, pg->mapToGlobal(p0), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+			QApplication::sendEvent(pg, &pressEv);
+			for (double deg = 22.5; deg <= 180.1; deg += 22.5)
+			{
+				const QPointF pm = ptAtDeg(deg);
+				QMouseEvent moveEv(QEvent::MouseMove, pm, pg->mapToGlobal(pm), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+				QApplication::sendEvent(pg, &moveEv);
+			}
+			const QPointF pEnd = ptAtDeg(180.0);
+			QMouseEvent relEv(QEvent::MouseButtonRelease, pEnd, pg->mapToGlobal(pEnd), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+			QApplication::sendEvent(pg, &relEv);
+
+			QVERIFY(deck->getAudioLayers(loopA, layersA));
+			// Clockwise +8 beats on a 16-beat loop -> phaseOffsetBeats = wrapPositive(-8, 16) = 8.0
+			QVERIFY2(std::abs(layersA[0].phaseOffsetBeats - 8.0) < 0.05,
+				qPrintable(QStringLiteral("Expected continuous 8-beat Polar drag, got phaseOffsetBeats=%1")
+					.arg(layersA[0].phaseOffsetBeats)));
+		}
+		view.hide();
 
 		if (dev) { dev->startProcessing(); }
 		deck->clearAll();

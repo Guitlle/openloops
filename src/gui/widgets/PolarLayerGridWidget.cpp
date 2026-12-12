@@ -63,9 +63,14 @@ PolarLayerGridWidget::PolarLayerGridWidget(QWidget* parent)
 
 void PolarLayerGridWidget::setTarget(LoopDeckEngine* engine, uint32_t loopId)
 {
+	const bool targetChanged = (m_engine != engine || m_loopId != loopId);
 	m_engine = engine;
 	m_loopId = loopId;
-	m_dragRingIdx = -1;
+	if (targetChanged)
+	{
+		m_dragRingIdx = -1;
+		m_dragAccumBeats = 0.0;
+	}
 	refreshLayers();
 }
 
@@ -207,6 +212,25 @@ void PolarLayerGridWidget::refreshLayers()
 			}
 			m_rings.push_back(std::move(ring));
 		}
+	}
+
+	if (!m_rings.empty())
+	{
+		const double maxR = wheelMaxRadius();
+		const double minR = std::max(14.0, maxR * 0.24);
+		const double ringGap = 2.5;
+		const double availR = std::max(12.0, maxR - minR);
+		const double ringThick = std::max(7.0, (availR - ringGap * static_cast<double>(m_rings.size() - 1)) / static_cast<double>(m_rings.size()));
+		for (size_t ri = 0; ri < m_rings.size(); ++ri)
+		{
+			const double rIn = minR + static_cast<double>(ri) * (ringThick + ringGap);
+			m_rings[ri].innerRadius = rIn;
+			m_rings[ri].outerRadius = std::min(maxR, rIn + ringThick);
+		}
+	}
+	if (m_dragRingIdx >= static_cast<int>(m_rings.size()))
+	{
+		m_dragRingIdx = -1;
 	}
 
 	update();
