@@ -31,8 +31,8 @@ class MixerView;
 
 /*! Pinned pre-capture Audio Input channel strip ("IN") in the Mixer.
  *  Prepares incoming hardware audio before Song recording, Flow Ribbon, and
- *  Loop Deck capture: Stereo/Mono routing, Input Gain, DC Offset removal,
- *  Rumble HPF, Phase Invert, Latency Compensation offset, Direct Monitor,
+ *  Loop Deck capture: Stereo/Mono routing, Input Volume Fader + Mute, DC Offset
+ *  removal, Rumble HPF, Phase Invert, Latency Compensation offset, Direct Monitor,
  *  and a full Input FX Chain (shown in the Mixer's EffectRackView when selected).
  */
 class LMMS_EXPORT MixerInputStrip : public QFrame
@@ -49,6 +49,7 @@ public:
 	void syncFromRecorder();
 
 	EffectRackView* effectRackView() const noexcept { return m_effectRackView; }
+	QWidget* volumeFaderWidget() const noexcept;
 
 signals:
 	void stripSelected();
@@ -57,13 +58,14 @@ protected:
 	void mousePressEvent(QMouseEvent* event) override;
 
 private:
-	class StereoMeterWidget;
+	class StereoMeterFaderWidget;
 
 	MixerView* m_mixerView = nullptr;
 	EffectRackView* m_effectRackView = nullptr;
-	StereoMeterWidget* m_meter = nullptr;
+	StereoMeterFaderWidget* m_meterFader = nullptr;
 	QPushButton* m_headerBtn = nullptr;
 	QComboBox* m_modeCombo = nullptr;
+	QPushButton* m_muteBtn = nullptr;
 	QDoubleSpinBox* m_gainSpin = nullptr;
 	QPushButton* m_dcBtn = nullptr;
 	QPushButton* m_hpfBtn = nullptr;

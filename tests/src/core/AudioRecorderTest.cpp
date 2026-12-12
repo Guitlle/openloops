@@ -822,6 +822,17 @@ private slots:
 		QCOMPARE(copyEndPos, peakEndPos);
 		QVERIFY(copyEndPos > 0);
 
+		// 9. Input volume fader -inf (-60 dB) and Input Mute produce exact silence
+		rec->resetInputStrip();
+		rec->setInputGainDb(-60.0f);
+		rec->captureBlock(dcStep.data(), fpp);
+		QVERIFY(rec->monitorBuffer()[0][0] == 0.0f);
+		rec->setInputGainDb(0.0f);
+		rec->setInputMuted(true);
+		rec->captureBlock(dcStep.data(), fpp);
+		QVERIFY(rec->monitorBuffer()[0][0] == 0.0f);
+		rec->setInputMuted(false);
+
 		rec->resetInputStrip();
 	}
 };

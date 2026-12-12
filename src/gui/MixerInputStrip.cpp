@@ -23,8 +23,10 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 #include "AudioEngine.h"
 #include "AudioRecorder.h"
@@ -35,15 +37,20 @@
 namespace lmms::gui
 {
 
-class MixerInputStrip::StereoMeterWidget : public QWidget
+class MixerInputStrip::StereoMeterFaderWidget : public QWidget
 {
 public:
-	explicit StereoMeterWidget(QWidget* parent = nullptr)
+	explicit StereoMeterFaderWidget(QWidget* parent = nullptr)
 		: QWidget(parent)
 	{
-		setMinimumHeight(48);
+		setMinimumHeight(76);
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+		setCursor(Qt::PointingHandCursor);
+		setToolTip(tr("Input Volume Fader (-inf to +24 dB) — drag to adjust, scroll to nudge, double-click for 0 dB unity"));
 	}
+
+	std::function<void(float)> onGainChanged;
+	std::function<void()> onStripClicked;
 
 	void setLevels(float l, float r)
 	{
@@ -57,6 +64,27 @@ public:
 		}
 	}
 
+	void setGainDb(float db)
+	{
+		const float clamped = std::clamp(db, kMinDb, kMaxDb);
+		if (std::abs(clamped - m_gainDb) > 0.02f)
+		{
+			m_gainDb = clamped;
+			update();
+		}
+	}
+
+	void setMuted(bool muted)
+	{
+		if (m_muted != muted)
+		{
+			m_muted = muted;
+			update();
+		}
+	}
+
+	float gainDb() const noexcept { return m_gainDb; }
+
 protected:
 	void paintEvent(QPaintEvent*) override
 	{
@@ -68,39 +96,207 @@ protected:
 		p.setPen(QColor(QStringLiteral("#233044")));
 		p.drawRect(r);
 
-		const int innerH = std::max(4, r.height() - 4);
-		const int barW = std::max(4, (r.width() - 9) / 2);
-		const int xL = r.left() + 3;
-		const int xR = xL + barW + 3;
+		const int trackTop = r.top() + kCapHalfH + 2;
+		const int trackBottom = r.bottom() - kCapHalfH - 2;
+		const int trackH = std::max(12, trackBottom - trackTop);
+
+		// Stereo peak meter bars behind the fader
+		const int barW = std::max(6, (r.width() - 18) / 2);
+		const int centerX = r.center().x();
+		const int xL = centerX - barW - 2;
+		const int xR = centerX + 2;
 
 		auto drawBar = [&](int x, float peak) {
-			p.fillRect(QRect(x, r.top() + 2, barW, innerH), QColor(QStringLiteral("#131C2E")));
-			// Perceptual dB scale: -48 dB .. 0 dB
+			p.fillRect(QRect(x, r.top() + 3, barW, std::max(4, r.height() - 6)), QColor(QStringLiteral("#131C2E")));
 			const float db = peak > 1e-5f ? 20.0f * std::log10(peak) : -60.0f;
 			const float norm = std::clamp((db + 48.0f) / 48.0f, 0.0f, 1.0f);
+			const int innerH = std::max(4, r.height() - 6);
 			const int fillH = static_cast<int>(std::lround(norm * static_cast<float>(innerH)));
 			if (fillH > 0)
 			{
-				QLinearGradient grad(x, r.bottom() - 2, x, r.top() + 2);
-				grad.setColorAt(0.0, QColor(QStringLiteral("#10B981")));
-				grad.setColorAt(0.72, QColor(QStringLiteral("#34D399")));
-				grad.setColorAt(0.88, QColor(QStringLiteral("#F59E0B")));
-				grad.setColorAt(1.0, QColor(QStringLiteral("#EF4444")));
-				p.fillRect(QRect(x, r.bottom() - 2 - fillH, barW, fillH), grad);
+				QLinearGradient grad(x, r.bottom() - 3, x, r.top() + 3);
+				if (m_muted)
+				{
+					grad.setColorAt(0.0, QColor(QStringLiteral("#334155")));
+					grad.setColorAt(1.0, QColor(QStringLiteral("#64748B")));
+				}
+				else
+				{
+					grad.setColorAt(0.0, QColor(QStringLiteral("#10B981")));
+					grad.setColorAt(0.72, QColor(QStringLiteral("#34D399")));
+					grad.setColorAt(0.88, QColor(QStringLiteral("#F59E0B")));
+					grad.setColorAt(1.0, QColor(QStringLiteral("#EF4444")));
+				}
+				p.fillRect(QRect(x, r.bottom() - 3 - fillH, barW, fillH), grad);
 			}
-			if (peak >= 0.99f)
+			if (!m_muted && peak >= 0.99f)
 			{
-				p.fillRect(QRect(x, r.top() + 2, barW, 3), QColor(QStringLiteral("#EF4444")));
+				p.fillRect(QRect(x, r.top() + 3, barW, 3), QColor(QStringLiteral("#EF4444")));
 			}
 		};
 
 		drawBar(xL, m_left);
 		drawBar(xR, m_right);
+
+		// Scale ticks along the left/right edges (+12, 0 dB unity, -12, -24, -48)
+		static constexpr float kTicks[] = {12.0f, 0.0f, -12.0f, -24.0f, -48.0f};
+		for (float tDb : kTicks)
+		{
+			const int ty = dbToY(tDb, trackTop, trackH);
+			const bool isUnity = (std::abs(tDb) < 0.1f);
+			p.setPen(QPen(isUnity ? QColor(QStringLiteral("#38BDF8")) : QColor(QStringLiteral("#475569")), isUnity ? 1.4 : 1.0));
+			p.drawLine(r.left() + 2, ty, r.left() + (isUnity ? 7 : 5), ty);
+			p.drawLine(r.right() - (isUnity ? 7 : 5), ty, r.right() - 2, ty);
+		}
+
+		// Center fader slot groove
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(QStringLiteral("#060A12")));
+		p.drawRoundedRect(QRectF(centerX - 1.5, trackTop, 3.0, trackH), 1.5, 1.5);
+
+		// Draggable studio fader cap
+		const int capY = dbToY(m_gainDb, trackTop, trackH);
+		const int capW = std::max(24, r.width() - 14);
+		const QRectF capRect(centerX - capW * 0.5, capY - kCapHalfH, capW, kCapHalfH * 2.0);
+
+		QLinearGradient capGrad(capRect.topLeft(), capRect.bottomLeft());
+		capGrad.setColorAt(0.0, QColor(m_dragging ? QStringLiteral("#475569") : QStringLiteral("#334155")));
+		capGrad.setColorAt(0.48, QColor(QStringLiteral("#1E293B")));
+		capGrad.setColorAt(1.0, QColor(QStringLiteral("#0F172A")));
+		p.setBrush(capGrad);
+		p.setPen(QPen(m_muted
+			? QColor(QStringLiteral("#64748B"))
+			: (m_dragging ? QColor(QStringLiteral("#38BDF8")) : QColor(QStringLiteral("#64748B"))), 1.1));
+		p.drawRoundedRect(capRect, 3.0, 3.0);
+
+		// Crisp cyan/red center indicator line on the fader cap
+		const QColor lineCol = m_muted
+			? QColor(QStringLiteral("#94A3B8"))
+			: (m_gainDb > 0.05f ? QColor(QStringLiteral("#F59E0B")) : QColor(QStringLiteral("#22D3EE")));
+		p.setPen(QPen(lineCol, 2.0));
+		p.drawLine(QPointF(capRect.left() + 3.0, capY), QPointF(capRect.right() - 3.0, capY));
+	}
+
+	void mousePressEvent(QMouseEvent* event) override
+	{
+		if (event->button() == Qt::LeftButton)
+		{
+			if (onStripClicked) { onStripClicked(); }
+			if (event->modifiers() & Qt::ControlModifier)
+			{
+				applyGain(0.0f);
+				event->accept();
+				return;
+			}
+			m_dragging = true;
+			applyGain(yToDb(event->position().y()));
+			update();
+			event->accept();
+			return;
+		}
+		QWidget::mousePressEvent(event);
+	}
+
+	void mouseMoveEvent(QMouseEvent* event) override
+	{
+		if (m_dragging)
+		{
+			applyGain(yToDb(event->position().y()));
+			event->accept();
+			return;
+		}
+		QWidget::mouseMoveEvent(event);
+	}
+
+	void mouseReleaseEvent(QMouseEvent* event) override
+	{
+		if (event->button() == Qt::LeftButton && m_dragging)
+		{
+			m_dragging = false;
+			update();
+			event->accept();
+			return;
+		}
+		QWidget::mouseReleaseEvent(event);
+	}
+
+	void mouseDoubleClickEvent(QMouseEvent* event) override
+	{
+		if (event->button() == Qt::LeftButton)
+		{
+			applyGain(0.0f);
+			event->accept();
+			return;
+		}
+		QWidget::mouseDoubleClickEvent(event);
+	}
+
+	void wheelEvent(QWheelEvent* event) override
+	{
+		const float step = (event->modifiers() & Qt::ShiftModifier) ? 0.1f : 1.0f;
+		const float delta = (event->angleDelta().y() > 0) ? step : -step;
+		applyGain(m_gainDb + delta);
+		event->accept();
 	}
 
 private:
+	static constexpr float kMinDb = -60.0f;
+	static constexpr float kMaxDb = 24.0f;
+	static constexpr float kUnityNorm = 0.72f;
+	static constexpr int kCapHalfH = 7;
+
+	static float dbToNorm(float db) noexcept
+	{
+		const float c = std::clamp(db, kMinDb, kMaxDb);
+		if (c >= 0.0f)
+		{
+			return kUnityNorm + (c / kMaxDb) * (1.0f - kUnityNorm);
+		}
+		return kUnityNorm * (1.0f + c / (-kMinDb));
+	}
+
+	static float normToDb(float norm) noexcept
+	{
+		const float n = std::clamp(norm, 0.0f, 1.0f);
+		if (n >= kUnityNorm)
+		{
+			return ((n - kUnityNorm) / (1.0f - kUnityNorm)) * kMaxDb;
+		}
+		return -(-kMinDb) * (1.0f - n / kUnityNorm);
+	}
+
+	static int dbToY(float db, int trackTop, int trackH) noexcept
+	{
+		const float n = dbToNorm(db);
+		return trackTop + static_cast<int>(std::lround((1.0f - n) * static_cast<float>(trackH)));
+	}
+
+	float yToDb(double y) const noexcept
+	{
+		const QRect r = rect().adjusted(2, 2, -2, -2);
+		const int trackTop = r.top() + kCapHalfH + 2;
+		const int trackBottom = r.bottom() - kCapHalfH - 2;
+		const int trackH = std::max(12, trackBottom - trackTop);
+		const float norm = 1.0f - static_cast<float>((y - trackTop) / static_cast<double>(trackH));
+		float db = normToDb(norm);
+		// Gentle magnetic snap to 0.0 dB unity when passing right over it
+		if (std::abs(db) < 0.45f) { db = 0.0f; }
+		return std::round(db * 10.0f) * 0.1f;
+	}
+
+	void applyGain(float db)
+	{
+		const float clamped = std::clamp(db, kMinDb, kMaxDb);
+		m_gainDb = clamped;
+		update();
+		if (onGainChanged) { onGainChanged(clamped); }
+	}
+
 	float m_left = 0.0f;
 	float m_right = 0.0f;
+	float m_gainDb = 0.0f;
+	bool m_muted = false;
+	bool m_dragging = false;
 };
 
 MixerInputStrip::MixerInputStrip(QWidget* parent, MixerView* mixerView)
@@ -149,16 +345,40 @@ MixerInputStrip::MixerInputStrip(QWidget* parent, MixerView* mixerView)
 	});
 	root->addWidget(m_modeCombo);
 
-	m_meter = new StereoMeterWidget(this);
-	root->addWidget(m_meter, 1);
+	m_muteBtn = new QPushButton(tr("Mute"), this);
+	m_muteBtn->setCheckable(true);
+	m_muteBtn->setFocusPolicy(Qt::NoFocus);
+	m_muteBtn->setFixedHeight(19);
+	m_muteBtn->setCursor(Qt::PointingHandCursor);
+	m_muteBtn->setToolTip(tr("Mute hardware audio input before recording, Flow Ribbon, and monitoring"));
+	connect(m_muteBtn, &QPushButton::toggled, this, [this](bool on) {
+		if (m_syncing) { return; }
+		if (auto* a = Engine::audioEngine(); a && a->audioRecorder())
+		{
+			a->audioRecorder()->setInputMuted(on);
+		}
+	});
+	root->addWidget(m_muteBtn);
+
+	m_meterFader = new StereoMeterFaderWidget(this);
+	m_meterFader->onGainChanged = [this](float db) {
+		if (m_syncing) { return; }
+		if (auto* a = Engine::audioEngine(); a && a->audioRecorder())
+		{
+			a->audioRecorder()->setInputGainDb(db);
+		}
+	};
+	m_meterFader->onStripClicked = [this]() { emit stripSelected(); };
+	root->addWidget(m_meterFader, 1);
 
 	m_gainSpin = new QDoubleSpinBox(this);
-	m_gainSpin->setRange(-24.0, 24.0);
+	m_gainSpin->setRange(-60.0, 24.0);
 	m_gainSpin->setSingleStep(1.0);
 	m_gainSpin->setDecimals(1);
 	m_gainSpin->setSuffix(tr("dB"));
+	m_gainSpin->setSpecialValueText(tr("-inf"));
 	m_gainSpin->setFixedHeight(20);
-	m_gainSpin->setToolTip(tr("Pre-capture input gain"));
+	m_gainSpin->setToolTip(tr("Pre-capture input volume (-inf to +24 dB)"));
 	connect(m_gainSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double val) {
 		if (m_syncing) { return; }
 		if (auto* a = Engine::audioEngine(); a && a->audioRecorder())
@@ -259,6 +479,11 @@ MixerInputStrip::MixerInputStrip(QWidget* parent, MixerView* mixerView)
 	syncFromRecorder();
 }
 
+QWidget* MixerInputStrip::volumeFaderWidget() const noexcept
+{
+	return m_meterFader;
+}
+
 void MixerInputStrip::setSelected(bool selected)
 {
 	if (m_selected == selected) { return; }
@@ -284,6 +509,12 @@ void MixerInputStrip::applyStripStyle()
 			"QPushButton { background: %1; color: #F8FAFC; border: 1px solid #22D3EE; border-radius: 3px; font-size: 10px; font-weight: 700; }")
 			.arg(headerBg));
 	}
+	if (m_muteBtn)
+	{
+		m_muteBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: #1E293B; color: #CBD5E1; border: 1px solid #334155; border-radius: 3px; font-size: 9px; font-weight: 600; }"
+			"QPushButton:checked { background: #991B1B; color: #FEF2F2; border-color: #EF4444; }"));
+	}
 	if (m_monitorBtn)
 	{
 		m_monitorBtn->setStyleSheet(QStringLiteral(
@@ -301,7 +532,13 @@ void MixerInputStrip::syncFromRecorder()
 	m_syncing = true;
 	const int modeIdx = m_modeCombo->findData(static_cast<int>(rec->inputChannelMode()));
 	if (modeIdx >= 0) { m_modeCombo->setCurrentIndex(modeIdx); }
+	m_muteBtn->setChecked(rec->isInputMuted());
 	m_gainSpin->setValue(static_cast<double>(rec->inputGainDb()));
+	if (m_meterFader)
+	{
+		m_meterFader->setGainDb(rec->inputGainDb());
+		m_meterFader->setMuted(rec->isInputMuted());
+	}
 	m_dcBtn->setChecked(rec->isDcOffsetFilterEnabled());
 	const int hpf = rec->hpfFreqHz();
 	m_hpfBtn->setChecked(hpf > 0);
@@ -318,9 +555,9 @@ void MixerInputStrip::updateMeter()
 {
 	auto* ae = Engine::audioEngine();
 	auto* rec = ae ? ae->audioRecorder() : nullptr;
-	if (rec && m_meter)
+	if (rec && m_meterFader)
 	{
-		m_meter->setLevels(rec->livePeakLeft(), rec->livePeakRight());
+		m_meterFader->setLevels(rec->livePeakLeft(), rec->livePeakRight());
 	}
 }
 

@@ -31,6 +31,7 @@
 #include <QtTest>
 
 #include "AudioEngine.h"
+#include "AudioRecorder.h"
 #include "ClipView.h"
 #include "ComboBoxModel.h"
 #include "ConfigManager.h"
@@ -452,7 +453,7 @@ private slots:
 		QCoreApplication::processEvents();
 		QCOMPARE(inStrip->isSelected(), true);
 
-		// Optional screenshot capture of Mixer with pinned IN strip
+		// Optional screenshot capture of Mixer with pinned IN strip (including vertical volume fader)
 		const QByteArray mixerDump = qgetenv("OPENLOOPS_DUMP_MIXER_IN_PNG");
 		if (!mixerDump.isEmpty())
 		{
@@ -462,6 +463,30 @@ private slots:
 			mv->grab().save(QString::fromUtf8(mixerDump));
 			mv->hide();
 		}
+
+		// Verify vertical volume fader drag adjusts AudioRecorder::inputGainDb() and double-click snaps back to 0 dB
+		QWidget* inFader = inStrip->volumeFaderWidget();
+		QVERIFY(inFader != nullptr);
+		inStrip->resize(78, 360);
+		mv->resize(880, 440);
+		mv->show();
+		QCoreApplication::processEvents();
+		auto* rec = Engine::audioEngine()->audioRecorder();
+		QVERIFY(rec != nullptr);
+		rec->setInputGainDb(0.0f);
+		const QPointF faderMid(inFader->width() * 0.5, inFader->height() * 0.5);
+		const QPointF faderBot(inFader->width() * 0.5, inFader->height() - 4.0);
+		QMouseEvent fPress(QEvent::MouseButtonPress, faderMid, inFader->mapToGlobal(faderMid), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(inFader, &fPress);
+		QMouseEvent fMove(QEvent::MouseMove, faderBot, inFader->mapToGlobal(faderBot), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(inFader, &fMove);
+		QMouseEvent fRel(QEvent::MouseButtonRelease, faderBot, inFader->mapToGlobal(faderBot), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+		QApplication::sendEvent(inFader, &fRel);
+		QVERIFY2(rec->inputGainDb() <= -50.0f, qPrintable(QStringLiteral("Expected dragging IN fader to bottom to attenuate deeply, got %1").arg(rec->inputGainDb())));
+		QMouseEvent fDbl(QEvent::MouseButtonDblClick, faderMid, inFader->mapToGlobal(faderMid), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(inFader, &fDbl);
+		QVERIFY(std::abs(rec->inputGainDb()) < 0.05f);
+		mv->hide();
 
 		// Selecting Master channel deselects IN strip; clicking Master AGAIN after re-selecting IN must exit IN cleanly!
 		mv->setCurrentMixerChannel(0);

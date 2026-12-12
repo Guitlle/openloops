@@ -172,15 +172,27 @@ InputChannelMode AudioRecorder::inputChannelMode() const noexcept
 
 void AudioRecorder::setInputGainDb(float db) noexcept
 {
-	const float clamped = std::clamp(db, -24.0f, 24.0f);
+	const float clamped = std::clamp(db, -60.0f, 24.0f);
 	m_inputGainDb.store(clamped, std::memory_order_relaxed);
-	m_inputGainLinear.store(AudioTools::dbToLinear(clamped), std::memory_order_relaxed);
+	const float lin = (clamped <= -59.95f) ? 0.0f : AudioTools::dbToLinear(clamped);
+	m_inputGainLinear.store(lin, std::memory_order_relaxed);
 	emit inputSettingsChanged();
 }
 
 float AudioRecorder::inputGainDb() const noexcept
 {
 	return m_inputGainDb.load(std::memory_order_relaxed);
+}
+
+void AudioRecorder::setInputMuted(bool muted) noexcept
+{
+	m_inputMuted.store(muted, std::memory_order_relaxed);
+	emit inputSettingsChanged();
+}
+
+bool AudioRecorder::isInputMuted() const noexcept
+{
+	return m_inputMuted.load(std::memory_order_relaxed);
 }
 
 void AudioRecorder::setDcOffsetFilterEnabled(bool enabled) noexcept
@@ -249,6 +261,7 @@ void AudioRecorder::resetInputStrip()
 	m_filterResetRequested.store(true, std::memory_order_release);
 	setInputChannelMode(InputChannelMode::Stereo);
 	setInputGainDb(0.0f);
+	setInputMuted(false);
 	setDcOffsetFilterEnabled(false);
 	setHpfFreqHz(0);
 	setPhaseInvertEnabled(false);
@@ -267,6 +280,7 @@ void AudioRecorder::saveSettings(QDomDocument& doc, QDomElement& parent) const
 	QDomElement el = doc.createElement(QStringLiteral("audioinput"));
 	el.setAttribute(QStringLiteral("mode"), static_cast<int>(inputChannelMode()));
 	el.setAttribute(QStringLiteral("gain_db"), static_cast<double>(inputGainDb()));
+	el.setAttribute(QStringLiteral("mute"), isInputMuted() ? 1 : 0);
 	el.setAttribute(QStringLiteral("dc_filter"), isDcOffsetFilterEnabled() ? 1 : 0);
 	el.setAttribute(QStringLiteral("hpf_hz"), hpfFreqHz());
 	el.setAttribute(QStringLiteral("phase_invert"), isPhaseInvertEnabled() ? 1 : 0);
@@ -287,6 +301,7 @@ void AudioRecorder::loadSettings(const QDomElement& elem)
 	const int modeInt = std::clamp(elem.attribute(QStringLiteral("mode"), QStringLiteral("0")).toInt(), 0, 3);
 	setInputChannelMode(static_cast<InputChannelMode>(modeInt));
 	setInputGainDb(elem.attribute(QStringLiteral("gain_db"), QStringLiteral("0")).toFloat());
+	setInputMuted(elem.attribute(QStringLiteral("mute"), QStringLiteral("0")).toInt() != 0);
 	setDcOffsetFilterEnabled(elem.attribute(QStringLiteral("dc_filter"), QStringLiteral("0")).toInt() != 0);
 	setHpfFreqHz(elem.attribute(QStringLiteral("hpf_hz"), QStringLiteral("0")).toInt());
 	setPhaseInvertEnabled(elem.attribute(QStringLiteral("phase_invert"), QStringLiteral("0")).toInt() != 0);
@@ -1364,8 +1379,10 @@ void AudioRecorder::captureBlock(const SampleFrame* src, f_cnt_t frames) noexcep
 
 	const f_cnt_t count = std::min<f_cnt_t>(frames, static_cast<f_cnt_t>(m_monitorBuffer.size()));
 	const auto mode = static_cast<InputChannelMode>(m_inputMode.load(std::memory_order_relaxed));
-	const float gain = m_inputGainLinear.load(std::memory_order_relaxed)
-		* (m_phaseInvertEnabled.load(std::memory_order_relaxed) ? -1.0f : 1.0f);
+	const float gain = m_inputMuted.load(std::memory_order_relaxed)
+		? 0.0f
+		: (m_inputGainLinear.load(std::memory_order_relaxed)
+			* (m_phaseInvertEnabled.load(std::memory_order_relaxed) ? -1.0f : 1.0f));
 	const bool dcOn = m_dcFilterEnabled.load(std::memory_order_relaxed);
 	const bool hpfOn = (m_hpfFreqHz.load(std::memory_order_acquire) > 0);
 	if (m_filterResetRequested.exchange(false, std::memory_order_acq_rel))

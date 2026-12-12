@@ -120,6 +120,9 @@ public:
 	void setInputGainDb(float db) noexcept;
 	float inputGainDb() const noexcept;
 
+	void setInputMuted(bool muted) noexcept;
+	bool isInputMuted() const noexcept;
+
 	//! Pre-capture input conditioning (applies to Song Recording, Flow Ribbon, Loop Deck, and live monitoring).
 	void setDcOffsetFilterEnabled(bool enabled) noexcept;
 	bool isDcOffsetFilterEnabled() const noexcept;
@@ -352,6 +355,7 @@ private:
 	std::atomic<int> m_inputMode{static_cast<int>(InputChannelMode::Stereo)};
 	std::atomic<float> m_inputGainDb{0.0f};
 	std::atomic<float> m_inputGainLinear{1.0f};
+	std::atomic<bool> m_inputMuted{false};
 	std::atomic<bool> m_dcFilterEnabled{false};
 	std::atomic<int> m_hpfFreqHz{0};
 	std::atomic<bool> m_phaseInvertEnabled{false};
