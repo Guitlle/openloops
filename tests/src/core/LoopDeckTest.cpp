@@ -1480,6 +1480,10 @@ private slots:
 			return peak;
 		};
 
+		// Pause background AudioDummy thread during manual RT renderSongBlocks() so main & audio threads never race
+		auto* dev = ae->audioDev();
+		if (dev) { dev->stopProcessing(); }
+
 		// Play Song at Bar 0 (Intro: quiet Guitar L0 only)
 		song->setPlayPos(TimePos(0, 0), Song::PlayMode::Song);
 		song->playSong();
@@ -1516,11 +1520,13 @@ private slots:
 
 		// 5. Jump past Chorus (Bar 14, empty timeline) -> MIDI notes released cleanly, timeline not driving
 		song->setPlayPos(TimePos(14, 0), Song::PlayMode::Song);
+		song->playSong();
 		const float emptyPeak = renderSongBlocks(3);
 		QVERIFY(emptyPeak < 1e-5f);
 		QCOMPARE(deck->isTimelineDrivingRT(), false);
 		QCOMPARE(deck->hasTimelineWorkRT(), false);
 		song->stop();
+		if (dev) { dev->startProcessing(); }
 
 		// 6. XML persistence round-trip for 1:1 Virtual Pattern LoopStateTrack + LoopStateClip
 		QDomDocument doc(QStringLiteral("test"));
@@ -1860,7 +1866,20 @@ private slots:
 		const uint32_t loopA = deck->addLoop(LoopKind::Audio, QStringLiteral("Drums"), 16.0);
 		const uint32_t loopB = deck->addLoop(LoopKind::Audio, QStringLiteral("Guitar"), 16.0);
 		QVERIFY(loopA != 0 && loopB != 0);
-		const uint32_t layA0 = deck->addAudioLayerDirect(loopA, makeSineLoop(frames4Bars, 220.0, sr, 0.4f), sr, QStringLiteral("L0 Kick"), false);
+		auto kickBuf = makeSineLoop(frames4Bars, 110.0, sr, 0.55f);
+		const size_t beatF = std::max<size_t>(1, frames1Bar / 4);
+		for (size_t i = 0; i < kickBuf.size(); ++i)
+		{
+			const double beatPos = static_cast<double>(i % beatF) / static_cast<double>(beatF);
+			// Punchy kick attack + decay on every beat, plus a lighter off-beat hi-hat pulse at 0.5 beat
+			float env = static_cast<float>(std::exp(-beatPos * 6.0));
+			if (beatPos >= 0.5)
+			{
+				env = std::max(env, 0.45f * static_cast<float>(std::exp(-(beatPos - 0.5) * 10.0)));
+			}
+			kickBuf[i] = SampleFrame{kickBuf[i][0] * env, kickBuf[i][1] * env};
+		}
+		const uint32_t layA0 = deck->addAudioLayerDirect(loopA, std::move(kickBuf), sr, QStringLiteral("L0 Kick"), false);
 		const uint32_t layA1 = deck->addAudioLayerDirect(loopA, makeSineLoop(frames4Bars, 440.0, sr, 0.35f), sr, QStringLiteral("L1 Hats"), false);
 		QVERIFY(layA0 != 0 && layA1 != 0);
 
@@ -2036,7 +2055,9 @@ private slots:
 		}
 		QCoreApplication::processEvents();
 		QCOMPARE(view.polarGrid()->ringCount(), 2);
-		QVERIFY(view.polarGrid()->cellCount() >= 4);
+		QCOMPARE(view.polarGrid()->cellCount(), 16);
+		QCOMPARE(view.polarGrid()->subBinsPerCell(), 8);
+		QCOMPARE(view.polarGrid()->histBinCount(), 128);
 
 		// Optional visual preview dump for inspection
 		const QByteArray dumpPath = qgetenv("OPENLOOPS_DUMP_LOOPDECK_UPGRADE_PNG");

@@ -120,6 +120,16 @@ int PolarLayerGridWidget::computeCellCount(double lengthBeats, int beatsPerBar) 
 	}
 }
 
+int PolarLayerGridWidget::computeSubBinsPerCell(double lengthBeats, int numCells) const noexcept
+{
+	const int safeCells = std::max(1, numCells);
+	const double cellBeats = std::max(0.125, lengthBeats) / static_cast<double>(safeCells);
+	// Target 1/8-beat (0.125b) volume histogram resolution inside each cell, capped at 256 total bars for crispness
+	const int desired = std::max(1, static_cast<int>(std::lround(cellBeats * 8.0)));
+	const int maxPerCell = std::max(1, 256 / safeCells);
+	return std::clamp(desired, 1, maxPerCell);
+}
+
 void PolarLayerGridWidget::refreshLayers()
 {
 	m_rings.clear();
@@ -140,6 +150,8 @@ void PolarLayerGridWidget::refreshLayers()
 	m_loopPhaseOffsetBeats = cfg.phaseOffsetBeats;
 	m_beatsPerBar = std::max(1, m_engine->beatsPerBar());
 	m_numCells = computeCellCount(m_lengthBeats, m_beatsPerBar);
+	m_subBinsPerCell = computeSubBinsPerCell(m_lengthBeats, m_numCells);
+	const int totalHistBins = m_numCells * m_subBinsPerCell;
 
 	if (cfg.kind == LoopKind::Audio)
 	{
@@ -155,6 +167,7 @@ void PolarLayerGridWidget::refreshLayers()
 			ring.muted = al.muted;
 			ring.phaseOffsetBeats = al.phaseOffsetBeats;
 			ring.cellEnergy.assign(static_cast<size_t>(m_numCells), 0.0f);
+			ring.histEnergy.assign(static_cast<size_t>(totalHistBins), 0.0f);
 
 			if (al.samples && !al.samples->empty())
 			{
@@ -162,25 +175,31 @@ void PolarLayerGridWidget::refreshLayers()
 				const size_t n = buf.size();
 				const double totalSlipFrac = wrapPos(m_loopPhaseOffsetBeats + al.phaseOffsetBeats, m_lengthBeats) / m_lengthBeats;
 				float maxPk = 0.001f;
-				for (int c = 0; c < m_numCells; ++c)
+				const size_t span = std::max<size_t>(1, n / static_cast<size_t>(totalHistBins));
+				const size_t stride = std::max<size_t>(1, span / 24u);
+				for (int b = 0; b < totalHistBins; ++b)
 				{
-					// Map displayed polar cell [c, c+1) to source audio window accounting for phase slip
-					const double f0Norm = wrapPos(static_cast<double>(c) / static_cast<double>(m_numCells) + totalSlipFrac, 1.0);
-					const size_t span = std::max<size_t>(1, n / static_cast<size_t>(m_numCells));
+					// Map 1/8-beat radial histogram bin [b, b+1) to source audio window accounting for phase slip
+					const double f0Norm = wrapPos(static_cast<double>(b) / static_cast<double>(totalHistBins) + totalSlipFrac, 1.0);
 					const size_t start = static_cast<size_t>(std::llround(f0Norm * static_cast<double>(n))) % n;
-					const size_t stride = std::max<size_t>(1, span / 48u);
 					float pk = 0.0f;
 					for (size_t k = 0; k < span; k += stride)
 					{
 						const SampleFrame& sf = buf[(start + k) % n];
 						pk = std::max(pk, std::max(std::abs(sf[0]), std::abs(sf[1])));
 					}
-					ring.cellEnergy[static_cast<size_t>(c)] = pk;
+					ring.histEnergy[static_cast<size_t>(b)] = pk;
 					maxPk = std::max(maxPk, pk);
 				}
-				for (float& e : ring.cellEnergy)
+				for (int b = 0; b < totalHistBins; ++b)
 				{
-					e = std::clamp(e / maxPk, 0.0f, 1.0f);
+					const float norm = std::clamp(ring.histEnergy[static_cast<size_t>(b)] / maxPk, 0.0f, 1.0f);
+					ring.histEnergy[static_cast<size_t>(b)] = norm;
+					const size_t ci = static_cast<size_t>(b / m_subBinsPerCell);
+					if (ci < ring.cellEnergy.size())
+					{
+						ring.cellEnergy[ci] = std::max(ring.cellEnergy[ci], norm);
+					}
 				}
 			}
 			m_rings.push_back(std::move(ring));
@@ -200,15 +219,28 @@ void PolarLayerGridWidget::refreshLayers()
 			ring.muted = ml.muted;
 			ring.phaseOffsetBeats = ml.phaseOffsetBeats;
 			ring.cellEnergy.assign(static_cast<size_t>(m_numCells), 0.0f);
+			ring.histEnergy.assign(static_cast<size_t>(totalHistBins), 0.0f);
 
 			const double totalSlip = m_loopPhaseOffsetBeats + ml.phaseOffsetBeats;
-			const double beatsPerCell = m_lengthBeats / static_cast<double>(m_numCells);
+			const double beatsPerBin = m_lengthBeats / static_cast<double>(totalHistBins);
 			for (const auto& note : ml.notes)
 			{
 				const double effStart = wrapPos(note.startBeat - totalSlip, m_lengthBeats);
-				const int cell = std::clamp(static_cast<int>(std::floor(effStart / beatsPerCell)), 0, m_numCells - 1);
 				const float velNorm = std::clamp(static_cast<float>(note.velocity) / 127.0f, 0.35f, 1.0f);
-				ring.cellEnergy[static_cast<size_t>(cell)] = std::max(ring.cellEnergy[static_cast<size_t>(cell)], velNorm);
+				const int startBin = std::clamp(static_cast<int>(std::floor(effStart / beatsPerBin)), 0, totalHistBins - 1);
+				const int spanBins = std::clamp(static_cast<int>(std::ceil(std::max(0.0625, note.lengthBeats) / beatsPerBin)), 1, totalHistBins);
+				for (int s = 0; s < spanBins; ++s)
+				{
+					const int bi = (startBin + s) % totalHistBins;
+					// Slightly higher attack bar on note onset, clean sustain across held 1/8-beat bins
+					const float level = (s == 0) ? velNorm : (velNorm * 0.65f);
+					ring.histEnergy[static_cast<size_t>(bi)] = std::max(ring.histEnergy[static_cast<size_t>(bi)], level);
+					const size_t ci = static_cast<size_t>(bi / m_subBinsPerCell);
+					if (ci < ring.cellEnergy.size())
+					{
+						ring.cellEnergy[ci] = std::max(ring.cellEnergy[ci], level);
+					}
+				}
 			}
 			m_rings.push_back(std::move(ring));
 		}
@@ -305,7 +337,13 @@ void PolarLayerGridWidget::paintEvent(QPaintEvent*)
 	const double cellSweepDeg = 360.0 / static_cast<double>(std::max(1, m_numCells));
 	const double cellGapDeg = (m_numCells <= 16) ? 2.2 : 1.3;
 
-	// Draw concentric rings of polar cells (inner = L0, outward = L1, L2...)
+	// Draw concentric rings of beat-level cells with 1/8-beat radial volume histograms inside (inner = L0, outward = L1, L2...)
+	const int subCount = std::max(1, m_subBinsPerCell);
+	const double beatsPerCell = m_lengthBeats / static_cast<double>(std::max(1, m_numCells));
+	const int cellsPerBar = (beatsPerCell > 1e-6)
+		? std::max(1, static_cast<int>(std::lround(static_cast<double>(m_beatsPerBar) / beatsPerCell)))
+		: 0;
+
 	for (size_t ri = 0; ri < nRings; ++ri)
 	{
 		auto& ring = m_rings[ri];
@@ -314,39 +352,85 @@ void PolarLayerGridWidget::paintEvent(QPaintEvent*)
 		ring.innerRadius = rIn;
 		ring.outerRadius = rOut;
 
+		const QRectF outerRect(center.x() - rOut, center.y() - rOut, rOut * 2.0, rOut * 2.0);
+		const QRectF innerRect(center.x() - rIn, center.y() - rIn, rIn * 2.0, rIn * 2.0);
+		const double usableThick = std::max(3.0, (rOut - rIn) - 1.6);
+		const double barBaseR = rIn + 0.8;
+		const QRectF barBaseRect(center.x() - barBaseR, center.y() - barBaseR, barBaseR * 2.0, barBaseR * 2.0);
+
 		const bool isDragged = (static_cast<int>(ri) == m_dragRingIdx);
 		for (int ci = 0; ci < m_numCells; ++ci)
 		{
 			// Qt angles: 0 deg = 3 o'clock, counter-clockwise positive -> 12 o'clock = 90 deg, clockwise = negative
 			const double startDeg = 90.0 - static_cast<double>(ci) * cellSweepDeg - cellGapDeg * 0.5;
-			const double spanDeg = -(cellSweepDeg - cellGapDeg);
+			const double cellSpan = cellSweepDeg - cellGapDeg;
+			const double spanDeg = -cellSpan;
 
 			QPainterPath wedge;
-			const QRectF outerRect(center.x() - rOut, center.y() - rOut, rOut * 2.0, rOut * 2.0);
-			const QRectF innerRect(center.x() - rIn, center.y() - rIn, rIn * 2.0, rIn * 2.0);
 			wedge.arcMoveTo(outerRect, startDeg);
 			wedge.arcTo(outerRect, startDeg, spanDeg);
 			wedge.arcTo(innerRect, startDeg + spanDeg, -spanDeg);
 			wedge.closeSubpath();
 
-			const float energy = (ci < static_cast<int>(ring.cellEnergy.size()))
+			const float cellE = (ci < static_cast<int>(ring.cellEnergy.size()))
 				? ring.cellEnergy[static_cast<size_t>(ci)]
 				: 0.0f;
-			QColor fill = ring.color;
-			if (ring.muted)
+
+			// 1. Subtle beat-level cell container backing
+			QColor cellBg = ring.muted ? QColor(36, 46, 62, 40) : ring.color;
+			if (!ring.muted)
 			{
-				fill = QColor(51, 65, 85, static_cast<int>(55 + energy * 95));
+				cellBg.setAlpha(static_cast<int>(20 + cellE * 28.0f));
 			}
-			else
+			p.setPen(Qt::NoPen);
+			p.setBrush(cellBg);
+			p.drawPath(wedge);
+
+			// 2. 1/8-beat radial volume histogram bars growing outward inside this beat cell
+			const double innerPadDeg = std::min(0.45, cellSpan * 0.05);
+			const double histTotalSpan = std::max(0.5, cellSpan - innerPadDeg * 2.0);
+			const double subStepDeg = histTotalSpan / static_cast<double>(subCount);
+			const double subGapDeg = (subCount > 1) ? std::min(0.45, subStepDeg * 0.22) : 0.0;
+			const double subSpanDeg = -(subStepDeg - subGapDeg);
+
+			for (int si = 0; si < subCount; ++si)
 			{
-				const int alpha = static_cast<int>(36 + std::pow(energy, 0.7f) * 212.0f);
-				fill.setAlpha(std::clamp(alpha, 32, 248));
+				const int bi = ci * subCount + si;
+				const float he = (bi < static_cast<int>(ring.histEnergy.size()))
+					? ring.histEnergy[static_cast<size_t>(bi)]
+					: 0.0f;
+				if (he < 0.015f) { continue; }
+
+				const double barR = barBaseR + std::max(1.4, std::pow(static_cast<double>(he), 0.72) * usableThick);
+				const QRectF barOutRect(center.x() - barR, center.y() - barR, barR * 2.0, barR * 2.0);
+				const double bStartDeg = startDeg - innerPadDeg - static_cast<double>(si) * subStepDeg - subGapDeg * 0.5;
+
+				QPainterPath barPath;
+				barPath.arcMoveTo(barOutRect, bStartDeg);
+				barPath.arcTo(barOutRect, bStartDeg, subSpanDeg);
+				barPath.arcTo(barBaseRect, bStartDeg + subSpanDeg, -subSpanDeg);
+				barPath.closeSubpath();
+
+				QColor barCol = ring.muted ? QColor(100, 116, 139) : ring.color;
+				const int barAlpha = ring.muted
+					? static_cast<int>(65 + he * 100.0f)
+					: static_cast<int>(115 + std::pow(he, 0.65f) * 135.0f);
+				barCol.setAlpha(std::clamp(barAlpha, 60, 250));
+				p.setBrush(barCol);
+				p.drawPath(barPath);
 			}
-			p.setBrush(fill);
+
+			// 3. Crisp beat-level cell border (with subtle bar downbeat accent and Beat 1 highlight)
 			const bool isDownbeatCell = (ci == 0);
+			const bool isBarBoundary = (cellsPerBar > 1 && (ci % cellsPerBar) == 0);
+			p.setBrush(Qt::NoBrush);
 			p.setPen(isDragged
-				? QPen(QColor(248, 250, 252, 180), 1.0)
-				: (isDownbeatCell ? QPen(QColor(226, 232, 240, 120), 0.9) : QPen(QColor(15, 23, 42, 140), 0.6)));
+				? QPen(QColor(248, 250, 252, 185), 1.0)
+				: (isDownbeatCell
+					? QPen(QColor(226, 232, 240, 150), 1.0)
+					: (isBarBoundary
+						? QPen(QColor(148, 163, 184, 85), 0.85)
+						: QPen(QColor(30, 41, 59, 175), 0.7))));
 			p.drawPath(wedge);
 		}
 	}

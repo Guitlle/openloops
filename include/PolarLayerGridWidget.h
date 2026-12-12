@@ -55,6 +55,8 @@ public:
 
 	int ringCount() const noexcept { return static_cast<int>(m_rings.size()); }
 	int cellCount() const noexcept { return m_numCells; }
+	int subBinsPerCell() const noexcept { return m_subBinsPerCell; }
+	int histBinCount() const noexcept { return m_numCells * m_subBinsPerCell; }
 
 signals:
 	void layerPhaseChanged(uint32_t loopId, uint32_t layerId);
@@ -74,6 +76,7 @@ private:
 		bool muted = false;
 		double phaseOffsetBeats = 0.0;
 		std::vector<float> cellEnergy;
+		std::vector<float> histEnergy;
 		double innerRadius = 0.0;
 		double outerRadius = 0.0;
 	};
@@ -83,6 +86,7 @@ private:
 	int hitTestRing(const QPointF& pos) const;
 	double pointAngleRadians(const QPointF& pos) const;
 	int computeCellCount(double lengthBeats, int beatsPerBar) const noexcept;
+	int computeSubBinsPerCell(double lengthBeats, int numCells) const noexcept;
 
 	QPointer<LoopDeckEngine> m_engine;
 	uint32_t m_loopId = 0;
@@ -90,6 +94,7 @@ private:
 	double m_loopPhaseOffsetBeats = 0.0;
 	int m_beatsPerBar = 4;
 	int m_numCells = 16;
+	int m_subBinsPerCell = 8;
 	PolarGridGranularity m_granularity = PolarGridGranularity::Auto;
 	float m_playheadPhase = 0.0f;
 
