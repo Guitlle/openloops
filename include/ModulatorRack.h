@@ -300,7 +300,7 @@ private:
 	// Audio-thread scratch buffers (preallocated, zero RT allocations)
 	std::array<ModulatorRack::TargetAccum, kMaxActiveTargets> m_rtAccum{};
 	std::array<AutomatableModel*, kMaxActiveTargets> m_prevActiveTargets{};
-	size_t m_prevActiveCount = 0;
+	std::atomic<size_t> m_prevActiveCount{0};
 
 	QPointer<ModulatorRack> m_mappingRack;
 	uint32_t m_mappingModId = 0;

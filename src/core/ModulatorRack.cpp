@@ -1205,6 +1205,28 @@ void ModulationRouter::unregisterRack(ModulatorRack* rack)
 	{
 		std::lock_guard<std::mutex> lock(m_registryMutex);
 		m_racks.erase(std::remove(m_racks.begin(), m_racks.end(), rack), m_racks.end());
+
+		// Scrub any targets that were driven by this rack from m_prevActiveTargets immediately
+		// so the RT thread can never dereference them if they are destroyed right after the rack.
+		const size_t prevCount = m_prevActiveCount.load(std::memory_order_relaxed);
+		if (prevCount > 0)
+		{
+			size_t write = 0;
+			for (size_t i = 0; i < prevCount; ++i)
+			{
+				AutomatableModel* m = m_prevActiveTargets[i];
+				bool ownedByRack = false;
+				for (const auto& r : rack->routes())
+				{
+					if (r.target.data() == m) { ownedByRack = true; break; }
+				}
+				if (!ownedByRack)
+				{
+					m_prevActiveTargets[write++] = m;
+				}
+			}
+			m_prevActiveCount.store(write, std::memory_order_release);
+		}
 	}
 	updateVisualTimerState();
 }
@@ -1212,8 +1234,10 @@ void ModulationRouter::unregisterRack(ModulatorRack* rack)
 void ModulationRouter::unregisterModel(AutomatableModel* model)
 {
 	if (!model) { return; }
-	// Lock-free fast-path: skip mutex & allocations when no modulation routes exist anywhere
-	if (!m_hasAnyRoutes.load(std::memory_order_acquire) && !model->hasActiveModulation())
+	// Lock-free fast-path: skip mutex & allocations only when no routes AND no tracked previous targets exist
+	if (!m_hasAnyRoutes.load(std::memory_order_acquire)
+		&& m_prevActiveCount.load(std::memory_order_acquire) == 0
+		&& !model->hasActiveModulation())
 	{
 		return;
 	}
@@ -1221,15 +1245,16 @@ void ModulationRouter::unregisterModel(AutomatableModel* model)
 	std::vector<QPointer<ModulatorRack>> racksCopy;
 	{
 		std::lock_guard<std::mutex> lock(m_registryMutex);
+		const size_t prevCount = m_prevActiveCount.load(std::memory_order_relaxed);
 		size_t write = 0;
-		for (size_t i = 0; i < m_prevActiveCount; ++i)
+		for (size_t i = 0; i < prevCount; ++i)
 		{
 			if (m_prevActiveTargets[i] != model)
 			{
 				m_prevActiveTargets[write++] = m_prevActiveTargets[i];
 			}
 		}
-		m_prevActiveCount = write;
+		m_prevActiveCount.store(write, std::memory_order_release);
 		racksCopy.reserve(m_racks.size());
 		for (ModulatorRack* rack : m_racks)
 		{
@@ -1266,14 +1291,15 @@ void ModulationRouter::clearAllModulationStates()
 {
 	{
 		std::lock_guard<std::mutex> lock(m_registryMutex);
-		for (size_t i = 0; i < m_prevActiveCount; ++i)
+		const size_t prevCount = m_prevActiveCount.load(std::memory_order_relaxed);
+		for (size_t i = 0; i < prevCount; ++i)
 		{
 			if (m_prevActiveTargets[i])
 			{
 				m_prevActiveTargets[i]->clearModulationState();
 			}
 		}
-		m_prevActiveCount = 0;
+		m_prevActiveCount.store(0, std::memory_order_release);
 	}
 	endMapping();
 	updateVisualTimerState();
@@ -1302,7 +1328,8 @@ void ModulationRouter::processAllPeriods(f_cnt_t frames, double bpm, sample_rate
 	}
 
 	// Clear targets that were active last period but are no longer modulated
-	for (size_t p = 0; p < m_prevActiveCount; ++p)
+	const size_t prevCount = m_prevActiveCount.load(std::memory_order_relaxed);
+	for (size_t p = 0; p < prevCount; ++p)
 	{
 		AutomatableModel* prevModel = m_prevActiveTargets[p];
 		if (!prevModel) { continue; }
@@ -1322,7 +1349,6 @@ void ModulationRouter::processAllPeriods(f_cnt_t frames, double bpm, sample_rate
 	}
 
 	// Write fresh atomic modulation state to every active target model
-	m_prevActiveCount = accumCount;
 	for (size_t i = 0; i < accumCount; ++i)
 	{
 		const auto& a = m_rtAccum[i];
@@ -1335,6 +1361,7 @@ void ModulationRouter::processAllPeriods(f_cnt_t frames, double bpm, sample_rate
 				std::clamp(a.maxExtent, 0.0f, 1.0f));
 		}
 	}
+	m_prevActiveCount.store(accumCount, std::memory_order_release);
 }
 
 void ModulationRouter::beginMapping(ModulatorRack* rack, uint32_t modId)
