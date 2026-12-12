@@ -67,23 +67,20 @@ private:
 namespace gui
 {
 
+class Vst3PluginPanel;
+
 class Vst3InstrumentView : public InstrumentView
 {
 	Q_OBJECT
 public:
 	Vst3InstrumentView(Vst3Instrument* instrument, QWidget* parent);
-	~Vst3InstrumentView() override;
+	~Vst3InstrumentView() override = default;
 
 	bool isResizable() const override { return true; }
-
-private slots:
-	void automateLastTweaked();
+	Vst3PluginPanel* panel() const { return m_panel; }
 
 private:
-	Vst3Instrument* activeInstrument() const;
-
-	std::shared_ptr<const std::atomic<bool>> m_controlAlive;
-	QPushButton* m_automateBtn = nullptr;
+	Vst3PluginPanel* m_panel = nullptr;
 };
 
 } // namespace gui

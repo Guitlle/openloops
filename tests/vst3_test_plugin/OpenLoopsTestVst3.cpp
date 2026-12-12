@@ -11,10 +11,13 @@
 #include <cstdio>
 #include <cstring>
 
+#include <unistd.h>
+
 #define INIT_CLASS_IID
 #include "pluginterfaces/base/funknown.h"
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ipluginbase.h"
+#include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
@@ -22,9 +25,21 @@
 #include "pluginterfaces/vst/ivstmessage.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
+#include "pluginterfaces/vst/ivstunits.h"
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
+
+struct OpenLoopsTestVst3GuiStats
+{
+	int32_t attachedCount;
+	int32_t removedCount;
+	int32_t timerTicks;
+	int32_t fdEvents;
+	int32_t onSizeCount;
+	int32_t lastWidth;
+	int32_t lastHeight;
+};
 
 namespace
 {
@@ -35,7 +50,201 @@ constexpr TUID kFxCtrlCid = INLINE_UID(0xA1B2C3D4, 0xE5F64789, 0x90123456, 0x789
 
 constexpr ParamID kSynthGainId = 100;
 constexpr ParamID kSynthCutoffId = 101;
+constexpr ParamID kSynthProgramId = 102;
 constexpr ParamID kFxGainId = 200;
+
+constexpr ProgramListID kFactoryProgramListId = 1;
+
+struct AtomicGuiStats
+{
+	std::atomic<int32_t> attachedCount{0};
+	std::atomic<int32_t> removedCount{0};
+	std::atomic<int32_t> timerTicks{0};
+	std::atomic<int32_t> fdEvents{0};
+	std::atomic<int32_t> onSizeCount{0};
+	std::atomic<int32_t> lastWidth{0};
+	std::atomic<int32_t> lastHeight{0};
+};
+AtomicGuiStats g_guiStats;
+
+// ---------------------------------------------------------------------------
+// Test IPlugView exercising X11EmbedWindowID, Linux::IRunLoop, and resizeView
+// ---------------------------------------------------------------------------
+class TestVst3PlugView final
+	: public IPlugView
+	, public Linux::ITimerHandler
+	, public Linux::IEventHandler
+{
+public:
+	TestVst3PlugView() = default;
+	~TestVst3PlugView()
+	{
+		teardownRunLoop();
+	}
+
+	tresult PLUGIN_API queryInterface(const TUID _iid, void** obj) override
+	{
+		if (FUnknownPrivate::iidEqual(_iid, FUnknown::iid)
+			|| FUnknownPrivate::iidEqual(_iid, IPlugView::iid))
+		{
+			addRef();
+			*obj = static_cast<IPlugView*>(this);
+			return kResultOk;
+		}
+		if (FUnknownPrivate::iidEqual(_iid, Linux::ITimerHandler::iid))
+		{
+			addRef();
+			*obj = static_cast<Linux::ITimerHandler*>(this);
+			return kResultOk;
+		}
+		if (FUnknownPrivate::iidEqual(_iid, Linux::IEventHandler::iid))
+		{
+			addRef();
+			*obj = static_cast<Linux::IEventHandler*>(this);
+			return kResultOk;
+		}
+		*obj = nullptr;
+		return kNoInterface;
+	}
+	uint32 PLUGIN_API addRef() override { return static_cast<uint32>(++m_refCount); }
+	uint32 PLUGIN_API release() override
+	{
+		const int32 c = --m_refCount;
+		if (c == 0) { delete this; return 0; }
+		return static_cast<uint32>(c);
+	}
+
+	tresult PLUGIN_API isPlatformTypeSupported(FIDString type) override
+	{
+		return (type && std::strcmp(type, kPlatformTypeX11EmbedWindowID) == 0)
+			? kResultTrue
+			: kResultFalse;
+	}
+
+	tresult PLUGIN_API attached(void*, FIDString type) override
+	{
+		if (!type || std::strcmp(type, kPlatformTypeX11EmbedWindowID) != 0)
+		{
+			return kResultFalse;
+		}
+		++g_guiStats.attachedCount;
+
+		if (m_frame)
+		{
+			void* rlPtr = nullptr;
+			if (m_frame->queryInterface(Linux::IRunLoop::iid, &rlPtr) == kResultOk && rlPtr)
+			{
+				m_runLoop = static_cast<Linux::IRunLoop*>(rlPtr);
+				m_runLoop->registerTimer(this, 10);
+				if (::pipe(m_pipeFds) == 0)
+				{
+					m_runLoop->registerEventHandler(this, m_pipeFds[0]);
+					const char b = 'x';
+					[[maybe_unused]] const ssize_t n = ::write(m_pipeFds[1], &b, 1);
+				}
+			}
+		}
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API removed() override
+	{
+		teardownRunLoop();
+		++g_guiStats.removedCount;
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API onWheel(float) override { return kResultFalse; }
+	tresult PLUGIN_API onKeyDown(char16, int16, int16) override { return kResultFalse; }
+	tresult PLUGIN_API onKeyUp(char16, int16, int16) override { return kResultFalse; }
+
+	tresult PLUGIN_API getSize(ViewRect* size) override
+	{
+		if (!size) { return kInvalidArgument; }
+		*size = ViewRect(0, 0, m_width, m_height);
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API onSize(ViewRect* newSize) override
+	{
+		if (!newSize) { return kInvalidArgument; }
+		m_width = std::max<int32>(1, newSize->getWidth());
+		m_height = std::max<int32>(1, newSize->getHeight());
+		g_guiStats.lastWidth.store(m_width);
+		g_guiStats.lastHeight.store(m_height);
+		++g_guiStats.onSizeCount;
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API onFocus(TBool) override { return kResultOk; }
+
+	tresult PLUGIN_API setFrame(IPlugFrame* frame) override
+	{
+		m_frame = frame;
+		return kResultOk;
+	}
+
+	tresult PLUGIN_API canResize() override { return kResultTrue; }
+
+	tresult PLUGIN_API checkSizeConstraint(ViewRect* rect) override
+	{
+		if (!rect) { return kInvalidArgument; }
+		if (rect->getWidth() < 200) { rect->right = rect->left + 200; }
+		if (rect->getHeight() < 120) { rect->bottom = rect->top + 120; }
+		return kResultOk;
+	}
+
+	// Linux::ITimerHandler
+	void PLUGIN_API onTimer() override
+	{
+		const int32_t tick = ++g_guiStats.timerTicks;
+		if (tick == 1 && m_frame && !m_requestedResize)
+		{
+			m_requestedResize = true;
+			ViewRect target(0, 0, 500, 320);
+			m_frame->resizeView(this, &target);
+		}
+	}
+
+	// Linux::IEventHandler
+	void PLUGIN_API onFDIsSet(Linux::FileDescriptor fd) override
+	{
+		if (fd == m_pipeFds[0])
+		{
+			char buf[16];
+			const ssize_t n = ::read(fd, buf, sizeof(buf));
+			if (n > 0)
+			{
+				++g_guiStats.fdEvents;
+			}
+		}
+	}
+
+private:
+	void teardownRunLoop()
+	{
+		if (m_runLoop)
+		{
+			m_runLoop->unregisterTimer(this);
+			if (m_pipeFds[0] >= 0)
+			{
+				m_runLoop->unregisterEventHandler(this);
+			}
+			m_runLoop->release();
+			m_runLoop = nullptr;
+		}
+		if (m_pipeFds[0] >= 0) { ::close(m_pipeFds[0]); m_pipeFds[0] = -1; }
+		if (m_pipeFds[1] >= 0) { ::close(m_pipeFds[1]); m_pipeFds[1] = -1; }
+	}
+
+	std::atomic<int32> m_refCount{1};
+	IPlugFrame* m_frame = nullptr;
+	Linux::IRunLoop* m_runLoop = nullptr;
+	int m_pipeFds[2] = {-1, -1};
+	int32 m_width = 420;
+	int32 m_height = 260;
+	bool m_requestedResize = false;
+};
 
 void copyAsciiToTChar(const char* src, TChar* dst, size_t cap)
 {
@@ -56,6 +265,7 @@ class TestVst3Synth final
 	, public IAudioProcessor
 	, public IEditController
 	, public IMidiMapping
+	, public IUnitInfo
 {
 public:
 	TestVst3Synth() = default;
@@ -87,6 +297,12 @@ public:
 		{
 			addRef();
 			*obj = static_cast<IMidiMapping*>(this);
+			return kResultOk;
+		}
+		if (FUnknownPrivate::iidEqual(_iid, IUnitInfo::iid))
+		{
+			addRef();
+			*obj = static_cast<IUnitInfo*>(this);
 			return kResultOk;
 		}
 		*obj = nullptr;
@@ -248,7 +464,7 @@ public:
 
 	// IEditController
 	tresult PLUGIN_API setComponentState(IBStream* state) override { return setState(state); }
-	int32 PLUGIN_API getParameterCount() override { return 2; }
+	int32 PLUGIN_API getParameterCount() override { return 3; }
 	tresult PLUGIN_API getParameterInfo(int32 paramIndex, ParameterInfo& info) override
 	{
 		std::memset(&info, 0, sizeof(info));
@@ -258,6 +474,7 @@ public:
 			copyAsciiToTChar("Gain", info.title, 128);
 			copyAsciiToTChar("Gain", info.shortTitle, 128);
 			info.defaultNormalizedValue = 0.5;
+			info.unitId = kRootUnitId;
 			info.flags = ParameterInfo::kCanAutomate;
 			return kResultOk;
 		}
@@ -268,13 +485,32 @@ public:
 			copyAsciiToTChar("Cut", info.shortTitle, 128);
 			copyAsciiToTChar("Hz", info.units, 128);
 			info.defaultNormalizedValue = 0.75;
+			info.unitId = kRootUnitId;
 			info.flags = ParameterInfo::kCanAutomate;
+			return kResultOk;
+		}
+		if (paramIndex == 2)
+		{
+			info.id = kSynthProgramId;
+			copyAsciiToTChar("Program", info.title, 128);
+			copyAsciiToTChar("Prog", info.shortTitle, 128);
+			info.stepCount = 2; // 3 programs: 0, 1, 2
+			info.defaultNormalizedValue = 0.0;
+			info.unitId = kRootUnitId;
+			info.flags = ParameterInfo::kIsProgramChange | ParameterInfo::kIsList;
 			return kResultOk;
 		}
 		return kInvalidArgument;
 	}
-	tresult PLUGIN_API getParamStringByValue(ParamID, ParamValue valueNormalized, String128 string) override
+	tresult PLUGIN_API getParamStringByValue(ParamID id, ParamValue valueNormalized, String128 string) override
 	{
+		if (id == kSynthProgramId)
+		{
+			const int idx = std::clamp(static_cast<int>(std::lround(valueNormalized * 2.0)), 0, 2);
+			static constexpr const char* kNames[3] = {"Init", "Bright", "Dark"};
+			copyAsciiToTChar(kNames[idx], string, 128);
+			return kResultOk;
+		}
 		char buf[32];
 		std::snprintf(buf, sizeof(buf), "%.2f", valueNormalized);
 		copyAsciiToTChar(buf, string, 128);
@@ -287,12 +523,23 @@ public:
 	{
 		if (id == kSynthGainId) { return m_gain; }
 		if (id == kSynthCutoffId) { return m_cutoff; }
+		if (id == kSynthProgramId) { return static_cast<double>(m_program) / 2.0; }
 		return 0.0;
 	}
 	tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue value) override
 	{
 		if (id == kSynthGainId) { m_gain = std::clamp(value, 0.0, 1.0); return kResultOk; }
 		if (id == kSynthCutoffId) { m_cutoff = std::clamp(value, 0.0, 1.0); return kResultOk; }
+		if (id == kSynthProgramId)
+		{
+			const int idx = std::clamp(static_cast<int>(std::lround(std::clamp(value, 0.0, 1.0) * 2.0)), 0, 2);
+			m_program = idx;
+			if (idx == 0) { m_gain = 0.5; m_cutoff = 0.75; }
+			else if (idx == 1) { m_gain = 0.8; m_cutoff = 1.0; }
+			else { m_gain = 0.35; m_cutoff = 0.2; }
+			if (m_handler) { m_handler->restartComponent(kParamValuesChanged); }
+			return kResultOk;
+		}
 		return kInvalidArgument;
 	}
 	tresult PLUGIN_API setComponentHandler(IComponentHandler* handler) override
@@ -300,7 +547,14 @@ public:
 		m_handler = handler;
 		return kResultOk;
 	}
-	IPlugView* PLUGIN_API createView(FIDString) override { return nullptr; }
+	IPlugView* PLUGIN_API createView(FIDString name) override
+	{
+		if (name && std::strcmp(name, ViewType::kEditor) == 0)
+		{
+			return new TestVst3PlugView();
+		}
+		return nullptr;
+	}
 
 	// IMidiMapping: map CC 74 -> Cutoff, PitchBend -> Gain
 	tresult PLUGIN_API getMidiControllerAssignment(
@@ -320,12 +574,54 @@ public:
 		return kResultFalse;
 	}
 
+	// IUnitInfo
+	int32 PLUGIN_API getUnitCount() override { return 1; }
+	tresult PLUGIN_API getUnitInfo(int32 unitIndex, UnitInfo& info) override
+	{
+		if (unitIndex != 0) { return kInvalidArgument; }
+		std::memset(&info, 0, sizeof(info));
+		info.id = kRootUnitId;
+		info.parentUnitId = kNoParentUnitId;
+		copyAsciiToTChar("Root", info.name, 128);
+		info.programListId = kFactoryProgramListId;
+		return kResultOk;
+	}
+	int32 PLUGIN_API getProgramListCount() override { return 1; }
+	tresult PLUGIN_API getProgramListInfo(int32 listIndex, ProgramListInfo& info) override
+	{
+		if (listIndex != 0) { return kInvalidArgument; }
+		std::memset(&info, 0, sizeof(info));
+		info.id = kFactoryProgramListId;
+		copyAsciiToTChar("Factory", info.name, 128);
+		info.programCount = 3;
+		return kResultOk;
+	}
+	tresult PLUGIN_API getProgramName(ProgramListID listId, int32 programIndex, String128 name) override
+	{
+		if (listId != kFactoryProgramListId || programIndex < 0 || programIndex >= 3) { return kInvalidArgument; }
+		static constexpr const char* kNames[3] = {"Init", "Bright", "Dark"};
+		copyAsciiToTChar(kNames[programIndex], name, 128);
+		return kResultOk;
+	}
+	tresult PLUGIN_API getProgramInfo(ProgramListID, int32, Steinberg::Vst::CString, String128) override { return kResultFalse; }
+	tresult PLUGIN_API hasProgramPitchNames(ProgramListID, int32) override { return kResultFalse; }
+	tresult PLUGIN_API getProgramPitchName(ProgramListID, int32, int16, String128) override { return kResultFalse; }
+	UnitID PLUGIN_API getSelectedUnit() override { return kRootUnitId; }
+	tresult PLUGIN_API selectUnit(UnitID) override { return kResultOk; }
+	tresult PLUGIN_API getUnitByBus(MediaType, BusDirection, int32, int32, UnitID& unitId) override
+	{
+		unitId = kRootUnitId;
+		return kResultOk;
+	}
+	tresult PLUGIN_API setUnitProgramData(int32, int32, IBStream*) override { return kNotImplemented; }
+
 private:
 	std::atomic<int32> m_refCount{1};
 	IComponentHandler* m_handler = nullptr;
 	double m_sampleRate = 44100.0;
 	double m_gain = 0.5;
 	double m_cutoff = 0.75;
+	int m_program = 0;
 	double m_phase = 0.0;
 	double m_freq = 440.0;
 	float m_vel = 1.0f;
@@ -691,6 +987,29 @@ __attribute__((visibility("default"))) bool ModuleExit() { return true; }
 __attribute__((visibility("default"))) IPluginFactory* PLUGIN_API GetPluginFactory()
 {
 	return new TestVst3Factory();
+}
+
+__attribute__((visibility("default"))) void openloops_test_vst3_gui_reset_stats()
+{
+	g_guiStats.attachedCount.store(0);
+	g_guiStats.removedCount.store(0);
+	g_guiStats.timerTicks.store(0);
+	g_guiStats.fdEvents.store(0);
+	g_guiStats.onSizeCount.store(0);
+	g_guiStats.lastWidth.store(0);
+	g_guiStats.lastHeight.store(0);
+}
+
+__attribute__((visibility("default"))) void openloops_test_vst3_gui_stats(OpenLoopsTestVst3GuiStats* out)
+{
+	if (!out) { return; }
+	out->attachedCount = g_guiStats.attachedCount.load();
+	out->removedCount = g_guiStats.removedCount.load();
+	out->timerTicks = g_guiStats.timerTicks.load();
+	out->fdEvents = g_guiStats.fdEvents.load();
+	out->onSizeCount = g_guiStats.onSizeCount.load();
+	out->lastWidth = g_guiStats.lastWidth.load();
+	out->lastHeight = g_guiStats.lastHeight.load();
 }
 
 } // extern "C"

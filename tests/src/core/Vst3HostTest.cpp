@@ -5,14 +5,18 @@
  */
 
 #include <cmath>
+#include <dlfcn.h>
 #include <vector>
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QDomDocument>
 #include <QFile>
+#include <QPushButton>
+#include <QScrollArea>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QWidget>
 
 #include "AudioEngine.h"
 #include "AutomationClip.h"
@@ -30,6 +34,9 @@
 #include "Vst3ControlBase.h"
 #include "Vst3Manager.h"
 #include "Vst3PluginInstance.h"
+#include "Vst3PluginPanel.h"
+#include "Vst3PresetBar.h"
+#include "Vst3PresetFile.h"
 
 using namespace lmms;
 
@@ -208,9 +215,11 @@ private slots:
 		QVERIFY(inst->activate(44100.0, 256));
 
 		auto params = inst->queryParams();
-		QCOMPARE(params.size(), size_t{2});
+		QCOMPARE(params.size(), size_t{3});
 		QCOMPARE(QString::fromStdString(params[0].name), QStringLiteral("Gain"));
 		QCOMPARE(QString::fromStdString(params[1].name), QStringLiteral("Cutoff"));
+		QCOMPARE(QString::fromStdString(params[2].name), QStringLiteral("Program"));
+		QVERIFY(params[2].isProgramChange());
 
 		std::vector<SampleFrame> out(256);
 		Vst3TransportInfo tr{};
@@ -373,6 +382,361 @@ private slots:
 
 		delete fx;
 		song->clearProject();
+	}
+
+	void testVstPresetFileEncodeDecodeAndCorrupt()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		Vst3PresetData src;
+		src.classId = kSynthId;
+		src.componentState = {0x01, 0x02, 0x03, 0x04, 0xAA, 0xBB, 0xCC, 0xDD};
+		src.controllerState = {0x10, 0x20, 0x30};
+		src.metaInfoXml = "<MetaInfo><Attribute id=\"MediaType\" value=\"VstPreset\"/></MetaInfo>";
+
+		const std::vector<uint8_t> encoded = Vst3PresetFile::encode(src);
+		QVERIFY(encoded.size() > 48);
+
+		Vst3PresetData decoded;
+		QString err;
+		QVERIFY2(Vst3PresetFile::decode(encoded, decoded, &err), qPrintable(err));
+		QCOMPARE(QString::fromStdString(decoded.classId), QString::fromLatin1(kSynthId));
+		QCOMPARE(decoded.componentState, src.componentState);
+		QCOMPARE(decoded.controllerState, src.controllerState);
+		QCOMPARE(decoded.metaInfoXml, src.metaInfoXml);
+
+		// Write + read round-trip
+		const QString presetPath = tmp.filePath(QStringLiteral("test.vstpreset"));
+		QVERIFY2(Vst3PresetFile::write(presetPath, src, &err), qPrintable(err));
+		Vst3PresetData fromDisk;
+		QVERIFY2(Vst3PresetFile::read(presetPath, fromDisk, &err), qPrintable(err));
+		QCOMPARE(fromDisk.componentState, src.componentState);
+		QCOMPARE(fromDisk.controllerState, src.controllerState);
+
+		// Corrupt inputs must be rejected cleanly
+		Vst3PresetData bad;
+		QVERIFY(!Vst3PresetFile::decode({}, bad));
+		QVERIFY(!Vst3PresetFile::decode(std::vector<uint8_t>(16, 0), bad));
+
+		std::vector<uint8_t> badMagic = encoded;
+		badMagic[0] = 'X';
+		QVERIFY(!Vst3PresetFile::decode(badMagic, bad));
+
+		std::vector<uint8_t> truncated(encoded.begin(), encoded.begin() + 52);
+		QVERIFY(!Vst3PresetFile::decode(truncated, bad));
+	}
+
+	void testFactoryProgramsAndUserPresets()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString goodBundle = QDir(testVst3BundlesDir()).filePath(QStringLiteral("openloops_test_vst3.vst3"));
+
+		auto* mgr = Engine::getVst3Manager();
+		QVERIFY(mgr != nullptr);
+		mgr->setCacheFilePath(tmp.filePath(QStringLiteral("preset_cache.json")));
+		mgr->setScannerExecutable(scannerExePath());
+		mgr->scanBundle(goodBundle);
+
+		auto* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+		song->clearProject();
+
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+
+		Plugin::Descriptor::SubPluginFeatures::Key instKey;
+		instKey.name = QString::fromLatin1(kSynthId);
+		instKey.attributes[QStringLiteral("id")] = QString::fromLatin1(kSynthId);
+		auto* instrument = track->loadInstrument(QStringLiteral("vst3instrument"), &instKey, false);
+		QVERIFY(instrument != nullptr);
+
+		auto* vst3Base = dynamic_cast<Vst3ControlBase*>(instrument);
+		QVERIFY(vst3Base != nullptr);
+		auto* vst3Inst = vst3Base->vst3Instance();
+		QVERIFY(vst3Inst != nullptr);
+
+		// 1. Factory program lists via IUnitInfo
+		const auto lists = vst3Inst->programLists();
+		QCOMPARE(lists.size(), size_t{1});
+		QCOMPARE(QString::fromStdString(lists[0].name), QStringLiteral("Factory"));
+		QCOMPARE(lists[0].programNames.size(), size_t{3});
+		QCOMPARE(QString::fromStdString(lists[0].programNames[0]), QStringLiteral("Init"));
+		QCOMPARE(QString::fromStdString(lists[0].programNames[1]), QStringLiteral("Bright"));
+		QCOMPARE(QString::fromStdString(lists[0].programNames[2]), QStringLiteral("Dark"));
+
+		// 2. Load "Bright" factory preset -> Gain=0.8, Cutoff=1.0
+		const auto presets = vst3Base->availablePresets(true);
+		QVERIFY(presets.size() >= 3);
+		QString lastNotified;
+		vst3Base->setPresetChangedCallback([&](const QString& name) { lastNotified = name; });
+
+		QVERIFY(vst3Base->loadPreset(presets[1]));
+		QCOMPARE(vst3Base->currentPresetName(), QStringLiteral("Bright"));
+		QCOMPARE(lastNotified, QStringLiteral("Bright"));
+		QVERIFY(std::fabs(vst3Base->paramBindings()[0].model->value() - 0.8f) < 1e-4f);
+		QVERIFY(std::fabs(vst3Base->paramBindings()[1].model->value() - 1.0f) < 1e-4f);
+
+		// 3. Modify params and save a user .vstpreset, then switch away & reload it
+		vst3Base->paramBindings()[0].model->setValue(0.22f);
+		vst3Base->paramBindings()[1].model->setValue(0.66f);
+		vst3Base->syncModelsToVst3();
+
+		QString savedPath;
+		QVERIFY(vst3Base->saveUserPreset(QStringLiteral("OpenLoopsUnitTestPreset"), &savedPath));
+		QVERIFY(!savedPath.isEmpty());
+		QVERIFY(QFileInfo::exists(savedPath));
+
+		// Switch to Dark (Gain=0.35, Cutoff=0.2)
+		QVERIFY(vst3Base->loadPreset(presets[2]));
+		QVERIFY(std::fabs(vst3Base->paramBindings()[0].model->value() - 0.35f) < 1e-4f);
+		QVERIFY(std::fabs(vst3Base->paramBindings()[1].model->value() - 0.2f) < 1e-4f);
+
+		// Rescan presets -> find our saved user preset -> load it back
+		const auto refreshed = vst3Base->availablePresets(true);
+		const auto it = std::find_if(refreshed.begin(), refreshed.end(), [](const Vst3PresetInfo& p) {
+			return p.source == Vst3PresetInfo::Source::PresetFile
+				&& p.name == "OpenLoopsUnitTestPreset";
+		});
+		QVERIFY(it != refreshed.end());
+		QVERIFY(it->isUser);
+		QVERIFY(vst3Base->loadPreset(*it));
+		QVERIFY(std::fabs(vst3Base->paramBindings()[0].model->value() - 0.22f) < 1e-3f);
+		QVERIFY(std::fabs(vst3Base->paramBindings()[1].model->value() - 0.66f) < 1e-3f);
+
+		// Clean up the test user preset file
+		QFile::remove(savedPath);
+		song->clearProject();
+	}
+
+	void testNativeGuiLifecycleRunLoopAndResize()
+	{
+		struct EnvGuard
+		{
+			EnvGuard() { qputenv("OPENLOOPS_VST3_ALLOW_OFFSCREEN_GUI", "1"); }
+			~EnvGuard() { qunsetenv("OPENLOOPS_VST3_ALLOW_OFFSCREEN_GUI"); }
+		} envGuard;
+
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString goodBundle = QDir(testVst3BundlesDir()).filePath(QStringLiteral("openloops_test_vst3.vst3"));
+
+		Vst3Manager mgr;
+		mgr.setCacheFilePath(tmp.filePath(QStringLiteral("gui_cache.json")));
+		mgr.setScannerExecutable(scannerExePath());
+		mgr.scanBundle(goodBundle);
+
+		const auto* info = mgr.getPluginInfo(kSynthId);
+		QVERIFY(info != nullptr);
+
+		auto inst = mgr.createInstance(kSynthId);
+		QVERIFY(inst != nullptr);
+		QVERIFY(inst->isValid());
+		QVERIFY(inst->hasGui());
+
+		// Resolve exported test GUI stats from the already-loaded plugin shared library
+		void* handle = dlopen(info->binaryPath.c_str(), RTLD_LAZY | RTLD_NOLOAD);
+		if (!handle) { handle = dlopen(info->binaryPath.c_str(), RTLD_LAZY); }
+		QVERIFY(handle != nullptr);
+
+		struct GuiStats
+		{
+			int32_t attachedCount;
+			int32_t removedCount;
+			int32_t timerTicks;
+			int32_t fdEvents;
+			int32_t onSizeCount;
+			int32_t lastWidth;
+			int32_t lastHeight;
+		};
+		using ResetFn = void(*)();
+		using StatsFn = void(*)(GuiStats*);
+		auto resetStats = reinterpret_cast<ResetFn>(dlsym(handle, "openloops_test_vst3_gui_reset_stats"));
+		auto getStats = reinterpret_cast<StatsFn>(dlsym(handle, "openloops_test_vst3_gui_stats"));
+		QVERIFY(resetStats != nullptr);
+		QVERIFY(getStats != nullptr);
+		resetStats();
+
+		// 1. Embedded GUI open
+		QWidget hostContainer;
+		hostContainer.setAttribute(Qt::WA_NativeWindow, true);
+		uint32_t resizedW = 0, resizedH = 0;
+		inst->setGuiResizeCallback([&](uint32_t w, uint32_t h) {
+			resizedW = w;
+			resizedH = h;
+		});
+
+		QVERIFY(inst->openGui(&hostContainer));
+		QVERIFY(inst->isGuiOpen());
+		QVERIFY(!inst->isGuiFloating());
+
+		uint32_t w = 0, h = 0;
+		QVERIFY(inst->getGuiSize(w, h));
+		QCOMPARE(w, 420u);
+		QCOMPARE(h, 260u);
+		QVERIFY(inst->runLoopRegistrationCount() >= 2);
+
+		// Wait for IRunLoop timer (fires resizeView -> 500x320) and pipe FD event
+		GuiStats stats{};
+		QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+			getStats(&stats);
+			return stats.timerTicks >= 1 && stats.fdEvents >= 1 && resizedW == 500u && resizedH == 320u;
+		}()), 2000);
+		QCOMPARE(stats.attachedCount, 1);
+		QCOMPARE(stats.lastWidth, 500);
+		QCOMPARE(stats.lastHeight, 320);
+
+		inst->closeGui();
+		QVERIFY(!inst->isGuiOpen());
+		QCOMPARE(inst->runLoopRegistrationCount(), size_t{0});
+		getStats(&stats);
+		QCOMPARE(stats.removedCount, 1);
+
+		// 2. Floating GUI open (parentContainer == nullptr)
+		QVERIFY(inst->openGui(nullptr));
+		QVERIFY(inst->isGuiOpen());
+		QVERIFY(inst->isGuiFloating());
+		inst->closeGui();
+		QVERIFY(!inst->isGuiOpen());
+		QCOMPARE(inst->runLoopRegistrationCount(), size_t{0});
+		getStats(&stats);
+		QCOMPARE(stats.removedCount, 2);
+
+		// 3. Destroying instance while GUI is open must cleanly close & notify
+		bool closedFired = false;
+		inst->setGuiClosedCallback([&]() { closedFired = true; });
+		QVERIFY(inst->openGui(&hostContainer));
+		QVERIFY(inst->isGuiOpen());
+		inst.reset();
+		QVERIFY(closedFired);
+		getStats(&stats);
+		QCOMPARE(stats.removedCount, 3);
+
+		dlclose(handle);
+	}
+
+	void testVst3PluginPanelGuiAndPresets()
+	{
+		struct EnvGuard
+		{
+			EnvGuard() { qputenv("OPENLOOPS_VST3_ALLOW_OFFSCREEN_GUI", "1"); }
+			~EnvGuard() { qunsetenv("OPENLOOPS_VST3_ALLOW_OFFSCREEN_GUI"); }
+		} envGuard;
+
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString goodBundle = QDir(testVst3BundlesDir()).filePath(QStringLiteral("openloops_test_vst3.vst3"));
+
+		auto* mgr = Engine::getVst3Manager();
+		QVERIFY(mgr != nullptr);
+		mgr->setCacheFilePath(tmp.filePath(QStringLiteral("panel_cache.json")));
+		mgr->setScannerExecutable(scannerExePath());
+		mgr->scanBundle(goodBundle);
+
+		auto* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+		song->clearProject();
+
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+
+		Plugin::Descriptor::SubPluginFeatures::Key instKey;
+		instKey.name = QString::fromLatin1(kSynthId);
+		instKey.attributes[QStringLiteral("id")] = QString::fromLatin1(kSynthId);
+		auto* instrument = track->loadInstrument(QStringLiteral("vst3instrument"), &instKey, false);
+		QVERIFY(instrument != nullptr);
+		auto* vst3Base = dynamic_cast<Vst3ControlBase*>(instrument);
+		QVERIFY(vst3Base != nullptr);
+
+		gui::Vst3PluginPanel panel(vst3Base);
+		panel.setAutoOpenGui(false);
+		QCOMPARE(panel.knobCount(), 2);
+		QVERIFY(panel.uiButton() != nullptr);
+		QVERIFY(panel.presetBar() != nullptr);
+		QVERIFY(panel.embedHost() != nullptr);
+		QVERIFY(panel.paramsScroll() != nullptr);
+
+		// Toggle native GUI on -> off
+		QVERIFY(panel.setNativeGuiVisible(true));
+		QVERIFY(panel.isNativeGuiVisible());
+		QVERIFY(!panel.embedHost()->isHidden());
+		QVERIFY(panel.paramsScroll()->isHidden());
+
+		QVERIFY(!panel.setNativeGuiVisible(false));
+		QVERIFY(!panel.isNativeGuiVisible());
+		QVERIFY(panel.embedHost()->isHidden());
+		QVERIFY(!panel.paramsScroll()->isHidden());
+
+		// Select factory preset through the preset bar
+		panel.presetBar()->refreshPresets(true);
+		QVERIFY(panel.presetBar()->selectPresetByIndex(1));
+		QCOMPARE(vst3Base->currentPresetName(), QStringLiteral("Bright"));
+
+		// Reload the instance -> panel must rebuild safely without crashing
+		const int prevRebuilds = panel.rebuildCount();
+		vst3Base->reload(44100.0, 256);
+		QCOMPARE(panel.rebuildCount(), prevRebuilds + 1);
+		QCOMPARE(panel.knobCount(), 2);
+
+		song->clearProject();
+	}
+
+	void testRealVst3PluginsGuiSmoke()
+	{
+		const QString smokeDir = qEnvironmentVariable("OPENLOOPS_VST3_GUI_SMOKE_DIR");
+		if (smokeDir.isEmpty())
+		{
+			QSKIP("Set OPENLOOPS_VST3_GUI_SMOKE_DIR to run real-plugin X11 GUI stress test");
+		}
+
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		Vst3Manager mgr;
+		mgr.setCacheFilePath(tmp.filePath(QStringLiteral("real_gui_cache.json")));
+		mgr.setScannerExecutable(scannerExePath());
+		for (const QString& dir : smokeDir.split(QLatin1Char(':'), Qt::SkipEmptyParts))
+		{
+			mgr.scanDirectory(dir);
+		}
+		QVERIFY(!mgr.plugins().empty());
+
+		int tested = 0;
+		const int maxPlugins = qEnvironmentVariableIntValue("OPENLOOPS_VST3_GUI_SMOKE_MAX") > 0
+			? qEnvironmentVariableIntValue("OPENLOOPS_VST3_GUI_SMOKE_MAX")
+			: 8;
+
+		for (const auto& [id, info] : mgr.plugins())
+		{
+			if (tested >= maxPlugins) { break; }
+			auto inst = mgr.createInstance(id);
+			if (!inst || !inst->isValid() || !inst->hasGui()) { continue; }
+			QVERIFY(inst->activate(44100.0, 256));
+
+			QWidget host;
+			host.setAttribute(Qt::WA_NativeWindow, true);
+			host.show();
+			QCoreApplication::processEvents();
+
+			// Open + process events + close cycle
+			if (inst->openGui(&host))
+			{
+				QTest::qWait(80);
+				QVERIFY(inst->isGuiOpen());
+				inst->closeGui();
+				QVERIFY(!inst->isGuiOpen());
+				QTest::qWait(30);
+
+				// Re-open and destroy instance directly with open GUI
+				QVERIFY(inst->openGui(&host));
+				QTest::qWait(50);
+				inst.reset();
+				QTest::qWait(30);
+				++tested;
+			}
+		}
+		QVERIFY2(tested > 0, "Expected at least one real VST3 plugin with a native GUI");
 	}
 };
 

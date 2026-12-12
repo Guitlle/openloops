@@ -40,11 +40,23 @@ class IConnectionPoint;
 } // namespace Vst
 } // namespace Steinberg
 
+class QWidget;
+
 namespace lmms
 {
 
 struct Vst3LibraryHandle;
 struct Vst3PluginInfo;
+
+//! A factory program list exposed through IUnitInfo (or synthesized from a program-change parameter)
+struct LMMS_EXPORT Vst3ProgramList
+{
+	int32_t id = -1;
+	std::string name;
+	std::vector<std::string> programNames;
+	Steinberg::Vst::ParamID programParamId = 0;
+	bool hasProgramParam = false;
+};
 
 struct LMMS_EXPORT Vst3ParamInfo
 {
@@ -146,7 +158,52 @@ public:
 	//! Drain parameter changes produced on the audio thread (invoke on main thread)
 	void flushOutputParamChanges();
 
+	// ------------------------------------------------------------------
+	// Native plugin editor (IPlugView) hosting — Linux X11 / XWayland
+	// ------------------------------------------------------------------
+	using GuiClosedCallback = std::function<void()>;
+	using GuiResizeCallback = std::function<void(uint32_t, uint32_t)>;
+
+	const std::string& bundlePath() const { return m_bundlePath; }
+
+	//! True when the controller provides an "editor" view supporting X11 embedding
+	bool hasGui() const;
+	//! True when the editor can be embedded into a Qt widget (X11/XCB QPA, not Wayland)
+	bool isEmbeddedGuiSupported() const;
+	//! Open the editor: embedded into parentContainer (X11), or in a host-owned floating
+	//! window when parentContainer is nullptr (Qt top-level on X11, XWayland window on Wayland)
+	bool openGui(QWidget* parentContainer);
+	//! Detach and destroy the editor (IPlugView::removed() runs before host windows die)
+	void closeGui();
+	bool isGuiOpen() const;
+	bool isGuiFloating() const;
+	bool getGuiSize(uint32_t& width, uint32_t& height) const;
+	void setGuiClosedCallback(GuiClosedCallback cb);
+	void setGuiResizeCallback(GuiResizeCallback cb);
+
+	//! Internal: IPlugFrame::resizeView() handler
+	bool handleViewResizeRequest(int32_t width, int32_t height);
+	//! Diagnostics: number of live Linux::IRunLoop registrations (fd handlers + timers)
+	size_t runLoopRegistrationCount() const;
+
+	// ------------------------------------------------------------------
+	// Factory programs (IUnitInfo program lists / program-change params)
+	// ------------------------------------------------------------------
+	std::vector<Vst3ProgramList> programLists() const;
+	bool selectProgram(int32_t listId, int32_t programIndex);
+
 private:
+	struct GuiHost;
+
+	void requestGuiCloseFromHost();
+
+	std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(true);
+	std::string m_bundlePath;
+	mutable int m_hasGuiCache = -1;
+	std::unique_ptr<GuiHost> m_gui;
+	GuiClosedCallback m_guiClosedCb;
+	GuiResizeCallback m_guiResizeCb;
+
 	struct PendingNoteEvent
 	{
 		enum class Kind : uint8_t { NoteOn, NoteOff, PolyPressure };

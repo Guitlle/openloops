@@ -20,14 +20,23 @@
 #include <map>
 #include <variant>
 
+#include <QCloseEvent>
 #include <QCoreApplication>
+#include <QDebug>
+#include <QGuiApplication>
 #include <QMetaObject>
+#include <QPointer>
+#include <QResizeEvent>
+#include <QSocketNotifier>
 #include <QString>
 #include <QThread>
+#include <QTimer>
+#include <QWidget>
 
 #include "pluginterfaces/base/funknown.h"
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ipluginbase.h"
+#include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstattributes.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
@@ -43,6 +52,9 @@
 
 #include "Vst3LibraryHandle.h"
 #include "Vst3Manager.h"
+
+// Must stay last: pulls in <X11/Xlib.h> (runtime-loaded) and scrubs its macros
+#include "../X11Api.h"
 
 namespace lmms
 {
@@ -232,13 +244,286 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// HostApplication (IHostApplication + IPlugInterfaceSupport)
+// Main-thread helpers
+// ---------------------------------------------------------------------------
+bool onMainThread()
+{
+	auto* app = QCoreApplication::instance();
+	return !app || QThread::currentThread() == app->thread();
+}
+
+void retireQObject(QObject* obj)
+{
+	if (!obj) { return; }
+	obj->disconnect();
+	if (QCoreApplication::instance()) { obj->deleteLater(); }
+	else { delete obj; }
+}
+
+// ---------------------------------------------------------------------------
+// HostRunLoop (Steinberg::Linux::IRunLoop on top of the Qt event loop)
+// ---------------------------------------------------------------------------
+//! Plugins register fd handlers (e.g. their own X11 connection) and timers here.
+//! Handlers are not ref-counted (matching the SDK editorhost); entries are looked up
+//! by id on every dispatch so a handler may safely unregister itself from its callback.
+class HostRunLoop final : public Linux::IRunLoop
+{
+public:
+	HostRunLoop() = default;
+	~HostRunLoop() { clearAll(); }
+
+	tresult PLUGIN_API queryInterface(const TUID _iid, void** obj) override
+	{
+		if (FUnknownPrivate::iidEqual(_iid, FUnknown::iid)
+			|| FUnknownPrivate::iidEqual(_iid, Linux::IRunLoop::iid))
+		{
+			addRef();
+			*obj = static_cast<Linux::IRunLoop*>(this);
+			return kResultOk;
+		}
+		*obj = nullptr;
+		return kNoInterface;
+	}
+
+	uint32 PLUGIN_API addRef() override { return static_cast<uint32>(++m_refCount); }
+	uint32 PLUGIN_API release() override
+	{
+		const int32 c = --m_refCount;
+		if (c == 0)
+		{
+			delete this;
+			return 0;
+		}
+		return static_cast<uint32>(c);
+	}
+
+	tresult PLUGIN_API registerEventHandler(Linux::IEventHandler* handler, Linux::FileDescriptor fd) override
+	{
+		if (!handler || fd < 0) { return kInvalidArgument; }
+		if (!QCoreApplication::instance() || !onMainThread())
+		{
+			qWarning() << "VST3 IRunLoop: registerEventHandler called off the main thread; ignored";
+			return kResultFalse;
+		}
+		Entry e;
+		e.id = m_nextId++;
+		e.eventHandler = handler;
+		e.fd = fd;
+		auto* notifier = new QSocketNotifier(fd, QSocketNotifier::Read);
+		e.object = notifier;
+		const uint64_t id = e.id;
+		QObject::connect(notifier, &QSocketNotifier::activated, notifier, [this, id]() { dispatch(id); });
+		m_entries.push_back(e);
+		return kResultTrue;
+	}
+
+	tresult PLUGIN_API unregisterEventHandler(Linux::IEventHandler* handler) override
+	{
+		if (!handler) { return kInvalidArgument; }
+		removeIf([handler](const Entry& e) { return e.eventHandler == handler; });
+		return kResultTrue;
+	}
+
+	tresult PLUGIN_API registerTimer(Linux::ITimerHandler* handler, Linux::TimerInterval milliseconds) override
+	{
+		if (!handler) { return kInvalidArgument; }
+		if (!QCoreApplication::instance() || !onMainThread())
+		{
+			qWarning() << "VST3 IRunLoop: registerTimer called off the main thread; ignored";
+			return kResultFalse;
+		}
+		Entry e;
+		e.id = m_nextId++;
+		e.timerHandler = handler;
+		auto* timer = new QTimer();
+		timer->setInterval(static_cast<int>(std::clamp<Linux::TimerInterval>(milliseconds, 1, 60000)));
+		e.object = timer;
+		const uint64_t id = e.id;
+		QObject::connect(timer, &QTimer::timeout, timer, [this, id]() { dispatch(id); });
+		m_entries.push_back(e);
+		timer->start();
+		return kResultTrue;
+	}
+
+	tresult PLUGIN_API unregisterTimer(Linux::ITimerHandler* handler) override
+	{
+		if (!handler) { return kInvalidArgument; }
+		removeIf([handler](const Entry& e) { return e.timerHandler == handler; });
+		return kResultTrue;
+	}
+
+	void clearAll()
+	{
+		auto entries = std::move(m_entries);
+		m_entries.clear();
+		for (auto& e : entries) { retire(e); }
+	}
+
+	size_t registrationCount() const { return m_entries.size(); }
+
+private:
+	struct Entry
+	{
+		uint64_t id = 0;
+		Linux::IEventHandler* eventHandler = nullptr;
+		Linux::ITimerHandler* timerHandler = nullptr;
+		Linux::FileDescriptor fd = -1;
+		QObject* object = nullptr;
+	};
+
+	static void retire(Entry& e)
+	{
+		if (auto* n = qobject_cast<QSocketNotifier*>(e.object)) { n->setEnabled(false); }
+		if (auto* t = qobject_cast<QTimer*>(e.object)) { t->stop(); }
+		retireQObject(e.object);
+		e.object = nullptr;
+	}
+
+	template<typename Pred>
+	void removeIf(Pred pred)
+	{
+		for (auto it = m_entries.begin(); it != m_entries.end();)
+		{
+			if (pred(*it))
+			{
+				Entry e = *it;
+				it = m_entries.erase(it);
+				retire(e);
+			}
+			else { ++it; }
+		}
+	}
+
+	void dispatch(uint64_t id)
+	{
+		const auto it = std::find_if(m_entries.begin(), m_entries.end(),
+			[id](const Entry& e) { return e.id == id; });
+		if (it == m_entries.end()) { return; }
+		// Copy before calling out: the handler may (un)register entries re-entrantly
+		const Entry e = *it;
+		if (e.eventHandler) { e.eventHandler->onFDIsSet(e.fd); }
+		else if (e.timerHandler) { e.timerHandler->onTimer(); }
+	}
+
+	std::atomic<int32> m_refCount{1};
+	std::vector<Entry> m_entries;
+	uint64_t m_nextId = 1;
+};
+
+// ---------------------------------------------------------------------------
+// HostPlugFrame (IPlugFrame + Linux::IRunLoop via queryInterface)
+// ---------------------------------------------------------------------------
+class HostPlugFrame final : public IPlugFrame
+{
+public:
+	HostPlugFrame(Vst3PluginInstance* owner, HostRunLoop* runLoop)
+		: m_owner(owner)
+		, m_runLoop(runLoop)
+	{
+		if (m_runLoop) { m_runLoop->addRef(); }
+	}
+	~HostPlugFrame()
+	{
+		if (m_runLoop) { m_runLoop->release(); }
+	}
+
+	void detachOwner() { m_owner = nullptr; }
+
+	tresult PLUGIN_API queryInterface(const TUID _iid, void** obj) override
+	{
+		if (FUnknownPrivate::iidEqual(_iid, FUnknown::iid)
+			|| FUnknownPrivate::iidEqual(_iid, IPlugFrame::iid))
+		{
+			addRef();
+			*obj = static_cast<IPlugFrame*>(this);
+			return kResultOk;
+		}
+		if (m_runLoop && FUnknownPrivate::iidEqual(_iid, Linux::IRunLoop::iid))
+		{
+			m_runLoop->addRef();
+			*obj = static_cast<Linux::IRunLoop*>(m_runLoop);
+			return kResultOk;
+		}
+		*obj = nullptr;
+		return kNoInterface;
+	}
+
+	uint32 PLUGIN_API addRef() override { return static_cast<uint32>(++m_refCount); }
+	uint32 PLUGIN_API release() override
+	{
+		const int32 c = --m_refCount;
+		if (c == 0)
+		{
+			delete this;
+			return 0;
+		}
+		return static_cast<uint32>(c);
+	}
+
+	tresult PLUGIN_API resizeView(IPlugView*, ViewRect* newSize) override
+	{
+		if (!newSize) { return kInvalidArgument; }
+		if (!m_owner) { return kResultFalse; }
+		return m_owner->handleViewResizeRequest(newSize->getWidth(), newSize->getHeight())
+			? kResultTrue : kResultFalse;
+	}
+
+private:
+	std::atomic<int32> m_refCount{1};
+	Vst3PluginInstance* m_owner = nullptr;
+	HostRunLoop* m_runLoop = nullptr;
+};
+
+// ---------------------------------------------------------------------------
+// Host-owned floating editor window (X11 QPA, used when no embed container is given)
+// ---------------------------------------------------------------------------
+class Vst3EditorWindow final : public QWidget
+{
+public:
+	Vst3EditorWindow()
+		: QWidget(nullptr, Qt::Window)
+	{
+		setAttribute(Qt::WA_NativeWindow, true);
+		setAttribute(Qt::WA_DontCreateNativeAncestors, true);
+	}
+
+	std::function<void()> onCloseRequested;
+	std::function<void(int, int)> onResized;
+
+protected:
+	void closeEvent(QCloseEvent* event) override
+	{
+		if (onCloseRequested)
+		{
+			event->ignore();
+			onCloseRequested();
+			return;
+		}
+		QWidget::closeEvent(event);
+	}
+
+	void resizeEvent(QResizeEvent* event) override
+	{
+		QWidget::resizeEvent(event);
+		if (onResized) { onResized(event->size().width(), event->size().height()); }
+	}
+};
+
+// ---------------------------------------------------------------------------
+// HostApplication (IHostApplication + IPlugInterfaceSupport [+ Linux::IRunLoop])
 // ---------------------------------------------------------------------------
 class HostApplication final : public IHostApplication, public IPlugInterfaceSupport
 {
 public:
-	HostApplication() = default;
-	~HostApplication() = default;
+	explicit HostApplication(HostRunLoop* runLoop)
+		: m_runLoop(runLoop)
+	{
+		if (m_runLoop) { m_runLoop->addRef(); }
+	}
+	~HostApplication()
+	{
+		if (m_runLoop) { m_runLoop->release(); }
+	}
 
 	tresult PLUGIN_API queryInterface(const TUID _iid, void** obj) override
 	{
@@ -253,6 +538,13 @@ public:
 		{
 			addRef();
 			*obj = static_cast<IPlugInterfaceSupport*>(this);
+			return kResultOk;
+		}
+		// Linux hosts may expose the run loop through the host context as well
+		if (m_runLoop && FUnknownPrivate::iidEqual(_iid, Linux::IRunLoop::iid))
+		{
+			m_runLoop->addRef();
+			*obj = static_cast<Linux::IRunLoop*>(m_runLoop);
 			return kResultOk;
 		}
 		*obj = nullptr;
@@ -305,7 +597,10 @@ public:
 			|| FUnknownPrivate::iidEqual(_iid, IComponentHandler::iid)
 			|| FUnknownPrivate::iidEqual(_iid, IComponentHandler2::iid)
 			|| FUnknownPrivate::iidEqual(_iid, IMessage::iid)
-			|| FUnknownPrivate::iidEqual(_iid, IAttributeList::iid))
+			|| FUnknownPrivate::iidEqual(_iid, IAttributeList::iid)
+			|| FUnknownPrivate::iidEqual(_iid, IPlugView::iid)
+			|| FUnknownPrivate::iidEqual(_iid, IPlugFrame::iid)
+			|| FUnknownPrivate::iidEqual(_iid, Linux::IRunLoop::iid))
 		{
 			return kResultTrue;
 		}
@@ -314,6 +609,7 @@ public:
 
 private:
 	std::atomic<int32> m_refCount{1};
+	HostRunLoop* m_runLoop = nullptr;
 };
 
 // ---------------------------------------------------------------------------
@@ -708,6 +1004,7 @@ bool Vst3ParamInfo::isProgramChange() const
 // ---------------------------------------------------------------------------
 struct Vst3PluginInstance::Impl
 {
+	HostRunLoop* runLoop = nullptr;
 	HostApplication* hostApp = nullptr;
 	HostComponentHandler* handler = nullptr;
 	HostEventList inEvents;
@@ -716,7 +1013,8 @@ struct Vst3PluginInstance::Impl
 	HostParameterChanges outParamChanges;
 
 	Impl(Vst3PluginInstance* owner)
-		: hostApp(new HostApplication())
+		: runLoop(new HostRunLoop())
+		, hostApp(new HostApplication(runLoop))
 		, handler(new HostComponentHandler(owner))
 	{
 	}
@@ -734,6 +1032,93 @@ struct Vst3PluginInstance::Impl
 			hostApp->release();
 			hostApp = nullptr;
 		}
+		if (runLoop)
+		{
+			runLoop->clearAll();
+			runLoop->release();
+			runLoop = nullptr;
+		}
+	}
+};
+
+// ---------------------------------------------------------------------------
+// Vst3PluginInstance::GuiHost (open editor state)
+// ---------------------------------------------------------------------------
+struct Vst3PluginInstance::GuiHost
+{
+	IPlugView* view = nullptr;
+	HostPlugFrame* frame = nullptr;
+	QPointer<QWidget> container;           //!< Embed parent (owned by the plugin view widget)
+	QPointer<Vst3EditorWindow> window;     //!< Host-owned floating Qt window (X11 QPA)
+	bool open = false;
+	bool floating = false;
+	bool canResize = false;
+	bool inResize = false;
+	uint32_t width = 0;
+	uint32_t height = 0;
+
+#ifdef OPENLOOPS_HAS_X11_HEADERS
+	Display* x11Display = nullptr;         //!< Own XWayland connection (Wayland QPA)
+	Window x11Window = 0;
+	Atom wmProtocolsAtom = 0;
+	Atom wmDeleteAtom = 0;
+	QSocketNotifier* x11Notifier = nullptr;
+#endif
+
+	//! Resize host-side windows only (the caller notifies the view via onSize when needed)
+	void applyHostSize(uint32_t w, uint32_t h)
+	{
+		width = w;
+		height = h;
+		const int iw = static_cast<int>(w);
+		const int ih = static_cast<int>(h);
+		if (container) { container->setFixedSize(iw, ih); }
+		if (window)
+		{
+			if (canResize) { window->resize(iw, ih); }
+			else { window->setFixedSize(iw, ih); }
+		}
+#ifdef OPENLOOPS_HAS_X11_HEADERS
+		const auto& x11 = detail::X11Api::inst();
+		if (x11Display && x11Window != 0 && x11.loaded())
+		{
+			x11.resizeWindow(x11Display, x11Window, w, h);
+			x11.flush(x11Display);
+		}
+#endif
+	}
+
+	void destroyWindows()
+	{
+		if (window)
+		{
+			window->onCloseRequested = nullptr;
+			window->onResized = nullptr;
+			window->hide();
+			retireQObject(window.data());
+			window.clear();
+		}
+		container.clear();
+#ifdef OPENLOOPS_HAS_X11_HEADERS
+		if (x11Notifier)
+		{
+			x11Notifier->setEnabled(false);
+			retireQObject(x11Notifier);
+			x11Notifier = nullptr;
+		}
+		const auto& x11 = detail::X11Api::inst();
+		if (x11Display && x11.loaded())
+		{
+			if (x11Window != 0) { x11.destroyWindow(x11Display, x11Window); }
+			if (x11.sync) { x11.sync(x11Display, 0); }
+			else { x11.flush(x11Display); }
+			x11.closeDisplay(x11Display);
+		}
+		x11Display = nullptr;
+		x11Window = 0;
+		wmProtocolsAtom = 0;
+		wmDeleteAtom = 0;
+#endif
 	}
 };
 
@@ -750,6 +1135,7 @@ Vst3PluginInstance::Vst3PluginInstance(
 	, m_isInstrument(info.isInstrument())
 	, m_impl(std::make_unique<Impl>(this))
 {
+	m_bundlePath = info.bundlePath;
 	if (!m_library || !m_library->factory || m_pluginId.size() != 32)
 	{
 		return;
@@ -849,6 +1235,19 @@ Vst3PluginInstance::Vst3PluginInstance(
 
 Vst3PluginInstance::~Vst3PluginInstance()
 {
+	m_alive->store(false, std::memory_order_release);
+
+	// 1. Editor first: IPlugView::removed() must run while the controller and the
+	//    host windows are still alive. Notify the view so it can reset its UI state.
+	const bool guiWasOpen = isGuiOpen();
+	closeGui();
+	if (guiWasOpen && m_guiClosedCb) { m_guiClosedCb(); }
+	m_guiClosedCb = nullptr;
+	m_guiResizeCb = nullptr;
+
+	// 2. No run-loop callbacks may reach plugin handlers once teardown starts
+	if (m_impl && m_impl->runLoop) { m_impl->runLoop->clearAll(); }
+
 	if (m_impl && m_impl->handler)
 	{
 		m_impl->handler->detachOwner();
@@ -1581,6 +1980,442 @@ void Vst3PluginInstance::flushOutputParamChanges()
 			cb(pt.id, std::clamp(pt.value, 0.0, 1.0));
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Native editor (IPlugView) hosting
+// ---------------------------------------------------------------------------
+bool Vst3PluginInstance::hasGui() const
+{
+	if (m_hasGuiCache >= 0) { return m_hasGuiCache == 1; }
+	if (!m_valid || !m_controller) { return false; }
+	if (!onMainThread()) { return false; }
+
+	bool supported = false;
+	if (IPlugView* probe = m_controller->createView(ViewType::kEditor))
+	{
+		supported = probe->isPlatformTypeSupported(kPlatformTypeX11EmbedWindowID) == kResultTrue;
+		probe->release();
+	}
+	m_hasGuiCache = supported ? 1 : 0;
+	return supported;
+}
+
+bool Vst3PluginInstance::isEmbeddedGuiSupported() const
+{
+	// Under Wayland, QWidget::winId() is not an X11 window: editors go to an XWayland window
+	return hasGui() && !detail::isWaylandPlatform();
+}
+
+bool Vst3PluginInstance::isGuiOpen() const
+{
+	return m_gui && m_gui->open;
+}
+
+bool Vst3PluginInstance::isGuiFloating() const
+{
+	return m_gui && m_gui->open && m_gui->floating;
+}
+
+bool Vst3PluginInstance::getGuiSize(uint32_t& width, uint32_t& height) const
+{
+	if (!m_gui || !m_gui->open) { return false; }
+	width = m_gui->width;
+	height = m_gui->height;
+	return true;
+}
+
+void Vst3PluginInstance::setGuiClosedCallback(GuiClosedCallback cb)
+{
+	m_guiClosedCb = std::move(cb);
+}
+
+void Vst3PluginInstance::setGuiResizeCallback(GuiResizeCallback cb)
+{
+	m_guiResizeCb = std::move(cb);
+}
+
+size_t Vst3PluginInstance::runLoopRegistrationCount() const
+{
+	return (m_impl && m_impl->runLoop) ? m_impl->runLoop->registrationCount() : 0;
+}
+
+void Vst3PluginInstance::requestGuiCloseFromHost()
+{
+	// Deferred: never destroy windows from inside their own event handlers
+	auto alive = m_alive;
+	QTimer::singleShot(0, QCoreApplication::instance(), [this, alive]() {
+		if (!alive->load(std::memory_order_acquire) || !isGuiOpen()) { return; }
+		closeGui();
+		if (m_guiClosedCb) { m_guiClosedCb(); }
+	});
+}
+
+bool Vst3PluginInstance::openGui(QWidget* parentContainer)
+{
+	if (!m_valid || !m_controller) { return false; }
+	if (isGuiOpen()) { return true; }
+	if (!QGuiApplication::instance() || !onMainThread()) { return false; }
+
+	const QString platform = QGuiApplication::platformName();
+	const bool onWayland = detail::isWaylandPlatform();
+	const bool onXcb = platform.contains(QStringLiteral("xcb"), Qt::CaseInsensitive);
+	if (!onWayland && !onXcb && !qEnvironmentVariableIsSet("OPENLOOPS_VST3_ALLOW_OFFSCREEN_GUI"))
+	{
+		qDebug() << "VST3 GUI: unsupported Qt platform" << platform << "for" << QString::fromStdString(m_pluginName);
+		return false;
+	}
+
+	IPlugView* view = m_controller->createView(ViewType::kEditor);
+	if (!view) { return false; }
+	if (view->isPlatformTypeSupported(kPlatformTypeX11EmbedWindowID) != kResultTrue)
+	{
+		view->release();
+		return false;
+	}
+
+	m_gui = std::make_unique<GuiHost>();
+	GuiHost& g = *m_gui;
+	g.view = view;
+	g.frame = new HostPlugFrame(this, m_impl ? m_impl->runLoop : nullptr);
+	view->setFrame(g.frame);
+
+	uint32_t w = 640;
+	uint32_t h = 400;
+	ViewRect rect{};
+	if (view->getSize(&rect) == kResultOk && rect.getWidth() > 0 && rect.getHeight() > 0)
+	{
+		w = static_cast<uint32_t>(rect.getWidth());
+		h = static_cast<uint32_t>(rect.getHeight());
+	}
+	g.canResize = view->canResize() == kResultTrue;
+	g.width = w;
+	g.height = h;
+
+	const QString title = QString::fromStdString(m_pluginName.empty() ? m_pluginId : m_pluginName);
+	void* parentHandle = nullptr;
+	auto alive = m_alive;
+
+	auto abortOpen = [this]() {
+		if (!m_gui) { return; }
+		m_gui->open = false;
+		if (m_gui->view)
+		{
+			m_gui->view->setFrame(nullptr);
+			m_gui->view->release();
+			m_gui->view = nullptr;
+		}
+		if (m_gui->frame)
+		{
+			m_gui->frame->detachOwner();
+			m_gui->frame->release();
+			m_gui->frame = nullptr;
+		}
+		m_gui->destroyWindows();
+		m_gui.reset();
+	};
+
+	if (onWayland)
+	{
+#ifdef OPENLOOPS_HAS_X11_HEADERS
+		// Wayland QPA: host the X11 editor in our own XWayland top-level window
+		const auto& x11 = detail::X11Api::inst();
+		Display* dpy = x11.loaded() ? x11.openDisplay(nullptr) : nullptr;
+		if (!dpy)
+		{
+			qWarning() << "VST3 GUI: XWayland display unavailable for" << title;
+			abortOpen();
+			return false;
+		}
+		const int screen = x11.defaultScreen(dpy);
+		const Window root = x11.rootWindow(dpy, screen);
+		const unsigned long black = x11.blackPixel(dpy, screen);
+		const Window xwin = x11.createSimpleWindow(dpy, root, 0, 0, w, h, 0, black, black);
+		if (xwin == 0)
+		{
+			x11.closeDisplay(dpy);
+			abortOpen();
+			return false;
+		}
+		const QByteArray titleUtf8 = title.toUtf8();
+		if (x11.storeName) { x11.storeName(dpy, xwin, titleUtf8.constData()); }
+		if (x11.internAtom && x11.setWMProtocols)
+		{
+			g.wmProtocolsAtom = x11.internAtom(dpy, "WM_PROTOCOLS", 0);
+			g.wmDeleteAtom = x11.internAtom(dpy, "WM_DELETE_WINDOW", 0);
+			if (g.wmDeleteAtom != 0) { x11.setWMProtocols(dpy, xwin, &g.wmDeleteAtom, 1); }
+		}
+		if (x11.selectInput) { x11.selectInput(dpy, xwin, StructureNotifyMask); }
+		if (x11.mapRaised) { x11.mapRaised(dpy, xwin); }
+		else { x11.mapWindow(dpy, xwin); }
+		// Realize the window before the plugin's own X connection reparents into it
+		if (x11.sync) { x11.sync(dpy, 0); }
+		else { x11.flush(dpy); }
+
+		g.x11Display = dpy;
+		g.x11Window = xwin;
+		g.x11Notifier = new QSocketNotifier(x11.connectionNumber(dpy), QSocketNotifier::Read);
+		QObject::connect(g.x11Notifier, &QSocketNotifier::activated, g.x11Notifier, [this, alive]() {
+			if (!alive->load(std::memory_order_acquire) || !m_gui || !m_gui->x11Display) { return; }
+			const auto& api = detail::X11Api::inst();
+			Display* d = m_gui->x11Display;
+			while (api.pending(d) > 0)
+			{
+				XEvent ev{};
+				api.nextEvent(d, &ev);
+				if (ev.type == ClientMessage && ev.xclient.format == 32
+					&& m_gui->wmProtocolsAtom != 0 && ev.xclient.message_type == m_gui->wmProtocolsAtom
+					&& m_gui->wmDeleteAtom != 0 && static_cast<Atom>(ev.xclient.data.l[0]) == m_gui->wmDeleteAtom)
+				{
+					requestGuiCloseFromHost();
+				}
+				else if (ev.type == ConfigureNotify && ev.xconfigure.window == m_gui->x11Window
+					&& m_gui->canResize && !m_gui->inResize && m_gui->view)
+				{
+					const auto nw = static_cast<uint32_t>(std::max(1, ev.xconfigure.width));
+					const auto nh = static_cast<uint32_t>(std::max(1, ev.xconfigure.height));
+					if (nw != m_gui->width || nh != m_gui->height)
+					{
+						ViewRect r(0, 0, static_cast<int32>(nw), static_cast<int32>(nh));
+						m_gui->view->checkSizeConstraint(&r);
+						m_gui->width = static_cast<uint32_t>(r.getWidth());
+						m_gui->height = static_cast<uint32_t>(r.getHeight());
+						m_gui->view->onSize(&r);
+					}
+				}
+				else if (ev.type == DestroyNotify && ev.xdestroywindow.window == m_gui->x11Window)
+				{
+					requestGuiCloseFromHost();
+				}
+			}
+		});
+		parentHandle = reinterpret_cast<void*>(static_cast<uintptr_t>(xwin));
+		g.floating = true;
+#else
+		qWarning() << "VST3 GUI: built without X11 headers; cannot host editors on Wayland";
+		abortOpen();
+		return false;
+#endif
+	}
+	else if (parentContainer)
+	{
+		parentContainer->setAttribute(Qt::WA_NativeWindow, true);
+		parentContainer->setFixedSize(static_cast<int>(w), static_cast<int>(h));
+		g.container = parentContainer;
+		parentHandle = reinterpret_cast<void*>(static_cast<uintptr_t>(parentContainer->winId()));
+		g.floating = false;
+	}
+	else
+	{
+		auto* win = new Vst3EditorWindow();
+		win->setWindowTitle(title);
+		if (g.canResize) { win->resize(static_cast<int>(w), static_cast<int>(h)); }
+		else { win->setFixedSize(static_cast<int>(w), static_cast<int>(h)); }
+		win->onCloseRequested = [this, alive]() {
+			if (alive->load(std::memory_order_acquire)) { requestGuiCloseFromHost(); }
+		};
+		win->onResized = [this, alive](int nwInt, int nhInt) {
+			if (!alive->load(std::memory_order_acquire) || !m_gui || !m_gui->open || !m_gui->view) { return; }
+			if (!m_gui->canResize || m_gui->inResize) { return; }
+			const auto nw = static_cast<uint32_t>(std::max(1, nwInt));
+			const auto nh = static_cast<uint32_t>(std::max(1, nhInt));
+			if (nw == m_gui->width && nh == m_gui->height) { return; }
+			ViewRect r(0, 0, static_cast<int32>(nw), static_cast<int32>(nh));
+			m_gui->view->checkSizeConstraint(&r);
+			m_gui->inResize = true;
+			m_gui->width = static_cast<uint32_t>(r.getWidth());
+			m_gui->height = static_cast<uint32_t>(r.getHeight());
+			if ((m_gui->width != nw || m_gui->height != nh) && m_gui->window)
+			{
+				m_gui->window->resize(static_cast<int>(m_gui->width), static_cast<int>(m_gui->height));
+			}
+			m_gui->view->onSize(&r);
+			m_gui->inResize = false;
+		};
+		win->show();
+		g.window = win;
+		parentHandle = reinterpret_cast<void*>(static_cast<uintptr_t>(win->winId()));
+		g.floating = true;
+	}
+
+	if (!onWayland && onXcb)
+	{
+		// Commit Qt's XCB CreateWindow before the plugin's X connection reparents into it
+		QGuiApplication::sync();
+	}
+
+	g.open = true; // resizeView() during attached() must already be honoured
+	if (view->attached(parentHandle, kPlatformTypeX11EmbedWindowID) != kResultOk)
+	{
+		qWarning() << "VST3 GUI: IPlugView::attached() failed for" << title;
+		abortOpen();
+		return false;
+	}
+
+	// Some editors settle their real size only once attached
+	if (m_gui && m_gui->view && m_gui->view->getSize(&rect) == kResultOk
+		&& rect.getWidth() > 0 && rect.getHeight() > 0
+		&& (static_cast<uint32_t>(rect.getWidth()) != m_gui->width
+			|| static_cast<uint32_t>(rect.getHeight()) != m_gui->height))
+	{
+		m_gui->applyHostSize(static_cast<uint32_t>(rect.getWidth()), static_cast<uint32_t>(rect.getHeight()));
+		if (m_guiResizeCb) { m_guiResizeCb(m_gui->width, m_gui->height); }
+	}
+
+	qDebug() << "VST3 GUI opened:" << title << (m_gui && m_gui->floating ? "floating" : "embedded")
+			 << (m_gui ? m_gui->width : 0) << "x" << (m_gui ? m_gui->height : 0);
+	return isGuiOpen();
+}
+
+void Vst3PluginInstance::closeGui()
+{
+	if (!m_gui) { return; }
+	// Detach state first so re-entrant calls (e.g. from removed()) are no-ops
+	std::unique_ptr<GuiHost> g = std::move(m_gui);
+	const bool wasOpen = g->open;
+	g->open = false;
+	if (g->view)
+	{
+		if (wasOpen) { g->view->removed(); }
+		g->view->setFrame(nullptr);
+		g->view->release();
+		g->view = nullptr;
+	}
+	if (g->frame)
+	{
+		g->frame->detachOwner();
+		g->frame->release();
+		g->frame = nullptr;
+	}
+	// Host windows die only after the plugin has detached from them
+	g->destroyWindows();
+}
+
+bool Vst3PluginInstance::handleViewResizeRequest(int32_t width, int32_t height)
+{
+	if (!m_gui || !m_gui->open || !m_gui->view) { return false; }
+	if (width <= 0 || height <= 0 || width > 16384 || height > 16384) { return false; }
+	if (m_gui->inResize) { return false; }
+
+	m_gui->inResize = true;
+	m_gui->applyHostSize(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+	ViewRect r(0, 0, width, height);
+	m_gui->view->onSize(&r);
+	if (m_gui) { m_gui->inResize = false; }
+
+	if (m_guiResizeCb) { m_guiResizeCb(static_cast<uint32_t>(width), static_cast<uint32_t>(height)); }
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// Factory programs
+// ---------------------------------------------------------------------------
+std::vector<Vst3ProgramList> Vst3PluginInstance::programLists() const
+{
+	std::vector<Vst3ProgramList> out;
+	if (!m_valid || !m_controller) { return out; }
+
+	const auto params = queryParams();
+	auto findProgramParam = [&params](UnitID unit, int32 programCount, ParamID& outId) {
+		for (const auto& p : params)
+		{
+			if (p.isProgramChange() && p.unitId == unit) { outId = p.id; return true; }
+		}
+		for (const auto& p : params)
+		{
+			if (p.isProgramChange() && (programCount <= 1 || p.stepCount + 1 == programCount))
+			{
+				outId = p.id;
+				return true;
+			}
+		}
+		return false;
+	};
+
+	IUnitInfo* unitInfo = nullptr;
+	if (m_controller->queryInterface(IUnitInfo::iid, reinterpret_cast<void**>(&unitInfo)) == kResultOk && unitInfo)
+	{
+		const int32 listCount = unitInfo->getProgramListCount();
+		for (int32 i = 0; i < listCount; ++i)
+		{
+			ProgramListInfo pli{};
+			if (unitInfo->getProgramListInfo(i, pli) != kResultOk || pli.programCount <= 0) { continue; }
+
+			Vst3ProgramList list;
+			list.id = pli.id;
+			list.name = tcharToUtf8(pli.name, 128);
+			list.programNames.reserve(static_cast<size_t>(pli.programCount));
+			for (int32 p = 0; p < pli.programCount; ++p)
+			{
+				String128 name{};
+				std::string programName;
+				if (unitInfo->getProgramName(pli.id, p, name) == kResultOk) { programName = tcharToUtf8(name, 128); }
+				if (programName.empty()) { programName = "Program " + std::to_string(p + 1); }
+				list.programNames.push_back(std::move(programName));
+			}
+
+			UnitID unit = kRootUnitId;
+			const int32 unitCount = unitInfo->getUnitCount();
+			for (int32 u = 0; u < unitCount; ++u)
+			{
+				UnitInfo ui{};
+				if (unitInfo->getUnitInfo(u, ui) == kResultOk && ui.programListId == pli.id)
+				{
+					unit = ui.id;
+					break;
+				}
+			}
+			ParamID pid = 0;
+			list.hasProgramParam = findProgramParam(unit, pli.programCount, pid);
+			list.programParamId = pid;
+			out.push_back(std::move(list));
+		}
+		unitInfo->release();
+	}
+
+	if (out.empty())
+	{
+		// No IUnitInfo program lists: synthesize lists from stepped program-change params
+		int32_t syntheticId = -1000;
+		for (const auto& p : params)
+		{
+			if (!p.isProgramChange() || p.stepCount <= 0 || p.stepCount > 4096) { continue; }
+			Vst3ProgramList list;
+			list.id = syntheticId--;
+			list.name = p.name;
+			list.programParamId = p.id;
+			list.hasProgramParam = true;
+			for (int32_t s = 0; s <= p.stepCount; ++s)
+			{
+				std::string programName = formatParamValue(p.id, static_cast<double>(s) / p.stepCount);
+				if (programName.empty()) { programName = "Program " + std::to_string(s + 1); }
+				list.programNames.push_back(std::move(programName));
+			}
+			out.push_back(std::move(list));
+		}
+	}
+	return out;
+}
+
+bool Vst3PluginInstance::selectProgram(int32_t listId, int32_t programIndex)
+{
+	if (!m_valid || !m_controller || programIndex < 0) { return false; }
+	const auto lists = programLists();
+	const auto it = std::find_if(lists.begin(), lists.end(),
+		[listId](const Vst3ProgramList& l) { return l.id == listId; });
+	if (it == lists.end() || !it->hasProgramParam
+		|| static_cast<size_t>(programIndex) >= it->programNames.size())
+	{
+		return false;
+	}
+
+	int32_t steps = static_cast<int32_t>(it->programNames.size()) - 1;
+	for (const auto& p : queryParams())
+	{
+		if (p.id == it->programParamId && p.stepCount > 0) { steps = p.stepCount; break; }
+	}
+	const double norm = steps > 0 ? std::clamp(static_cast<double>(programIndex) / steps, 0.0, 1.0) : 0.0;
+	return setParamNormalized(it->programParamId, norm, 0);
 }
 
 } // namespace lmms

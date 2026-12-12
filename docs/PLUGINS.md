@@ -44,6 +44,7 @@ OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments
 * **`Lb302`** — Monophonic acid bassline synthesizer with slide, accent, and 2-pole/3-pole resonant filter.
 * **`Monstro`** — 3-oscillator modular synthesizer with modulation matrix.
 * **`ClapInstrument`** — Native CLAP instrument host with sample-accurate automation, polyphonic note expressions, automatic CLAP/MIDI note dialect handling, non-destructive **`CLAP_EVENT_PARAM_MOD`** modulation forwarding (+ auto-map from native plugin GUIs in Mod Mapping Mode), and a built-in searchable preset selector (`CLAP_PRESET_DISCOVERY` + `CLAP_EXT_PRESET_LOAD` + universal `.clapstate` user presets).
+* **`Vst3Instrument`** *(Linux)* — Native Linux VST3 instrument host with crash-isolated plugin scanning (`openloops-vst3-scanner`), `IMidiMapping` CC/pitch-bend support, sample-accurate automation & live Touch/Latch recording, embedded X11 / floating XWayland native `IPlugView` GUI hosting (`Steinberg::Linux::IRunLoop`), fallback parameter knob grid, and searchable `Vst3PresetBar` (factory `IUnitInfo` programs + `.vstpreset` files).
 
 ---
 
@@ -200,5 +201,6 @@ OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments
 * **`Oscilloscope`** — Real-time stereo waveform visualizer.
 * **`SpectrumAnalyzer`** — Real-time FFT frequency analyzer.
 * **`ClapEffect`** — Native CLAP audio effect host with full-graph PDC, multi-bus Aux 3/4 sidechain support, and a built-in searchable preset selector (`CLAP_PRESET_DISCOVERY` + `CLAP_EXT_PRESET_LOAD` + universal `.clapstate` user presets).
+* **`Vst3Effect`** *(Linux)* — Native Linux VST3 audio effect host supporting single- and split-component plugins, full-graph PDC latency reporting, embedded X11 / floating XWayland `IPlugView` GUI hosting, fallback parameter knob grid, and searchable `Vst3PresetBar` (factory programs + `.vstpreset` files).
 * **`Lv2Instrument` / `Lv2Effect`** — Open-standard LV2 instrument and effect hosting via `lilv`.
 * **`MidiImport` / `MidiExport`** — Standard MIDI file (`.mid`) import and export.

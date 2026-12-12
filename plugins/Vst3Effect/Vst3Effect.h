@@ -50,22 +50,19 @@ private slots:
 namespace gui
 {
 
+class Vst3PluginPanel;
+
 class Vst3FxControlDialog : public EffectControlDialog
 {
 	Q_OBJECT
 public:
 	explicit Vst3FxControlDialog(Vst3FxControls* controls);
-	~Vst3FxControlDialog() override;
+	~Vst3FxControlDialog() override = default;
 
-private slots:
-	void automateLastTweaked();
+	Vst3PluginPanel* panel() const { return m_panel; }
 
 private:
-	Vst3FxControls* activeControls() const;
-
-	QPointer<Vst3FxControls> m_controls;
-	std::shared_ptr<const std::atomic<bool>> m_controlsAlive;
-	QPushButton* m_automateBtn = nullptr;
+	Vst3PluginPanel* m_panel = nullptr;
 };
 
 } // namespace gui

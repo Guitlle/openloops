@@ -121,6 +121,8 @@ SET(LMMS_SRCS
 	gui/widgets/CPULoadWidget.cpp
 	gui/widgets/CaptionMenu.cpp
 	gui/widgets/ClapPresetBar.cpp
+	gui/widgets/Vst3PluginPanel.cpp
+	gui/widgets/Vst3PresetBar.cpp
 	gui/widgets/ComboBox.cpp
 	gui/widgets/Draggable.cpp
 	gui/widgets/Fader.cpp

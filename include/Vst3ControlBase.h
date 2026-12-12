@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -34,6 +35,25 @@ namespace lmms
 {
 
 class Model;
+
+//! A selectable VST3 preset: either a factory program or a .vstpreset file
+struct LMMS_EXPORT Vst3PresetInfo
+{
+	enum class Source
+	{
+		FactoryProgram, //!< IUnitInfo program list entry / program-change parameter step
+		PresetFile      //!< Steinberg .vstpreset file on disk
+	};
+
+	Source source = Source::FactoryProgram;
+	std::string name;
+	std::string category;   //!< Program list name or preset sub-folder
+	std::string creator;    //!< Vendor
+	std::string location;   //!< Absolute .vstpreset path (PresetFile only)
+	int32_t listId = -1;    //!< Program list id (FactoryProgram only)
+	int32_t programIndex = -1;
+	bool isUser = false;    //!< Located in the user preset folder
+};
 
 class LMMS_EXPORT Vst3ControlBase
 {
@@ -82,9 +102,26 @@ public:
 	void saveVst3Settings(QDomDocument& doc, QDomElement& parent) const;
 	void loadVst3Settings(const QDomElement& parent);
 
+	// ---- Presets: factory programs (IUnitInfo / program-change param) + .vstpreset files ----
+	using PresetChangedCallback = std::function<void(const QString&)>;
+	using InstanceReloadedCallback = std::function<void()>;
+
+	std::vector<Vst3PresetInfo> availablePresets(bool forceRescan = false) const;
+	bool loadPreset(const Vst3PresetInfo& preset);
+	bool saveUserPreset(const QString& presetName, QString* outPath = nullptr);
+	bool canSavePresets() const { return isLoaded(); }
+	const QString& currentPresetName() const { return m_currentPresetName; }
+	void setPresetChangedCallback(PresetChangedCallback cb) { m_presetChangedCb = std::move(cb); }
+	//! Fired on the main thread after reload() replaced the plugin instance (views must rebuild)
+	void setInstanceReloadedCallback(InstanceReloadedCallback cb) { m_instanceReloadedCb = std::move(cb); }
+
+	//! Folder where saveUserPreset() writes (~/.vst3/presets/<Vendor>/<Plugin>)
+	QString userPresetDirectory() const;
+
 private:
 	void buildParamModels();
 	void recordLastTweaked(size_t index);
+	void setCurrentPresetName(const QString& name);
 
 	std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(true);
 	Model* m_ownerModel = nullptr;
@@ -95,6 +132,11 @@ private:
 	std::unordered_map<Steinberg::Vst::ParamID, size_t> m_paramIndexById;
 	std::optional<size_t> m_lastTweakedIndex;
 	LastTweakedCallback m_lastTweakedCb;
+	PresetChangedCallback m_presetChangedCb;
+	InstanceReloadedCallback m_instanceReloadedCb;
+	QString m_currentPresetName;
+	mutable std::vector<Vst3PresetInfo> m_presetCache;
+	mutable bool m_presetCacheValid = false;
 	bool m_updatingFromPlugin = false;
 };
 

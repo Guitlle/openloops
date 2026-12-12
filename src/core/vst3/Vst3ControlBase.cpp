@@ -18,14 +18,19 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDir>
+#include <QDirIterator>
+#include <QFileInfo>
 #include <QMetaObject>
 #include <QThread>
 
 #include "AudioEngine.h"
 #include "Engine.h"
+#include "JournallingObject.h"
 #include "ModulatorRack.h"
 #include "Song.h"
 #include "Vst3Manager.h"
+#include "Vst3PresetFile.h"
 
 namespace lmms
 {
@@ -44,6 +49,8 @@ Vst3ControlBase::~Vst3ControlBase()
 {
 	if (m_alive) { m_alive->store(false, std::memory_order_release); }
 	m_lastTweakedCb = nullptr;
+	m_presetChangedCb = nullptr;
+	m_instanceReloadedCb = nullptr;
 
 	auto destroyOnMain = [this]() {
 		std::unique_ptr<Vst3PluginInstance> oldInstance;
@@ -104,12 +111,17 @@ void Vst3ControlBase::reload(double sampleRate, uint32_t framesPerPeriod)
 	}
 	oldInstance.reset();
 	oldParams.clear();
+	m_presetCacheValid = false;
+
+	auto notifyReloaded = [this]() {
+		if (m_instanceReloadedCb) { m_instanceReloadedCb(); }
+	};
 
 	auto* mgr = Engine::getVst3Manager();
-	if (!mgr || m_pluginId.isEmpty()) { return; }
+	if (!mgr || m_pluginId.isEmpty()) { notifyReloaded(); return; }
 
 	auto newInstance = mgr->createInstance(m_pluginId.toStdString());
-	if (!newInstance || !newInstance->isValid()) { return; }
+	if (!newInstance || !newInstance->isValid()) { notifyReloaded(); return; }
 
 	const uint32_t maxFrames = std::max(framesPerPeriod, 64u);
 	newInstance->activate(sampleRate, maxFrames);
@@ -119,6 +131,7 @@ void Vst3ControlBase::reload(double sampleRate, uint32_t framesPerPeriod)
 		m_instance = std::move(newInstance);
 		buildParamModels();
 	}
+	notifyReloaded();
 }
 
 void Vst3ControlBase::reconfigureAudio(double sampleRate, uint32_t framesPerPeriod)
@@ -377,6 +390,10 @@ void Vst3ControlBase::saveVst3Settings(QDomDocument& doc, QDomElement& parent) c
 	}
 
 	parent.setAttribute("id", m_pluginId);
+	if (!m_currentPresetName.isEmpty())
+	{
+		parent.setAttribute("vst3_preset", m_currentPresetName);
+	}
 
 	for (const auto& p : m_params)
 	{
@@ -478,6 +495,208 @@ void Vst3ControlBase::loadVst3Settings(const QDomElement& parent)
 		}
 	}
 	m_updatingFromPlugin = false;
+
+	setCurrentPresetName(parent.attribute("vst3_preset"));
+}
+
+void Vst3ControlBase::setCurrentPresetName(const QString& name)
+{
+	if (name == m_currentPresetName) { return; }
+	m_currentPresetName = name;
+	if (m_presetChangedCb) { m_presetChangedCb(m_currentPresetName); }
+}
+
+QString Vst3ControlBase::userPresetDirectory() const
+{
+	QString vendor;
+	QString name = m_pluginId;
+	if (auto* mgr = Engine::getVst3Manager())
+	{
+		if (const auto* info = mgr->getPluginInfo(m_pluginId.toStdString()))
+		{
+			vendor = QString::fromStdString(info->vendor);
+			name = QString::fromStdString(info->name);
+		}
+	}
+	if (vendor.trimmed().isEmpty()) { vendor = QStringLiteral("Unknown"); }
+	return Vst3PresetFile::userPresetDir(vendor, name);
+}
+
+std::vector<Vst3PresetInfo> Vst3ControlBase::availablePresets(bool forceRescan) const
+{
+	if (m_presetCacheValid && !forceRescan) { return m_presetCache; }
+
+	std::vector<Vst3PresetInfo> out;
+	if (!m_instance || !m_instance->isValid()) { return out; }
+
+	QString vendor;
+	QString name = m_pluginId;
+	if (auto* mgr = Engine::getVst3Manager())
+	{
+		if (const auto* info = mgr->getPluginInfo(m_pluginId.toStdString()))
+		{
+			vendor = QString::fromStdString(info->vendor);
+			name = QString::fromStdString(info->name);
+		}
+	}
+	if (vendor.trimmed().isEmpty()) { vendor = QStringLiteral("Unknown"); }
+	const std::string creator = vendor.toStdString();
+
+	// 1) Factory programs exposed through IUnitInfo program lists / program-change parameters
+	for (const auto& list : m_instance->programLists())
+	{
+		if (!list.hasProgramParam) { continue; }
+		const std::string category = list.name.empty() ? std::string("Factory") : list.name;
+		for (size_t i = 0; i < list.programNames.size(); ++i)
+		{
+			Vst3PresetInfo p;
+			p.source = Vst3PresetInfo::Source::FactoryProgram;
+			p.name = list.programNames[i].empty()
+				? ("Program " + std::to_string(i + 1))
+				: list.programNames[i];
+			p.category = category;
+			p.creator = creator;
+			p.listId = list.id;
+			p.programIndex = static_cast<int32_t>(i);
+			out.push_back(std::move(p));
+		}
+	}
+
+	// 2) .vstpreset files from the standard Linux preset folders + the bundle's own presets
+	const QString userDir = QDir::cleanPath(Vst3PresetFile::userPresetDir(vendor, name));
+	const QStringList dirs = Vst3PresetFile::presetSearchDirs(
+		vendor, name, QString::fromStdString(m_instance->bundlePath()));
+	QStringList seen;
+	std::vector<Vst3PresetInfo> files;
+	for (const QString& dirPath : dirs)
+	{
+		const QDir baseDir(dirPath);
+		if (!baseDir.exists()) { continue; }
+		const bool isUser = QDir::cleanPath(dirPath) == userDir;
+
+		QStringList paths;
+		QDirIterator it(dirPath, {QStringLiteral("*.vstpreset")}, QDir::Files | QDir::Readable,
+			QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
+		while (it.hasNext()) { paths.append(it.next()); }
+		paths.sort(Qt::CaseInsensitive);
+
+		for (const QString& path : paths)
+		{
+			const QFileInfo fi(path);
+			const QString canonical = fi.canonicalFilePath();
+			if (canonical.isEmpty() || seen.contains(canonical)) { continue; }
+			seen.append(canonical);
+
+			Vst3PresetData data;
+			if (!Vst3PresetFile::read(path, data)) { continue; }
+			if (!data.classId.empty()
+				&& QString::fromStdString(data.classId).compare(m_pluginId, Qt::CaseInsensitive) != 0)
+			{
+				continue; // preset belongs to another class in a multi-plugin bundle
+			}
+
+			const QString relDir = baseDir.relativeFilePath(fi.absolutePath());
+			Vst3PresetInfo p;
+			p.source = Vst3PresetInfo::Source::PresetFile;
+			p.name = fi.completeBaseName().toStdString();
+			p.category = (relDir.isEmpty() || relDir == QStringLiteral("."))
+				? std::string(isUser ? "User" : "Factory presets")
+				: relDir.toStdString();
+			p.creator = creator;
+			p.location = fi.absoluteFilePath().toStdString();
+			p.isUser = isUser;
+			files.push_back(std::move(p));
+		}
+	}
+	out.insert(out.end(), std::make_move_iterator(files.begin()), std::make_move_iterator(files.end()));
+
+	m_presetCache = out;
+	m_presetCacheValid = true;
+	return out;
+}
+
+bool Vst3ControlBase::loadPreset(const Vst3PresetInfo& preset)
+{
+	if (!m_instance || !m_instance->isValid()) { return false; }
+
+	// Record a single undo checkpoint of the full plugin state before switching presets.
+	if (auto* jo = dynamic_cast<JournallingObject*>(m_ownerModel))
+	{
+		jo->addJournalCheckPoint(
+			QStringLiteral("Load Preset: %1").arg(QString::fromStdString(preset.name)),
+			QStringLiteral("Plugin"));
+	}
+
+	bool ok = false;
+	if (preset.source == Vst3PresetInfo::Source::FactoryProgram)
+	{
+		std::vector<double> before(m_params.size(), 0.0);
+		for (size_t i = 0; i < m_params.size(); ++i)
+		{
+			m_instance->getParamNormalized(m_params[i].info.id, before[i]);
+		}
+
+		ok = m_instance->selectProgram(preset.listId, preset.programIndex);
+		if (ok)
+		{
+			// The controller applied the program; forward every value it changed to the
+			// processor too, so plugins that only handle programs in the controller stay in sync.
+			for (size_t i = 0; i < m_params.size(); ++i)
+			{
+				double after = before[i];
+				if (m_instance->getParamNormalized(m_params[i].info.id, after)
+					&& std::fabs(after - before[i]) > 1e-9)
+				{
+					m_instance->setParamNormalized(m_params[i].info.id, after, 0);
+				}
+			}
+		}
+	}
+	else if (preset.source == Vst3PresetInfo::Source::PresetFile && !preset.location.empty())
+	{
+		Vst3PresetData data;
+		if (Vst3PresetFile::read(QString::fromStdString(preset.location), data)
+			&& !data.componentState.empty())
+		{
+			ok = m_instance->loadState(
+				std::span<const uint8_t>(data.componentState.data(), data.componentState.size()),
+				std::span<const uint8_t>(data.controllerState.data(), data.controllerState.size()));
+		}
+	}
+
+	if (ok)
+	{
+		syncVst3ToModels();
+		m_currentPresetName.clear(); // force notification even when re-loading the same preset
+		setCurrentPresetName(QString::fromStdString(preset.name));
+	}
+	return ok;
+}
+
+bool Vst3ControlBase::saveUserPreset(const QString& presetName, QString* outPath)
+{
+	if (!m_instance || !m_instance->isValid() || m_pluginId.isEmpty()) { return false; }
+	const QString trimmed = Vst3PresetFile::sanitizeName(presetName.trimmed());
+	if (trimmed.isEmpty()) { return false; }
+
+	Vst3PresetData data;
+	data.classId = m_pluginId.toUpper().toStdString();
+	if (!m_instance->saveState(data.componentState, data.controllerState) || data.componentState.empty())
+	{
+		return false;
+	}
+
+	const QString dirPath = userPresetDirectory();
+	if (!QDir().mkpath(dirPath)) { return false; }
+	const QString filePath = dirPath + QLatin1Char('/') + trimmed
+		+ QLatin1Char('.') + QLatin1String(Vst3PresetFile::Extension);
+	if (!Vst3PresetFile::write(filePath, data)) { return false; }
+
+	if (outPath) { *outPath = filePath; }
+	m_presetCacheValid = false;
+	m_currentPresetName.clear();
+	setCurrentPresetName(trimmed);
+	return true;
 }
 
 } // namespace lmms
