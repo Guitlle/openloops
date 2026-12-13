@@ -25,27 +25,46 @@
 
 #include "Sf2Player.h"
 
+#include <algorithm>
+#include <cmath>
 #include <fluidsynth.h>
+#include <QComboBox>
+#include <QCoreApplication>
 #include <QDebug>
+#include <QDialog>
+#include <QDir>
+#include <QDirIterator>
 #include <QDomElement>
+#include <QFileInfo>
+#include <QFrame>
+#include <QGridLayout>
+#include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPushButton>
+#include <QSet>
+#include <QSignalBlocker>
+#include <QStandardPaths>
+#include <QVBoxLayout>
 
 #include "ArrayVector.h"
 #include "AudioEngine.h"
 #include "Clipboard.h"
+#include "ComboBox.h"
 #include "ConfigManager.h"
 #include "FileDialog.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "InstrumentPlayHandle.h"
 #include "Knob.h"
+#include "LedCheckBox.h"
+#include "MidiEvent.h"
 #include "NotePlayHandle.h"
 #include "PathUtil.h"
-#include "PixmapButton.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 
-#include "PatchesDialog.h"
 #include "LcdSpinBox.h"
 
 #include "embed.h"
@@ -145,6 +164,14 @@ Sf2Instrument::Sf2Instrument( InstrumentTrack * _instrument_track ) :
 	m_bankNum( 0, 0, 999, this, tr("Bank") ),
 	m_patchNum( 0, 0, 127, this, tr("Patch") ),
 	m_gain( 1.0f, 0.0f, 5.0f, 0.01f, this, tr( "Gain" ) ),
+	m_cutoff( 0.5f, 0.0f, 1.0f, 0.005f, this, tr( "Cutoff" ) ),
+	m_resonance( 0.5f, 0.0f, 1.0f, 0.005f, this, tr( "Resonance" ) ),
+	m_attack( 0.5f, 0.0f, 1.0f, 0.005f, this, tr( "Attack" ) ),
+	m_release( 0.5f, 0.0f, 1.0f, 0.005f, this, tr( "Release" ) ),
+	m_modWheel( 0.0f, 0.0f, 1.0f, 0.005f, this, tr( "Mod Wheel" ) ),
+	m_expression( 1.0f, 0.0f, 1.0f, 0.005f, this, tr( "Expression" ) ),
+	m_velocityCurve( this, tr( "Velocity Curve" ) ),
+	m_interpMode( this, tr( "Quality" ) ),
 	m_reverbOn( false, this, tr( "Reverb" ) ),
 	m_reverbRoomSize( FLUID_REVERB_DEFAULT_ROOMSIZE, 0, 1.0, 0.01f, this, tr( "Reverb room size" ) ),
 	m_reverbDamping(FLUID_REVERB_DEFAULT_DAMP, 0, 1.f, 0.01f, this, tr("Reverb damping")),
@@ -156,6 +183,17 @@ Sf2Instrument::Sf2Instrument( InstrumentTrack * _instrument_track ) :
 	m_chorusSpeed(FLUID_CHORUS_DEFAULT_SPEED, 0.29f, 5.f, 0.01f, this, tr("Chorus speed")),
 	m_chorusDepth(FLUID_CHORUS_DEFAULT_DEPTH, 0, 46.f, 0.05f, this, tr("Chorus depth"))
 {
+	m_velocityCurve.addItem(tr("Linear"));
+	m_velocityCurve.addItem(tr("Soft"));
+	m_velocityCurve.addItem(tr("Hard"));
+	m_velocityCurve.addItem(tr("Fixed"));
+	m_velocityCurve.setInitValue(0);
+
+	m_interpMode.addItem(tr("4th-Order"));
+	m_interpMode.addItem(tr("7th-Order Sinc"));
+	m_interpMode.addItem(tr("Linear"));
+	m_interpMode.setInitValue(0);
+
 	// Deactivate all audio drivers in fluidsynth
 	const char* none[] = { nullptr };
 	fluid_audio_driver_register(none);
@@ -201,8 +239,9 @@ Sf2Instrument::Sf2Instrument( InstrumentTrack * _instrument_track ) :
 
 	connect(Engine::audioEngine(), SIGNAL(sampleRateChanged()), this, SLOT(reloadSynth()));
 
-	// Gain
+	// Gain & Quality
 	connect( &m_gain, SIGNAL( dataChanged() ), this, SLOT( updateGain() ) );
+	connect( &m_interpMode, SIGNAL( dataChanged() ), this, SLOT( updateInterpMethod() ) );
 
 	// Reverb
 	connect( &m_reverbOn, SIGNAL( dataChanged() ), this, SLOT( updateReverbOn() ) );
@@ -252,6 +291,14 @@ void Sf2Instrument::saveSettings( QDomDocument & _doc, QDomElement & _this )
 	m_bankNum.saveSettings( _doc, _this, "bank" );
 
 	m_gain.saveSettings( _doc, _this, "gain" );
+	m_cutoff.saveSettings( _doc, _this, "cutoff" );
+	m_resonance.saveSettings( _doc, _this, "resonance" );
+	m_attack.saveSettings( _doc, _this, "attack" );
+	m_release.saveSettings( _doc, _this, "release" );
+	m_modWheel.saveSettings( _doc, _this, "modWheel" );
+	m_expression.saveSettings( _doc, _this, "expression" );
+	m_velocityCurve.saveSettings( _doc, _this, "velocityCurve" );
+	m_interpMode.saveSettings( _doc, _this, "interpMode" );
 
 	m_reverbOn.saveSettings( _doc, _this, "reverbOn" );
 	m_reverbRoomSize.saveSettings( _doc, _this, "reverbRoomSize" );
@@ -280,6 +327,14 @@ void Sf2Instrument::loadSettings( const QDomElement & _this )
 	}
 	
 	m_gain.loadSettings( _this, "gain" );
+	if (_this.hasAttribute("cutoff") || !_this.firstChildElement("cutoff").isNull()) { m_cutoff.loadSettings(_this, "cutoff"); }
+	if (_this.hasAttribute("resonance") || !_this.firstChildElement("resonance").isNull()) { m_resonance.loadSettings(_this, "resonance"); }
+	if (_this.hasAttribute("attack") || !_this.firstChildElement("attack").isNull()) { m_attack.loadSettings(_this, "attack"); }
+	if (_this.hasAttribute("release") || !_this.firstChildElement("release").isNull()) { m_release.loadSettings(_this, "release"); }
+	if (_this.hasAttribute("modWheel") || !_this.firstChildElement("modWheel").isNull()) { m_modWheel.loadSettings(_this, "modWheel"); }
+	if (_this.hasAttribute("expression") || !_this.firstChildElement("expression").isNull()) { m_expression.loadSettings(_this, "expression"); }
+	if (_this.hasAttribute("velocityCurve")) { m_velocityCurve.loadSettings(_this, "velocityCurve"); }
+	if (_this.hasAttribute("interpMode")) { m_interpMode.loadSettings(_this, "interpMode"); }
 
 	m_reverbOn.loadSettings( _this, "reverbOn" );
 	m_reverbRoomSize.loadSettings( _this, "reverbRoomSize" );
@@ -292,7 +347,6 @@ void Sf2Instrument::loadSettings( const QDomElement & _this )
 	m_chorusLevel.loadSettings( _this, "chorusLevel" );
 	m_chorusSpeed.loadSettings( _this, "chorusSpeed" );
 	m_chorusDepth.loadSettings( _this, "chorusDepth" );
-
 }
 
 
@@ -355,18 +409,115 @@ auto Sf2Instrument::midiPatch() const -> std::optional<MidiPatch>
 
 AutomatableModel* Sf2Instrument::childModel(std::string_view modelName)
 {
-	if (modelName == "bank")
-	{
-		return &m_bankNum;
-	}
-	else if (modelName == "patch")
-	{
-		return &m_patchNum;
-	}
+	if (modelName == "bank") { return &m_bankNum; }
+	if (modelName == "patch") { return &m_patchNum; }
+	if (modelName == "gain") { return &m_gain; }
+	if (modelName == "cutoff") { return &m_cutoff; }
+	if (modelName == "resonance") { return &m_resonance; }
+	if (modelName == "attack") { return &m_attack; }
+	if (modelName == "release") { return &m_release; }
+	if (modelName == "modWheel") { return &m_modWheel; }
+	if (modelName == "expression") { return &m_expression; }
+	if (modelName == "reverbOn") { return &m_reverbOn; }
+	if (modelName == "chorusOn") { return &m_chorusOn; }
 
 	qCritical() << "requested unknown model " << QString::fromUtf8(modelName.data(), modelName.size());
 
 	return nullptr;
+}
+
+QString Sf2Instrument::gmCategoryForPatch(int bank, int program)
+{
+	if (bank == 128) { return tr("Drum Kits"); }
+	if (program < 0 || program > 127) { return tr("Other"); }
+	static const char* kCategories[16] = {
+		"Piano", "Chromatic", "Organ", "Guitar",
+		"Bass", "Strings", "Ensemble", "Brass",
+		"Reed", "Pipe", "Synth Lead", "Synth Pad",
+		"Synth FX", "Ethnic", "Percussive", "SFX"
+	};
+	return QString::fromLatin1(kCategories[program / 8]);
+}
+
+std::vector<Sf2PatchEntry> Sf2Instrument::availablePatches()
+{
+	std::vector<Sf2PatchEntry> out;
+	m_synthMutex.lock();
+	if (m_font)
+	{
+		fluid_sfont_iteration_start(m_font);
+		while (fluid_preset_t* preset = fluid_sfont_iteration_next(m_font))
+		{
+			Sf2PatchEntry e;
+			e.bank = fluid_preset_get_banknum(preset);
+			e.program = fluid_preset_get_num(preset);
+			const char* rawName = fluid_preset_get_name(preset);
+			e.name = rawName ? QString::fromUtf8(rawName).trimmed() : QStringLiteral("Patch %1").arg(e.program);
+			e.category = gmCategoryForPatch(e.bank, e.program);
+			out.push_back(std::move(e));
+		}
+	}
+	m_synthMutex.unlock();
+
+	std::sort(out.begin(), out.end(), [](const Sf2PatchEntry& a, const Sf2PatchEntry& b) {
+		return a.bank != b.bank ? a.bank < b.bank : a.program < b.program;
+	});
+	return out;
+}
+
+bool Sf2Instrument::stepPatch(int delta)
+{
+	const auto patches = availablePatches();
+	if (patches.empty()) { return false; }
+
+	const int curBank = m_bankNum.value();
+	const int curProg = m_patchNum.value();
+	int curIdx = -1;
+	for (size_t i = 0; i < patches.size(); ++i)
+	{
+		if (patches[i].bank == curBank && patches[i].program == curProg)
+		{
+			curIdx = static_cast<int>(i);
+			break;
+		}
+	}
+	const int n = static_cast<int>(patches.size());
+	int nextIdx = 0;
+	if (curIdx < 0)
+	{
+		nextIdx = delta >= 0 ? 0 : (n - 1);
+	}
+	else
+	{
+		nextIdx = (curIdx + delta % n + n) % n;
+	}
+	m_bankNum.setValue(patches[static_cast<size_t>(nextIdx)].bank);
+	m_patchNum.setValue(patches[static_cast<size_t>(nextIdx)].program);
+	return true;
+}
+
+void Sf2Instrument::updateInterpMethod()
+{
+	m_synthMutex.lock();
+	if (m_synth)
+	{
+		int method = FLUID_INTERP_4THORDER;
+		if (m_internalSampleRate != Engine::audioEngine()->outputSampleRate())
+		{
+			method = FLUID_INTERP_LINEAR;
+		}
+		else
+		{
+			switch (m_interpMode.value())
+			{
+				case 1: method = FLUID_INTERP_7THORDER; break;
+				case 2: method = FLUID_INTERP_LINEAR; break;
+				default: method = FLUID_INTERP_4THORDER; break;
+			}
+		}
+		fluid_synth_set_interp_method(m_synth, -1, method);
+	}
+	m_synthMutex.unlock();
 }
 
 
@@ -615,20 +766,7 @@ void Sf2Instrument::reloadSynth()
 		m_synthMutex.unlock();
 	}
 
-	m_synthMutex.lock();
-
-	if (m_internalSampleRate != Engine::audioEngine()->outputSampleRate())
-	{
-		// LMMS supports a sample rate of 192 kHZ, while FluidSynth only supports up to 96 kHZ.
-		// Because of this, the instrument is resampled using libsamplerate when necessary.
-		// This uses linear interpolation, so the instrument's interpolation is set to FLUID_INTERP_LINEAR
-		// to match. A better option might be to make the interpolation option modifiable by the user, as well as only
-		// supporting only up to 96 kHZ (though that may be a problem if theres a strong need for 192 kHZ).
-		fluid_synth_set_interp_method(m_synth, -1, FLUID_INTERP_LINEAR);
-	}
-
-	m_synthMutex.unlock();
-
+	updateInterpMethod();
 	updateReverb();
 	updateChorus();
 	updateReverbOn();
@@ -636,10 +774,16 @@ void Sf2Instrument::reloadSynth()
 	updateGain();
 	updateTuning();
 
-	// Reset last MIDI pitch properties, which will be set to the correct values
-	// upon playing the next note
+	// Reset cached RT control state so the next audio period pushes all CCs & pitch cleanly
 	m_lastMidiPitch = -1;
 	m_lastMidiPitchRange = -1;
+	m_lastCcCutoff = -1;
+	m_lastCcResonance = -1;
+	m_lastCcAttack = -1;
+	m_lastCcRelease = -1;
+	m_lastCcModWheel = -1;
+	m_lastCcExpression = -1;
+	m_lastSentGain = -1.0f;
 }
 
 
@@ -669,7 +813,7 @@ void Sf2Instrument::playNote( NotePlayHandle * _n, SampleFrame* )
 		auto pluginData = new Sf2PluginData;
 		pluginData->midiNote = midiNote;
 		pluginData->lastPanning = 0;
-		pluginData->lastVelocity = _n->midiVelocity( baseVelocity );
+		pluginData->lastVelocity = applyVelocityCurve(_n->midiVelocity( baseVelocity ));
 		pluginData->isNew = true;
 		pluginData->offset = _n->offset();
 		pluginData->noteOffSent = false;
@@ -778,28 +922,176 @@ void Sf2Instrument::noteOff( Sf2PluginData * n )
 }
 
 
+void Sf2Instrument::pushMidiMsg(PendingMidiMsg msg) noexcept
+{
+	const size_t tail = m_midiQueueTail.load(std::memory_order_relaxed);
+	const size_t next = (tail + 1) % kMidiQueueCapacity;
+	if (next == m_midiQueueHead.load(std::memory_order_acquire))
+	{
+		return; // queue full, drop gracefully without blocking
+	}
+	m_midiQueue[tail] = msg;
+	m_midiQueueTail.store(next, std::memory_order_release);
+}
+
+int Sf2Instrument::applyVelocityCurve(int rawVelocity) const noexcept
+{
+	const int clamped = std::clamp(rawVelocity, 1, 127);
+	switch (m_velocityCurve.value())
+	{
+		case 1: // Soft (easier loud response on light MIDI keyboards)
+		{
+			const float n = static_cast<float>(clamped) / 127.0f;
+			return std::clamp(static_cast<int>(std::lround(std::pow(n, 0.65f) * 127.0f)), 1, 127);
+		}
+		case 2: // Hard (wider dynamic headroom)
+		{
+			const float n = static_cast<float>(clamped) / 127.0f;
+			return std::clamp(static_cast<int>(std::lround(std::pow(n, 1.55f) * 127.0f)), 1, 127);
+		}
+		case 3: // Fixed
+			return 100;
+		default: // Linear
+			return clamped;
+	}
+}
+
+bool Sf2Instrument::handleMidiEvent(const MidiEvent& event, const TimePos&, f_cnt_t)
+{
+	switch (event.type())
+	{
+		case MidiControlChange:
+		{
+			const int cc = event.controllerNumber();
+			const int val = std::clamp(static_cast<int>(event.controllerValue()), 0, 127);
+			// Forward expressive & standard FluidSynth CCs (Mod, Expression, Sustain, Sostenuto,
+			// Soft, Resonance, Release, Attack, Cutoff, All Sound/Notes Off, Reset Controllers)
+			switch (cc)
+			{
+				case 1: case 11: case 64: case 66: case 67:
+				case 71: case 72: case 73: case 74:
+				case 120: case 121: case 123:
+					pushMidiMsg(PendingMidiMsg{PendingMidiMsg::Kind::ControlChange, cc, val});
+					return true;
+				default:
+					break;
+			}
+			return true;
+		}
+		case MidiChannelPressure:
+		{
+			const int pressure = std::clamp(static_cast<int>(event.channelPressure()), 0, 127);
+			pushMidiMsg(PendingMidiMsg{PendingMidiMsg::Kind::ChannelPressure, 0, pressure});
+			return true;
+		}
+		default:
+			return true;
+	}
+}
+
+void Sf2Instrument::syncRealtimeControlsLocked()
+{
+	if (!m_synth) { return; }
+
+	// 1. Sync automatable & ModulatorRack-modulated models to FluidSynth CCs / gain
+	auto normToCc = [](float v) {
+		return std::clamp(static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * 127.0f)), 0, 127);
+	};
+
+	const float gainVal = std::clamp(m_gain.value(), 0.0f, 5.0f);
+	if (std::fabs(gainVal - m_lastSentGain) > 1e-4f)
+	{
+		m_lastSentGain = gainVal;
+		fluid_synth_set_gain(m_synth, gainVal);
+	}
+
+	const int ccCutoff = normToCc(m_cutoff.value());
+	if (ccCutoff != m_lastCcCutoff)
+	{
+		m_lastCcCutoff = ccCutoff;
+		fluid_synth_cc(m_synth, m_channel, 74, ccCutoff);
+	}
+
+	const int ccReso = normToCc(m_resonance.value());
+	if (ccReso != m_lastCcResonance)
+	{
+		m_lastCcResonance = ccReso;
+		fluid_synth_cc(m_synth, m_channel, 71, ccReso);
+	}
+
+	const int ccAttack = normToCc(m_attack.value());
+	if (ccAttack != m_lastCcAttack)
+	{
+		m_lastCcAttack = ccAttack;
+		fluid_synth_cc(m_synth, m_channel, 73, ccAttack);
+	}
+
+	const int ccRelease = normToCc(m_release.value());
+	if (ccRelease != m_lastCcRelease)
+	{
+		m_lastCcRelease = ccRelease;
+		fluid_synth_cc(m_synth, m_channel, 72, ccRelease);
+	}
+
+	const int ccMod = normToCc(m_modWheel.value());
+	if (ccMod != m_lastCcModWheel)
+	{
+		m_lastCcModWheel = ccMod;
+		fluid_synth_cc(m_synth, m_channel, 1, ccMod);
+	}
+
+	const int ccExpr = normToCc(m_expression.value());
+	if (ccExpr != m_lastCcExpression)
+	{
+		m_lastCcExpression = ccExpr;
+		fluid_synth_cc(m_synth, m_channel, 11, ccExpr);
+	}
+
+	// 2. Drain lock-free incoming MIDI CC & channel pressure queue
+	size_t head = m_midiQueueHead.load(std::memory_order_relaxed);
+	const size_t tail = m_midiQueueTail.load(std::memory_order_acquire);
+	while (head != tail)
+	{
+		const PendingMidiMsg msg = m_midiQueue[head];
+		head = (head + 1) % kMidiQueueCapacity;
+		if (msg.kind == PendingMidiMsg::Kind::ControlChange)
+		{
+			fluid_synth_cc(m_synth, m_channel, msg.controller, msg.value);
+		}
+		else if (msg.kind == PendingMidiMsg::Kind::ChannelPressure)
+		{
+			fluid_synth_channel_pressure(m_synth, m_channel, msg.value);
+		}
+	}
+	m_midiQueueHead.store(head, std::memory_order_release);
+}
+
+
 void Sf2Instrument::play( SampleFrame* _working_buffer )
 {
 	const f_cnt_t frames = Engine::audioEngine()->framesPerPeriod();
 
-	// set midi pitch for this period
-	const int currentMidiPitch = instrumentTrack()->midiPitch();
-	if( m_lastMidiPitch != currentMidiPitch )
+	// Non-blocking sync of pitch, CCs, and automated/modulated tone controls
+	if (m_synthMutex.tryLock())
 	{
-		m_lastMidiPitch = currentMidiPitch;
-		m_synthMutex.lock();
-		fluid_synth_pitch_bend( m_synth, m_channel, m_lastMidiPitch );
+		const int currentMidiPitch = instrumentTrack()->midiPitch();
+		if (m_lastMidiPitch != currentMidiPitch)
+		{
+			m_lastMidiPitch = currentMidiPitch;
+			fluid_synth_pitch_bend(m_synth, m_channel, m_lastMidiPitch);
+		}
+
+		const int currentMidiPitchRange = instrumentTrack()->midiPitchRange();
+		if (m_lastMidiPitchRange != currentMidiPitchRange)
+		{
+			m_lastMidiPitchRange = currentMidiPitchRange;
+			fluid_synth_pitch_wheel_sens(m_synth, m_channel, m_lastMidiPitchRange);
+		}
+
+		syncRealtimeControlsLocked();
 		m_synthMutex.unlock();
 	}
 
-	const int currentMidiPitchRange = instrumentTrack()->midiPitchRange();
-	if( m_lastMidiPitchRange != currentMidiPitchRange )
-	{
-		m_lastMidiPitchRange = currentMidiPitchRange;
-		m_synthMutex.lock();
-		fluid_synth_pitch_wheel_sens( m_synth, m_channel, m_lastMidiPitchRange );
-		m_synthMutex.unlock();
-	}
 	// if we have no new noteons/noteoffs, just render a period and call it a day
 	if( m_playingNotes.isEmpty() )
 	{
@@ -866,7 +1158,13 @@ void Sf2Instrument::play( SampleFrame* _working_buffer )
 
 void Sf2Instrument::renderFrames( f_cnt_t frames, SampleFrame* buf )
 {
-	const auto guard = std::lock_guard{m_synthMutex};
+	if (!m_synthMutex.tryLock())
+	{
+		// SoundFont is currently loading/rebuilding on GUI thread: emit clean silence instead of blocking RT audio
+		std::fill_n(buf, frames, SampleFrame{});
+		return;
+	}
+	struct UnlockGuard { QMutex& m; ~UnlockGuard() { m.unlock(); } } guard{m_synthMutex};
 
 	fluid_synth_get_gain(m_synth); // This flushes voice updates as a side effect
 
@@ -934,168 +1232,269 @@ gui::PluginView * Sf2Instrument::instantiateView( QWidget * _parent )
 namespace gui
 {
 
-
-class Sf2Knob : public Knob
+namespace
 {
-public:
-	Sf2Knob( QWidget * _parent ) :
-			Knob( KnobType::Styled, _parent )
-	{
-		setFixedSize( 31, 38 );
-	}
-};
 
+QFrame* makeSectionCard(const QString& title, QWidget* parent, QWidget** headerSlotOut = nullptr)
+{
+	auto* card = new QFrame(parent);
+	card->setStyleSheet(QStringLiteral(
+		"QFrame { background-color: #161b26; border: 1px solid #263042; border-radius: 6px; }"
+		"QLabel { background: transparent; border: none; color: #cbd5e1; }"));
+	auto* vl = new QVBoxLayout(card);
+	vl->setContentsMargins(8, 6, 8, 8);
+	vl->setSpacing(6);
+
+	auto* hdr = new QHBoxLayout();
+	hdr->setContentsMargins(0, 0, 0, 0);
+	hdr->setSpacing(6);
+	auto* lbl = new QLabel(QStringLiteral("<b>%1</b>").arg(title), card);
+	lbl->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 11px; letter-spacing: 0.5px;"));
+	hdr->addWidget(lbl);
+	hdr->addStretch(1);
+	if (headerSlotOut)
+	{
+		auto* slot = new QWidget(card);
+		slot->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
+		auto* slotLay = new QHBoxLayout(slot);
+		slotLay->setContentsMargins(0, 0, 0, 0);
+		slotLay->setSpacing(4);
+		hdr->addWidget(slot);
+		*headerSlotOut = slot;
+	}
+	vl->addLayout(hdr);
+	return card;
+}
+
+Knob* makeSf2Knob(const QString& label, const QString& hintPrefix, const QString& hintSuffix, QWidget* parent)
+{
+	auto* k = new Knob(KnobType::Bright26, parent);
+	k->setLabel(label);
+	k->setHintText(hintPrefix, hintSuffix);
+	return k;
+}
+
+QString stripSfExtension(const QString& filename)
+{
+	QString base = QFileInfo(filename).fileName();
+	if (base.endsWith(QStringLiteral(".sf2"), Qt::CaseInsensitive)
+		|| base.endsWith(QStringLiteral(".sf3"), Qt::CaseInsensitive))
+	{
+		base.chop(4);
+	}
+	return base;
+}
+
+QStringList collectAvailableSoundfonts()
+{
+	QStringList out;
+	QSet<QString> seen;
+
+	auto addFile = [&](const QString& p) {
+		const QFileInfo fi(p);
+		if (!fi.exists() || !fi.isFile()) { return; }
+		const QString canon = fi.canonicalFilePath();
+		if (!canon.isEmpty() && !seen.contains(canon))
+		{
+			seen.insert(canon);
+			out.append(canon);
+		}
+	};
+
+	if (auto* cfg = ConfigManager::inst())
+	{
+		if (const QString bundled = cfg->bundledSF2File(); !bundled.isEmpty())
+		{
+			addFile(bundled);
+		}
+		if (const QString def = cfg->sf2File(); !def.isEmpty())
+		{
+			addFile(def);
+		}
+
+		QStringList searchDirs{
+			cfg->sf2Dir(),
+			cfg->dataDir() + QStringLiteral("openloops/soundfonts"),
+			cfg->dataDir() + QStringLiteral("soundfonts"),
+		};
+		const QString localData = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+		if (!localData.isEmpty())
+		{
+			searchDirs << (localData + QStringLiteral("/openloops/soundfonts"))
+					   << (localData + QStringLiteral("/soundfonts"));
+		}
+		if (QCoreApplication::instance())
+		{
+			const QString appDir = QCoreApplication::applicationDirPath();
+			searchDirs << (appDir + QStringLiteral("/../share/openloops/soundfonts"));
+		}
+		searchDirs << QStringLiteral("/usr/share/sounds/sf2")
+				   << QStringLiteral("/usr/share/soundfonts");
+
+		for (const QString& d : searchDirs)
+		{
+			if (d.isEmpty() || !QDir(d).exists()) { continue; }
+			QDirIterator it(d, {QStringLiteral("*.sf2"), QStringLiteral("*.sf3")},
+				QDir::Files | QDir::Readable, QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
+			while (it.hasNext()) { addFile(it.next()); }
+		}
+	}
+	return out;
+}
+
+} // namespace
 
 
 Sf2InstrumentView::Sf2InstrumentView( Instrument * _instrument, QWidget * _parent ) :
-	InstrumentViewFixedSize( _instrument, _parent )
+	InstrumentView( _instrument, _parent )
 {
-//	QVBoxLayout * vl = new QVBoxLayout( this );
-//	QHBoxLayout * hl = new QHBoxLayout();
+	setAutoFillBackground(true);
+	setMinimumSize(390, 320);
+	setMaximumSize(QSize(10000, 10000));
+	setStyleSheet(QStringLiteral(
+		"Sf2InstrumentView { background-color: #0f131c; color: #e2e8f0; }"
+		"QPushButton { background-color: #1e2636; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; padding: 3px 8px; }"
+		"QPushButton:hover { background-color: #273247; border-color: #38bdf8; }"
+		"QPushButton:disabled { color: #64748b; background-color: #151b26; }"
+		"QComboBox { background-color: #1e2636; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; padding: 3px 6px; }"));
 
-	auto k = castModel<Sf2Instrument>();
+	auto* root = new QVBoxLayout(this);
+	root->setContentsMargins(10, 10, 10, 10);
+	root->setSpacing(8);
 
-	connect(&k->m_bankNum, SIGNAL(dataChanged()), this, SLOT(updatePatchName()));
-	connect(&k->m_patchNum, SIGNAL(dataChanged()), this, SLOT(updatePatchName()));
+	// 1. Header row: [SF2] badge + SoundFont switcher + Browse button
+	auto* headerRow = new QHBoxLayout();
+	headerRow->setSpacing(6);
 
-	// File Button
-	m_fileDialogButton = new PixmapButton(this);
-	m_fileDialogButton->setCursor(Qt::PointingHandCursor);
-	m_fileDialogButton->setActiveGraphic(PLUGIN_NAME::getIconPixmap("fileselect_on"));
-	m_fileDialogButton->setInactiveGraphic(PLUGIN_NAME::getIconPixmap("fileselect_off"));
-	m_fileDialogButton->move(217, 107);
+	auto* badge = new QLabel(QStringLiteral("<span style='color:#34d399;font-weight:bold;'>[SF2]</span>"), this);
+	headerRow->addWidget(badge);
 
-	connect(m_fileDialogButton, SIGNAL(clicked()), this, SLOT(showFileDialog()));
+	m_sfCombo = new QComboBox(this);
+	m_sfCombo->setToolTip(tr("Select an installed SoundFont (.sf2 / .sf3)"));
+	m_sfCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	m_sfCombo->setMinimumContentsLength(18);
+	connect(m_sfCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+		this, &Sf2InstrumentView::onSoundfontComboChanged);
+	headerRow->addWidget(m_sfCombo, 1);
 
-	m_fileDialogButton->setToolTip(tr("Open SoundFont file"));
+	m_browseBtn = new QPushButton(tr("Browse..."), this);
+	m_browseBtn->setToolTip(tr("Open a .sf2 or .sf3 SoundFont file from disk"));
+	connect(m_browseBtn, &QPushButton::clicked, this, &Sf2InstrumentView::showFileDialog);
+	headerRow->addWidget(m_browseBtn);
 
-	// Patch Button
-	m_patchDialogButton = new PixmapButton(this);
-	m_patchDialogButton->setCursor(Qt::PointingHandCursor);
-	m_patchDialogButton->setActiveGraphic(PLUGIN_NAME::getIconPixmap("patches_on"));
-	m_patchDialogButton->setInactiveGraphic(PLUGIN_NAME::getIconPixmap("patches_off"));
-	m_patchDialogButton->setEnabled(false);
-	m_patchDialogButton->move(217, 125);
+	root->addLayout(headerRow);
 
-	connect(m_patchDialogButton, SIGNAL(clicked()), this, SLOT(showPatchDialog()));
+	// 2. Inline Searchable Patch Bar: ◀ | Patch Browser button | ▶ | Bank / Patch LCDs
+	auto* patchRow = new QHBoxLayout();
+	patchRow->setSpacing(4);
 
-	m_patchDialogButton->setToolTip(tr("Choose patch"));
+	m_prevPatchBtn = new QPushButton(QStringLiteral("◀"), this);
+	m_prevPatchBtn->setFixedWidth(26);
+	m_prevPatchBtn->setToolTip(tr("Previous patch"));
+	connect(m_prevPatchBtn, &QPushButton::clicked, this, &Sf2InstrumentView::stepPreviousPatch);
+	patchRow->addWidget(m_prevPatchBtn);
 
-	// LCDs
-	m_bankNumLcd = new LcdSpinBox(3, "21pink", this);
-	m_bankNumLcd->move(131, 62);
-//	m_bankNumLcd->addTextForValue( -1, "---" );
-//	m_bankNumLcd->setEnabled( false );
+	m_patchBtn = new QPushButton(tr("No SoundFont loaded ▾"), this);
+	m_patchBtn->setToolTip(tr("Browse and search SoundFont patches by name or GM category"));
+	m_patchBtn->setStyleSheet(QStringLiteral("QPushButton { text-align: left; padding: 4px 8px; font-weight: bold; }"));
+	connect(m_patchBtn, &QPushButton::clicked, this, &Sf2InstrumentView::showPatchBrowser);
+	patchRow->addWidget(m_patchBtn, 1);
 
-	m_patchNumLcd = new LcdSpinBox( 3, "21pink", this );
-	m_patchNumLcd->move(190, 62);
-//	m_patchNumLcd->addTextForValue( -1, "---" );
-//	m_patchNumLcd->setEnabled( false );
+	m_nextPatchBtn = new QPushButton(QStringLiteral("▶"), this);
+	m_nextPatchBtn->setFixedWidth(26);
+	m_nextPatchBtn->setToolTip(tr("Next patch"));
+	connect(m_nextPatchBtn, &QPushButton::clicked, this, &Sf2InstrumentView::stepNextPatch);
+	patchRow->addWidget(m_nextPatchBtn);
 
-	/*hl->addWidget( m_fileDialogButton );
-	hl->addWidget( m_bankNumLcd );
-	hl->addWidget( m_patchNumLcd );
-	hl->addWidget( m_patchDialogButton );
+	m_bankNumLcd = new LcdSpinBox(3, "19green", this, tr("Bank"));
+	m_bankNumLcd->setToolTip(tr("MIDI Bank (0-999, 128 = Drum Kits)"));
+	patchRow->addWidget(m_bankNumLcd);
 
-	vl->addLayout( hl );*/
+	m_patchNumLcd = new LcdSpinBox(3, "19green", this, tr("Patch"));
+	m_patchNumLcd->setToolTip(tr("MIDI Program (0-127)"));
+	patchRow->addWidget(m_patchNumLcd);
 
-	// Next row
+	root->addLayout(patchRow);
 
-	//hl = new QHBoxLayout();
+	// 3. Tone & Expression Card (Gain, Cutoff, Reso, Attack, Release, Mod, Expr + Vel/Quality)
+	QWidget* toneHeaderSlot = nullptr;
+	auto* toneCard = makeSectionCard(tr("TONE & EXPRESSION"), this, &toneHeaderSlot);
 
-	m_filenameLabel = new QLabel( this );
-	m_filenameLabel->setGeometry( 58, 109, 156, 11 );
-	m_patchLabel = new QLabel( this );
-	m_patchLabel->setGeometry( 58, 127, 156, 11 );
+	auto* velLbl = new QLabel(tr("Vel:"), toneHeaderSlot);
+	velLbl->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 11px;"));
+	toneHeaderSlot->layout()->addWidget(velLbl);
+	m_velocityCurveCombo = new ComboBox(toneHeaderSlot, tr("Velocity Curve"));
+	m_velocityCurveCombo->setFixedWidth(74);
+	toneHeaderSlot->layout()->addWidget(m_velocityCurveCombo);
 
-	//hl->addWidget( m_filenameLabel );
-//	vl->addLayout( hl );
+	auto* qualLbl = new QLabel(tr("Qual:"), toneHeaderSlot);
+	qualLbl->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 11px;"));
+	toneHeaderSlot->layout()->addWidget(qualLbl);
+	m_interpModeCombo = new ComboBox(toneHeaderSlot, tr("Resampling Quality"));
+	m_interpModeCombo->setFixedWidth(96);
+	toneHeaderSlot->layout()->addWidget(m_interpModeCombo);
 
-	// Gain
-	m_gainKnob = new Sf2Knob( this );
-	m_gainKnob->setHintText( tr("Gain:"), "" );
-	m_gainKnob->move( 86, 55 );
-//	vl->addWidget( m_gainKnob );
+	auto* toneRow = new QHBoxLayout();
+	toneRow->setSpacing(6);
+	m_gainKnob = makeSf2Knob(tr("Gain"), tr("Gain:"), QString(), toneCard);
+	m_cutoffKnob = makeSf2Knob(tr("Cutoff"), tr("Filter cutoff (CC 74):"), QString(), toneCard);
+	m_resonanceKnob = makeSf2Knob(tr("Reso"), tr("Filter resonance (CC 71):"), QString(), toneCard);
+	m_attackKnob = makeSf2Knob(tr("Attack"), tr("Envelope attack (CC 73):"), QString(), toneCard);
+	m_releaseKnob = makeSf2Knob(tr("Release"), tr("Envelope release (CC 72):"), QString(), toneCard);
+	m_modWheelKnob = makeSf2Knob(tr("Mod"), tr("Modulation wheel (CC 1):"), QString(), toneCard);
+	m_expressionKnob = makeSf2Knob(tr("Expr"), tr("Expression (CC 11):"), QString(), toneCard);
 
-	// Reverb
-//	hl = new QHBoxLayout();
+	for (Knob* k : {m_gainKnob, m_cutoffKnob, m_resonanceKnob, m_attackKnob, m_releaseKnob, m_modWheelKnob, m_expressionKnob})
+	{
+		toneRow->addWidget(k, 1, Qt::AlignCenter);
+	}
+	static_cast<QVBoxLayout*>(toneCard->layout())->addLayout(toneRow);
+	root->addWidget(toneCard);
 
+	// 4. Built-in FluidSynth FX row: Reverb & Chorus side by side
+	auto* fxRow = new QHBoxLayout();
+	fxRow->setSpacing(8);
 
-	m_reverbButton = new PixmapButton( this );
-	m_reverbButton->setCheckable( true );
-	m_reverbButton->move( 14, 180 );
-	m_reverbButton->setActiveGraphic( PLUGIN_NAME::getIconPixmap( "reverb_on" ) );
-	m_reverbButton->setInactiveGraphic( PLUGIN_NAME::getIconPixmap( "reverb_off" ) );
-	m_reverbButton->setToolTip(tr("Apply reverb (if supported)"));
+	QWidget* revHeaderSlot = nullptr;
+	auto* revCard = makeSectionCard(tr("REVERB"), this, &revHeaderSlot);
+	m_reverbButton = new LedCheckBox(tr("On"), revHeaderSlot, tr("Reverb"), LedCheckBox::LedColor::Green);
+	revHeaderSlot->layout()->addWidget(m_reverbButton);
 
+	auto* revKnobs = new QHBoxLayout();
+	revKnobs->setSpacing(4);
+	m_reverbRoomSizeKnob = makeSf2Knob(tr("Size"), tr("Room size:"), QString(), revCard);
+	m_reverbDampingKnob = makeSf2Knob(tr("Damp"), tr("Damping:"), QString(), revCard);
+	m_reverbWidthKnob = makeSf2Knob(tr("Width"), tr("Width:"), QString(), revCard);
+	m_reverbLevelKnob = makeSf2Knob(tr("Level"), tr("Level:"), QString(), revCard);
+	for (Knob* k : {m_reverbRoomSizeKnob, m_reverbDampingKnob, m_reverbWidthKnob, m_reverbLevelKnob})
+	{
+		revKnobs->addWidget(k, 1, Qt::AlignCenter);
+	}
+	static_cast<QVBoxLayout*>(revCard->layout())->addLayout(revKnobs);
+	fxRow->addWidget(revCard, 1);
 
-	m_reverbRoomSizeKnob = new Sf2Knob( this );
-	m_reverbRoomSizeKnob->setHintText( tr("Room size:"), "" );
-	m_reverbRoomSizeKnob->move( 93, 160 );
+	QWidget* choHeaderSlot = nullptr;
+	auto* choCard = makeSectionCard(tr("CHORUS"), this, &choHeaderSlot);
+	m_chorusButton = new LedCheckBox(tr("On"), choHeaderSlot, tr("Chorus"), LedCheckBox::LedColor::Green);
+	choHeaderSlot->layout()->addWidget(m_chorusButton);
 
-	m_reverbDampingKnob = new Sf2Knob( this );
-	m_reverbDampingKnob->setHintText( tr("Damping:"), "" );
-	m_reverbDampingKnob->move( 130, 160 );
+	auto* choKnobs = new QHBoxLayout();
+	choKnobs->setSpacing(4);
+	m_chorusNumKnob = makeSf2Knob(tr("Voices"), tr("Voices:"), QString(), choCard);
+	m_chorusLevelKnob = makeSf2Knob(tr("Level"), tr("Level:"), QString(), choCard);
+	m_chorusSpeedKnob = makeSf2Knob(tr("Speed"), tr("Speed:"), QStringLiteral(" Hz"), choCard);
+	m_chorusDepthKnob = makeSf2Knob(tr("Depth"), tr("Depth:"), QStringLiteral(" ms"), choCard);
+	for (Knob* k : {m_chorusNumKnob, m_chorusLevelKnob, m_chorusSpeedKnob, m_chorusDepthKnob})
+	{
+		choKnobs->addWidget(k, 1, Qt::AlignCenter);
+	}
+	static_cast<QVBoxLayout*>(choCard->layout())->addLayout(choKnobs);
+	fxRow->addWidget(choCard, 1);
 
-	m_reverbWidthKnob = new Sf2Knob( this );
-	m_reverbWidthKnob->setHintText( tr("Width:"), "" );
-	m_reverbWidthKnob->move( 167, 160 );
-
-	m_reverbLevelKnob = new Sf2Knob( this );
-	m_reverbLevelKnob->setHintText( tr("Level:"), "" );
-	m_reverbLevelKnob->move( 204, 160 );
-
-/*	hl->addWidget( m_reverbOnLed );
-	hl->addWidget( m_reverbRoomSizeKnob );
-	hl->addWidget( m_reverbDampingKnob );
-	hl->addWidget( m_reverbWidthKnob );
-	hl->addWidget( m_reverbLevelKnob );
-
-	vl->addLayout( hl );
-*/
-
-	// Chorus
-//	hl = new QHBoxLayout();
-
-	m_chorusButton = new PixmapButton( this );
-	m_chorusButton->setCheckable( true );
-	m_chorusButton->move( 14, 226 );
-	m_chorusButton->setActiveGraphic( PLUGIN_NAME::getIconPixmap( "chorus_on" ) );
-	m_chorusButton->setInactiveGraphic( PLUGIN_NAME::getIconPixmap( "chorus_off" ) );
-	m_chorusButton->setToolTip(tr("Apply chorus (if supported)"));
-
-	m_chorusNumKnob = new Sf2Knob( this );
-	m_chorusNumKnob->setHintText( tr("Voices:"), "" );
-	m_chorusNumKnob->move( 93, 206 );
-
-	m_chorusLevelKnob = new Sf2Knob( this );
-	m_chorusLevelKnob->setHintText( tr("Level:"), "" );
-	m_chorusLevelKnob->move( 130 , 206 );
-
-	m_chorusSpeedKnob = new Sf2Knob( this );
-	m_chorusSpeedKnob->setHintText( tr("Speed:"), "" );
-	m_chorusSpeedKnob->move( 167 , 206 );
-
-	m_chorusDepthKnob = new Sf2Knob( this );
-	m_chorusDepthKnob->setHintText( tr("Depth:"), "" );
-	m_chorusDepthKnob->move( 204 , 206 );
-/*
-	hl->addWidget( m_chorusOnLed );
-	hl->addWidget( m_chorusNumKnob);
-	hl->addWidget( m_chorusLevelKnob);
-	hl->addWidget( m_chorusSpeedKnob);
-	hl->addWidget( m_chorusDepthKnob);
-
-	vl->addLayout( hl );
-*/
-	setAutoFillBackground( true );
-	QPalette pal;
-	pal.setBrush( backgroundRole(), PLUGIN_NAME::getIconPixmap( "artwork" ) );
-	setPalette( pal );
-
-	updateFilename();
+	root->addLayout(fxRow);
 
 	setAcceptDrops(true);
+	resize(460, 340);
 }
 
 
@@ -1107,7 +1506,16 @@ void Sf2InstrumentView::modelChanged()
 	m_bankNumLcd->setModel( &k->m_bankNum );
 	m_patchNumLcd->setModel( &k->m_patchNum );
 
+	m_velocityCurveCombo->setModel( &k->m_velocityCurve );
+	m_interpModeCombo->setModel( &k->m_interpMode );
+
 	m_gainKnob->setModel( &k->m_gain );
+	m_cutoffKnob->setModel( &k->m_cutoff );
+	m_resonanceKnob->setModel( &k->m_resonance );
+	m_attackKnob->setModel( &k->m_attack );
+	m_releaseKnob->setModel( &k->m_release );
+	m_modWheelKnob->setModel( &k->m_modWheel );
+	m_expressionKnob->setModel( &k->m_expression );
 
 	m_reverbButton->setModel( &k->m_reverbOn );
 	m_reverbRoomSizeKnob->setModel( &k->m_reverbRoomSize );
@@ -1121,58 +1529,130 @@ void Sf2InstrumentView::modelChanged()
 	m_chorusSpeedKnob->setModel( &k->m_chorusSpeed );
 	m_chorusDepthKnob->setModel( &k->m_chorusDepth );
 
-
-	connect( k, SIGNAL( fileChanged() ), this, SLOT( updateFilename() ) );
-
-	connect( k, SIGNAL( fileLoading() ), this, SLOT( invalidateFile() ) );
+	connect( k, &Sf2Instrument::fileChanged, this, &Sf2InstrumentView::updateFilename, Qt::UniqueConnection );
+	connect( k, &Sf2Instrument::fileLoading, this, &Sf2InstrumentView::invalidateFile, Qt::UniqueConnection );
+	connect( k, &Sf2Instrument::patchChanged, this, &Sf2InstrumentView::updatePatchName, Qt::UniqueConnection );
 
 	updateFilename();
 }
 
+void Sf2InstrumentView::populateSoundfontCombo()
+{
+	auto* i = castModel<Sf2Instrument>();
+	if (!m_sfCombo || !i) { return; }
 
+	m_updatingSfCombo = true;
+	QSignalBlocker blocker(m_sfCombo);
+	m_sfCombo->clear();
 
+	const QStringList files = collectAvailableSoundfonts();
+	const QString curAbs = i->m_filename.isEmpty()
+		? QString()
+		: QFileInfo(PathUtil::toAbsolute(i->m_filename)).canonicalFilePath();
+
+	int selectedIdx = -1;
+	for (const QString& path : files)
+	{
+		m_sfCombo->addItem(stripSfExtension(path), path);
+		if (!curAbs.isEmpty() && path == curAbs)
+		{
+			selectedIdx = m_sfCombo->count() - 1;
+		}
+	}
+
+	if (!i->m_filename.isEmpty() && selectedIdx < 0)
+	{
+		const QString abs = PathUtil::toAbsolute(i->m_filename);
+		m_sfCombo->addItem(stripSfExtension(abs), abs);
+		selectedIdx = m_sfCombo->count() - 1;
+	}
+
+	if (m_sfCombo->count() == 0)
+	{
+		m_sfCombo->addItem(tr("(No SoundFont — click Browse...)"), QString());
+		selectedIdx = 0;
+	}
+	else if (selectedIdx < 0)
+	{
+		m_sfCombo->insertItem(0, tr("(Select SoundFont)"), QString());
+		selectedIdx = 0;
+	}
+	m_sfCombo->setCurrentIndex(selectedIdx);
+	m_updatingSfCombo = false;
+}
+
+void Sf2InstrumentView::onSoundfontComboChanged(int index)
+{
+	if (m_updatingSfCombo || !m_sfCombo) { return; }
+	const QString path = m_sfCombo->itemData(index).toString();
+	if (path.isEmpty()) { return; }
+	auto* k = castModel<Sf2Instrument>();
+	if (!k) { return; }
+	k->openFile(path, false);
+	if (auto* song = Engine::getSong()) { song->setModified(); }
+}
 
 void Sf2InstrumentView::updateFilename()
 {
-	auto i = castModel<Sf2Instrument>();
-	QFontMetrics fm( m_filenameLabel->font() );
-	QString file = i->m_filename.endsWith( ".sf2", Qt::CaseInsensitive ) ?
-			i->m_filename.left( i->m_filename.length() - 4 ) :
-			i->m_filename;
-	m_filenameLabel->setText( fm.elidedText( file, Qt::ElideLeft, m_filenameLabel->width() ) );
-			//		i->m_filename + "\nPatch: TODO" );
+	auto* i = castModel<Sf2Instrument>();
+	if (!i) { return; }
 
-	m_patchDialogButton->setEnabled( !i->m_filename.isEmpty() );
+	populateSoundfontCombo();
+	const bool hasFile = !i->m_filename.isEmpty();
+	m_patchBtn->setEnabled(hasFile);
+	m_prevPatchBtn->setEnabled(hasFile);
+	m_nextPatchBtn->setEnabled(hasFile);
 
 	updatePatchName();
-
 	update();
 }
-
-
-
 
 void Sf2InstrumentView::updatePatchName()
 {
-	auto i = castModel<Sf2Instrument>();
-	QFontMetrics fm( font() );
-	QString patch = i->getCurrentPatchName();
-	m_patchLabel->setText( fm.elidedText( patch, Qt::ElideLeft, m_patchLabel->width() ) );
+	auto* i = castModel<Sf2Instrument>();
+	if (!i || !m_patchBtn) { return; }
 
+	if (i->m_filename.isEmpty())
+	{
+		m_patchBtn->setText(tr("No SoundFont loaded ▾"));
+		return;
+	}
 
+	const int bank = i->m_bankNum.value();
+	const int prog = i->m_patchNum.value();
+	const QString name = i->getCurrentPatchName().trimmed();
+	const QString label = QStringLiteral("%1:%2  %3 ▾")
+		.arg(bank, 3, 10, QLatin1Char('0'))
+		.arg(prog, 3, 10, QLatin1Char('0'))
+		.arg(name.isEmpty() ? tr("Unnamed Patch") : name);
+	m_patchBtn->setText(label);
 	update();
 }
 
-
-
-
 void Sf2InstrumentView::invalidateFile()
 {
-	m_patchDialogButton->setEnabled( false );
+	if (m_patchBtn) { m_patchBtn->setEnabled(false); }
+	if (m_prevPatchBtn) { m_prevPatchBtn->setEnabled(false); }
+	if (m_nextPatchBtn) { m_nextPatchBtn->setEnabled(false); }
 }
 
+void Sf2InstrumentView::stepPreviousPatch()
+{
+	if (auto* k = castModel<Sf2Instrument>())
+	{
+		k->stepPatch(-1);
+		updatePatchName();
+	}
+}
 
-
+void Sf2InstrumentView::stepNextPatch()
+{
+	if (auto* k = castModel<Sf2Instrument>())
+	{
+		k->stepPatch(+1);
+		updatePatchName();
+	}
+}
 
 void Sf2InstrumentView::showFileDialog()
 {
@@ -1196,7 +1676,7 @@ void Sf2InstrumentView::showFileDialog()
 		ofd.setDirectory( ConfigManager::inst()->sf2Dir() );
 	}
 
-	m_fileDialogButton->setEnabled( false );
+	m_browseBtn->setEnabled( false );
 
 	if( ofd.exec() == QDialog::Accepted && !ofd.selectedFiles().isEmpty() )
 	{
@@ -1208,21 +1688,143 @@ void Sf2InstrumentView::showFileDialog()
 		}
 	}
 
-	m_fileDialogButton->setEnabled( true );
+	m_browseBtn->setEnabled( true );
 }
 
-
-
-
-void Sf2InstrumentView::showPatchDialog()
+void Sf2InstrumentView::showPatchBrowser()
 {
-	auto k = castModel<Sf2Instrument>();
+	auto* k = castModel<Sf2Instrument>();
+	if (!k) { return; }
 
-	PatchesDialog pd( this );
+	const auto patches = k->availablePatches();
+	if (patches.empty()) { return; }
 
-	pd.setup( k->m_synth, 1, k->instrumentTrack()->name(), &k->m_bankNum, &k->m_patchNum, m_patchLabel );
+	const int origBank = k->m_bankNum.value();
+	const int origProg = k->m_patchNum.value();
 
-	pd.exec();
+	QDialog dlg(this);
+	dlg.setWindowTitle(tr("SoundFont Patch Browser — %1").arg(stripSfExtension(k->m_filename)));
+	dlg.resize(520, 460);
+
+	auto* root = new QVBoxLayout(&dlg);
+	root->setContentsMargins(10, 10, 10, 10);
+	root->setSpacing(6);
+
+	auto* filterRow = new QHBoxLayout();
+	auto* catCombo = new QComboBox(&dlg);
+	catCombo->setMinimumWidth(150);
+	catCombo->addItem(tr("All Categories (%1)").arg(patches.size()), QString());
+	{
+		QStringList cats;
+		QSet<QString> seen;
+		for (const auto& p : patches)
+		{
+			if (!p.category.isEmpty() && !seen.contains(p.category))
+			{
+				seen.insert(p.category);
+				cats.append(p.category);
+			}
+		}
+		cats.sort(Qt::CaseInsensitive);
+		for (const QString& c : cats) { catCombo->addItem(c, c); }
+	}
+	filterRow->addWidget(catCombo);
+
+	auto* searchEdit = new QLineEdit(&dlg);
+	searchEdit->setPlaceholderText(tr("Search patches by name, bank, or category..."));
+	searchEdit->setClearButtonEnabled(true);
+	filterRow->addWidget(searchEdit, 1);
+	root->addLayout(filterRow);
+
+	auto* listWidget = new QListWidget(&dlg);
+	listWidget->setUniformItemSizes(true);
+	root->addWidget(listWidget, 1);
+
+	auto* footerRow = new QHBoxLayout();
+	auto* countLabel = new QLabel(&dlg);
+	footerRow->addWidget(countLabel, 1);
+	auto* okBtn = new QPushButton(tr("Select"), &dlg);
+	okBtn->setDefault(true);
+	auto* cancelBtn = new QPushButton(tr("Cancel"), &dlg);
+	footerRow->addWidget(okBtn);
+	footerRow->addWidget(cancelBtn);
+	root->addLayout(footerRow);
+
+	auto populate = [&]() {
+		const QString catFilter = catCombo->currentData().toString();
+		const QString query = searchEdit->text().trimmed().toLower();
+		const int curBank = k->m_bankNum.value();
+		const int curProg = k->m_patchNum.value();
+
+		listWidget->setUpdatesEnabled(false);
+		listWidget->clear();
+
+		int shown = 0;
+		for (size_t idx = 0; idx < patches.size(); ++idx)
+		{
+			const auto& p = patches[idx];
+			if (!catFilter.isEmpty() && p.category != catFilter) { continue; }
+
+			const QString code = QStringLiteral("%1:%2")
+				.arg(p.bank, 3, 10, QLatin1Char('0'))
+				.arg(p.program, 3, 10, QLatin1Char('0'));
+			if (!query.isEmpty()
+				&& !p.name.toLower().contains(query)
+				&& !p.category.toLower().contains(query)
+				&& !code.contains(query))
+			{
+				continue;
+			}
+
+			const QString text = QStringLiteral("%1   [%2]   %3").arg(code, p.category, p.name);
+			auto* item = new QListWidgetItem(text, listWidget);
+			item->setData(Qt::UserRole, static_cast<int>(idx));
+			if (p.bank == curBank && p.program == curProg)
+			{
+				listWidget->setCurrentItem(item);
+			}
+			++shown;
+		}
+		listWidget->setUpdatesEnabled(true);
+		countLabel->setText(tr("Showing %1 of %2 patch(es)").arg(shown).arg(patches.size()));
+	};
+
+	auto applyItem = [&](QListWidgetItem* item) {
+		if (!item) { return; }
+		const int idx = item->data(Qt::UserRole).toInt();
+		if (idx < 0 || idx >= static_cast<int>(patches.size())) { return; }
+		const auto& p = patches[static_cast<size_t>(idx)];
+		k->m_bankNum.setValue(p.bank);
+		k->m_patchNum.setValue(p.program);
+		updatePatchName();
+	};
+
+	populate();
+	searchEdit->setFocus();
+
+	connect(catCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &dlg, [&](int) { populate(); });
+	connect(searchEdit, &QLineEdit::textChanged, &dlg, [&](const QString&) { populate(); });
+	connect(listWidget, &QListWidget::itemClicked, &dlg, [&](QListWidgetItem* item) { applyItem(item); });
+	connect(listWidget, &QListWidget::itemDoubleClicked, &dlg, [&](QListWidgetItem* item) {
+		applyItem(item);
+		dlg.accept();
+	});
+	connect(okBtn, &QPushButton::clicked, &dlg, [&]() {
+		applyItem(listWidget->currentItem());
+		dlg.accept();
+	});
+	connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+
+	if (dlg.exec() == QDialog::Rejected)
+	{
+		k->m_bankNum.setValue(origBank);
+		k->m_patchNum.setValue(origProg);
+		updatePatchName();
+	}
+	else if (auto* song = Engine::getSong())
+	{
+		song->setModified();
+	}
 }
 
 void Sf2InstrumentView::dragEnterEvent(QDragEnterEvent* dee)

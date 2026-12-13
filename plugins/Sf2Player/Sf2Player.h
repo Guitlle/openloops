@@ -28,18 +28,23 @@
 #define SF2_PLAYER_H
 
 #include <array>
+#include <atomic>
+#include <vector>
 #include <fluidsynth/types.h>
 #include <QMutex>
 #include <samplerate.h>
 
 #include "AudioEngine.h"
 #include "AudioResampler.h"
+#include "ComboBoxModel.h"
 #include "Instrument.h"
 #include "InstrumentView.h"
 #include "LcdSpinBox.h"
 #include "SampleFrame.h"
 
+class QComboBox;
 class QLabel;
+class QPushButton;
 
 namespace lmms
 {
@@ -48,10 +53,19 @@ namespace lmms
 struct Sf2PluginData;
 class NotePlayHandle;
 
+struct Sf2PatchEntry
+{
+	int bank = 0;
+	int program = 0;
+	QString name;
+	QString category;
+};
+
 namespace gui
 {
+class ComboBox;
 class Knob;
-class PixmapButton;
+class LedCheckBox;
 class Sf2InstrumentView;
 class PatchesDialog;
 } // namespace gui
@@ -73,6 +87,10 @@ public:
 						SampleFrame* _working_buffer ) override;
 	void deleteNotePluginData( NotePlayHandle * _n ) override;
 
+	bool handleMidiEvent(
+		const MidiEvent& event,
+		const TimePos& time = TimePos(),
+		f_cnt_t offset = 0 ) override;
 
 	void saveSettings( QDomDocument & _doc, QDomElement & _parent ) override;
 	void loadSettings( const QDomElement & _this ) override;
@@ -87,7 +105,9 @@ public:
 	gui::PluginView* instantiateView( QWidget * _parent ) override;
 	
 	QString getCurrentPatchName();
-
+	std::vector<Sf2PatchEntry> availablePatches();
+	bool stepPatch(int delta);
+	static QString gmCategoryForPatch(int bank, int program);
 
 	void setParameter( const QString & _param, const QString & _value );
 
@@ -97,16 +117,32 @@ public slots:
 	void updatePatch();
 	void reloadSynth();
 	
-	// We can't really support sample-exact with the way IPH and FS work.
-	// So, sig/slots work just fine for the synth settings right now.
 	void updateReverbOn();
 	void updateReverb();
 	void updateChorusOn();
 	void updateChorus();
 	void updateGain();
 	void updateTuning();
+	void updateInterpMethod();
 
 private:
+	struct PendingMidiMsg
+	{
+		enum class Kind : uint8_t { ControlChange, ChannelPressure };
+		Kind kind = Kind::ControlChange;
+		int controller = 0;
+		int value = 0;
+	};
+
+	static constexpr size_t kMidiQueueCapacity = 64;
+	std::array<PendingMidiMsg, kMidiQueueCapacity> m_midiQueue{};
+	std::atomic<size_t> m_midiQueueHead{0};
+	std::atomic<size_t> m_midiQueueTail{0};
+
+	void pushMidiMsg(PendingMidiMsg msg) noexcept;
+	void syncRealtimeControlsLocked();
+	int applyVelocityCurve(int rawVelocity) const noexcept;
+
 	AudioResampler m_resampler;
 	std::array<SampleFrame, DEFAULT_BUFFER_SIZE> m_buffer;
 	std::span<SampleFrame> m_bufferView;
@@ -132,10 +168,30 @@ private:
 	int m_lastMidiPitchRange;
 	int m_channel;
 
+	// Cached last-sent FluidSynth CC / gain values for RT modulation & automation sync
+	int m_lastCcCutoff = -1;
+	int m_lastCcResonance = -1;
+	int m_lastCcAttack = -1;
+	int m_lastCcRelease = -1;
+	int m_lastCcModWheel = -1;
+	int m_lastCcExpression = -1;
+	float m_lastSentGain = -1.0f;
+
 	gui::LcdSpinBoxModel m_bankNum;
 	gui::LcdSpinBoxModel m_patchNum;
 
 	FloatModel m_gain;
+
+	// Tone & expression shaping (automatable & modulatable via ModulatorRack)
+	FloatModel m_cutoff;
+	FloatModel m_resonance;
+	FloatModel m_attack;
+	FloatModel m_release;
+	FloatModel m_modWheel;
+	FloatModel m_expression;
+
+	ComboBoxModel m_velocityCurve;
+	ComboBoxModel m_interpMode;
 
 	BoolModel m_reverbOn;
 	FloatModel m_reverbRoomSize;
@@ -172,7 +228,7 @@ namespace gui
 {
 
 
-class Sf2InstrumentView : public InstrumentViewFixedSize
+class Sf2InstrumentView : public InstrumentView
 {
 	Q_OBJECT
 public:
@@ -180,40 +236,55 @@ public:
 					QWidget * _parent );
 	~Sf2InstrumentView() override = default;
 
+	bool isResizable() const override { return true; }
+
 private:
 	void modelChanged() override;
 	void dragEnterEvent(QDragEnterEvent* dee) override;
 	void dropEvent(QDropEvent* de) override;
+	void populateSoundfontCombo();
 
-	PixmapButton * m_fileDialogButton;
-	PixmapButton * m_patchDialogButton;
+	QComboBox * m_sfCombo = nullptr;
+	QPushButton * m_browseBtn = nullptr;
+	QPushButton * m_prevPatchBtn = nullptr;
+	QPushButton * m_patchBtn = nullptr;
+	QPushButton * m_nextPatchBtn = nullptr;
 
-	LcdSpinBox * m_bankNumLcd;
-	LcdSpinBox * m_patchNumLcd;
+	LcdSpinBox * m_bankNumLcd = nullptr;
+	LcdSpinBox * m_patchNumLcd = nullptr;
 
-	QLabel * m_filenameLabel;
-	QLabel * m_patchLabel;
+	ComboBox * m_velocityCurveCombo = nullptr;
+	ComboBox * m_interpModeCombo = nullptr;
 
-	Knob	* m_gainKnob;
+	Knob * m_gainKnob = nullptr;
+	Knob * m_cutoffKnob = nullptr;
+	Knob * m_resonanceKnob = nullptr;
+	Knob * m_attackKnob = nullptr;
+	Knob * m_releaseKnob = nullptr;
+	Knob * m_modWheelKnob = nullptr;
+	Knob * m_expressionKnob = nullptr;
 
-	PixmapButton * m_reverbButton;
-	Knob	* m_reverbRoomSizeKnob;
-	Knob	* m_reverbDampingKnob;
-	Knob	* m_reverbWidthKnob;
-	Knob	* m_reverbLevelKnob;
+	LedCheckBox * m_reverbButton = nullptr;
+	Knob * m_reverbRoomSizeKnob = nullptr;
+	Knob * m_reverbDampingKnob = nullptr;
+	Knob * m_reverbWidthKnob = nullptr;
+	Knob * m_reverbLevelKnob = nullptr;
 
-	PixmapButton * m_chorusButton;
-	Knob * m_chorusNumKnob;
-	Knob * m_chorusLevelKnob;
-	Knob * m_chorusSpeedKnob;
-	Knob * m_chorusDepthKnob;
+	LedCheckBox * m_chorusButton = nullptr;
+	Knob * m_chorusNumKnob = nullptr;
+	Knob * m_chorusLevelKnob = nullptr;
+	Knob * m_chorusSpeedKnob = nullptr;
+	Knob * m_chorusDepthKnob = nullptr;
 
-	static PatchesDialog * s_patchDialog;
+	bool m_updatingSfCombo = false;
 
 protected slots:
 	void invalidateFile();
 	void showFileDialog();
-	void showPatchDialog();
+	void showPatchBrowser();
+	void stepPreviousPatch();
+	void stepNextPatch();
+	void onSoundfontComboChanged(int index);
 	void updateFilename();
 	void updatePatchName();
 } ;
