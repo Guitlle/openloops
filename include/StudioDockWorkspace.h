@@ -195,6 +195,7 @@ private:
 	QWidget* m_overviewOverlay = nullptr;
 	QWidget* m_hotCornerZone = nullptr;
 	QTimer* m_hotCornerTimer = nullptr;
+	QString m_overviewFilter;
 	bool m_floatingHidden = false;
 	bool m_destroying = false;
 

@@ -26,9 +26,11 @@
 #include <QIODevice>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollArea>
@@ -55,6 +57,225 @@ namespace
 constexpr int kSplitterHandleWidth = 6;
 constexpr int kHotCornerSize = 14;
 constexpr int kHotCornerDwellMs = 180;
+
+class OverviewBackdropWidget : public QWidget
+{
+public:
+	explicit OverviewBackdropWidget(QWidget* parent)
+		: QWidget(parent)
+	{
+		setObjectName(QStringLiteral("studioWindowOverviewOverlay"));
+		setFocusPolicy(Qt::StrongFocus);
+	}
+
+	void setBlurredBackdrop(const QPixmap& source)
+	{
+		if (source.isNull() || source.width() < 16 || source.height() < 16)
+		{
+			m_blurredBg = QPixmap();
+		}
+		else
+		{
+			// Fast two-step downscale blur for authentic KDE Plasma frosted backdrop
+			const QSize tiny(std::max(16, source.width() / 14), std::max(16, source.height() / 14));
+			const QPixmap small = source.scaled(tiny, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+			m_blurredBg = small.scaled(source.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+		}
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent*) override
+	{
+		QPainter p(this);
+		if (!m_blurredBg.isNull())
+		{
+			p.drawPixmap(rect(), m_blurredBg);
+			p.fillRect(rect(), QColor(14, 19, 28, 178));
+		}
+		else
+		{
+			p.fillRect(rect(), QColor(12, 16, 24, 230));
+		}
+	}
+
+private:
+	QPixmap m_blurredBg;
+};
+
+class OverviewWindowItem : public QWidget
+{
+public:
+	OverviewWindowItem(
+		QWidget* parent,
+		const QPixmap& snapshot,
+		const QIcon& icon,
+		const QString& title,
+		const QSize& thumbSize,
+		bool pinned,
+		bool hidden,
+		std::function<void()> onFocus,
+		std::function<void()> onClose)
+		: QWidget(parent)
+		, m_snapshot(snapshot)
+		, m_icon(icon)
+		, m_title(title)
+		, m_thumbSize(thumbSize)
+		, m_pinned(pinned)
+		, m_hidden(hidden)
+		, m_onFocus(std::move(onFocus))
+		, m_onClose(std::move(onClose))
+	{
+		setAttribute(Qt::WA_Hover, true);
+		setCursor(Qt::PointingHandCursor);
+		setFixedSize(thumbSize.width() + kMargin * 2, thumbSize.height() + kMargin + kLabelAreaH);
+
+		m_closeBtn = new QToolButton(this);
+		m_closeBtn->setText(QStringLiteral("×"));
+		m_closeBtn->setFixedSize(22, 22);
+		m_closeBtn->setCursor(Qt::PointingHandCursor);
+		m_closeBtn->setToolTip(tr("Close %1").arg(title));
+		m_closeBtn->setStyleSheet(QStringLiteral(
+			"QToolButton { background: rgba(15, 23, 42, 220); color: #E2E8F0; "
+			"  border: 1px solid #475569; border-radius: 11px; font-weight: bold; font-size: 13px; }"
+			"QToolButton:hover { background: #DC2626; color: #FFFFFF; border-color: #EF4444; }"));
+		m_closeBtn->move(kMargin + thumbSize.width() - 14, kMargin - 8);
+		m_closeBtn->hide();
+		connect(m_closeBtn, &QToolButton::clicked, this, [this]() {
+			if (m_onClose) { m_onClose(); }
+		});
+	}
+
+protected:
+	void enterEvent(QEnterEvent* event) override
+	{
+		m_hovered = true;
+		if (m_closeBtn) { m_closeBtn->show(); m_closeBtn->raise(); }
+		update();
+		QWidget::enterEvent(event);
+	}
+
+	void leaveEvent(QEvent* event) override
+	{
+		m_hovered = false;
+		if (m_closeBtn) { m_closeBtn->hide(); }
+		update();
+		QWidget::leaveEvent(event);
+	}
+
+	void mousePressEvent(QMouseEvent* event) override
+	{
+		if (event->button() == Qt::LeftButton)
+		{
+			if (m_onFocus) { m_onFocus(); }
+			event->accept();
+			return;
+		}
+		QWidget::mousePressEvent(event);
+	}
+
+	void paintEvent(QPaintEvent*) override
+	{
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+		const QRect thumbRect(kMargin, kMargin, m_thumbSize.width(), m_thumbSize.height());
+
+		// Soft multi-layer drop shadow (boxless KDE Plasma style)
+		for (int i = 4; i >= 1; --i)
+		{
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0, 0, 0, 22 + (5 - i) * 14));
+			p.drawRoundedRect(thumbRect.adjusted(-i, -i + 2, i, i + 3), 6 + i * 0.5, 6 + i * 0.5);
+		}
+
+		// Draw clipped window snapshot
+		QPainterPath clipPath;
+		clipPath.addRoundedRect(thumbRect, 5, 5);
+		p.save();
+		p.setClipPath(clipPath);
+		if (!m_snapshot.isNull())
+		{
+			p.drawPixmap(thumbRect, m_snapshot);
+		}
+		else
+		{
+			p.fillRect(thumbRect, QColor(24, 30, 42));
+		}
+		if (m_hidden)
+		{
+			p.fillRect(thumbRect, QColor(10, 14, 22, 90));
+		}
+		p.restore();
+
+		// Subtle edge or crisp cyan focus ring on hover
+		if (m_hovered)
+		{
+			p.setPen(QPen(QColor(56, 189, 248, 235), 2.0));
+			p.setBrush(Qt::NoBrush);
+			p.drawRoundedRect(thumbRect.adjusted(-1, -1, 1, 1), 6, 6);
+		}
+		else
+		{
+			p.setPen(QPen(QColor(255, 255, 255, 42), 1.0));
+			p.setBrush(Qt::NoBrush);
+			p.drawRoundedRect(thumbRect, 5, 5);
+		}
+
+		// Overlapping centered icon badge straddling the bottom edge of the window thumbnail
+		if (!m_icon.isNull())
+		{
+			constexpr int kIconBg = 28;
+			const QRect iconBgRect(
+				thumbRect.center().x() - kIconBg / 2,
+				thumbRect.bottom() - kIconBg / 2 + 2,
+				kIconBg, kIconBg);
+			p.setPen(QPen(QColor(255, 255, 255, 55), 1.0));
+			p.setBrush(QColor(18, 24, 36, 228));
+			p.drawRoundedRect(iconBgRect, 7, 7);
+			const QPixmap pm = m_icon.pixmap(18, 18);
+			p.drawPixmap(
+				iconBgRect.center().x() - pm.width() / 2,
+				iconBgRect.center().y() - pm.height() / 2,
+				pm);
+		}
+
+		// Centered title label beneath the thumbnail (with subtle text shadow for legibility)
+		QString displayTitle = m_title.isEmpty() ? tr("Plugin") : m_title;
+		if (m_pinned) { displayTitle = QStringLiteral("📌 ") + displayTitle; }
+		if (m_hidden) { displayTitle += tr(" (hidden)"); }
+
+		QFont f = font();
+		f.setPointSize(9);
+		f.setWeight(m_hovered ? QFont::DemiBold : QFont::Medium);
+		p.setFont(f);
+
+		const int textTop = thumbRect.bottom() + (m_icon.isNull() ? 8 : 18);
+		const QRect textRect(2, textTop, width() - 4, 20);
+		const QString elided = QFontMetrics(f).elidedText(displayTitle, Qt::ElideRight, textRect.width());
+
+		p.setPen(QColor(0, 0, 0, 170));
+		p.drawText(textRect.translated(0, 1), Qt::AlignHCenter | Qt::AlignTop, elided);
+		p.setPen(m_hovered ? QColor(255, 255, 255) : QColor(232, 238, 246));
+		p.drawText(textRect, Qt::AlignHCenter | Qt::AlignTop, elided);
+	}
+
+private:
+	static constexpr int kMargin = 10;
+	static constexpr int kLabelAreaH = 42;
+
+	QPixmap m_snapshot;
+	QIcon m_icon;
+	QString m_title;
+	QSize m_thumbSize;
+	bool m_pinned = false;
+	bool m_hidden = false;
+	bool m_hovered = false;
+	QToolButton* m_closeBtn = nullptr;
+	std::function<void()> m_onFocus;
+	std::function<void()> m_onClose;
+};
 
 class HotCornerTrigger : public QWidget
 {
@@ -370,12 +591,8 @@ StudioDockWorkspace::StudioDockWorkspace(QWidget* parent)
 		}
 	});
 
-	// Translucent KDE-style Floating Windows Overview (Exposé) overlay
-	m_overviewOverlay = new QWidget(this);
-	m_overviewOverlay->setObjectName(QStringLiteral("studioWindowOverviewOverlay"));
-	m_overviewOverlay->setFocusPolicy(Qt::StrongFocus);
-	m_overviewOverlay->setStyleSheet(QStringLiteral(
-		"QWidget#studioWindowOverviewOverlay { background: rgba(9, 13, 21, 232); }"));
+	// Translucent KDE Plasma-style frosted Overview (Exposé) overlay
+	m_overviewOverlay = new OverviewBackdropWidget(this);
 	m_overviewOverlay->installEventFilter(this);
 	m_overviewOverlay->hide();
 
@@ -988,6 +1205,18 @@ bool StudioDockWorkspace::eventFilter(QObject* watched, QEvent* event)
 			return true;
 		}
 	}
+	else if (watched && watched->objectName() == QStringLiteral("studioOverviewSearch"))
+	{
+		if (event->type() == QEvent::KeyPress)
+		{
+			auto* ke = static_cast<QKeyEvent*>(event);
+			if (ke->key() == Qt::Key_Escape || ke->key() == Qt::Key_F10)
+			{
+				hideWindowOverview();
+				return true;
+			}
+		}
+	}
 	else if (watched == m_overviewOverlay)
 	{
 		if (event->type() == QEvent::KeyPress)
@@ -1004,7 +1233,7 @@ bool StudioDockWorkspace::eventFilter(QObject* watched, QEvent* event)
 			auto* me = static_cast<QMouseEvent*>(event);
 			QWidget* child = m_overviewOverlay->childAt(me->pos());
 			if (!child || child->objectName() == QStringLiteral("studioOverviewBackdrop")
-				|| child->objectName() == QStringLiteral("studioOverviewScrollViewport"))
+				|| child->objectName() == QStringLiteral("studioOverviewStage"))
 			{
 				hideWindowOverview();
 				return true;
@@ -1350,15 +1579,28 @@ bool StudioDockWorkspace::isWindowOverviewVisible() const
 void StudioDockWorkspace::showWindowOverview()
 {
 	if (!m_overviewOverlay) { return; }
+	m_overviewFilter.clear();
+	if (auto* backdrop = static_cast<OverviewBackdropWidget*>(m_overviewOverlay); backdrop && m_stack)
+	{
+		backdrop->setBlurredBackdrop(m_stack->grab());
+	}
 	rebuildWindowOverview();
 	positionOverlayAndHotCorner();
 	m_overviewOverlay->show();
 	m_overviewOverlay->raise();
-	m_overviewOverlay->setFocus();
+	if (auto* search = m_overviewOverlay->findChild<QLineEdit*>(QStringLiteral("studioOverviewSearch")))
+	{
+		search->setFocus();
+	}
+	else
+	{
+		m_overviewOverlay->setFocus();
+	}
 }
 
 void StudioDockWorkspace::hideWindowOverview()
 {
+	m_overviewFilter.clear();
 	if (m_overviewOverlay)
 	{
 		m_overviewOverlay->hide();
@@ -1382,227 +1624,285 @@ void StudioDockWorkspace::rebuildWindowOverview()
 {
 	if (!m_overviewOverlay) { return; }
 
-	// Clear previous overlay layout/children cleanly
-	if (QLayout* oldLayout = m_overviewOverlay->layout())
+	// Build persistent top bar (centered Search... + subtle utility pills) once, or refresh grid container
+	QWidget* stageHost = m_overviewOverlay->findChild<QWidget*>(QStringLiteral("studioOverviewStage"));
+	QLineEdit* searchEdit = m_overviewOverlay->findChild<QLineEdit*>(QStringLiteral("studioOverviewSearch"));
+	QPushButton* hideAllBtn = m_overviewOverlay->findChild<QPushButton*>(QStringLiteral("studioOverviewHideAllBtn"));
+	QPushButton* closeAllBtn = m_overviewOverlay->findChild<QPushButton*>(QStringLiteral("studioOverviewCloseAllBtn"));
+
+	if (!stageHost)
+	{
+		auto* root = new QVBoxLayout(m_overviewOverlay);
+		root->setContentsMargins(24, 16, 24, 16);
+		root->setSpacing(12);
+
+		// Top bar: left spacer | centered KDE-style Search bar | right subtle Hide All / Close All pills
+		auto* topBar = new QWidget(m_overviewOverlay);
+		topBar->setObjectName(QStringLiteral("studioOverviewBackdrop"));
+		topBar->setStyleSheet(QStringLiteral("background: transparent;"));
+		auto* topRow = new QHBoxLayout(topBar);
+		topRow->setContentsMargins(0, 0, 0, 0);
+		topRow->setSpacing(8);
+
+		auto* leftSpacer = new QWidget(topBar);
+		leftSpacer->setObjectName(QStringLiteral("studioOverviewBackdrop"));
+		leftSpacer->setStyleSheet(QStringLiteral("background: transparent;"));
+		topRow->addWidget(leftSpacer, 1);
+
+		searchEdit = new QLineEdit(topBar);
+		searchEdit->setObjectName(QStringLiteral("studioOverviewSearch"));
+		searchEdit->setPlaceholderText(tr("🔍  Search floating windows..."));
+		searchEdit->setFixedSize(320, 32);
+		searchEdit->setClearButtonEnabled(true);
+		searchEdit->setStyleSheet(QStringLiteral(
+			"QLineEdit#studioOverviewSearch {"
+			"  background: rgba(15, 21, 32, 215); color: #F1F5F9; border: 1px solid rgba(148, 163, 184, 90);"
+			"  border-radius: 6px; padding: 0 12px; font-size: 12px;"
+			"}"
+			"QLineEdit#studioOverviewSearch:focus {"
+			"  border: 1px solid #38BDF8; background: rgba(15, 21, 32, 240);"
+			"}"));
+		searchEdit->installEventFilter(this);
+		connect(searchEdit, &QLineEdit::textChanged, this, [this](const QString& text) {
+			m_overviewFilter = text.trimmed();
+			rebuildWindowOverview();
+		});
+		connect(searchEdit, &QLineEdit::returnPressed, this, [this]() {
+			const QString needle = m_overviewFilter.toLower();
+			for (const auto& e : m_plugins)
+			{
+				if (e.content && e.floatingFrame && (e.visible || e.hiddenByHideAll))
+				{
+					if (needle.isEmpty() || e.title.toLower().contains(needle))
+					{
+						focusFloatingPlugin(e.content);
+						return;
+					}
+				}
+			}
+		});
+		topRow->addWidget(searchEdit, 0, Qt::AlignCenter);
+
+		auto* rightBox = new QWidget(topBar);
+		rightBox->setObjectName(QStringLiteral("studioOverviewBackdrop"));
+		rightBox->setStyleSheet(QStringLiteral("background: transparent;"));
+		auto* rightRow = new QHBoxLayout(rightBox);
+		rightRow->setContentsMargins(0, 0, 0, 0);
+		rightRow->setSpacing(6);
+		rightRow->addStretch(1);
+
+		hideAllBtn = new QPushButton(tr("Hide All (F12)"), rightBox);
+		hideAllBtn->setObjectName(QStringLiteral("studioOverviewHideAllBtn"));
+		hideAllBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: rgba(20, 28, 42, 195); color: #CBD5E1; border: 1px solid rgba(148, 163, 184, 70);"
+			"  border-radius: 5px; padding: 4px 10px; font-size: 11px; font-weight: 600; }"
+			"QPushButton:hover { background: rgba(30, 44, 66, 230); border-color: #38BDF8; color: #FFFFFF; }"));
+		connect(hideAllBtn, &QPushButton::clicked, this, [this]() {
+			toggleHideAllFloatingPlugins();
+		});
+		rightRow->addWidget(hideAllBtn);
+
+		closeAllBtn = new QPushButton(tr("Close All"), rightBox);
+		closeAllBtn->setObjectName(QStringLiteral("studioOverviewCloseAllBtn"));
+		closeAllBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: rgba(45, 20, 24, 195); color: #FCA5A5; border: 1px solid rgba(239, 68, 68, 90);"
+			"  border-radius: 5px; padding: 4px 10px; font-size: 11px; font-weight: 600; }"
+			"QPushButton:hover { background: #991B1B; color: #FFFFFF; border-color: #EF4444; }"));
+		connect(closeAllBtn, &QPushButton::clicked, this, [this]() {
+			closeAllFloatingPlugins();
+		});
+		rightRow->addWidget(closeAllBtn);
+
+		topRow->addWidget(rightBox, 1);
+		root->addWidget(topBar);
+
+		stageHost = new QWidget(m_overviewOverlay);
+		stageHost->setObjectName(QStringLiteral("studioOverviewStage"));
+		stageHost->setStyleSheet(QStringLiteral("background: transparent;"));
+		root->addWidget(stageHost, 1);
+	}
+
+	if (searchEdit && searchEdit->text() != m_overviewFilter)
+	{
+		const QSignalBlocker blocker(searchEdit);
+		searchEdit->setText(m_overviewFilter);
+	}
+
+	// Clear only the dynamic window stage so the search input keeps focus seamlessly
+	if (QLayout* oldStageLayout = stageHost->layout())
 	{
 		QLayoutItem* item = nullptr;
-		while ((item = oldLayout->takeAt(0)) != nullptr)
+		while ((item = oldStageLayout->takeAt(0)) != nullptr)
 		{
 			if (QWidget* w = item->widget()) { w->deleteLater(); }
 			delete item;
 		}
-		delete oldLayout;
+		delete oldStageLayout;
 	}
 
-	auto* root = new QVBoxLayout(m_overviewOverlay);
-	root->setContentsMargins(24, 18, 24, 18);
-	root->setSpacing(14);
-
-	// Header bar
-	auto* headerBar = new QWidget(m_overviewOverlay);
-	auto* headerRow = new QHBoxLayout(headerBar);
-	headerRow->setContentsMargins(0, 0, 0, 0);
-	headerRow->setSpacing(10);
-
-	std::vector<size_t> openIndices;
+	std::vector<size_t> allOpen;
+	std::vector<size_t> matched;
+	const QString needle = m_overviewFilter.toLower();
 	for (size_t i = 0; i < m_plugins.size(); ++i)
 	{
 		const auto& e = m_plugins[i];
 		if (e.content && e.floatingFrame && (e.visible || e.hiddenByHideAll))
 		{
-			openIndices.push_back(i);
+			allOpen.push_back(i);
+			if (needle.isEmpty() || e.title.toLower().contains(needle))
+			{
+				matched.push_back(i);
+			}
 		}
 	}
 
-	auto* titleLbl = new QLabel(tr("Floating Windows Overview"), headerBar);
-	titleLbl->setStyleSheet(QStringLiteral(
-		"QLabel { color: #F1F5F9; font-size: 16px; font-weight: 700; background: transparent; }"));
-	headerRow->addWidget(titleLbl);
-
-	auto* countBadge = new QLabel(
-		tr("%1 open").arg(static_cast<int>(openIndices.size())), headerBar);
-	countBadge->setStyleSheet(QStringLiteral(
-		"QLabel { background: #162235; color: #38BDF8; border: 1px solid #0284C7; "
-		"border-radius: 9px; padding: 2px 9px; font-size: 11px; font-weight: 700; }"));
-	headerRow->addWidget(countBadge);
-
-	auto* hintLbl = new QLabel(
-		tr("Click a window to focus  •  Esc or backdrop to dismiss  •  F12 hides all"), headerBar);
-	hintLbl->setStyleSheet(QStringLiteral(
-		"QLabel { color: #94A3B8; font-size: 11px; background: transparent; }"));
-	headerRow->addWidget(hintLbl, 1);
-
-	const QString headerBtnStyle = QStringLiteral(
-		"QPushButton { background: #1B2434; color: #E2E8F0; border: 1px solid #334155; "
-		"border-radius: 5px; padding: 4px 12px; font-size: 11px; font-weight: 600; }"
-		"QPushButton:hover { background: #26354C; border-color: #38BDF8; color: #FFFFFF; }");
-
-	if (!openIndices.empty())
+	if (hideAllBtn)
 	{
-		auto* hideAllBtn = new QPushButton(
-			m_floatingHidden ? tr("Show All (F12)") : tr("Hide All (F12)"), headerBar);
-		hideAllBtn->setStyleSheet(headerBtnStyle);
-		connect(hideAllBtn, &QPushButton::clicked, this, [this]() {
-			toggleHideAllFloatingPlugins();
-		});
-		headerRow->addWidget(hideAllBtn);
-
-		auto* closeAllBtn = new QPushButton(tr("Close All"), headerBar);
-		closeAllBtn->setStyleSheet(QStringLiteral(
-			"QPushButton { background: #2B171B; color: #FCA5A5; border: 1px solid #7F1D1D; "
-			"border-radius: 5px; padding: 4px 12px; font-size: 11px; font-weight: 600; }"
-			"QPushButton:hover { background: #991B1B; color: #FFFFFF; border-color: #EF4444; }"));
-		connect(closeAllBtn, &QPushButton::clicked, this, [this]() {
-			closeAllFloatingPlugins();
-		});
-		headerRow->addWidget(closeAllBtn);
+		hideAllBtn->setVisible(!allOpen.empty());
+		hideAllBtn->setText(m_floatingHidden ? tr("Show All (F12)") : tr("Hide All (F12)"));
+	}
+	if (closeAllBtn)
+	{
+		closeAllBtn->setVisible(!allOpen.empty());
 	}
 
-	auto* doneBtn = new QPushButton(tr("Done (Esc)"), headerBar);
-	doneBtn->setStyleSheet(headerBtnStyle);
-	connect(doneBtn, &QPushButton::clicked, this, &StudioDockWorkspace::hideWindowOverview);
-	headerRow->addWidget(doneBtn);
+	auto* stageVBox = new QVBoxLayout(stageHost);
+	stageVBox->setContentsMargins(8, 6, 8, 6);
+	stageVBox->setSpacing(18);
+	stageVBox->setAlignment(Qt::AlignCenter);
 
-	root->addWidget(headerBar);
-
-	if (openIndices.empty())
+	if (matched.empty())
 	{
 		auto* emptyLbl = new QLabel(
-			tr("No floating instrument or effect windows are open.\n\n"
-			   "Click any instrument or effect plugin to open it, then press F10 or move your mouse to the top-right corner to switch visually."),
-			m_overviewOverlay);
+			allOpen.empty()
+				? tr("No floating instrument or effect windows are open.\n\n"
+				     "Open any synth or effect, then press F10 or move your mouse to the top-right corner.")
+				: tr("No floating windows match \"%1\".").arg(m_overviewFilter),
+			stageHost);
 		emptyLbl->setObjectName(QStringLiteral("studioOverviewBackdrop"));
 		emptyLbl->setAlignment(Qt::AlignCenter);
 		emptyLbl->setStyleSheet(QStringLiteral(
-			"QLabel { color: #94A3B8; font-size: 13px; background: transparent; }"));
-		root->addWidget(emptyLbl, 1);
+			"QLabel { color: #CBD5E1; font-size: 13px; background: transparent; }"));
+		stageVBox->addWidget(emptyLbl, 1);
 		return;
 	}
 
-	// Scrollable responsive thumbnail grid
-	auto* scroll = new QScrollArea(m_overviewOverlay);
-	scroll->setWidgetResizable(true);
-	scroll->setFrameShape(QFrame::NoFrame);
-	scroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
-	scroll->viewport()->setObjectName(QStringLiteral("studioOverviewScrollViewport"));
-	scroll->viewport()->setStyleSheet(QStringLiteral("background: transparent;"));
-
-	auto* gridHost = new QWidget(scroll);
-	gridHost->setObjectName(QStringLiteral("studioOverviewBackdrop"));
-	gridHost->setStyleSheet(QStringLiteral("background: transparent;"));
-
-	const int count = static_cast<int>(openIndices.size());
-	const int cols = std::clamp(
-		std::min(count, std::max(1, (width() - 64) / 280)),
-		1, 4);
-	const int rows = (count + cols - 1) / cols;
-	const int availW = std::max(260, width() - 72 - (cols - 1) * 16);
-	const int availH = std::max(220, height() - 110 - (rows - 1) * 16);
-	const int cardW = std::clamp(availW / cols, 220, 420);
-	const int cardH = std::clamp(availH / std::max(1, rows), 190, 340);
-	const int thumbW = cardW - 18;
-	const int thumbH = cardH - 44;
-
-	auto* grid = new QGridLayout(gridHost);
-	grid->setContentsMargins(4, 4, 4, 4);
-	grid->setSpacing(16);
-	grid->setAlignment(Qt::AlignCenter);
-
-	for (int pos = 0; pos < count; ++pos)
+	// Capture live snapshots & true natural sizes for boxless proportional packing
+	struct SnapItem
 	{
-		const auto& entry = m_plugins[openIndices[static_cast<size_t>(pos)]];
-		QPointer<QWidget> contentPtr = entry.content;
-
-		auto* card = new QFrame(gridHost);
-		card->setObjectName(QStringLiteral("studioOverviewCard"));
-		card->setFixedSize(cardW, cardH);
-		card->setCursor(Qt::PointingHandCursor);
-		card->setStyleSheet(QStringLiteral(
-			"QFrame#studioOverviewCard { background: #131B29; border: 1px solid #2A384F; border-radius: 8px; }"
-			"QFrame#studioOverviewCard:hover { background: #182336; border: 2px solid #38BDF8; }"));
-
-		auto* cardLayout = new QVBoxLayout(card);
-		cardLayout->setContentsMargins(8, 8, 8, 6);
-		cardLayout->setSpacing(6);
-
-		// Live scaled thumbnail via QWidget::grab()
+		size_t pluginIdx = 0;
 		QPixmap snap;
-		if (entry.floatingFrame)
-		{
-			snap = entry.floatingFrame->grab();
-		}
-		auto* thumbBtn = new QPushButton(card);
-		thumbBtn->setFlat(true);
-		thumbBtn->setCursor(Qt::PointingHandCursor);
-		thumbBtn->setFixedSize(thumbW, thumbH);
-		thumbBtn->setStyleSheet(QStringLiteral(
-			"QPushButton { background: #0B0F17; border: 1px solid #1E293B; border-radius: 5px; padding: 0px; }"));
-		if (!snap.isNull())
-		{
-			const QPixmap scaled = snap.scaled(thumbW - 4, thumbH - 4, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-			thumbBtn->setIcon(QIcon(scaled));
-			thumbBtn->setIconSize(scaled.size());
-		}
-		else
-		{
-			thumbBtn->setText(entry.title);
-		}
-		connect(thumbBtn, &QPushButton::clicked, this, [this, contentPtr]() {
-			if (contentPtr) { focusFloatingPlugin(contentPtr); }
-		});
-		cardLayout->addWidget(thumbBtn, 1, Qt::AlignCenter);
-
-		// Card footer: icon + title + pin badge + close button
-		auto* footer = new QWidget(card);
-		footer->setStyleSheet(QStringLiteral("background: transparent;"));
-		auto* footerRow = new QHBoxLayout(footer);
-		footerRow->setContentsMargins(2, 0, 2, 0);
-		footerRow->setSpacing(6);
-
-		if (!entry.icon.isNull())
-		{
-			auto* ic = new QLabel(footer);
-			ic->setPixmap(entry.icon.pixmap(15, 15));
-			ic->setFixedSize(15, 15);
-			footerRow->addWidget(ic);
-		}
-
-		QString labelText = entry.title.isEmpty() ? tr("Plugin Window") : entry.title;
-		if (entry.pinned) { labelText = QStringLiteral("📌 ") + labelText; }
-		if (entry.hiddenByHideAll) { labelText += tr(" (hidden)"); }
-
-		auto* nameBtn = new QPushButton(labelText, footer);
-		nameBtn->setFlat(true);
-		nameBtn->setCursor(Qt::PointingHandCursor);
-		nameBtn->setStyleSheet(QStringLiteral(
-			"QPushButton { color: #E2E8F0; font-size: 11px; font-weight: 600; text-align: left; "
-			"background: transparent; border: none; padding: 0px; }"
-			"QPushButton:hover { color: #38BDF8; }"));
-		connect(nameBtn, &QPushButton::clicked, this, [this, contentPtr]() {
-			if (contentPtr) { focusFloatingPlugin(contentPtr); }
-		});
-		footerRow->addWidget(nameBtn, 1);
-
-		auto* closeCardBtn = new QToolButton(footer);
-		closeCardBtn->setText(QStringLiteral("×"));
-		closeCardBtn->setFixedSize(20, 20);
-		closeCardBtn->setCursor(Qt::PointingHandCursor);
-		closeCardBtn->setToolTip(tr("Close %1").arg(entry.title));
-		closeCardBtn->setStyleSheet(QStringLiteral(
-			"QToolButton { background: transparent; color: #94A3B8; border: none; border-radius: 3px; font-weight: bold; }"
-			"QToolButton:hover { background: #DC2626; color: #FFFFFF; }"));
-		connect(closeCardBtn, &QToolButton::clicked, this, [this, contentPtr]() {
-			if (contentPtr) { hidePluginWidget(contentPtr); }
-		});
-		footerRow->addWidget(closeCardBtn);
-
-		cardLayout->addWidget(footer);
-
-		grid->addWidget(card, pos / cols, pos % cols, Qt::AlignCenter);
+		QSize naturalSize;
+	};
+	std::vector<SnapItem> items;
+	items.reserve(matched.size());
+	for (size_t pi : matched)
+	{
+		const auto& e = m_plugins[pi];
+		QPixmap snap = e.floatingFrame ? e.floatingFrame->grab() : QPixmap();
+		QSize nat = !snap.isNull()
+			? snap.size()
+			: (e.floatingFrame ? e.floatingFrame->size() : QSize(300, 300));
+		if (nat.width() < 60) { nat.setWidth(240); }
+		if (nat.height() < 60) { nat.setHeight(200); }
+		items.push_back({pi, std::move(snap), nat});
 	}
 
-	scroll->setWidget(gridHost);
-	root->addWidget(scroll, 1);
+	// Partition into balanced centered rows (1..3 -> 1 row, 4..8 -> 2 rows, 9+ -> 3 rows)
+	const int n = static_cast<int>(items.size());
+	const int numRows = (n <= 3) ? 1 : ((n <= 8) ? 2 : 3);
+	std::vector<std::vector<int>> rows(static_cast<size_t>(numRows));
+	const int basePerRow = n / numRows;
+	const int extra = n % numRows;
+	int cursor = 0;
+	for (int r = 0; r < numRows; ++r)
+	{
+		const int cnt = basePerRow + (r < extra ? 1 : 0);
+		for (int c = 0; c < cnt && cursor < n; ++c)
+		{
+			rows[static_cast<size_t>(r)].push_back(cursor++);
+		}
+	}
+
+	// Compute a single uniform proportional scale so every window keeps its real aspect ratio & relative size
+	const int availW = std::max(320, width() - 96);
+	const int availH = std::max(240, height() - 110);
+	constexpr int kItemPadW = 20;
+	constexpr int kItemPadH = 52;
+	constexpr int kColGap = 28;
+	constexpr int kRowGap = 20;
+
+	double maxScale = 0.82;
+	for (const auto& row : rows)
+	{
+		if (row.empty()) { continue; }
+		double sumNaturalW = 0.0;
+		for (int idx : row) { sumNaturalW += items[static_cast<size_t>(idx)].naturalSize.width(); }
+		const double overheadW = static_cast<double>(row.size()) * kItemPadW
+			+ static_cast<double>(row.size() - 1) * kColGap;
+		if (sumNaturalW > 1.0)
+		{
+			maxScale = std::min(maxScale, std::max(0.18, (availW - overheadW) / sumNaturalW));
+		}
+	}
+
+	double sumRowNaturalH = 0.0;
+	for (const auto& row : rows)
+	{
+		int rowMaxH = 0;
+		for (int idx : row)
+		{
+			rowMaxH = std::max(rowMaxH, items[static_cast<size_t>(idx)].naturalSize.height());
+		}
+		sumRowNaturalH += rowMaxH;
+	}
+	const double overheadH = static_cast<double>(numRows) * kItemPadH
+		+ static_cast<double>(numRows - 1) * kRowGap;
+	if (sumRowNaturalH > 1.0)
+	{
+		maxScale = std::min(maxScale, std::max(0.18, (availH - overheadH) / sumRowNaturalH));
+	}
+	const double scale = std::clamp(maxScale, 0.20, 0.82);
+
+	for (const auto& row : rows)
+	{
+		if (row.empty()) { continue; }
+		auto* rowWidget = new QWidget(stageHost);
+		rowWidget->setObjectName(QStringLiteral("studioOverviewBackdrop"));
+		rowWidget->setStyleSheet(QStringLiteral("background: transparent;"));
+		auto* rowHBox = new QHBoxLayout(rowWidget);
+		rowHBox->setContentsMargins(0, 0, 0, 0);
+		rowHBox->setSpacing(kColGap);
+		rowHBox->setAlignment(Qt::AlignCenter);
+
+		for (int idx : row)
+		{
+			const auto& it = items[static_cast<size_t>(idx)];
+			const auto& entry = m_plugins[it.pluginIdx];
+			QPointer<QWidget> contentPtr = entry.content;
+
+			const QSize thumbSz(
+				std::max(72, static_cast<int>(std::round(it.naturalSize.width() * scale))),
+				std::max(56, static_cast<int>(std::round(it.naturalSize.height() * scale))));
+
+			auto* tile = new OverviewWindowItem(
+				rowWidget,
+				it.snap,
+				entry.icon,
+				entry.title,
+				thumbSz,
+				entry.pinned,
+				entry.hiddenByHideAll,
+				[this, contentPtr]() {
+					if (contentPtr) { focusFloatingPlugin(contentPtr); }
+				},
+				[this, contentPtr]() {
+					if (contentPtr) { hidePluginWidget(contentPtr); }
+				});
+			rowHBox->addWidget(tile, 0, Qt::AlignCenter);
+		}
+		stageVBox->addWidget(rowWidget, 0, Qt::AlignCenter);
+	}
 }
 
 bool StudioDockWorkspace::isPaneCollapsed(Pane pane) const
