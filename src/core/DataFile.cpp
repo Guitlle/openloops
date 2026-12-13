@@ -37,6 +37,8 @@
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
+#include <QTemporaryDir>
 
 #include "base64.h"
 #include "ConfigManager.h"
@@ -46,6 +48,7 @@
 #include "GuiApplication.h"
 #include "LocaleHelper.h"
 #include "Note.h"
+#include "OlpBundle.h"
 #include "PluginFactory.h"
 #include "ProjectVersion.h"
 #include "SongEditor.h"
@@ -65,8 +68,11 @@ static void findIds(const QDomElement& elem, QList<jo_id_t>& idList);
 
 // QMap with the DOM elements that access file resources
 const DataFile::ResourcesMap DataFile::ELEMENTS_WITH_RESOURCES = {
-{ "sampleclip", {"src"} },
-{ "audiofileprocessor", {"src"} },
+	{ "sampleclip", {"src"} },
+	{ "audiofileprocessor", {"src"} },
+	{ "pad", {"src"} },
+	{ "audiolayer", {"wav"} },
+	{ "sf2player", {"src"} },
 };
 
 // Vector with all the upgrade methods
@@ -160,6 +166,26 @@ DataFile::DataFile( const QString & _fileName ) :
 	m_head(),
 	m_fileVersion( UPGRADE_METHODS.size() )
 {
+	if (OlpBundle::isZipFile(_fileName))
+	{
+		QTemporaryDir tempDir(QDir::tempPath() + QStringLiteral("/openloops-bundle-XXXXXX"));
+		if (tempDir.isValid())
+		{
+			tempDir.setAutoRemove(false);
+			QByteArray projectXml;
+			QString err;
+			if (OlpBundle::readBundle(_fileName, projectXml, tempDir.path(), &err))
+			{
+				m_extractedBundleDir = tempDir.path();
+				loadData(projectXml, _fileName);
+				return;
+			}
+			QDir(tempDir.path()).removeRecursively();
+			qWarning("OlpBundle: failed to read %s: %s", qPrintable(_fileName), qPrintable(err));
+		}
+		return;
+	}
+
 	QFile inFile( _fileName );
 	if( !inFile.open( QIODevice::ReadOnly ) )
 	{
@@ -191,6 +217,22 @@ DataFile::DataFile( const QByteArray & _data ) :
 	m_fileVersion( UPGRADE_METHODS.size() )
 {
 	loadData( _data, "<internal data>" );
+}
+
+DataFile::~DataFile()
+{
+	if (!m_extractedBundleDir.isEmpty())
+	{
+		QDir(m_extractedBundleDir).removeRecursively();
+		m_extractedBundleDir.clear();
+	}
+}
+
+QString DataFile::takeExtractedBundleDir()
+{
+	QString dir = m_extractedBundleDir;
+	m_extractedBundleDir.clear();
+	return dir;
 }
 
 
@@ -305,7 +347,7 @@ void DataFile::write( QTextStream & _strm )
 
 
 
-bool DataFile::writeFile(const QString& filename, bool withResources)
+bool DataFile::writeFile(const QString& filename, bool withResources, bool includeCustomSoundFonts)
 {
 	// Small lambda function for displaying errors
 	auto showError = [](QString title, QString body){
@@ -324,29 +366,142 @@ bool DataFile::writeFile(const QString& filename, bool withResources)
 		}
 	};
 
-	// If we are saving without resources, filename is just the file we are
-	// saving to. If we are saving with resources (project bundle), filename
-	// will be used (discarding extensions) to create a folder where the
-	// bundle will be saved in
+	using gui::SongEditor;
 
+	const QString resolvedName = nameWithExtension(filename);
+	const QString resolvedExt = resolvedName.section('.', -1).toLower();
+
+	// Modern OpenLoops self-contained .olp bundle (single portable ZIP archive)
+	if (withResources && resolvedExt == QStringLiteral("olp"))
+	{
+		std::vector<OlpBundle::ResourceEntry> entries;
+		QMap<QString, QString> canonicalToArchive; // dedup identical source files
+		QSet<QString> usedArchiveNames;
+
+		for (const auto& [tagName, attrNames] : ELEMENTS_WITH_RESOURCES)
+		{
+			const bool isSoundFontTag = (tagName == QStringLiteral("sf2player"));
+			if (isSoundFontTag && !includeCustomSoundFonts)
+			{
+				continue;
+			}
+
+			QDomNodeList list = elementsByTagName(tagName);
+			for (int i = 0; !list.item(i).isNull(); ++i)
+			{
+				QDomElement el = list.item(i).toElement();
+				for (const QString& attrName : attrNames)
+				{
+					if (!el.hasAttribute(attrName)) { continue; }
+					const QString rawVal = el.attribute(attrName).trimmed();
+					if (rawVal.isEmpty()) { continue; }
+
+					bool error = false;
+					QString resPath = PathUtil::toAbsolute(rawVal, &error);
+					if (error)
+					{
+						if (!m_fileName.isEmpty() && rawVal.startsWith(PathUtil::basePrefix(PathUtil::Base::LocalDir)))
+						{
+							resPath = QFileInfo(m_fileName).path() + "/"
+								+ rawVal.mid(PathUtil::basePrefix(PathUtil::Base::LocalDir).length());
+						}
+						else if (QFileInfo(rawVal).isRelative())
+						{
+							resPath = QDir(ConfigManager::inst()->workingDir()).absoluteFilePath(rawVal);
+						}
+					}
+
+					const QFileInfo srcInfo(resPath);
+					if (!srcInfo.exists() || !srcInfo.isFile())
+					{
+						qWarning("OlpBundle: skipping missing resource '%s' on <%s %s>",
+							qPrintable(resPath), qPrintable(tagName), qPrintable(attrName));
+						continue;
+					}
+
+					if (isSoundFontTag && OlpBundle::isFactorySoundFontPath(srcInfo.absoluteFilePath()))
+					{
+						continue; // Never pack factory/bundled SoundFonts
+					}
+
+					const QString canonKey = srcInfo.canonicalFilePath().isEmpty()
+						? QDir::cleanPath(srcInfo.absoluteFilePath())
+						: srcInfo.canonicalFilePath();
+
+					QString archiveName;
+					const auto existingIt = canonicalToArchive.constFind(canonKey);
+					if (existingIt != canonicalToArchive.constEnd())
+					{
+						archiveName = existingIt.value();
+					}
+					else
+					{
+						QString candidate = srcInfo.fileName();
+						const QString base = srcInfo.completeBaseName();
+						const QString ext = srcInfo.suffix();
+						int counter = 1;
+						while (usedArchiveNames.contains(candidate.toLower()))
+						{
+							candidate = ext.isEmpty()
+								? QStringLiteral("%1-%2").arg(base).arg(counter++)
+								: QStringLiteral("%1-%2.%3").arg(base).arg(counter++).arg(ext);
+						}
+						usedArchiveNames.insert(candidate.toLower());
+						archiveName = candidate;
+						canonicalToArchive.insert(canonKey, archiveName);
+						entries.push_back({QStringLiteral("resources/") + archiveName, srcInfo.absoluteFilePath()});
+					}
+
+					el.setAttribute(attrName, PathUtil::basePrefix(PathUtil::Base::LocalDir) + QStringLiteral("resources/") + archiveName);
+				}
+			}
+		}
+
+		QString xml;
+		QTextStream ts(&xml);
+		write(ts);
+
+		const QString fullNameTemp = resolvedName + QStringLiteral(".new");
+		const QString fullNameBak = resolvedName + QStringLiteral(".bak");
+		QString bundleErr;
+		if (!OlpBundle::writeBundle(fullNameTemp, xml.toUtf8(), entries, includeCustomSoundFonts, &bundleErr))
+		{
+			showError(SongEditor::tr("Could not write bundle"), bundleErr);
+			return false;
+		}
+
+		if (ConfigManager::inst()->value("app", "disablebackup").toInt())
+		{
+			QFile::remove(resolvedName);
+		}
+		else
+		{
+			QFile::remove(fullNameBak);
+			QFile::rename(resolvedName, fullNameBak);
+		}
+		if (!QFile::rename(fullNameTemp, resolvedName))
+		{
+			showError(SongEditor::tr("Could not write bundle"),
+				SongEditor::tr("Failed to finalize bundle file %1.").arg(resolvedName));
+			return false;
+		}
+		return true;
+	}
+
+	// Legacy save path (regular .olp/.mmpz/.mmp file or legacy folder bundle for non-.olp formats)
 	QFileInfo fInfo(filename);
 
 	const QString bundleDir = fInfo.path() + "/" + fInfo.fileName().section('.', 0, 0);
 	const QString resourcesDir = bundleDir + "/resources";
 	const QString fullName = withResources
 		? nameWithExtension(bundleDir + "/" + fInfo.fileName())
-		: nameWithExtension(filename);
+		: resolvedName;
 	const QString fullNameTemp = fullName + ".new";
 	const QString fullNameBak = fullName + ".bak";
 
-	using gui::SongEditor;
-
-	// If we are saving with resources, setup the bundle folder first
+	// If we are saving a legacy non-.olp bundle with resources, setup the bundle folder first
 	if (withResources)
 	{
-		// First check if there's a bundle folder with the same name in
-		// the path already. If so, warns user that we can't overwrite a
-		// project bundle.
 		if (QDir(bundleDir).exists())
 		{
 			showError(SongEditor::tr("Operation denied"),
@@ -357,7 +512,6 @@ bool DataFile::writeFile(const QString& filename, bool withResources)
 			return false;
 		}
 
-		// Create bundle folder
 		if (!QDir().mkdir(bundleDir))
 		{
 			showError(SongEditor::tr("Error"),
@@ -365,7 +519,6 @@ bool DataFile::writeFile(const QString& filename, bool withResources)
 			return false;
 		}
 
-		// Create resources folder
 		if (!QDir().mkdir(resourcesDir))
 		{
 			showError(SongEditor::tr("Error"),
@@ -373,8 +526,7 @@ bool DataFile::writeFile(const QString& filename, bool withResources)
 			return false;
 		}
 
-		// Copy resources to folder and update paths
-		if (!copyResources(resourcesDir))
+		if (!copyResources(resourcesDir, includeCustomSoundFonts))
 		{
 			showError(SongEditor::tr("Error"),
 				SongEditor::tr("Failed to copy resources."));
@@ -436,82 +588,80 @@ bool DataFile::writeFile(const QString& filename, bool withResources)
 
 
 
-bool DataFile::copyResources(const QString& resourcesDir)
+bool DataFile::copyResources(const QString& resourcesDir, bool includeCustomSoundFonts)
 {
-	// List of filenames used so we can append a counter to any
-	// repeating filenames
-	std::list<QString> namesList;
+	QMap<QString, QString> canonicalToName;
+	QSet<QString> usedNames;
 
-	auto it = ELEMENTS_WITH_RESOURCES.begin();
-
-	// Copy resources and manipulate the DataFile to have local paths to them
-	while (it != ELEMENTS_WITH_RESOURCES.end())
+	for (const auto& [tagName, attrNames] : ELEMENTS_WITH_RESOURCES)
 	{
-		QDomNodeList list = elementsByTagName(it->first);
+		const bool isSoundFontTag = (tagName == QStringLiteral("sf2player"));
+		if (isSoundFontTag && !includeCustomSoundFonts)
+		{
+			continue;
+		}
 
-		// Go through all elements with the tagname from our map
+		QDomNodeList list = elementsByTagName(tagName);
 		for (int i = 0; !list.item(i).isNull(); ++i)
 		{
 			QDomElement el = list.item(i).toElement();
-
-			auto res = it->second.begin();
-
-			// Search for attributes that point to resources
-			while (res != it->second.end())
+			for (const QString& attrName : attrNames)
 			{
-				// If the element has that attribute
-				if (el.hasAttribute(*res))
+				if (!el.hasAttribute(attrName)) { continue; }
+				const QString rawVal = el.attribute(attrName).trimmed();
+				if (rawVal.isEmpty()) { continue; }
+
+				bool error = false;
+				QString resPath = PathUtil::toAbsolute(rawVal, &error);
+				if (error)
 				{
-					// Get absolute path to resource
-					bool error;
-					QString resPath = PathUtil::toAbsolute(el.attribute(*res), &error);
-					// If we are running without the project loaded (from CLI), "local:" base
-					// prefixes aren't converted, so we need to convert it ourselves
-					if (error)
-					{
-						resPath = QFileInfo(m_fileName).path() + "/" + resPath.remove(0,
-							PathUtil::basePrefix(PathUtil::Base::LocalDir).length());
-					}
+					resPath = QFileInfo(m_fileName).path() + "/" + rawVal.mid(
+						PathUtil::basePrefix(PathUtil::Base::LocalDir).length());
+				}
 
-					// Check if we need to add a counter to the filename
-					QString finalFileName = QFileInfo(resPath).fileName();
-					QString extension = resPath.section('.', -1);
-					int repeatedNames = 0;
-					for (QString name : namesList)
-					{
-						if (finalFileName == name)
-						{
-							++repeatedNames;
-						}
-					}
-					// Add the name to the list before modifying it
-					namesList.push_back(finalFileName);
-					if (repeatedNames)
-					{
-						// Remove the extension, add the counter and add the
-						// extension again to get the final file name
-						finalFileName.truncate(finalFileName.lastIndexOf('.'));
-						finalFileName = finalFileName + "-" + QString::number(repeatedNames) + "." + extension;
-					}
+				const QFileInfo srcInfo(resPath);
+				if (!srcInfo.exists() || !srcInfo.isFile()) { continue; }
+				if (isSoundFontTag && OlpBundle::isFactorySoundFontPath(srcInfo.absoluteFilePath()))
+				{
+					continue;
+				}
 
-					// Final path is our resources dir + the new file name
-					QString finalPath = resourcesDir + "/" + finalFileName;
+				const QString canonKey = srcInfo.canonicalFilePath().isEmpty()
+					? QDir::cleanPath(srcInfo.absoluteFilePath())
+					: srcInfo.canonicalFilePath();
 
-					// Copy resource file to the resources folder
-					if(!QFile::copy(resPath, finalPath))
+				QString finalFileName;
+				if (canonicalToName.contains(canonKey))
+				{
+					finalFileName = canonicalToName.value(canonKey);
+				}
+				else
+				{
+					finalFileName = srcInfo.fileName();
+					const QString base = srcInfo.completeBaseName();
+					const QString ext = srcInfo.suffix();
+					int counter = 1;
+					while (usedNames.contains(finalFileName.toLower()))
+					{
+						finalFileName = ext.isEmpty()
+							? QStringLiteral("%1-%2").arg(base).arg(counter++)
+							: QStringLiteral("%1-%2.%3").arg(base).arg(counter++).arg(ext);
+					}
+					usedNames.insert(finalFileName.toLower());
+					canonicalToName.insert(canonKey, finalFileName);
+
+					const QString finalPath = resourcesDir + "/" + finalFileName;
+					if (!QFile::copy(srcInfo.absoluteFilePath(), finalPath))
 					{
 						qWarning("ERROR: Failed to copy resource");
 						return false;
 					}
-
-					// Update attribute path to point to the bundle file
-					QString newAtt = PathUtil::basePrefix(PathUtil::Base::LocalDir) + "resources/" + finalFileName;
-					el.setAttribute(*res, newAtt);
 				}
-				++res;
+
+				const QString newAtt = PathUtil::basePrefix(PathUtil::Base::LocalDir) + "resources/" + finalFileName;
+				el.setAttribute(attrName, newAtt);
 			}
 		}
-		++it;
 	}
 
 	return true;

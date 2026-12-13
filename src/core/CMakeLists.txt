@@ -59,6 +59,7 @@ set(LMMS_SRCS
 	core/ModulatorRack.cpp
 	core/Note.cpp
 	core/NotePlayHandle.cpp
+	core/OlpBundle.cpp
 	core/Oscillator.cpp
 	core/PathUtil.cpp
 	core/PatternClip.cpp

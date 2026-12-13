@@ -186,11 +186,27 @@ SaveOptionsWidget::SaveOptionsWidget(Song::SaveOptions &saveOptions) {
 	m_discardMIDIConnectionsCheckbox->setModel(&saveOptions.discardMIDIConnections);
 
 	m_saveAsProjectBundleCheckbox = new LedCheckBox(nullptr);
-	m_saveAsProjectBundleCheckbox->setText(tr("Save As Project Bundle (with resources)"));
+	m_saveAsProjectBundleCheckbox->setText(tr("Save as self-contained .olp bundle (pack samples & audio)"));
 	m_saveAsProjectBundleCheckbox->setModel(&saveOptions.saveAsProjectBundle);
+
+	m_includeCustomSoundFontsCheckbox = new LedCheckBox(nullptr);
+	m_includeCustomSoundFontsCheckbox->setText(tr("Include custom SoundFonts (.sf2/.sf3) — excludes factory SoundFonts"));
+	m_includeCustomSoundFontsCheckbox->setModel(&saveOptions.includeCustomSoundFonts);
+	m_includeCustomSoundFontsCheckbox->setContentsMargins(18, 0, 0, 0);
+	m_includeCustomSoundFontsCheckbox->setEnabled(saveOptions.saveAsProjectBundle.value());
+
+	connect(&saveOptions.saveAsProjectBundle, &BoolModel::dataChanged, this, [this, &saveOptions]() {
+		const bool bundleOn = saveOptions.saveAsProjectBundle.value();
+		m_includeCustomSoundFontsCheckbox->setEnabled(bundleOn);
+		if (!bundleOn)
+		{
+			saveOptions.includeCustomSoundFonts.setValue(false);
+		}
+	});
 
 	layout->addWidget(m_discardMIDIConnectionsCheckbox);
 	layout->addWidget(m_saveAsProjectBundleCheckbox);
+	layout->addWidget(m_includeCustomSoundFontsCheckbox);
 
 	setLayout(layout);
 }

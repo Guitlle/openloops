@@ -34,6 +34,7 @@
 #include "MidiClip.h"
 #include "Mixer.h"
 #include "Note.h"
+#include "PathUtil.h"
 #include "PatternStore.h"
 #include "ProjectJournal.h"
 #include "SampleClip.h"
@@ -4806,9 +4807,17 @@ void LoopDeckEngine::loadSettings(const QDomElement& elem)
 		{
 			const uint32_t oldLayerId = static_cast<uint32_t>(ae.attribute(QStringLiteral("id"), QStringLiteral("0")).toULongLong());
 			QString wavPath = ae.attribute(QStringLiteral("wav"));
-			if (!wavPath.isEmpty() && QFileInfo(wavPath).isRelative())
+			if (!wavPath.isEmpty())
 			{
-				wavPath = workDir.absoluteFilePath(wavPath);
+				if (wavPath.startsWith(PathUtil::basePrefix(PathUtil::Base::LocalDir))
+					|| PathUtil::baseLookup(wavPath) != PathUtil::Base::Absolute)
+				{
+					wavPath = PathUtil::toAbsolute(wavPath);
+				}
+				else if (QFileInfo(wavPath).isRelative())
+				{
+					wavPath = workDir.absoluteFilePath(wavPath);
+				}
 			}
 			std::vector<SampleFrame> samples;
 			sample_rate_t sr = 48000;

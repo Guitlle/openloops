@@ -168,9 +168,10 @@ void printHelp()
 		"  upgrade <in> [out]                    Upgrade file <in> and save as <out>\n"
 		"                                        Standard out is used if no output file\n"
 		"                                        is specified\n"
-		"  makebundle <in> [out]                 Make a project bundle from the project\n"
-		"                                        file <in> saving the resulting bundle\n"
-		"                                        as <out>\n"
+		"  makebundle <in> <out> [--include-soundfonts]\n"
+		"                                        Make a self-contained .olp bundle from\n"
+		"                                        <in> saving to <out> (optionally packing\n"
+		"                                        custom non-factory SoundFonts)\n"
 		"\nGlobal options:\n"
 		"      --allowroot                Bypass root user startup check (use with\n"
 		"          caution).\n"
@@ -411,18 +412,38 @@ int main( int argc, char * * argv )
 				return noInputFileError();
 			}
 
-			DataFile dataFile(QString::fromLocal8Bit(argv[i]));
-
-			if (argc > i+1) // Project bundle file name given
+			QString inPath;
+			QString outPath;
+			bool includeCustomSoundFonts = false;
+			for (; i < argc; ++i)
 			{
-				printf("Making bundle\n");
-				dataFile.writeFile(QString::fromLocal8Bit(argv[i+1]), true);
-				return EXIT_SUCCESS;
+				const QString a = QString::fromLocal8Bit(argv[i]);
+				if (a == QStringLiteral("--include-soundfonts"))
+				{
+					includeCustomSoundFonts = true;
+				}
+				else if (inPath.isEmpty())
+				{
+					inPath = a;
+				}
+				else if (outPath.isEmpty())
+				{
+					outPath = a;
+				}
 			}
-			else
+
+			if (inPath.isEmpty())
+			{
+				return noInputFileError();
+			}
+			if (outPath.isEmpty())
 			{
 				return usageError("No project bundle name given");
 			}
+
+			DataFile dataFile(inPath);
+			printf("Making bundle\n");
+			return dataFile.writeFile(outPath, true, includeCustomSoundFonts) ? EXIT_SUCCESS : EXIT_FAILURE;
 		}
 		else if( arg == "--allowroot" )
 		{

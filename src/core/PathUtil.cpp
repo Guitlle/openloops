@@ -78,6 +78,12 @@ namespace lmms::PathUtil
 				QString projectPath;
 				if (s)
 				{
+					if (!s->bundleExtractDir().isEmpty())
+					{
+						loc = s->bundleExtractDir();
+						if (error) { *error = false; }
+						break;
+					}
 					projectPath = s->projectFileName();
 					loc = QFileInfo(projectPath).path();
 				}

@@ -63,7 +63,7 @@ public:
 	DataFile( const QByteArray& data );
 	DataFile( Type type );
 
-	virtual ~DataFile() = default;
+	virtual ~DataFile();
 
 	//! @brief Performs basic validation, compared to file extension
 	bool validate( QString extension );
@@ -71,11 +71,14 @@ public:
 	QString nameWithExtension( const QString& fn ) const;
 
 	void write( QTextStream& strm );
-	bool writeFile(const QString& fn, bool withResources = false);
+	bool writeFile(const QString& fn, bool withResources = false, bool includeCustomSoundFonts = false);
 
 	//! @brief Copies resources to @p resourcesDir and changes the
 	//! DataFile to use local paths to them
-	bool copyResources(const QString& resourcesDir);
+	bool copyResources(const QString& resourcesDir, bool includeCustomSoundFonts = false);
+
+	//! @brief Transfer ownership of the extracted .olp bundle temporary directory to the caller (e.g. Song)
+	QString takeExtractedBundleDir();
 
 	//! @brief Checks whether the XML tree of a @ref DataFile has (potentially unsafe) local paths
 	//!
@@ -174,6 +177,7 @@ private:
 	void loadData( const QByteArray & _data, const QString & _sourceFile );
 
 	QString m_fileName; //!< The origin file name or "" if this DataFile didn't originate from a file
+	QString m_extractedBundleDir; //!< Temporary directory holding extracted resources/* for ZIP .olp bundles
 	QDomElement m_content;
 	QDomElement m_head;
 	Type m_type;

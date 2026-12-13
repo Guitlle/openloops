@@ -26,6 +26,7 @@
 #include <QTextStream>
 #include <QCoreApplication>
 #include <QDebug>
+#include <QDir>
 #include <QFile>
 #include <QMessageBox>
 
@@ -214,6 +215,23 @@ Song::~Song()
 		m_autoRecSession->clearMainThreadState();
 	}
 	delete m_globalAutomationTrack;
+	clearBundleExtractDir();
+}
+
+void Song::adoptBundleExtractDir(const QString& dir)
+{
+	if (m_bundleExtractDir == dir) { return; }
+	clearBundleExtractDir();
+	m_bundleExtractDir = dir;
+}
+
+void Song::clearBundleExtractDir()
+{
+	if (!m_bundleExtractDir.isEmpty())
+	{
+		QDir(m_bundleExtractDir).removeRecursively();
+		m_bundleExtractDir.clear();
+	}
 }
 
 
@@ -1841,6 +1859,7 @@ void Song::clearProject()
 		stop();
 	}
 	setAutomationRecordMode(AutomationRecordMode::Off);
+	clearBundleExtractDir();
 	if (m_autoRecSession)
 	{
 		QMutexLocker lock(&m_autoRecSession->mutex);
@@ -2070,6 +2089,7 @@ void Song::loadProject( const QString & fileName )
 	m_oldFileName = m_fileName;
 
 	clearProject();
+	adoptBundleExtractDir(dataFile.takeExtractedBundleDir());
 
 	clearErrors();
 
@@ -2246,7 +2266,7 @@ void Song::loadProject( const QString & fileName )
 
 
 // only save current song as filename and do nothing else
-bool Song::saveProjectFile(const QString & filename, bool withResources)
+bool Song::saveProjectFile(const QString & filename, bool withResources, bool includeCustomSoundFonts)
 {
 	using gui::getGUI;
 
@@ -2293,7 +2313,7 @@ bool Song::saveProjectFile(const QString & filename, bool withResources)
 
 	m_savingProject = false;
 
-	bool writeStatus = dataFile.writeFile(filename, withResources);
+	bool writeStatus = dataFile.writeFile(filename, withResources, includeCustomSoundFonts);
 
 	// revert to a randomized global seed for Qt
 #if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
@@ -2322,16 +2342,16 @@ bool Song::guiSaveProjectAs(const QString & filename)
 	DataFile dataFile(DataFile::Type::SongProject);
 	QString fileNameWithExtension = dataFile.nameWithExtension(filename);
 
-	bool withResources = m_saveOptions.saveAsProjectBundle.value();
+	const bool withResources = m_saveOptions.saveAsProjectBundle.value();
+	const bool includeCustomSf = withResources && m_saveOptions.includeCustomSoundFonts.value();
 
-	bool const saveResult = saveProjectFile(fileNameWithExtension, withResources);
+	bool const saveResult = saveProjectFile(fileNameWithExtension, withResources, includeCustomSf);
 
 	// After saving, restore default save options.
 	m_saveOptions.setDefaultOptions();
 
-	// If we saved a bundle, we keep the project on the original
-	// file and still keep it as modified
-	if (saveResult && !withResources)
+	const bool isSingleOlpFile = fileNameWithExtension.endsWith(QStringLiteral(".olp"), Qt::CaseInsensitive);
+	if (saveResult && (!withResources || isSingleOlpFile))
 	{
 		setModified(false);
 		setProjectFileName(fileNameWithExtension);

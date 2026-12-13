@@ -89,13 +89,18 @@ public:
 		 */
 		BoolModel discardMIDIConnections{false};
 		/**
-		 * Should we save the project as a project bundle? (with resources)
+		 * Should we save the project as a self-contained .olp bundle? (with resources)
 		 */
 		BoolModel saveAsProjectBundle{false};
+		/**
+		 * When saving a bundle, should custom (non-factory) SoundFonts also be packed?
+		 */
+		BoolModel includeCustomSoundFonts{false};
 
 		void setDefaultOptions() {
 			discardMIDIConnections.setValue(false);
 			saveAsProjectBundle.setValue(false);
+			includeCustomSoundFonts.setValue(false);
 		}
 	};
 
@@ -254,11 +259,16 @@ public:
 	void loadProject( const QString & filename );
 	bool guiSaveProject();
 	bool guiSaveProjectAs(const QString & filename);
-	bool saveProjectFile(const QString & filename, bool withResources = false);
+	bool saveProjectFile(const QString & filename, bool withResources = false, bool includeCustomSoundFonts = false);
 
 	const QString & projectFileName() const
 	{
 		return m_fileName;
+	}
+
+	const QString & bundleExtractDir() const
+	{
+		return m_bundleExtractDir;
 	}
 
 	bool isLoadingProject() const
@@ -416,6 +426,8 @@ private:
 	void setModified(bool value);
 
 	void setProjectFileName(QString const & projectFileName);
+	void adoptBundleExtractDir(const QString& dir);
+	void clearBundleExtractDir();
 
 	AutomationTrack * m_globalAutomationTrack;
 
@@ -431,6 +443,7 @@ private:
 
 	QString m_fileName;
 	QString m_oldFileName;
+	QString m_bundleExtractDir;
 	bool m_modified;
 	bool m_loadOnLaunch;
 
