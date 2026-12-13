@@ -2206,6 +2206,153 @@ private slots:
 		song->removeTrack(extractedTrack);
 		delete extractedTrack;
 	}
+
+	void testCaptureModesTMinus1_T_TPlus1()
+	{
+		auto* ae = Engine::audioEngine();
+		auto* deck = ae->loopDeck();
+		auto* song = Engine::getSong();
+		auto* dev = ae->audioDev();
+		if (dev) { dev->stopProcessing(); }
+
+		deck->clearAll();
+		deck->setDeckOpen(true);
+		deck->setTempoBpm(120.0);
+		deck->setClockMode(LoopClockMode::LockedToSong);
+		deck->setQuantizeMode(LoopQuantizeMode::Bar);
+		QCOMPARE(deck->captureMode(), LoopCaptureMode::Live); // T+1 default
+
+		const sample_rate_t sr = ae->outputSampleRate() > 0 ? ae->outputSampleRate() : 48000;
+		const f_cnt_t block = ae->framesPerPeriod();
+		const double beatsPerBlock = (static_cast<double>(block) / static_cast<double>(sr)) * (120.0 / 60.0);
+
+		auto* inst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(inst != nullptr);
+		inst->setName(QStringLiteral("RetroModeSynth"));
+
+		// Create a 4-beat (1-bar) MIDI loop with base layer L0 playing
+		const uint32_t lid = deck->addLoop(LoopKind::Midi, QStringLiteral("RetroCycleMidi"), 4.0, 0, inst);
+		QVERIFY(lid != 0);
+		MidiLoopNote baseNote;
+		baseNote.key = 48;
+		baseNote.velocity = 90;
+		baseNote.startBeat = 0.0;
+		baseNote.lengthBeats = 0.5;
+		QVERIFY(deck->addMidiLayerDirect(lid, {baseNote}, QStringLiteral("Base")) != 0);
+		deck->playAllLoops();
+		QCOMPARE(deck->telemetry(lid).state, LoopTransportState::Playing);
+
+		auto advanceBeats = [&](double targetDeltaBeats, const std::function<void(double)>& onBeat = nullptr) {
+			const double startB = deck->masterBeat();
+			while (deck->masterBeat() - startB < targetDeltaBeats - 1e-6)
+			{
+				const double rel = deck->masterBeat() - startB;
+				if (onBeat) { onBeat(rel); }
+				deck->processMidiBlockRT(block, 120.0, sr);
+			}
+		};
+
+		// Cycle 0 (beats 0..4): inject key 60 at beat 1.0 -> 1.5
+		bool firedC0On = false;
+		bool firedC0Off = false;
+		advanceBeats(4.0, [&](double rel) {
+			if (!firedC0On && rel >= 1.0)
+			{
+				firedC0On = true;
+				deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOn, 0, 60, 105, nullptr, MidiEvent::Source::External));
+			}
+			if (!firedC0Off && rel >= 1.5)
+			{
+				firedC0Off = true;
+				deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOff, 0, 60, 0, nullptr, MidiEvent::Source::External));
+			}
+		});
+
+		// Cycle 1 (beats 4..8): inject key 67 at beat 1.0 -> 1.5 (this will be T-1 when we click in Cycle 2!)
+		bool firedC1On = false;
+		bool firedC1Off = false;
+		advanceBeats(4.0, [&](double rel) {
+			if (!firedC1On && rel >= 1.0)
+			{
+				firedC1On = true;
+				deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOn, 0, 67, 112, nullptr, MidiEvent::Source::External));
+			}
+			if (!firedC1Off && rel >= 1.5)
+			{
+				firedC1Off = true;
+				deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOff, 0, 67, 0, nullptr, MidiEvent::Source::External));
+			}
+		});
+
+		// Advance 1.5 beats into Cycle 2 (T) and inject key 72 (must NOT be in T-1, MUST be in T!)
+		bool firedC2On = false;
+		bool firedC2Off = false;
+		advanceBeats(1.6, [&](double rel) {
+			if (!firedC2On && rel >= 0.5)
+			{
+				firedC2On = true;
+				deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOn, 0, 72, 100, nullptr, MidiEvent::Source::External));
+			}
+			if (!firedC2Off && rel >= 1.0)
+			{
+				firedC2Off = true;
+				deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOff, 0, 72, 0, nullptr, MidiEvent::Source::External));
+			}
+		});
+
+		// 1) T-1 (RetroPrevCycle): click during Cycle 2 -> immediately commits exact Cycle 1 (key 67 only!)
+		deck->setCaptureMode(LoopCaptureMode::RetroPrevCycle);
+		QCOMPARE(deck->captureMode(), LoopCaptureMode::RetroPrevCycle);
+		QVERIFY(deck->triggerPrimaryAction(lid));
+		std::vector<MidiLoopLayer> layers;
+		QVERIFY(deck->getMidiLayers(lid, layers));
+		QCOMPARE(static_cast<int>(layers.size()), 2);
+		QCOMPARE(layers[1].name, QStringLiteral("Retro T-1"));
+		QCOMPARE(static_cast<int>(layers[1].notes.size()), 1);
+		QCOMPARE(layers[1].notes[0].key, 67);
+		QVERIFY2(layers[1].notes[0].startBeat >= 0.8 && layers[1].notes[0].startBeat <= 1.25,
+			qPrintable(QStringLiteral("Expected T-1 note near beat 1.0, got %1").arg(layers[1].notes[0].startBeat)));
+
+		// 2) T (RetroCurrentCycle): arm -> cancel -> re-arm -> wrap commits exact Cycle 2 (key 72!)
+		deck->setCaptureMode(LoopCaptureMode::RetroCurrentCycle);
+		QVERIFY(deck->triggerPrimaryAction(lid));
+		QCOMPARE(deck->telemetry(lid).pending, LoopPendingAction::CommitRetroCycle);
+		// Clicking again before wrap cancels armed Retro T cleanly
+		QVERIFY(deck->triggerPrimaryAction(lid));
+		QCOMPARE(deck->telemetry(lid).pending, LoopPendingAction::None);
+		// Re-arm and advance across the Cycle 2 boundary (remaining ~2.4 beats + 1 block)
+		QVERIFY(deck->triggerPrimaryAction(lid));
+		QCOMPARE(deck->telemetry(lid).pending, LoopPendingAction::CommitRetroCycle);
+		advanceBeats(2.6 + beatsPerBlock);
+		deck->processPendingMainThreadEvents();
+		QCOMPARE(deck->telemetry(lid).pending, LoopPendingAction::None);
+		QVERIFY(deck->getMidiLayers(lid, layers));
+		QCOMPARE(static_cast<int>(layers.size()), 3);
+		QCOMPARE(layers[2].name, QStringLiteral("Retro T"));
+		QCOMPARE(static_cast<int>(layers[2].notes.size()), 1);
+		QCOMPARE(layers[2].notes[0].key, 72);
+		QVERIFY2(layers[2].notes[0].startBeat >= 0.35 && layers[2].notes[0].startBeat <= 0.75,
+			qPrintable(QStringLiteral("Expected T note near beat 0.5, got %1").arg(layers[2].notes[0].startBeat)));
+
+		// 3) T+1 (Live): clicking arms normal Overdub
+		deck->setCaptureMode(LoopCaptureMode::Live);
+		QVERIFY(deck->triggerPrimaryAction(lid));
+		QCOMPARE(deck->telemetry(lid).pending, LoopPendingAction::Overdub);
+
+		// 4) XML persistence round-trip for capturemode
+		deck->setCaptureMode(LoopCaptureMode::RetroPrevCycle);
+		QDomDocument doc(QStringLiteral("test"));
+		QDomElement root = doc.createElement(QStringLiteral("project"));
+		deck->saveSettings(doc, root);
+		deck->setCaptureMode(LoopCaptureMode::Live);
+		deck->loadSettings(root.firstChildElement(QStringLiteral("loopdeck")));
+		QCOMPARE(deck->captureMode(), LoopCaptureMode::RetroPrevCycle);
+
+		if (dev) { dev->startProcessing(); }
+		deck->clearAll();
+		song->removeTrack(inst);
+		delete inst;
+	}
 };
 
 QTEST_MAIN(LoopDeckTest)

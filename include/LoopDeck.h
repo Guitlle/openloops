@@ -68,6 +68,13 @@ enum class LoopQuantizeMode : int
 	Cycle = 3
 };
 
+enum class LoopCaptureMode : int
+{
+	RetroPrevCycle = 0,    // T-1: commit exact previous completed cycle immediately
+	RetroCurrentCycle = 1, // T: arm commit at current cycle wrap (repeats from T+1)
+	Live = 2               // T+1: normal forward live record / overdub (default)
+};
+
 enum class LoopClockMode : int
 {
 	LockedToSong = 0,
@@ -84,7 +91,8 @@ enum class LoopPendingAction : int
 	FinishOverdub = 5,
 	Mute = 6,
 	Unmute = 7,
-	Stop = 8
+	Stop = 8,
+	CommitRetroCycle = 9
 };
 
 enum class LoopMomentaryModifier : int
@@ -312,6 +320,9 @@ public:
 	// ---- Global transport / clock / quantize / metronome settings ----
 	void setQuantizeMode(LoopQuantizeMode mode);
 	LoopQuantizeMode quantizeMode() const noexcept { return static_cast<LoopQuantizeMode>(m_quantizeMode.load(std::memory_order_relaxed)); }
+
+	void setCaptureMode(LoopCaptureMode mode);
+	LoopCaptureMode captureMode() const noexcept { return static_cast<LoopCaptureMode>(m_captureMode.load(std::memory_order_relaxed)); }
 
 	void setClockMode(LoopClockMode mode);
 	LoopClockMode clockMode() const noexcept { return static_cast<LoopClockMode>(m_clockMode.load(std::memory_order_relaxed)); }
@@ -578,6 +589,16 @@ private:
 		std::vector<MidiLoopNote> notes;
 	};
 
+	struct PendingRetroCycleCommit
+	{
+		uint32_t loopId = 0;
+		double windowStartBeat = 0.0;
+		double windowEndBeat = 0.0;
+		uint64_t endRetroAudioFrame = 0;
+		double bpmAtCommit = 120.0;
+		sample_rate_t sampleRate = 48000;
+	};
+
 	struct ActiveMidiNote
 	{
 		int key = 60;
@@ -613,6 +634,7 @@ private:
 		LoopTransportState state = LoopTransportState::Empty;
 		LoopPendingAction pending = LoopPendingAction::None;
 		double pendingTriggerBeat = -1.0;
+		double pendingRetroStartBeat = -1.0;
 
 		double phaseBeats = 0.0;
 		double prevPhaseBeats = 0.0;
@@ -717,6 +739,7 @@ private:
 	std::atomic<bool> m_deckOpen{false};
 	std::atomic<bool> m_running{true};
 	std::atomic<int> m_quantizeMode{static_cast<int>(LoopQuantizeMode::Bar)};
+	std::atomic<int> m_captureMode{static_cast<int>(LoopCaptureMode::Live)};
 	std::atomic<int> m_clockMode{static_cast<int>(LoopClockMode::LockedToSong)};
 	std::atomic<double> m_masterBeat{0.0};
 	std::atomic<double> m_lastBpm{120.0};
@@ -761,7 +784,17 @@ private:
 	std::mutex m_commitMutex;
 	std::vector<PendingAudioCommit> m_pendingAudioCommits;
 	std::vector<PendingMidiCommit> m_pendingMidiCommits;
+	std::vector<PendingRetroCycleCommit> m_pendingRetroCommits;
 	std::vector<PendingMidiControlEvent> m_pendingMidiControlEvents;
+
+	bool commitRetrospectiveWindow(
+		uint32_t loopId,
+		double windowStartBeat,
+		double windowEndBeat,
+		uint64_t endRetroAudioFrame,
+		double bpm,
+		sample_rate_t sr,
+		const QString& layerLabel);
 
 	// Lock-free rolling MIDI retrospective ring (pre-sized in ctor; written on RT/MIDI thread, read on main thread)
 	std::vector<RetroMidiEvent> m_retroMidiRing;

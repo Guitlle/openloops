@@ -92,6 +92,7 @@ private:
 	void showStateContextMenu(uint32_t stateId, const QPoint& globalPos);
 	void updateMidiLearnBanner(bool active, const QString& label);
 	void updateMomentaryButtonStyles();
+	void updateCaptureModeButtons();
 	void updateMetronomeUi();
 	void updateFlowButtons();
 	void refreshInputDevices();
@@ -116,6 +117,7 @@ private:
 	QLabel* m_beatPulseLabel = nullptr;
 	QComboBox* m_clockCombo = nullptr;
 	QComboBox* m_quantCombo = nullptr;
+	std::array<QPushButton*, 3> m_captureModeBtns{nullptr, nullptr, nullptr};
 	QLabel* m_retroBadge = nullptr;
 	QPushButton* m_printBtn = nullptr;
 	QPushButton* m_midiLearnBtn = nullptr;

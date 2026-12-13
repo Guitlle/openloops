@@ -73,6 +73,7 @@ QString shortPendingText(LoopPendingAction act, float beatsUntil)
 		case LoopPendingAction::Unmute:
 		case LoopPendingAction::Play: return QStringLiteral("PLAY") + bStr;
 		case LoopPendingAction::Stop: return QStringLiteral("STOP") + bStr;
+		case LoopPendingAction::CommitRetroCycle: return QStringLiteral("RETRO T") + bStr;
 		case LoopPendingAction::None:
 		default: return QString();
 	}
@@ -148,9 +149,11 @@ void PhaseRingWidget::paintEvent(QPaintEvent*)
 	if (m_tel.pending != LoopPendingAction::None)
 	{
 		const float pulse = 0.5f + 0.5f * std::sin(m_pulsePhase);
-		QColor haloColor = (m_tel.pending == LoopPendingAction::Record || m_tel.pending == LoopPendingAction::Overdub)
-			? QColor(245, 158, 11, static_cast<int>(90 + 130 * pulse))
-			: QColor(56, 189, 248, static_cast<int>(90 + 130 * pulse));
+		QColor haloColor = (m_tel.pending == LoopPendingAction::CommitRetroCycle)
+			? QColor(168, 85, 247, static_cast<int>(100 + 140 * pulse))
+			: ((m_tel.pending == LoopPendingAction::Record || m_tel.pending == LoopPendingAction::Overdub)
+				? QColor(245, 158, 11, static_cast<int>(90 + 130 * pulse))
+				: QColor(56, 189, 248, static_cast<int>(90 + 130 * pulse)));
 		QPen haloPen(haloColor, 2.2, Qt::DashLine, Qt::RoundCap);
 		p.setPen(haloPen);
 		p.setBrush(Qt::NoBrush);

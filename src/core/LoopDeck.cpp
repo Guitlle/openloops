@@ -218,6 +218,12 @@ void LoopDeckEngine::setQuantizeMode(LoopQuantizeMode mode)
 	emit deckChanged();
 }
 
+void LoopDeckEngine::setCaptureMode(LoopCaptureMode mode)
+{
+	m_captureMode.store(static_cast<int>(mode), std::memory_order_relaxed);
+	emit deckChanged();
+}
+
 void LoopDeckEngine::setClockMode(LoopClockMode mode)
 {
 	m_clockMode.store(static_cast<int>(mode), std::memory_order_relaxed);
@@ -559,6 +565,7 @@ void LoopDeckEngine::clearAll()
 		std::lock_guard<std::mutex> cLock(m_commitMutex);
 		m_pendingAudioCommits.clear();
 		m_pendingMidiCommits.clear();
+		m_pendingRetroCommits.clear();
 		m_pendingMidiControlEvents.clear();
 		m_hasPendingMainEvents.store(false, std::memory_order_release);
 	}
@@ -702,6 +709,15 @@ bool LoopDeckEngine::triggerPrimaryAction(uint32_t loopId)
 	{
 		song->stop();
 	}
+
+	bool doImmediateRetroCommit = false;
+	double retroStartBeat = 0.0;
+	double retroEndBeat = 0.0;
+	uint64_t retroEndAudioFrame = 0;
+	double retroBpm = 120.0;
+	sample_rate_t retroSr = 48000;
+	QString retroLabel;
+
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		LoopSlot* s = findSlotLocked(loopId);
@@ -710,6 +726,8 @@ bool LoopDeckEngine::triggerPrimaryAction(uint32_t loopId)
 		const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
 		const sample_rate_t sr = m_lastSampleRate.load(std::memory_order_relaxed);
 		const double bpm = m_lastBpm.load(std::memory_order_relaxed);
+		const LoopCaptureMode capMode = captureMode();
+		const double lenBeats = std::max(kMinLoopBeats, s->cfg.lengthBeats);
 		const bool isFirstFreeLoop = (clockMode() == LoopClockMode::FreeFirstLoopSetsBpm)
 			&& std::none_of(m_slots.begin(), m_slots.end(), [](const auto& other) {
 				return other && (!other->audioLayers.empty() || !other->midiLayers.empty());
@@ -725,10 +743,50 @@ bool LoopDeckEngine::triggerPrimaryAction(uint32_t loopId)
 			s->recFinishedNotes.reserve(256);
 		};
 
+		auto computeAudioEndFrame = [&](double beatsAgo) -> uint64_t {
+			AudioRecorder* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr;
+			if (!rec) { return 0; }
+			const uint64_t writePos = rec->retroWritePos();
+			const sample_rate_t inSr = (Engine::audioEngine()->inputSampleRate() > 0)
+				? Engine::audioEngine()->inputSampleRate()
+				: sr;
+			const double framesPerBeat = (60.0 / std::max(20.0, bpm)) * static_cast<double>(inSr);
+			const uint64_t offsetFrames = static_cast<uint64_t>(std::max<int64_t>(0, std::llround(beatsAgo * framesPerBeat)));
+			return (writePos > offsetFrames) ? (writePos - offsetFrames) : 0;
+		};
+
 		switch (s->state)
 		{
 			case LoopTransportState::Empty:
 			{
+				if (capMode == LoopCaptureMode::RetroPrevCycle)
+				{
+					doImmediateRetroCommit = true;
+					retroEndBeat = nowBeat;
+					retroStartBeat = nowBeat - lenBeats;
+					retroEndAudioFrame = computeAudioEndFrame(0.0);
+					retroBpm = bpm;
+					retroSr = sr;
+					retroLabel = QStringLiteral("Retro T-1");
+					break;
+				}
+				if (capMode == LoopCaptureMode::RetroCurrentCycle && m_running.load(std::memory_order_relaxed) && nowBeat > 0.01)
+				{
+					if (s->pending == LoopPendingAction::CommitRetroCycle)
+					{
+						s->pending = LoopPendingAction::None;
+						s->pendingTriggerBeat = -1.0;
+						s->pendingRetroStartBeat = -1.0;
+					}
+					else
+					{
+						const double cycleStart = std::floor(nowBeat / lenBeats) * lenBeats;
+						s->pending = LoopPendingAction::CommitRetroCycle;
+						s->pendingRetroStartBeat = cycleStart;
+						s->pendingTriggerBeat = cycleStart + lenBeats;
+					}
+					break;
+				}
 				ensureRecBuffer();
 				if (isFirstFreeLoop || quantizeMode() == LoopQuantizeMode::Free)
 				{
@@ -769,6 +827,40 @@ bool LoopDeckEngine::triggerPrimaryAction(uint32_t loopId)
 			}
 			case LoopTransportState::Playing:
 			{
+				if (capMode == LoopCaptureMode::RetroPrevCycle)
+				{
+					// Exact previous completed cycle T-1: [cycleStart - lenBeats, cycleStart)
+					const double phaseInCycle = std::clamp(s->phaseBeats, 0.0, lenBeats);
+					const double cycleStart = nowBeat - phaseInCycle;
+					doImmediateRetroCommit = true;
+					retroStartBeat = cycleStart - lenBeats;
+					retroEndBeat = cycleStart;
+					retroEndAudioFrame = computeAudioEndFrame(phaseInCycle);
+					retroBpm = bpm;
+					retroSr = sr;
+					retroLabel = QStringLiteral("Retro T-1");
+					break;
+				}
+				if (capMode == LoopCaptureMode::RetroCurrentCycle)
+				{
+					if (s->pending == LoopPendingAction::CommitRetroCycle)
+					{
+						// Cancel armed Retro T capture
+						s->pending = LoopPendingAction::None;
+						s->pendingTriggerBeat = -1.0;
+						s->pendingRetroStartBeat = -1.0;
+					}
+					else
+					{
+						// Arm commit at the end of the current cycle T -> repeats from T+1
+						const double phaseInCycle = std::clamp(s->phaseBeats, 0.0, lenBeats);
+						const double cycleStart = nowBeat - phaseInCycle;
+						s->pending = LoopPendingAction::CommitRetroCycle;
+						s->pendingRetroStartBeat = cycleStart;
+						s->pendingTriggerBeat = cycleStart + lenBeats;
+					}
+					break;
+				}
 				ensureRecBuffer();
 				if (quantizeMode() == LoopQuantizeMode::Free)
 				{
@@ -846,6 +938,13 @@ bool LoopDeckEngine::triggerPrimaryAction(uint32_t loopId)
 		}
 		refreshActiveFlagLocked();
 	}
+
+	if (doImmediateRetroCommit)
+	{
+		return commitRetrospectiveWindow(
+			loopId, retroStartBeat, retroEndBeat, retroEndAudioFrame, retroBpm, retroSr, retroLabel);
+	}
+
 	processPendingMainThreadEvents();
 	emit loopStateChanged(loopId);
 	return true;
@@ -1648,6 +1747,186 @@ bool LoopDeckEngine::commitRetrospective(uint32_t loopId, double bars)
 		if (lid != 0)
 		{
 			emit statusMessage(tr("Committed last %1 bar(s) of MIDI to %2").arg(clampedBars).arg(cfg.name));
+			return true;
+		}
+		return false;
+	}
+}
+
+bool LoopDeckEngine::commitRetrospectiveWindow(
+	uint32_t loopId,
+	double windowStartBeat,
+	double windowEndBeat,
+	uint64_t endRetroAudioFrame,
+	double bpm,
+	sample_rate_t sr,
+	const QString& layerLabel)
+{
+	LoopSlotConfig cfg;
+	if (!getLoopConfig(loopId, cfg)) { return false; }
+
+	const double cycleBeats = std::max(kMinLoopBeats, windowEndBeat - windowStartBeat);
+	const double effBpm = (bpm > 10.0)
+		? bpm
+		: (Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : m_lastBpm.load(std::memory_order_relaxed));
+
+	if (cfg.kind == LoopKind::Audio)
+	{
+		AudioRecorder* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr;
+		if (!rec) { return false; }
+
+		sample_rate_t effSr = Engine::audioEngine()->inputSampleRate();
+		if (effSr <= 0) { effSr = (sr > 0) ? sr : m_lastSampleRate.load(std::memory_order_relaxed); }
+		if (effSr <= 0) { effSr = 48000; }
+
+		size_t baseCycleFrames = 0;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			if (const LoopSlot* s = findSlotLocked(loopId);
+				s && !s->audioLayers.empty() && s->audioLayers.front().samples && !s->audioLayers.front().samples->empty())
+			{
+				baseCycleFrames = s->audioLayers.front().samples->size();
+			}
+		}
+
+		const double seconds = (cycleBeats / std::max(20.0, effBpm)) * 60.0;
+		const size_t calcFrames = std::max<size_t>(256, static_cast<size_t>(std::llround(seconds * static_cast<double>(effSr))));
+		const size_t targetFrames = (baseCycleFrames > 0) ? baseCycleFrames : calcFrames;
+
+		const uint64_t endFrame = (endRetroAudioFrame > 0) ? endRetroAudioFrame : rec->retroWritePos();
+		if (endFrame == 0)
+		{
+			emit statusMessage(tr("Retrospective audio buffer is empty"));
+			return false;
+		}
+		const uint64_t startFrame = (endFrame > static_cast<uint64_t>(targetFrames))
+			? (endFrame - static_cast<uint64_t>(targetFrames))
+			: 0;
+
+		std::vector<SampleFrame> frames;
+		sample_rate_t copiedSr = effSr;
+		if (!rec->copyRetrospectiveRange(frames, startFrame, endFrame, &copiedSr) || frames.empty())
+		{
+			emit statusMessage(tr("Retrospective audio buffer has no data for %1").arg(layerLabel));
+			return false;
+		}
+
+		// Align layer length cleanly to base loop length (or computed cycle length)
+		if (frames.size() < targetFrames)
+		{
+			const size_t pad = targetFrames - frames.size();
+			std::vector<SampleFrame> aligned(targetFrames, SampleFrame{0.0f, 0.0f});
+			std::copy(frames.begin(), frames.end(), aligned.begin() + static_cast<std::ptrdiff_t>(pad));
+			frames = std::move(aligned);
+		}
+		else if (frames.size() > targetFrames)
+		{
+			frames.resize(targetFrames);
+		}
+
+		// Smooth 5 ms edge crossfade to avoid clicks at loop wrap boundaries
+		const size_t fadeFrames = std::min<size_t>(
+			static_cast<size_t>(std::max<int>(16, copiedSr * 5 / 1000)),
+			frames.size() / 8);
+		for (size_t i = 0; i < fadeFrames; ++i)
+		{
+			const float g = static_cast<float>(i) / static_cast<float>(fadeFrames);
+			frames[i][0] *= g;
+			frames[i][1] *= g;
+			const size_t ri = frames.size() - 1 - i;
+			frames[ri][0] *= g;
+			frames[ri][1] *= g;
+		}
+
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			if (LoopSlot* s = findSlotLocked(loopId); s && s->audioLayers.empty())
+			{
+				s->cfg.lengthBeats = cycleBeats;
+				s->cfg.stepsPerCycle = std::clamp(static_cast<int>(std::lround(cycleBeats * 4.0)), 2, 64);
+				s->telLengthBeats.store(cycleBeats, std::memory_order_relaxed);
+			}
+		}
+
+		const uint32_t lid = addAudioLayerDirect(loopId, std::move(frames), copiedSr, layerLabel, true);
+		if (lid != 0)
+		{
+			emit statusMessage(tr("Committed %1 audio cycle to %2").arg(layerLabel, cfg.name));
+			return true;
+		}
+		return false;
+	}
+	else
+	{
+		const uint64_t w = m_retroMidiWrite.load(std::memory_order_acquire);
+		const uint64_t avail = std::min<uint64_t>(w, static_cast<uint64_t>(kRetroMidiCapacity));
+		const uint64_t startIdx = w - avail;
+		constexpr double kPickupGraceBeats = 0.125;
+
+		std::vector<ActiveMidiNote> openNotes;
+		std::vector<MidiLoopNote> captured;
+		for (uint64_t i = 0; i < avail; ++i)
+		{
+			const RetroMidiEvent& ev = m_retroMidiRing[static_cast<size_t>((startIdx + i) & kRetroMidiMask)];
+			if (ev.beat < windowStartBeat - kPickupGraceBeats || ev.beat > windowEndBeat + 0.01) { continue; }
+			if (cfg.instrumentTrack && ev.track && ev.track != cfg.instrumentTrack.data()) { continue; }
+
+			if (ev.isNoteOn)
+			{
+				if (ev.beat >= windowEndBeat - 1e-4) { continue; }
+				const double relStart = std::clamp(ev.beat - windowStartBeat, 0.0, cycleBeats - 1e-4);
+				openNotes.push_back({ev.key, ev.velocity, relStart});
+			}
+			else
+			{
+				const double relEnd = std::clamp(ev.beat - windowStartBeat, 0.0, cycleBeats);
+				for (auto it = openNotes.begin(); it != openNotes.end(); ++it)
+				{
+					if (it->key == ev.key)
+					{
+						MidiLoopNote n;
+						n.key = it->key;
+						n.velocity = it->velocity;
+						n.startBeat = it->startBeat;
+						n.lengthBeats = std::max(0.0625, relEnd - it->startBeat);
+						captured.push_back(n);
+						openNotes.erase(it);
+						break;
+					}
+				}
+			}
+		}
+
+		for (const auto& open : openNotes)
+		{
+			MidiLoopNote n;
+			n.key = open.key;
+			n.velocity = open.velocity;
+			n.startBeat = open.startBeat;
+			n.lengthBeats = std::max(0.0625, cycleBeats - open.startBeat);
+			captured.push_back(n);
+		}
+
+		if (captured.empty())
+		{
+			emit statusMessage(tr("No MIDI notes captured in %1").arg(layerLabel));
+			return false;
+		}
+
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			if (LoopSlot* s = findSlotLocked(loopId); s && s->midiLayers.empty())
+			{
+				s->cfg.lengthBeats = cycleBeats;
+				s->cfg.stepsPerCycle = std::clamp(static_cast<int>(std::lround(cycleBeats * 4.0)), 2, 64);
+				s->telLengthBeats.store(cycleBeats, std::memory_order_relaxed);
+			}
+		}
+
+		const uint32_t lid = addMidiLayerDirect(loopId, std::move(captured), layerLabel);
+		if (lid != 0)
+		{
+			emit statusMessage(tr("Committed %1 MIDI cycle to %2").arg(layerLabel, cfg.name));
 			return true;
 		}
 		return false;
@@ -3224,6 +3503,30 @@ void LoopDeckEngine::applyPendingActionRT(LoopSlot& slot, double nowBeat, double
 			slot.audioReadPos = 0.0;
 			closeOpenPrintSegmentLocked(slot, nowBeat);
 			break;
+		case LoopPendingAction::CommitRetroCycle:
+		{
+			const double lenBeats = std::max(kMinLoopBeats, slot.cfg.lengthBeats);
+			const double winStart = (slot.pendingRetroStartBeat >= 0.0)
+				? slot.pendingRetroStartBeat
+				: (nowBeat - lenBeats);
+			slot.pendingRetroStartBeat = -1.0;
+
+			AudioRecorder* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr;
+			PendingRetroCycleCommit rc;
+			rc.loopId = slot.cfg.id;
+			rc.windowStartBeat = winStart;
+			rc.windowEndBeat = nowBeat;
+			rc.endRetroAudioFrame = rec ? rec->retroWritePos() : 0;
+			rc.bpmAtCommit = bpm;
+			rc.sampleRate = sr > 0 ? sr : 48000;
+
+			{
+				std::lock_guard<std::mutex> cLock(m_commitMutex);
+				m_pendingRetroCommits.push_back(rc);
+				m_hasPendingMainEvents.store(true, std::memory_order_release);
+			}
+			break;
+		}
 		case LoopPendingAction::None:
 		default:
 			break;
@@ -3956,15 +4259,30 @@ void LoopDeckEngine::processPendingMainThreadEvents()
 
 	std::vector<PendingAudioCommit> audioCommits;
 	std::vector<PendingMidiCommit> midiCommits;
+	std::vector<PendingRetroCycleCommit> retroCommits;
 	std::vector<PendingMidiControlEvent> midiControlEvents;
 	{
 		std::lock_guard<std::mutex> cLock(m_commitMutex);
 		audioCommits = std::move(m_pendingAudioCommits);
 		midiCommits = std::move(m_pendingMidiCommits);
+		retroCommits = std::move(m_pendingRetroCommits);
 		midiControlEvents = std::move(m_pendingMidiControlEvents);
 		m_pendingAudioCommits.clear();
 		m_pendingMidiCommits.clear();
+		m_pendingRetroCommits.clear();
 		m_pendingMidiControlEvents.clear();
+	}
+
+	for (const auto& rc : retroCommits)
+	{
+		commitRetrospectiveWindow(
+			rc.loopId,
+			rc.windowStartBeat,
+			rc.windowEndBeat,
+			rc.endRetroAudioFrame,
+			rc.bpmAtCommit,
+			rc.sampleRate,
+			QStringLiteral("Retro T"));
 	}
 
 	for (const auto& mce : midiControlEvents)
@@ -4303,6 +4621,7 @@ void LoopDeckEngine::saveSettings(QDomDocument& doc, QDomElement& parent) const
 
 	QDomElement root = doc.createElement(QStringLiteral("loopdeck"));
 	root.setAttribute(QStringLiteral("quantize"), m_quantizeMode.load(std::memory_order_relaxed));
+	root.setAttribute(QStringLiteral("capturemode"), m_captureMode.load(std::memory_order_relaxed));
 	root.setAttribute(QStringLiteral("clockmode"), m_clockMode.load(std::memory_order_relaxed));
 	root.setAttribute(QStringLiteral("metronome"), m_metronomeEnabled.load(std::memory_order_relaxed) ? 1 : 0);
 	root.setAttribute(QStringLiteral("metronome_gain"), static_cast<double>(m_metronomeGain.load(std::memory_order_relaxed)));
@@ -4432,6 +4751,9 @@ void LoopDeckEngine::loadSettings(const QDomElement& elem)
 	if (elem.isNull()) { return; }
 
 	m_quantizeMode.store(elem.attribute(QStringLiteral("quantize"), QStringLiteral("2")).toInt(), std::memory_order_relaxed);
+	m_captureMode.store(
+		std::clamp(elem.attribute(QStringLiteral("capturemode"), QStringLiteral("2")).toInt(), 0, 2),
+		std::memory_order_relaxed);
 	m_clockMode.store(elem.attribute(QStringLiteral("clockmode"), QStringLiteral("0")).toInt(), std::memory_order_relaxed);
 	m_metronomeEnabled.store(elem.attribute(QStringLiteral("metronome"), QStringLiteral("0")).toInt() != 0, std::memory_order_relaxed);
 	m_metronomeGain.store(

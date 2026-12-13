@@ -255,6 +255,41 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	});
 	topRow->addWidget(m_quantCombo);
 
+	auto* capFrame = new QFrame(topBar);
+	capFrame->setObjectName(QStringLiteral("loopCaptureModePill"));
+	capFrame->setStyleSheet(QStringLiteral(
+		"QFrame#loopCaptureModePill { background: #0E131D; border: 1px solid #263146; border-radius: 4px; }"));
+	auto* capRow = new QHBoxLayout(capFrame);
+	capRow->setContentsMargins(2, 2, 2, 2);
+	capRow->setSpacing(2);
+	struct CapSpec { const char* label; LoopCaptureMode mode; const char* tip; };
+	const CapSpec capSpecs[3] = {
+		{"T-1", LoopCaptureMode::RetroPrevCycle,
+		 "Retrospective Previous Cycle (T-1): clicking a playing loop immediately captures the completed previous cycle as a new layer"},
+		{"T", LoopCaptureMode::RetroCurrentCycle,
+		 "Retrospective Current Cycle (T): clicking arms capture until the end of the current cycle, then repeats it from T+1"},
+		{"T+1", LoopCaptureMode::Live,
+		 "Live Overdub (T+1): classic forward recording / overdub at the next quantize boundary (default)"}
+	};
+	for (int i = 0; i < 3; ++i)
+	{
+		auto* b = new QPushButton(tr(capSpecs[i].label), capFrame);
+		b->setCheckable(true);
+		b->setCursor(Qt::PointingHandCursor);
+		b->setFixedHeight(20);
+		b->setToolTip(tr(capSpecs[i].tip));
+		const LoopCaptureMode targetMode = capSpecs[i].mode;
+		connect(b, &QPushButton::clicked, this, [this, targetMode]() {
+			if (m_updatingUi || !m_engine) { return; }
+			m_engine->setCaptureMode(targetMode);
+			updateCaptureModeButtons();
+		});
+		capRow->addWidget(b);
+		m_captureModeBtns[static_cast<size_t>(i)] = b;
+	}
+	topRow->addWidget(capFrame);
+	updateCaptureModeButtons();
+
 	m_retroBadge = new QLabel(tr("● Retro 0s"), topBar);
 	m_retroBadge->setStyleSheet(QStringLiteral(
 		"background: #14221F; color: #34D399; border: 1px solid #1E463B; border-radius: 4px;"
@@ -1180,6 +1215,7 @@ void LoopDeckView::rebuildDeck()
 	if (qIdx >= 0) { m_quantCombo->setCurrentIndex(qIdx); }
 	m_printBtn->setChecked(m_engine->isPrintToSongEnabled());
 	m_updatingUi = false;
+	updateCaptureModeButtons();
 
 	const auto ids = m_engine->loopIds();
 	if (ids.empty())
@@ -1878,6 +1914,35 @@ void LoopDeckView::updateMidiLearnBanner(bool active, const QString& label)
 	else
 	{
 		m_midiLearnBanner->hide();
+	}
+}
+
+void LoopDeckView::updateCaptureModeButtons()
+{
+	const LoopCaptureMode active = m_engine ? m_engine->captureMode() : LoopCaptureMode::Live;
+	const QString inactiveStyle = QStringLiteral(
+		"QPushButton { background: transparent; color: #94A3B8; border: none;"
+		"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+		"QPushButton:hover { background: #1B2436; color: #E2E8F0; }");
+	const QString activeStyles[3] = {
+		QStringLiteral(
+			"QPushButton { background: #064E3B; color: #6EE7B7; border: 1px solid #10B981;"
+			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"),
+		QStringLiteral(
+			"QPushButton { background: #3B1764; color: #D8B4FE; border: 1px solid #A855F7;"
+			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"),
+		QStringLiteral(
+			"QPushButton { background: #1E3A5F; color: #E0F2FE; border: 1px solid #38BDF8;"
+			"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }")
+	};
+	for (int i = 0; i < 3; ++i)
+	{
+		QPushButton* btn = m_captureModeBtns[static_cast<size_t>(i)];
+		if (!btn) { continue; }
+		const bool isActive = (static_cast<int>(active) == i);
+		QSignalBlocker sb(btn);
+		btn->setChecked(isActive);
+		btn->setStyleSheet(isActive ? activeStyles[i] : inactiveStyle);
 	}
 }
 
