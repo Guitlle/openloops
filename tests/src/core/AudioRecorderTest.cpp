@@ -835,6 +835,145 @@ private slots:
 
 		rec->resetInputStrip();
 	}
+
+	void multiTrackCompGroupsAndTakeLanes()
+	{
+		QTemporaryDir tmpDir;
+		QVERIFY(tmpDir.isValid());
+
+		Song* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+
+		// Helper to create a valid 2-bar WAV file
+		auto makeWav = [&](const QString& name, float amp) -> QString {
+			const QString path = tmpDir.filePath(name);
+			const int sr = 48000;
+			const int frames = sr * 2; // 2 seconds (~1 bar at 120 BPM)
+			std::vector<SampleFrame> buf(static_cast<size_t>(frames), SampleFrame{amp, amp});
+			auto sb = std::make_shared<SampleBuffer>(buf.data(), frames, sr);
+			QFile f(path);
+			if (f.open(QIODevice::WriteOnly))
+			{
+				// Write minimal 16-bit stereo PCM WAV
+				const uint32_t dataBytes = static_cast<uint32_t>(frames * 2 * 2);
+				const uint32_t riffSize = 36 + dataBytes;
+				QByteArray hdr;
+				hdr.append("RIFF", 4);
+				hdr.append(reinterpret_cast<const char*>(&riffSize), 4);
+				hdr.append("WAVEfmt ", 8);
+				const uint32_t fmtSize = 16;
+				const uint16_t audioFmt = 1, channels = 2, blockAlign = 4, bitsPerSample = 16;
+				const uint32_t sampleRate = static_cast<uint32_t>(sr);
+				const uint32_t byteRate = sampleRate * blockAlign;
+				hdr.append(reinterpret_cast<const char*>(&fmtSize), 4);
+				hdr.append(reinterpret_cast<const char*>(&audioFmt), 2);
+				hdr.append(reinterpret_cast<const char*>(&channels), 2);
+				hdr.append(reinterpret_cast<const char*>(&sampleRate), 4);
+				hdr.append(reinterpret_cast<const char*>(&byteRate), 4);
+				hdr.append(reinterpret_cast<const char*>(&blockAlign), 2);
+				hdr.append(reinterpret_cast<const char*>(&bitsPerSample), 2);
+				hdr.append("data", 4);
+				hdr.append(reinterpret_cast<const char*>(&dataBytes), 4);
+				f.write(hdr);
+				std::vector<int16_t> pcm(static_cast<size_t>(frames * 2), static_cast<int16_t>(amp * 30000.0f));
+				f.write(reinterpret_cast<const char*>(pcm.data()), static_cast<qint64>(dataBytes));
+				f.close();
+			}
+			return path;
+		};
+
+		const QString wavA1 = makeWav("a_take1.wav", 0.2f);
+		const QString wavA2 = makeWav("a_take2.wav", 0.5f);
+		const QString wavB1 = makeWav("b_take1.wav", 0.3f);
+		const QString wavB2 = makeWav("b_take2.wav", 0.6f);
+		const QString wavC1 = makeWav("c_take1.wav", 0.4f);
+
+		auto* trackA = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		auto* trackB = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		auto* trackC = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(trackA && trackB && trackC);
+		trackA->setName("Vocals Main");
+		trackB->setName("Vocals Double");
+		trackC->setName("Guitar Solo");
+
+		// 1. Assign Track A and Track B to Comp Group 1; Track C remains ungrouped (0)
+		trackA->setCompGroup(1);
+		trackB->setCompGroup(1);
+		QCOMPARE(trackA->compGroup(), 1);
+		QCOMPARE(trackB->compGroup(), 1);
+		QCOMPARE(trackC->compGroup(), 0);
+		QCOMPARE(trackA->compGroupPeers().size(), size_t{2});
+		QCOMPARE(trackC->compGroupPeers().size(), size_t{0});
+
+		// 2. Add 2 takes to Track A & Track B, 1 take to Track C
+		SampleClip* a1 = trackA->addTakeClip(wavA1, TimePos(0), 1);
+		SampleClip* a2 = trackA->addTakeClip(wavA2, TimePos(0), 2);
+		SampleClip* b1 = trackB->addTakeClip(wavB1, TimePos(0), 1);
+		SampleClip* b2 = trackB->addTakeClip(wavB2, TimePos(0), 2);
+		SampleClip* c1 = trackC->addTakeClip(wavC1, TimePos(0), 1);
+		QVERIFY(a1 && a2 && b1 && b2 && c1);
+		a1->changeLength(TimePos(DefaultTicksPerBar * 2));
+		a2->changeLength(TimePos(DefaultTicksPerBar * 2));
+		b1->changeLength(TimePos(DefaultTicksPerBar * 2));
+		b2->changeLength(TimePos(DefaultTicksPerBar * 2));
+		c1->changeLength(TimePos(DefaultTicksPerBar * 2));
+
+		// Before Lane 0 has clips, activeAudibleTakeLane() falls back to highest take lane (2)
+		QVERIFY(!trackA->hasCompLaneClips());
+		QCOMPARE(trackA->activeAudibleTakeLane(), 2);
+
+		// 3. Linked expand/collapse across Group 1 (Track C unaffected)
+		trackA->setTakeLanesExpanded(true);
+		QVERIFY(trackA->takeLanesExpanded());
+		QVERIFY(trackB->takeLanesExpanded());
+		QVERIFY(!trackC->takeLanesExpanded());
+
+		// 4. Linked Solo across Group 1 (Track C unaffected)
+		trackA->setSoloTakeLane(1);
+		QCOMPARE(trackA->soloTakeLane(), 1);
+		QCOMPARE(trackB->soloTakeLane(), 1);
+		QCOMPARE(trackC->soloTakeLane(), -1);
+		QCOMPARE(trackA->activeAudibleTakeLane(), 1);
+
+		// 5. Phase-locked swipe comping from Take 2 on Bar 1..2 syncs Track B too
+		SampleClip* compA = trackA->compRegionFromTake(2, TimePos(0), TimePos(DefaultTicksPerBar));
+		QVERIFY(compA != nullptr);
+		QCOMPARE(compA->takeLane(), 0);
+		QVERIFY(trackA->hasCompLaneClips());
+		QVERIFY(trackB->hasCompLaneClips());
+		QVERIFY(!trackC->hasCompLaneClips());
+
+		// 6. 1-click useWholeTakeLane(1) clears solo and promotes Take 1 to Lane 0 on both A & B
+		SampleClip* wholeA = trackA->useWholeTakeLane(1);
+		QVERIFY(wholeA != nullptr);
+		QCOMPARE(trackA->soloTakeLane(), -1);
+		QCOMPARE(trackB->soloTakeLane(), -1);
+		QCOMPARE(trackA->activeAudibleTakeLane(), 0);
+		QCOMPARE(trackB->activeAudibleTakeLane(), 0);
+
+		// 7. XML save/load round-trip preserves comp_group
+		QDomDocument doc;
+		QDomElement el = doc.createElement("sampletrack");
+		trackA->saveTrackSpecificSettings(doc, el, false);
+		QCOMPARE(el.attribute("comp_group").toInt(), 1);
+		auto* trackRestored = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(trackRestored != nullptr);
+		trackRestored->loadTrackSpecificSettings(el);
+		QCOMPARE(trackRestored->compGroup(), 1);
+		// Remove restored track from group before flatten test
+		trackRestored->setCompGroup(0);
+
+		// 8. Flatten Comp removes all takes (lane > 0) and collapses lanes on both A & B
+		trackA->flattenComp();
+		QCOMPARE(trackA->numTakeLanes(), 0);
+		QCOMPARE(trackB->numTakeLanes(), 0);
+		QVERIFY(trackA->hasCompLaneClips());
+		QVERIFY(trackB->hasCompLaneClips());
+		QVERIFY(!trackA->takeLanesExpanded());
+		QVERIFY(!trackB->takeLanesExpanded());
+		// Track C was ungrouped, so its Take 1 is untouched
+		QCOMPARE(trackC->numTakeLanes(), 1);
+	}
 };
 
 QTEST_GUILESS_MAIN(AudioRecorderTest)

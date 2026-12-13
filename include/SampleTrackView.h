@@ -96,6 +96,8 @@ private slots:
 
 
 private:
+	void rebuildTakeLaneHeaders();
+
 	SampleTrackWindow * m_window;
 	MixerChannelLcdSpinBox* m_mixerChannelNumber;
 	Knob * m_volumeKnob;
@@ -105,6 +107,7 @@ private:
 	QToolButton* m_monitorButton = nullptr;
 	QToolButton* m_takeLanesButton = nullptr;
 	QToolButton* m_autoLanesButton = nullptr;
+	QWidget* m_takeLanesHeaderContainer = nullptr;
 
 	TrackLabelButton * m_tlb;
 

@@ -110,25 +110,47 @@ public:
 	BoolModel* autoCrossfadeModel() { return &m_autoCrossfadeModel; }
 	void updateAutoCrossfades();
 
-	// ---- Take Lanes & Swipe Comping ----
+	// ---- Take Lanes, Swipe Comping & Multi-Track Comp Groups ----
+	static constexpr int kMaxCompGroups = 4;
+
 	bool takeLanesExpanded() const noexcept { return m_takeLanesExpanded; }
-	void setTakeLanesExpanded(bool expanded);
+	void setTakeLanesExpanded(bool expanded, bool syncGroup = true);
 	int numTakeLanes() const;
+	bool hasCompLaneClips() const;
+	int activeAudibleTakeLane() const;
 	int soloTakeLane() const noexcept { return m_soloTakeLane; }
-	void setSoloTakeLane(int lane);
+	void setSoloTakeLane(int lane, bool syncGroup = true);
+
+	//! Multi-track comp group (0 = ungrouped, 1..4 = linked group).
+	int compGroup() const noexcept { return m_compGroup; }
+	void setCompGroup(int group);
+	std::vector<SampleTrack*> compGroupPeers() const;
 
 	//! Add a WAV file clip onto a specific take lane (lane < 0 assigns next available take lane >= 1).
 	SampleClip* addTakeClip(const QString& wavPath, const TimePos& pos, int lane = -1);
 
+	//! Promote an entire take lane (> 0) into Lane 0 (Main Comp Lane).
+	SampleClip* useWholeTakeLane(int takeLane, bool syncGroup = true);
+
 	//! Swipe-comp a region [start, end) from takeLane (> 0) into Lane 0 (Main Comp Lane),
 	//! splitting/trimming overlapping Lane 0 clips and applying automatic crossfades at splice points.
-	SampleClip* compRegionFromTake(int takeLane, const TimePos& start, const TimePos& end, tick_t crossfadePadTicks = 6);
+	SampleClip* compRegionFromTake(
+		int takeLane,
+		const TimePos& start,
+		const TimePos& end,
+		tick_t crossfadePadTicks = 6,
+		bool syncGroup = true);
+
+	//! Commit the active comp lane (promoting activeAudibleTakeLane if Lane 0 is empty)
+	//! and remove all unused take lanes (> 0).
+	void flattenComp(bool syncGroup = true);
 
 signals:
 	void playingChanged();
 	void recordArmedChanged(bool armed);
 	void monitorInputChanged(bool monitor);
 	void takeLanesChanged();
+	void compGroupChanged(int group);
 
 public slots:
 	void updateClips();
@@ -147,6 +169,7 @@ private:
 	bool m_isPlaying;
 	bool m_takeLanesExpanded = false;
 	int m_soloTakeLane = -1;
+	int m_compGroup = 0;
 	bool m_updatingCrossfades = false;
 	tick_t m_lastPatternTick = -1;
 	int m_lastPatternClipNum = -1;

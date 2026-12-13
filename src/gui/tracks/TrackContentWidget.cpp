@@ -171,6 +171,26 @@ void TrackContentWidget::updateBackground()
 		}
 	}
 
+	// Draw subtle Comp Lane tint + alternating Take Lane shading & horizontal dividers when expanded
+	if (auto* st = dynamic_cast<SampleTrack*>(getTrack()); st && st->takeLanesExpanded() && st->numTakeLanes() > 0)
+	{
+		constexpr int kLaneHeight = 32;
+		const int numLanes = 1 + st->numTakeLanes();
+		// Row 0 = Comp Lane subtle cyan tint
+		pmp.fillRect(0, 0, w * 2, kLaneHeight, QColor(14, 165, 233, 18));
+		for (int lane = 1; lane < numLanes; ++lane)
+		{
+			const int y = lane * kLaneHeight;
+			if (lane % 2 == 1)
+			{
+				pmp.fillRect(0, y, w * 2, kLaneHeight, QColor(0, 0, 0, 28));
+			}
+			// Crisp horizontal lane separator
+			pmp.setPen(QPen(lane == 1 ? QColor(56, 189, 248, 120) : QColor(71, 85, 105, 110), 1));
+			pmp.drawLine(0, y, w * 2, y);
+		}
+	}
+
 	// draw horizontal line
 	pmp.setPen( QPen( horizontalColor(), horizontalWidth() ) );
 	pmp.drawLine(0, h - (horizontalWidth() + 1) / 2, w * 2, h - (horizontalWidth() + 1) / 2);
@@ -216,6 +236,7 @@ void TrackContentWidget::update()
 	const int takeCount = st ? st->numTakeLanes() : 0;
 	const bool takeLanesActive = (takeCount > 0);
 	const bool expanded = st && st->takeLanesExpanded() && takeLanesActive;
+	const int activeLane = takeLanesActive ? st->activeAudibleTakeLane() : 0;
 	constexpr int kLaneHeight = 32;
 
 	for (const auto& clipView : m_clipViews)
@@ -226,8 +247,16 @@ void TrackContentWidget::update()
 			{
 				const int lane = sc->takeLane();
 				clipView->setFixedHeight(kLaneHeight - 2);
-				clipView->move(clipView->x(), lane * kLaneHeight + 1);
-				clipView->setVisible(lane == 0 || expanded);
+				if (expanded)
+				{
+					clipView->move(clipView->x(), lane * kLaneHeight + 1);
+					clipView->setVisible(true);
+				}
+				else
+				{
+					clipView->move(clipView->x(), 1);
+					clipView->setVisible(lane == activeLane);
+				}
 				clipView->update();
 				continue;
 			}
@@ -274,6 +303,7 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 	const int takeCount = st ? st->numTakeLanes() : 0;
 	const bool takeLanesActive = (takeCount > 0);
 	const bool expanded = st && st->takeLanesExpanded() && takeLanesActive;
+	const int collapsedVisibleLane = st ? st->activeAudibleTakeLane() : 0;
 	constexpr int kLaneHeight = 32;
 
 	setUpdatesEnabled(false);
@@ -287,8 +317,18 @@ void TrackContentWidget::changePosition( const TimePos & newPos )
 			if (auto* sc = dynamic_cast<SampleClip*>(clip))
 			{
 				const int lane = sc->takeLane();
-				clipView->move(xPos, lane * kLaneHeight + 1);
-				clipView->setVisible(lane == 0 || expanded);
+				clipView->setFixedHeight(kLaneHeight - 2);
+				if (expanded)
+				{
+					clipView->move(xPos, lane * kLaneHeight + 1);
+					clipView->setVisible(true);
+				}
+				else
+				{
+					const bool showInMainRow = (lane == collapsedVisibleLane);
+					clipView->move(xPos, 1);
+					clipView->setVisible(showInMainRow);
+				}
 				continue;
 			}
 		}

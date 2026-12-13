@@ -290,6 +290,7 @@ void SampleTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& this
 	m_monitorInputModel.saveSettings(doc, thisElem, "rec_monitor");
 	m_autoCrossfadeModel.saveSettings(doc, thisElem, "auto_crossfade");
 	if (m_takeLanesExpanded) { thisElem.setAttribute("take_lanes_expanded", "1"); }
+	if (m_compGroup > 0) { thisElem.setAttribute("comp_group", m_compGroup); }
 }
 
 
@@ -318,8 +319,11 @@ void SampleTrack::loadTrackSpecificSettings(const QDomElement & thisElem)
 	if (thisElem.hasAttribute("rec_monitor")) { m_monitorInputModel.loadSettings(thisElem, "rec_monitor"); }
 	if (thisElem.hasAttribute("auto_crossfade")) { m_autoCrossfadeModel.loadSettings(thisElem, "auto_crossfade"); }
 	m_takeLanesExpanded = thisElem.attribute("take_lanes_expanded", "0").toInt() != 0;
+	m_compGroup = std::clamp(thisElem.attribute("comp_group", "0").toInt(), 0, kMaxCompGroups);
 	updateLiveInputMonitoring();
 	updateAutoCrossfades();
+	emit compGroupChanged(m_compGroup);
+	emit takeLanesChanged();
 }
 
 
@@ -453,11 +457,23 @@ void SampleTrack::updateAutoCrossfades()
 	m_updatingCrossfades = false;
 }
 
-void SampleTrack::setTakeLanesExpanded(bool expanded)
+void SampleTrack::setTakeLanesExpanded(bool expanded, bool syncGroup)
 {
-	if (m_takeLanesExpanded == expanded) { return; }
-	m_takeLanesExpanded = expanded;
-	emit takeLanesChanged();
+	if (m_takeLanesExpanded != expanded)
+	{
+		m_takeLanesExpanded = expanded;
+		emit takeLanesChanged();
+	}
+	if (syncGroup && m_compGroup > 0)
+	{
+		for (SampleTrack* peer : compGroupPeers())
+		{
+			if (peer && peer != this)
+			{
+				peer->setTakeLanesExpanded(expanded, false);
+			}
+		}
+	}
 }
 
 int SampleTrack::numTakeLanes() const
@@ -473,18 +489,87 @@ int SampleTrack::numTakeLanes() const
 	return maxLane;
 }
 
-void SampleTrack::setSoloTakeLane(int lane)
+bool SampleTrack::hasCompLaneClips() const
+{
+	for (const Clip* c : getClips())
+	{
+		if (const auto* sc = dynamic_cast<const SampleClip*>(c); sc && sc->takeLane() == 0)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+int SampleTrack::activeAudibleTakeLane() const
+{
+	if (m_soloTakeLane >= 0) { return m_soloTakeLane; }
+	const int maxLane = numTakeLanes();
+	if (maxLane == 0) { return 0; }
+	return hasCompLaneClips() ? 0 : maxLane;
+}
+
+void SampleTrack::setSoloTakeLane(int lane, bool syncGroup)
 {
 	const int clamped = lane < 0 ? -1 : std::clamp(lane, 0, 32);
-	if (m_soloTakeLane == clamped) { return; }
-	m_soloTakeLane = clamped;
-	updateClips();
-	emit takeLanesChanged();
+	if (m_soloTakeLane != clamped)
+	{
+		m_soloTakeLane = clamped;
+		updateClips();
+		emit takeLanesChanged();
+	}
+	if (syncGroup && m_compGroup > 0)
+	{
+		for (SampleTrack* peer : compGroupPeers())
+		{
+			if (peer && peer != this)
+			{
+				peer->setSoloTakeLane(clamped, false);
+			}
+		}
+	}
+}
+
+void SampleTrack::setCompGroup(int group)
+{
+	const int clamped = std::clamp(group, 0, kMaxCompGroups);
+	if (m_compGroup == clamped) { return; }
+	m_compGroup = clamped;
+	emit compGroupChanged(m_compGroup);
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+std::vector<SampleTrack*> SampleTrack::compGroupPeers() const
+{
+	std::vector<SampleTrack*> peers;
+	if (m_compGroup <= 0) { return peers; }
+	const TrackContainer* tc = trackContainer();
+	if (!tc) { return peers; }
+	for (Track* t : tc->tracks())
+	{
+		if (auto* st = dynamic_cast<SampleTrack*>(t); st && st->compGroup() == m_compGroup)
+		{
+			peers.push_back(st);
+		}
+	}
+	return peers;
 }
 
 SampleClip* SampleTrack::addTakeClip(const QString& wavPath, const TimePos& pos, int lane)
 {
-	const int targetLane = lane >= 0 ? lane : (numTakeLanes() + 1);
+	int targetLane = lane;
+	if (targetLane < 0)
+	{
+		int baseMax = numTakeLanes();
+		if (m_compGroup > 0)
+		{
+			for (SampleTrack* peer : compGroupPeers())
+			{
+				if (peer) { baseMax = std::max(baseMax, peer->numTakeLanes()); }
+			}
+		}
+		targetLane = baseMax + 1;
+	}
 	auto* clip = dynamic_cast<SampleClip*>(createClip(pos));
 	if (!clip) { return nullptr; }
 	clip->setSampleFile(wavPath);
@@ -494,8 +579,97 @@ SampleClip* SampleTrack::addTakeClip(const QString& wavPath, const TimePos& pos,
 	return clip;
 }
 
+SampleClip* SampleTrack::useWholeTakeLane(int takeLane, bool syncGroup)
+{
+	if (takeLane <= 0) { return nullptr; }
+
+	tick_t minStart = std::numeric_limits<tick_t>::max();
+	tick_t maxEnd = 0;
+	for (int i = 0; i < numOfClips(); ++i)
+	{
+		auto* sc = dynamic_cast<SampleClip*>(getClip(i));
+		if (!sc || sc->takeLane() != takeLane || sc->sample().sampleSize() == 0) { continue; }
+		minStart = std::min(minStart, sc->startPosition().getTicks());
+		maxEnd = std::max(maxEnd, sc->endPosition().getTicks());
+	}
+
+	SampleClip* promoted = nullptr;
+	if (maxEnd > minStart)
+	{
+		// Clear solo so user hears their newly promoted Lane 0 comp immediately
+		if (m_soloTakeLane >= 0) { m_soloTakeLane = -1; }
+		promoted = compRegionFromTake(takeLane, TimePos(minStart), TimePos(maxEnd), 0, false);
+	}
+
+	if (syncGroup && m_compGroup > 0)
+	{
+		for (SampleTrack* peer : compGroupPeers())
+		{
+			if (peer && peer != this)
+			{
+				peer->useWholeTakeLane(takeLane, false);
+			}
+		}
+	}
+	return promoted;
+}
+
+void SampleTrack::flattenComp(bool syncGroup)
+{
+	const int takeCount = numTakeLanes();
+	if (takeCount > 0)
+	{
+		if (!hasCompLaneClips())
+		{
+			const int activeLane = activeAudibleTakeLane();
+			if (activeLane > 0)
+			{
+				useWholeTakeLane(activeLane, false);
+			}
+		}
+
+		std::vector<SampleClip*> toDelete;
+		for (int i = 0; i < numOfClips(); ++i)
+		{
+			if (auto* sc = dynamic_cast<SampleClip*>(getClip(i)); sc && sc->takeLane() > 0)
+			{
+				toDelete.push_back(sc);
+			}
+		}
+
+		if (!toDelete.empty())
+		{
+			AudioEngine* ae = Engine::audioEngine();
+			if (ae) { ae->requestChangeInModel(); }
+			for (SampleClip* sc : toDelete)
+			{
+				delete sc;
+			}
+			if (ae) { ae->doneChangeInModel(); }
+		}
+
+		m_soloTakeLane = -1;
+		m_takeLanesExpanded = false;
+		updateClips();
+		updateAutoCrossfades();
+		emit takeLanesChanged();
+		if (Song* song = Engine::getSong()) { song->setModified(); }
+	}
+
+	if (syncGroup && m_compGroup > 0)
+	{
+		for (SampleTrack* peer : compGroupPeers())
+		{
+			if (peer && peer != this)
+			{
+				peer->flattenComp(false);
+			}
+		}
+	}
+}
+
 SampleClip* SampleTrack::compRegionFromTake(
-	int takeLane, const TimePos& start, const TimePos& end, tick_t crossfadePadTicks)
+	int takeLane, const TimePos& start, const TimePos& end, tick_t crossfadePadTicks, bool syncGroup)
 {
 	const tick_t selStart = start.getTicks();
 	const tick_t selEnd = end.getTicks();
@@ -671,6 +845,17 @@ SampleClip* SampleTrack::compRegionFromTake(
 	updateAutoCrossfades();
 	emit takeLanesChanged();
 	if (Song* song = Engine::getSong()) { song->setModified(); }
+
+	if (syncGroup && m_compGroup > 0)
+	{
+		for (SampleTrack* peer : compGroupPeers())
+		{
+			if (peer && peer != this)
+			{
+				peer->compRegionFromTake(takeLane, start, end, crossfadePadTicks, false);
+			}
+		}
+	}
 	return compClip;
 }
 

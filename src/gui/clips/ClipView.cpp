@@ -103,7 +103,8 @@ ClipView::ClipView( Clip * clip,
 	move( 0, 0 );
 	show();
 
-	setFixedHeight( tv->getTrackContentWidget()->height() - 1);
+	const int tcH = tv->getTrackContentWidget()->height();
+	setFixedHeight(tcH > 40 ? 30 : std::max(1, tcH - 1));
 	setAcceptDrops( true );
 	setMouseTracking( true );
 
