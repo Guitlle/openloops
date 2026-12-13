@@ -852,6 +852,19 @@ INSTALL(FILES
 	"${CMAKE_SOURCE_DIR}/LICENSE.txt"
 	"${CMAKE_SOURCE_DIR}/THIRD_PARTY_LICENSES.md"
 	DESTINATION "${DATA_DIR}/openloops/licenses")
+
+# Optional bundled release content (CLAP synths, companion factory data, default SoundFont)
+set(OPENLOOPS_BUNDLED_CONTENT_DIR "" CACHE PATH
+	"Optional directory of pre-fetched bundled content (clap/, bundled-share/, soundfonts/, licenses/) to install into release packages")
+if(OPENLOOPS_BUNDLED_CONTENT_DIR AND EXISTS "${OPENLOOPS_BUNDLED_CONTENT_DIR}")
+	foreach(_bundle_sub clap bundled-share soundfonts licenses)
+		if(EXISTS "${OPENLOOPS_BUNDLED_CONTENT_DIR}/${_bundle_sub}")
+			install(DIRECTORY "${OPENLOOPS_BUNDLED_CONTENT_DIR}/${_bundle_sub}"
+				DESTINATION "${DATA_DIR}/openloops"
+				USE_SOURCE_PERMISSIONS)
+		endif()
+	endforeach()
+endif()
 IF(NOT WIN32)
 	INSTALL(CODE "
 		file(MAKE_DIRECTORY \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${BIN_DIR}\")

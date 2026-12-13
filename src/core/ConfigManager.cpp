@@ -276,6 +276,50 @@ void ConfigManager::setSF2File(const QString & sf2File)
 #endif
 }
 
+#ifdef LMMS_HAVE_FLUIDSYNTH
+QString ConfigManager::bundledSF2File() const
+{
+	QStringList dirs;
+	if (QCoreApplication::instance())
+	{
+		const QString appDir = QCoreApplication::applicationDirPath();
+		dirs << (appDir + QStringLiteral("/../share/openloops/soundfonts"))
+			 << (appDir + QStringLiteral("/../share/lmms/openloops/soundfonts"));
+	}
+	dirs << (m_dataDir + QStringLiteral("openloops/soundfonts"))
+		 << (m_dataDir + QStringLiteral("soundfonts"));
+
+	for (const QString& dirPath : dirs)
+	{
+		const QDir dir(dirPath);
+		if (!dir.exists()) { continue; }
+		// Prefer FluidR3Mono_GM.sf3 when present, otherwise any bundled .sf3 / .sf2
+		const QString preferred = dir.filePath(QStringLiteral("FluidR3Mono_GM.sf3"));
+		if (QFileInfo::exists(preferred)) { return QFileInfo(preferred).canonicalFilePath(); }
+
+		const QStringList candidates = dir.entryList(
+			{QStringLiteral("*.sf3"), QStringLiteral("*.sf2")},
+			QDir::Files | QDir::Readable,
+			QDir::Name);
+		if (!candidates.isEmpty())
+		{
+			return QFileInfo(dir.filePath(candidates.first())).canonicalFilePath();
+		}
+	}
+	return {};
+}
+
+QString ConfigManager::effectiveSF2File() const
+{
+	if (!m_sf2File.isEmpty() && QFileInfo::exists(m_sf2File))
+	{
+		return m_sf2File;
+	}
+	const QString bundled = bundledSF2File();
+	return !bundled.isEmpty() ? bundled : m_sf2File;
+}
+#endif
+
 
 
 

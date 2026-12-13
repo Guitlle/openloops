@@ -58,13 +58,20 @@ jobs:
             desktop-file-utils \
             file \
             python3 \
-            patchelf
+            patchelf \
+            unzip
+
+      - name: Fetch Bundled Release Synths & GM SoundFont (Dexed, OB-Xf, FluidR3Mono_GM.sf3)
+        run: |
+          chmod +x scripts/fetch-bundled-content.sh
+          scripts/fetch-bundled-content.sh "${PWD}/build-bundled-content"
 
       - name: Configure Release Build (CMake + Ninja)
         run: |
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX=/usr
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DOPENLOOPS_BUNDLED_CONTENT_DIR="${PWD}/build-bundled-content"
 
       - name: Build OpenLoops Studio & Tests
         run: cmake --build build -j"$(nproc)"

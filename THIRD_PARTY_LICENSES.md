@@ -51,3 +51,14 @@ SOFTWARE.
 * **ReverbSC / Soundpipe FDN Reverb** — Algorithm by Sean Costello, C implementation by Paul Batchelor (`plugins/ReverbSC/`).
 * **CLAP Audio Plugin API** — Copyright (c) 2021-present Alexandre Bique & CLAP contributors (<https://github.com/free-audio/clap>), MIT License.
 * **HIIR Oversampling Library** — Copyright (c) Laurent de Soras, WTFPL.
+
+---
+
+## Bundled Release Instruments & SoundFont
+
+Official OpenLoops Studio Linux release archives (AppImage & `.tar.gz`) bundle the following unmodified third-party open-source instruments and SoundFont for out-of-the-box playability:
+
+* **Dexed** (`Dexed.clap`) — 6-operator Yamaha DX7 FM synthesizer by Pascal Gauthier & contributors (<https://github.com/asb2m10/dexed>), licensed under **GPL-3.0**.
+* **OB-Xf** (`OB-Xf.clap` + factory patches/themes) — Oberheim OB-X analog synthesizer emulation maintained by the Surge Synth Team (<https://github.com/surge-synthesizer/OB-Xf>), licensed under **GPL-3.0**.
+* **FluidR3Mono_GM.sf3** — General MIDI SoundFont (Ogg Vorbis SF3 compressed from FluidR3_GM by Frank Wen, distributed via MuseScore <https://github.com/musescore/MuseScore>), licensed under the **MIT License**.
+

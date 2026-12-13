@@ -147,6 +147,10 @@ public:
 	{
 		return m_sf2File;
 	}
+	//! Bundled GM SoundFont installed alongside OpenLoops (e.g. FluidR3Mono_GM.sf3), if present
+	QString bundledSF2File() const;
+	//! User-configured sf2File() if it exists, otherwise bundledSF2File()
+	QString effectiveSF2File() const;
 #endif
 
 #ifdef LMMS_HAVE_STK

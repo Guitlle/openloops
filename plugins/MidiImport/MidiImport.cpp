@@ -93,7 +93,7 @@ bool MidiImport::tryImport(TrackContainer* tc)
 	if (!openFile()) { return false; }
 
 #ifdef LMMS_HAVE_FLUIDSYNTH
-	if (gui::getGUI() != nullptr && ConfigManager::inst()->sf2File().isEmpty())
+	if (gui::getGUI() != nullptr && ConfigManager::inst()->effectiveSF2File().isEmpty())
 	{
 		QMessageBox::information(gui::getGUI()->mainWindow(),
 			tr("Setup incomplete"),
@@ -210,7 +210,7 @@ public:
 			if (it_inst)
 			{
 				isSF2 = true;
-				it_inst->loadFile(ConfigManager::inst()->sf2File());
+				it_inst->loadFile(ConfigManager::inst()->effectiveSF2File());
 
 				auto bank = it_inst->childModel("bank");
 				assert(bank != nullptr);

@@ -19,6 +19,7 @@
 #include <cstring>
 #include <unordered_set>
 
+#include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QDirIterator>
@@ -80,6 +81,23 @@ QStringList ClapManager::defaultSearchPaths()
 #else
 	paths.append(home + "/.clap");
 	paths.append(home + "/.local/share/openloops/clap");
+	if (QCoreApplication::instance())
+	{
+		const QString appDir = QCoreApplication::applicationDirPath();
+		const QStringList bundledDirs{
+			appDir + QStringLiteral("/../share/openloops/clap"),
+			appDir + QStringLiteral("/../share/lmms/openloops/clap"),
+		};
+		for (const QString& d : bundledDirs)
+		{
+			if (QDir(d).exists()) { paths.append(QFileInfo(d).canonicalFilePath()); }
+		}
+	}
+	if (auto* cfg = ConfigManager::inst())
+	{
+		const QString dataClap = cfg->dataDir() + QStringLiteral("openloops/clap");
+		if (QDir(dataClap).exists()) { paths.append(QFileInfo(dataClap).canonicalFilePath()); }
+	}
 	paths.append("/usr/lib/clap");
 	paths.append("/usr/local/lib/clap");
 #endif
@@ -87,6 +105,64 @@ QStringList ClapManager::defaultSearchPaths()
 	paths.removeDuplicates();
 	return paths;
 }
+
+namespace
+{
+
+void copyDirMissingFiles(const QString& srcDir, const QString& dstDir)
+{
+	QDir().mkpath(dstDir);
+	const QDir src(srcDir);
+	QDirIterator it(srcDir, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+	while (it.hasNext())
+	{
+		const QString srcFile = it.next();
+		const QString rel = src.relativeFilePath(srcFile);
+		const QString dstFile = dstDir + QLatin1Char('/') + rel;
+		if (QFileInfo::exists(dstFile)) { continue; }
+		QDir().mkpath(QFileInfo(dstFile).absolutePath());
+		QFile::copy(srcFile, dstFile);
+	}
+}
+
+void seedBundledCompanionData()
+{
+#if !defined(_WIN32) && !defined(__APPLE__)
+	QStringList bundleRoots;
+	if (QCoreApplication::instance())
+	{
+		const QString appDir = QCoreApplication::applicationDirPath();
+		bundleRoots << (appDir + QStringLiteral("/../share/openloops/bundled-share"))
+					<< (appDir + QStringLiteral("/../share/lmms/openloops/bundled-share"));
+	}
+	if (auto* cfg = ConfigManager::inst())
+	{
+		bundleRoots << (cfg->dataDir() + QStringLiteral("openloops/bundled-share"));
+	}
+
+	const QString localShareRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+	if (localShareRoot.isEmpty()) { return; }
+
+	for (const QString& root : bundleRoots)
+	{
+		const QDir rootDir(root);
+		if (!rootDir.exists()) { continue; }
+		for (const QString& entry : rootDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+		{
+			const QString srcSub = rootDir.filePath(entry);
+			const QString dstSub = localShareRoot + QLatin1Char('/') + entry;
+			// Only seed once if the user doesn't already have this vendor/plugin folder installed
+			if (!QDir(dstSub).exists())
+			{
+				copyDirMissingFiles(srcSub, dstSub);
+			}
+		}
+		break;
+	}
+#endif
+}
+
+} // namespace
 
 void ClapManager::addSearchPath(const QString& dirPath)
 {
@@ -105,6 +181,7 @@ void ClapManager::clear()
 
 void ClapManager::scanPlugins()
 {
+	seedBundledCompanionData();
 	m_batchScanning = true;
 	m_presetCache.clear();
 	for (const QString& dirPath : m_searchPaths)

@@ -193,7 +193,7 @@ Sf2Instrument::Sf2Instrument( InstrumentTrack * _instrument_track ) :
 	// but we don't need that when loading a project/preset/preview
 	if (!Engine::getSong()->isLoadingProject() && !instrumentTrack()->isPreviewMode())
 	{
-		loadFile(ConfigManager::inst()->sf2File());
+		loadFile(ConfigManager::inst()->effectiveSF2File());
 	}
 
 	connect( &m_bankNum, SIGNAL( dataChanged() ), this, SLOT( updatePatch() ) );
@@ -398,8 +398,20 @@ void Sf2Instrument::openFile( const QString & _sf2File, bool updateTrackName )
 {
 	emit fileLoading();
 
-	const auto filePath = PathUtil::toAbsolute(_sf2File).toStdString();
-	QString relativePath = PathUtil::toShortestRelative( _sf2File );
+	QString resolvedInput = _sf2File;
+	QString absPath = PathUtil::toAbsolute(resolvedInput);
+	if (!QFileInfo::exists(absPath))
+	{
+		const QString bundled = ConfigManager::inst()->bundledSF2File();
+		if (!bundled.isEmpty()
+			&& QFileInfo(resolvedInput).fileName().compare(QFileInfo(bundled).fileName(), Qt::CaseInsensitive) == 0)
+		{
+			resolvedInput = bundled;
+			absPath = bundled;
+		}
+	}
+	const auto filePath = absPath.toStdString();
+	QString relativePath = PathUtil::toShortestRelative(resolvedInput);
 
 	// free the soundfont if one is selected
 	freeFont();
