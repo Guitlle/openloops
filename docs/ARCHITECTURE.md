@@ -23,11 +23,21 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ```
 
-### Running the Headless CTest Suite (36 Suites)
+### Running the Headless CTest Suite (37 Suites)
 Every core subsystem and modern built-in plugin has automated offline DSP, XML round-trip, and headless Qt `offscreen` GUI verification:
 
 ```bash
 QT_QPA_PLATFORM=offscreen ctest --test-dir build/tests --output-on-failure
+```
+
+### Clang 20 RealtimeSanitizer (`-DWANT_RTSAN=ON`) DSP Verification
+OpenLoops Studio verifies that its pure-DSP engines (`AudioTools`, `SoftClipper`, `Limiter`, `AutoFilter`, `ChorusFlanger`, `GrooveShaper`, `LoFiColor`, `NoiseGate`, `DeEsser`, `TransientShaper`, `StereoUtility`, `Tuner`) perform **zero heap allocations, locks, or blocking syscalls** on the audio thread via Clang 20's RealtimeSanitizer (`[[clang::nonblocking]]` / `LMMS_NONBLOCKING`), run automatically in CI (`clang20-rtsan` job in `.github/workflows/ci.yml`):
+
+```bash
+cmake -B build-rtsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DWANT_RTSAN=ON
+cmake --build build-rtsan --target RtsanDspTest -j"$(nproc)"
+QT_QPA_PLATFORM=offscreen ./build-rtsan/tests/RtsanDspTest
 ```
 
 ### On-Demand Live Network E2E Tests (`tests/e2e/`)

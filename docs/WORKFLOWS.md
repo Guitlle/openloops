@@ -20,10 +20,25 @@ OpenLoops Studio uses a lock-free ring buffer (`AudioRecorder`) to stream audio 
    * **Auto Punch-In/Out & Latency Compensation:** Punch in/out cleanly over a loop/selection range with automatic round-trip latency compensation.
 4. Click **Record** (`Ctrl+R`) to start (the armed track automatically mutes existing clips while capturing to prevent bleed, restoring automatically when stopped) and **Stop** to finalize the WAV and place a `SampleClip` on the armed track.
 
-### Multi-Take Comping, Take Lanes & Retrospective Capture
-* **Split Take & Loop Auto-Take Lanes:** While recording (or looping a bar range), OpenLoops can automatically file each pass into numbered **Take Lanes** with zero dropout, and apply **Automatic Crossfades** on overlapping clips.
-* **Swipe Comping:** Expand Take Lanes on any `SampleTrack` (or run `openloops-cli comp swipe`) to promote the best phrases onto Lane 0 with automatic crossfades.
-* **Retrospective Audio Capture:** Even if you forgot to hit Record, dump the rolling input buffer (`openloops-cli record dump-retro --seconds 20`) straight onto a `SampleTrack` clip.
+### Multi-Take Comping, Take Lanes & Multi-Track Comp Groups
+
+![Take Lanes and Multi-Track Comp Groups](images/takes_comp_groups.png)
+
+When recording multiple passes on a `SampleTrack` (via **Split Take**, loop recording, or `addTakeClip`), each pass is stored on its own numbered **Take Lane** (`Take 1`, `Take 2`, `Take 3`…) underneath the top **Comp Lane (Lane 0)**:
+
+1. **Collapsed Track View:** Even before you promote clips to the Comp Lane, the collapsed track automatically displays and plays your active audible take (the latest take, or whichever take is soloed) with a **`T<N>`** badge on the track header so the track is never blank.
+2. **Expanding Take Lanes (`T<N>`):** Click the **`T<N>`** button on the track header to expand pixel-aligned 32 px sub-lanes underneath the cyan-tinted **Comp Lane (Row 0)**. Each take row shows:
+   * **`Take N` / `Take N ★`:** Highlights the currently active audible take with a cyan left accent bar.
+   * **`Use`:** One-click promotion of that entire take onto the Comp Lane (Row 0), clearing any active Solo so you immediately hear your promoted comp.
+   * **`S` (Solo):** Audition an individual take lane without altering your comp.
+   * **`Flat` (Flatten Comp):** Commits the Comp Lane (Row 0) as the track's final audio, removes all unused take lanes, and collapses the track cleanly.
+3. **Swipe Comping & Auto-Crossfades:** Drag/swipe regions from any take lane (or run `openloops-cli comp swipe`) to assemble the best phrases onto Row 0 with automatic zero-click crossfades at every edit boundary.
+4. **Multi-Track Comp Groups (`G1..G4`):** Recording multi-mic drums, stereo acoustic guitar, or vocal doubles? Click the **`G`** pill on Row 1 of each track and assign them to the same color-coded Comp Group (**`G1`–`G4`**, persisted in `.olp`). All tracks in a group stay 100% phase-locked:
+   * Clicking **`T<N>`** expands/collapses the entire group together.
+   * Clicking **`S`** solos the same take lane across every mic in the group.
+   * Clicking **`Use`** or swipe-comping any region promotes the exact same take and time range across all grouped tracks simultaneously.
+   * Clicking **`Flat`** flattens and cleans up the entire group in one click.
+5. **Retrospective Audio Capture:** Even if you forgot to hit Record, dump the rolling input buffer (`openloops-cli record dump-retro --seconds 20`) straight onto a `SampleTrack` clip.
 
 ---
 
@@ -63,11 +78,14 @@ Built-in Waveform Similarity Overlap-Add (WSOLA) engine lets you warp audio clip
 
 ---
 
-## 3. Automation Workflows (Tier 1 & Tier 2)
+## 3. Automation Workflows (Collapsible Lanes, Live Recording & Power Tools)
 
-### Tier 1 — Fast Creation & Inline Editing
-* **1-Click Automation Clip:** Right-click any automatable knob, fader, or switch → **Create Automation Clip** to spawn a linked `AutomationClip` directly in the Song Editor. Double-click any `AutomationClip` block to open it directly in the **Automation Editor**.
-* **CLAP Last-Tweaked Capture:** Move any parameter inside a CLAP plugin UI, then create an automation clip for the last-tweaked CLAP parameter without digging through parameter lists.
+![Collapsible Inline Automation Lanes](images/automation_lanes.png)
+
+### Tier 1 — Collapsible Lanes, Fast Creation & Live Recording
+* **Collapsible Inline Automation Lanes (`A`):** Click the **`A`** button on any Song or Pattern track header (or right-click any knob/fader → **Create Automation Clip**) to expand dedicated inline automation lanes right beneath their owning track instead of cluttering the bottom of the arrangement.
+* **Live Automation Recording (`●A` — Touch / Latch):** Toggle **`●A`** in the Song Editor toolbar (and pick `Touch` or `Latch` mode) to record live knob/fader movements directly into automation lanes using your mouse, keyboard, or mapped hardware MIDI controller.
+* **CLAP / VST3 Last-Tweaked Capture:** Move any parameter inside a CLAP or VST3 plugin UI, then click **`+Last`** in the Song Editor toolbar to create an automation lane for the last-tweaked parameter immediately.
 * **Per-Segment Curve Bending & Segment Drag:** Drag any segment vertically to shift both endpoints together, or drag the tension handle between two nodes to bend curves smoothly (exponential, logarithmic, S-curve, or linear) with 60 fps rendering and a live HUD value pill readout.
 * **Inline Song Editor Editing:** Edit nodes and segment curves directly inside `AutomationClip` blocks in the Song Editor timeline without switching windows.
 
@@ -125,14 +143,20 @@ Click the **`MOD`** pill in the top bar of any Instrument Track window (or progr
   * **Scroll wheel** over a control in Mapping Mode for ±5% (±1% with `Ctrl`) depth nudges, or **double-click** to unmap that modulator immediately. Right-click any modulated knob or fader → **Clear Modulations** to detach all routes cleanly.
 * **Live Modulation Overlays & Native `CLAP_EVENT_PARAM_MOD`:** Base knob needles and fader caps stay anchored to your editable base/automated value while glowing **cyan** (positive) and **amber** (negative) arcs/bars plus a bright live white dot show stacked modulation in real time. For CLAP plugins declaring `CLAP_PARAM_IS_MODULATABLE` (such as Surge XT, Vital, or Odin 2), OpenLoops forwards non-destructive **`CLAP_EVENT_PARAM_MOD`** directly so native plugin UIs render modulation rings natively — and tweaking a knob inside a native CLAP GUI during Mapping Mode auto-maps it immediately.
 
-### Song Editor & `.olp` Projects
-* **Default `.olp` Project Format:** OpenLoops Studio saves projects as `.olp` (storing modulators, MIDI FX chains, CLAP presets, Take Lanes, and per-pad DrumRack routing cleanly) while supporting one-way import of upstream LMMS `.mmp` / `.mmpz` projects.
+### Song Editor & Self-Contained `.olp` Project Bundles
+* **Self-Contained ZIP `.olp` Bundles:** Every `.olp` project is saved as a portable ZIP archive (`project.xml` + `media/` folder) that automatically bundles all referenced audio samples, recorded takes, and Loop Deck audio layers so projects open cleanly on any machine even if the original WAV files are moved or deleted.
+  * **Optional Custom SoundFonts (`.sf2`/`.sf3`):** In the Save dialog, check **"Include custom SoundFonts (.sf2/.sf3)"** to bundle third-party SoundFonts alongside your project while keeping factory/bundled SoundFonts excluded automatically.
+  * **CLI Bundling & Backward Compatibility:** Convert any existing project into a self-contained bundle with `openloops makebundle input.olp output.olp [--include-soundfonts]`. Legacy XML `.olp` and upstream LMMS `.mmp`/`.mmpz` files continue to load seamlessly.
 * **Clip Editing:** Copy, cut, paste, and duplicate clips; drag clip edges for free non-destructive trimming with hover handles.
 * **Track Freeze / Bounce-in-Place:** Open a track's gear menu → **Freeze Track** to render heavy instrument + FX chains offline via `TrackFreezer` into a companion `[FROZEN]` `SampleTrack` WAV clip and mute the live instrument. Click **Unfreeze Track** at any time to restore live editing (with optional WAV cleanup).
 
 ---
 
 ## 5. Mixer, Dedicated Pre-Capture `IN` Strip, Aux 3/4 Sidechaining & Automatic DAG PDC
+
+![Modern Responsive Dark Mixer Console](images/mixer_console.png)
+
+OpenLoops Studio features a unified, responsive dark **Mixer Console** (`F9` to toggle as a bottom drawer, or `Alt+4` for full-height `Mix` layout) where the pinned **`IN`** strip, **`Master`**, and all numbered channels share clean dark styling, responsive vertical faders, peak meters, and quick-access channel utilities.
 
 ### Dedicated Pre-Capture `IN` Strip & Live Monitor Pills
 OpenLoops Studio pins a dedicated **`IN`** channel strip on the far left of the Mixer (next to `Master`) so you can condition live microphone, guitar, or synth hardware input *before* it reaches Song recording, the Loop Deck, the Flow Ribbon, or live monitoring:
@@ -182,16 +206,26 @@ Open via **`Tools → Content & Plugin Manager...`**:
 
 ---
 
-## 7. Dockable & Tabbed Workspace, Layouts, Command Palette (`Ctrl+K`) & Live Telemetry
+## 7. Full-Width Main Stage, Bottom Mixer Drawer (`F9`), Exposé Overview (`F10`) & Command Palette (`Ctrl+K`)
 
-* **Dockable & Tabbed Studio Panels:** All core studio editors (`Song Editor`, `Mixer`, `Piano Roll`, `Pattern Editor`, `Loop Deck`, `Automation Editor`, `Undo History`, `Controller Rack`, `Project Notes`) run inside a native split-pane & tabbed workspace by default:
-  * **Drag to Split:** Drag any panel's slim title bar to the top, bottom, left, or right edge of another panel to split the workspace with a draggable divider.
-  * **Drag to Tab:** Drop a panel onto the center of another panel to stack them with a clean top tab bar (for example, `Piano Roll | Automation Editor`).
-  * **Float / Multi-Monitor:** Drag a panel outside the workspace, click its title-bar float button (`⧉`), or double-click its title bar to undock it onto another monitor; double-click or drag it back to re-dock.
-  * **In-App Floating Instrument & FX Overlays:** Opening any instrument or effect UI floats cleanly as an in-app overlay above your docked workspace and hides on close without disturbing your split layout or spawning stray OS windows.
-  * **Persistence & Reset:** Your custom dock layout saves automatically when exiting OpenLoops Studio and restores on next launch. Use **`View → Workspace Layout → Reset Workspace Layout`** (or `Ctrl+K → Reset Workspace Layout`) to restore the default `Arrange` layout, or uncheck **`Docked & Tabbed Panels`** anytime to switch back to classic MDI windows.
-* **Workspace Layout Presets:** Use the segmented toolbar switcher or **`View → Workspace Layout`** to apply a clean split/tab layout in one click:
-  * **`Arrange` (`Alt+1`):** Song Editor (top, 62%) + Mixer (bottom, 38%)
+![Full-Width Main Stage with F9 Bottom Mixer Drawer](images/mixer_drawer.png)
+
+* **Full-Width Main Stage & Bottom Mixer Drawer (`F9`):**
+  * Core editors (`Song Editor`, `Piano Roll`, `Pattern Editor`, `Loop Deck`, `Automation Editor`) occupy a full-width tabbed **Main Stage** so timelines and piano rolls get maximum horizontal breathing room.
+  * Press **`F9`** (or click **`Mixer`** in the top toolbar) to slide the **Mixer Drawer** open or closed along the bottom at any time without losing your editor focus.
+  * **Drag to Split / Tab / Float:** Drag any panel's title bar to split vertically/horizontally, stack as tabs, or float (`⧉`) onto a second monitor. Your layout persists automatically (`View → Workspace Layout → Reset Workspace Layout` restores defaults).
+* **Floating Instrument & FX Windows (`📌` Pin & `F12` Hide All):**
+  * Instrument and effect windows float cleanly inside the studio bounds (never clipped off-screen or tiled awkwardly).
+  * Click **`📌`** on any floating window's title bar to pin it on top while you tweak notes or automation, or press **`F12`** to toggle **Hide All / Restore All** floating windows in one keystroke.
+* **KDE-Style Exposé Overview (`F10` or Top-Left Hot Corner):**
+
+![KDE-Style Exposé Overview with Live Search](images/expose_overview.png)
+
+  * Press **`F10`** (or flick your mouse to the **top-left hot corner** of the studio canvas, or click the **`⊞`** Overview button in the top toolbar) to open a frosted-glass **Exposé Overview** of every open floating synth and effect window.
+  * Windows are rendered as proportional, borderless live thumbnails with soft drop shadows and overlapping bottom-center icon badges.
+  * Start typing immediately into the centered **`Search...`** bar to filter open windows by name, click any thumbnail to bring it straight to the front, or press **`Esc`** to dismiss.
+* **Workspace Layout Presets:** Use the segmented toolbar switcher or **`View → Workspace Layout`** to apply a clean layout in one click:
+  * **`Arrange` (`Alt+1`):** Full-width Main Stage (`Song Editor`) with collapsible `F9` Mixer drawer
   * **`Compose` (`Alt+2`):** Song Editor (left, 46%) + tabbed `Piano Roll | Automation Editor` (right, 54%)
   * **`Beat` (`Alt+3`):** Pattern Editor (top, 54%) + Mixer (bottom, 46%)
   * **`Mix` (`Alt+4`):** Compact Song timeline (top, 30%) + Full-height Mixer (bottom, 70%)

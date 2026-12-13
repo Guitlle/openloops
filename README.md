@@ -21,6 +21,14 @@ OpenLoops aims to be a fast, modern, scriptable open-source evolution of LMMS's 
 
 ## Screenshots
 
+### Full-Width Main Stage, Bottom Mixer Drawer (`F9`) & KDE-Style Exposé Overview (`F10`)
+| Full-Width Main Stage + `F9` Mixer Drawer | KDE-Style `F10` Exposé Overview & Live Search |
+| :---: | :---: |
+| ![Main Stage and Mixer Drawer](docs/images/mixer_drawer.png) | ![KDE Exposé Overview](docs/images/expose_overview.png) |
+
+### Take Lanes & Multi-Track Comp Groups (`G1..G4`)
+![Take Lanes and Multi-Track Comp Groups](docs/images/takes_comp_groups.png)
+
 ### Live Performance Loop Deck (Flow Ribbon, Overlapping State Tags & Polar Layer Grid)
 ![OpenLoops Studio Loop Deck](docs/images/loop_deck.png)
 
@@ -41,8 +49,8 @@ Pre-built Linux x86_64 packages (`.AppImage`, portable `.tar.gz`, and `SHA256SUM
 
 ```bash
 # Run the universal Linux AppImage (bundles Qt 6, all 37 plugins, and assets)
-chmod +x OpenLoops-Studio-0.1.0-alpha.2-linux-x86_64.AppImage
-./OpenLoops-Studio-0.1.0-alpha.2-linux-x86_64.AppImage
+chmod +x OpenLoops-Studio-0.2.0-alpha.1-linux-x86_64.AppImage
+./OpenLoops-Studio-0.2.0-alpha.1-linux-x86_64.AppImage
 ```
 
 Or extract the portable `.tar.gz` archive (uses your system Qt 6 & audio libraries) and run `./bin/openloops` (plus `./bin/openloops-cli`).
@@ -53,9 +61,9 @@ Or extract the portable `.tar.gz` archive (uses your system Qt 6 & audio librari
 | :--- | :--- |
 | [CHANGELOG.md](CHANGELOG.md) | Complete list of new plugins, workflow tools, engine upgrades, and fixes since forking LMMS |
 | [docs/PLUGINS.md](docs/PLUGINS.md) | Reference guide for all 37 built-in instruments, effects, parameters, PDC, and Aux 3/4 sidechain support |
-| [docs/WORKFLOWS.md](docs/WORKFLOWS.md) | Producer guide (with screenshots): Loop Deck, Flow Ribbon & Polar Grid, Mixer `IN` Strip, Inline Modulators, MIDI FX Rack, Global 100-Step Undo, Pattern Editor, Groove Designer, live recording & comping, Audio Clip Tools, Automation, Track Freeze, Sidechain & CLAP |
+| [docs/WORKFLOWS.md](docs/WORKFLOWS.md) | Producer guide (with screenshots): Take Lanes & Multi-Track Comp Groups, Full-Width Main Stage & `F9` Mixer Drawer, `F10` Exposé Overview, Self-Contained `.olp` Bundles, Loop Deck & Flow Ribbon, Mixer `IN` Strip, Inline Modulators, MIDI FX Rack, Collapsible Automation Lanes, Global 100-Step Undo, Pattern Editor, Groove Designer, Track Freeze, Sidechain & CLAP/VST3 |
 | [docs/CLI_AND_SCRIPTING.md](docs/CLI_AND_SCRIPTING.md) | Full `openloops-cli`, Python live-coding SDK (`python/openloops.py`), examples (`python/examples/`), and JSON-RPC 2.0 protocol reference |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Developer guide: Qt 6 / C++20 build, 34-suite headless CTest workflow, RT-safety rules, Loop Deck & Input DSP subsystems, DAG PDC, Linux packaging, and plugin authoring |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Developer guide: Qt 6 / C++20 build, 37-suite headless CTest workflow, Clang 20 RealtimeSanitizer (`-DWANT_RTSAN=ON`), RT-safety rules, Loop Deck & Input DSP subsystems, DAG PDC, Linux packaging, and plugin authoring |
 
 ## Building & Testing (Qt 6 + C++20)
 
@@ -102,7 +110,7 @@ See [docs/CLI_AND_SCRIPTING.md](docs/CLI_AND_SCRIPTING.md) and runnable scripts 
 * **`v0.1.0-alpha.1`:** Initial lean Qt 6 / C++20 fork, native CLAP host, 8-band Visual `ParametricEq`, full-graph DAG PDC, Track Freeze, Groove Designer, Content Manager, and `openloops-rpc` / `openloops-cli` / Python SDK.
 * **`v0.1.0-alpha.2`:** **37 curated built-in plugins**, **Pattern Editor Overhaul**, **RT-safe Live Audio Recording, Comping & Audio Clip Editor**, **pure `QSplitter`/`QTabWidget` Studio Workspace & Wayland polish**, **Automation Tier 1 & 2**, **Piano Roll Slide & Slice**, and **automated Linux AppImage & `.tar.gz` release packaging** (29/29 CTest suites).
 * **`v0.1.0-alpha.3`:** **Live Performance Loop Deck** (circular Phase Rings, Flow Ribbon with overlapping section tags & Align-as-Played extraction to any Loop or Song Track, concentric Polar Layer Grid, Latched States ↔ Song Editor Virtual Pattern rows, Momentary FX, Stage Mode & Silent Tuner, MIDI footswitch gestures), **Pinned Mixer `IN` Pre-Capture Strip & Live Monitor Pills** (vertical volume fader, Mute, DC removal, HPF, Phase, Input FX chain, Latency Comp), **Bitwig-Style Inline Modulator System** (LFO, Macro, Env Follower, Step Seq, Random, live cyan/amber knob & fader rings, native `CLAP_EVENT_PARAM_MOD`, `track.mod`), **Global 100-Step Undo/Redo & Dockable `Undo History`**, **FoxDot-Inspired Stackable MIDI FX Rack & Bake-to-MIDI**, **CLAP & Linux VST3 Hosting + Preset Browsers & 1-Click Starter Catalog** (crash-isolated VST3 scanner, embedded X11 / XWayland `IPlugView` + `IRunLoop` UIs, `.vstpreset` & `IUnitInfo` programs, live Touch/Latch automation recording, collapsible automation lanes), **Dynamic EQ / Mid-Side `ParametricEq`**, **8-style Groove Designer**, **`DrumRack` Per-Pad Mixer Routing**, **`LOMM (OTT)` 9 Factory Presets & Aux 3/4 Sidechain**, and **`.olp` default project format** (**35/35** CTest suites green, 0 compiler warnings).
-* **`v0.2.0-alpha.1`:** Self-contained `.olp` project bundles, Clang `-DWANT_RTSAN=ON` CI verification, and expanded multi-track comping workflows. (Official releases target Linux; macOS and Windows packaging is left to the community.)
+* **`v0.2.0-alpha.1`:** **Modernized Dark UI/UX & Workspace Overhaul** (unified responsive dark Mixer Console, Full-Width Main Stage + `F9` bottom Mixer drawer, unclipped top toolbar with `Tools ▾`, `📌` Pin + `F12` Hide All floating windows, and KDE-style `F10` / hot-corner **Exposé Overview** with live search), **Take Lanes UX Overhaul & Multi-Track Comp Groups (`G1..G4`)** (pixel-aligned 32 px lane headers with `Use`, `S` Solo, `Flat`, synchronized take numbering, phase-locked multi-track swipe comping, and active audible take display when collapsed), **Self-Contained ZIP `.olp` Project Bundles** (auto-bundled audio & Loop Deck layers, opt-in *"Include custom SoundFonts (.sf2/.sf3)"*, `openloops makebundle`), **Bundled Starter Synths & SoundFont** (Dexed, OB-Xf, Fluid Mono GM default for `Sf2Player` + enhanced `Sf2Player` ADSR/Filter/LFO/Reverb/Chorus), **Plug-and-Play MIDI Routing & Per-Device Track/Remote Roles**, **`/ T-1 / T / T+1 /` Loop Deck Retrospective Overdub**, and **Clang 20 RealtimeSanitizer (`-DWANT_RTSAN=ON`) CI Verification** (**37/37** CTest suites green, 0 compiler warnings; official releases target Linux, with macOS/Windows packaging left to the community).
 
 ## License & Attribution
 
