@@ -533,47 +533,92 @@ void MainWindow::finalize()
 	m_toolBarLayout->addWidget( controllers_window, 1, 6 );
 	m_toolBarLayout->addWidget( project_notes_window, 1, 7 );
 
-	// Quick-access OpenLoops Studio buttons on the top toolbar
+	// Quick-access OpenLoops Studio buttons on the top toolbar (compact so nothing clips at 1280/1366px)
 	const QString quickBtnStyle = QStringLiteral(
 		"QPushButton { background: #1B2434; color: #E2E8F0; border: 1px solid #2E3B52; "
 		"border-radius: 4px; padding: 2px 8px; font-size: 11px; font-weight: 600; }"
 		"QPushButton:hover { background: #243247; border-color: #38BDF8; color: #FFFFFF; }"
-		"QPushButton:pressed { background: #0EA5E9; color: #0F172A; }");
+		"QPushButton:pressed { background: #0EA5E9; color: #0F172A; }"
+		"QPushButton:checked { background: #0C4A6E; border-color: #38BDF8; color: #E0F2FE; }"
+		"QPushButton::menu-indicator { image: none; width: 0px; }");
 
-	auto* grooveBtn = new QPushButton(tr("Groove"), m_toolBar);
-	grooveBtn->setToolTip(tr("Open Rhythm & Groove Designer (Ctrl+Shift+G)"));
-	grooveBtn->setStyleSheet(quickBtnStyle);
-	grooveBtn->setFixedHeight(26);
-	connect(grooveBtn, &QPushButton::clicked, this, &MainWindow::showGrooveDesigner);
+	// Compact Tools dropdown folding Groove / Audio Rec / Plugins / Scripts while keeping all shortcuts active
+	auto* toolsQuickBtn = new QPushButton(tr("Tools ▾"), m_toolBar);
+	toolsQuickBtn->setToolTip(tr("Studio Tools (Groove Designer, Audio Recorder, Plugin Manager, Scripts)"));
+	toolsQuickBtn->setStyleSheet(quickBtnStyle);
+	toolsQuickBtn->setFixedHeight(26);
+	auto* toolsQuickMenu = new QMenu(toolsQuickBtn);
+	toolsQuickMenu->addAction(tr("Rhythm & Groove Designer...\tCtrl+Shift+G"), this, &MainWindow::showGrooveDesigner);
+	toolsQuickMenu->addAction(tr("Live Audio Recorder & Clips...\tCtrl+Shift+R"), this, [this]() { showAudioTools(nullptr); });
+	toolsQuickMenu->addAction(tr("Content & Plugin Manager...\tCtrl+Shift+P"), this, &MainWindow::showContentManager);
+	toolsQuickMenu->addAction(tr("Project Scripts & Macros\tCtrl+8"), this, &MainWindow::toggleScriptsPanel);
+	toolsQuickBtn->setMenu(toolsQuickMenu);
 
-	auto* contentBtn = new QPushButton(tr("Plugins"), m_toolBar);
-	contentBtn->setToolTip(tr("Open Content & Plugin Manager (Ctrl+Shift+P)"));
-	contentBtn->setStyleSheet(quickBtnStyle);
-	contentBtn->setFixedHeight(26);
-	connect(contentBtn, &QPushButton::clicked, this, &MainWindow::showContentManager);
+	auto* scriptsShortcut = new QShortcut(keySequence(Qt::CTRL, Qt::Key_8), this);
+	connect(scriptsShortcut, &QShortcut::activated, this, &MainWindow::toggleScriptsPanel);
 
-	auto* scriptsBtn = new QPushButton(tr("Scripts"), m_toolBar);
-	scriptsBtn->setToolTip(tr("Show/hide Project Scripts & Live Macros (Ctrl+8)"));
-	scriptsBtn->setShortcut(keySequence(Qt::CTRL, Qt::Key_8));
-	scriptsBtn->setStyleSheet(quickBtnStyle);
-	scriptsBtn->setFixedHeight(26);
-	connect(scriptsBtn, &QPushButton::clicked, this, &MainWindow::toggleScriptsPanel);
+	// 1-click collapsible bottom Mixer drawer toggle (F9 in addition to Ctrl+5)
+	m_mixerDrawerBtn = new QPushButton(tr("Mixer"), m_toolBar);
+	m_mixerDrawerBtn->setCheckable(true);
+	m_mixerDrawerBtn->setToolTip(tr("Toggle collapsible bottom Mixer drawer (F9 / Ctrl+5)"));
+	m_mixerDrawerBtn->setStyleSheet(quickBtnStyle);
+	m_mixerDrawerBtn->setFixedHeight(26);
+	connect(m_mixerDrawerBtn, &QPushButton::clicked, this, &MainWindow::toggleMixerWin);
+	auto* mixerF9Shortcut = new QShortcut(QKeySequence(Qt::Key_F9), this);
+	connect(mixerF9Shortcut, &QShortcut::activated, this, &MainWindow::toggleMixerWin);
 
-	auto* audioToolsBtn = new QPushButton(tr("Audio Rec"), m_toolBar);
-	audioToolsBtn->setToolTip(tr("Open Live Audio Recorder & Clip Editor (Ctrl+Shift+R)"));
-	audioToolsBtn->setStyleSheet(quickBtnStyle);
-	audioToolsBtn->setFixedHeight(26);
-	connect(audioToolsBtn, &QPushButton::clicked, this, [this]() { showAudioTools(nullptr); });
+	// KDE-style Floating Windows Overview (Exposé — F10 or top-right hot-corner) + Hide All (F12)
+	m_windowOverviewBtn = new QPushButton(QStringLiteral("⊞"), m_toolBar);
+	m_windowOverviewBtn->setToolTip(tr("Floating Windows Overview / Exposé (F10 or top-right workspace corner)\nPress F12 to hide/show all floating plugin windows"));
+	m_windowOverviewBtn->setStyleSheet(quickBtnStyle);
+	m_windowOverviewBtn->setFixedHeight(26);
+	connect(m_windowOverviewBtn, &QPushButton::clicked, this, [this]() {
+		if (m_dockWorkspace) { m_dockWorkspace->toggleWindowOverview(); }
+	});
+	auto* exposeF10Shortcut = new QShortcut(QKeySequence(Qt::Key_F10), this);
+	connect(exposeF10Shortcut, &QShortcut::activated, this, [this]() {
+		if (m_dockWorkspace) { m_dockWorkspace->toggleWindowOverview(); }
+	});
+	auto* hideFloatF12Shortcut = new QShortcut(QKeySequence(Qt::Key_F12), this);
+	connect(hideFloatF12Shortcut, &QShortcut::activated, this, [this]() {
+		if (m_dockWorkspace) { m_dockWorkspace->toggleHideAllFloatingPlugins(); }
+	});
 
-	// Opt-in Loop Deck keyboard shortcut (kept off default track/toolbar clutter for classic LMMS UX)
+	if (m_dockWorkspace)
+	{
+		connect(m_dockWorkspace, &StudioDockWorkspace::panelVisibilityChanged, this, [this]() {
+			if (m_mixerDrawerBtn && m_dockWorkspace)
+			{
+				const QSignalBlocker blocker(m_mixerDrawerBtn);
+				m_mixerDrawerBtn->setChecked(m_dockWorkspace->isPanelVisible(StudioDockWorkspace::PanelId::Mixer));
+			}
+		});
+		connect(m_dockWorkspace, &StudioDockWorkspace::floatingPluginsChanged, this, [this](int openCount, bool allHidden) {
+			if (!m_windowOverviewBtn) { return; }
+			if (openCount <= 0)
+			{
+				m_windowOverviewBtn->setText(QStringLiteral("⊞"));
+			}
+			else if (allHidden)
+			{
+				m_windowOverviewBtn->setText(QStringLiteral("⊞ %1*").arg(openCount));
+			}
+			else
+			{
+				m_windowOverviewBtn->setText(QStringLiteral("⊞ %1").arg(openCount));
+			}
+		});
+	}
+
+	// Opt-in Loop Deck keyboard shortcut
 	auto* loopDeckShortcut = new QShortcut(keySequence(Qt::CTRL, Qt::Key_9), this);
 	connect(loopDeckShortcut, &QShortcut::activated, this, &MainWindow::toggleLoopDeckWin);
 
-	auto* cmdBtn = new QPushButton(tr("Quick  Ctrl+K"), m_toolBar);
+	auto* cmdBtn = new QPushButton(tr("Ctrl+K"), m_toolBar);
 	cmdBtn->setToolTip(tr("Open Command Palette & Quick Plugin Launcher (Ctrl+K)"));
 	cmdBtn->setStyleSheet(QStringLiteral(
 		"QPushButton { background: #132238; color: #7DD3FC; border: 1px solid #0284C7; "
-		"border-radius: 4px; padding: 2px 9px; font-size: 11px; font-weight: 700; }"
+		"border-radius: 4px; padding: 2px 8px; font-size: 11px; font-weight: 700; }"
 		"QPushButton:hover { background: #1A3354; border-color: #38BDF8; color: #FFFFFF; }"
 		"QPushButton:pressed { background: #0EA5E9; color: #0F172A; }"));
 	cmdBtn->setFixedHeight(26);
@@ -595,10 +640,10 @@ void MainWindow::finalize()
 
 	struct LayoutBtnSpec { const char* label; const char* tip; WorkspaceLayout layout; };
 	const LayoutBtnSpec specs[4] = {
-		{"Arrange", "Tile Song Editor above Mixer (Alt+1)", WorkspaceLayout::Arrange},
+		{"Arrange", "Full-width tabbed Main Stage with collapsible Mixer drawer (Alt+1)", WorkspaceLayout::Arrange},
 		{"Compose", "Split Song Editor and Piano Roll side-by-side (Alt+2)", WorkspaceLayout::Compose},
-		{"Beat",    "Tile Pattern Editor above Mixer (Alt+3)", WorkspaceLayout::Beat},
-		{"Mix",     "Compact Song timeline above full Mixer (Alt+4)", WorkspaceLayout::Mix}
+		{"Beat",    "Pattern Editor and Song Editor above Mixer drawer (Alt+3)", WorkspaceLayout::Beat},
+		{"Mix",     "Compact Song timeline above full Mixer console (Alt+4)", WorkspaceLayout::Mix}
 	};
 	for (int i = 0; i < 4; ++i)
 	{
@@ -717,22 +762,21 @@ void MainWindow::finalize()
 	undoBarHbox->addWidget(m_redoBtn);
 	undoBarHbox->addWidget(m_undoHistoryBtn);
 
-	// Pack Row 0 (undo pill + action buttons + layout switcher) & Row 1 (telemetry strip) cleanly into two toolbar columns
+	// Pack Row 0 (undo pill + compact action buttons + layout switcher) & Row 1 (telemetry strip) cleanly into two toolbar columns
 	auto* topRowWidget = new QWidget(m_toolBar);
 	auto* topRowHbox = new QHBoxLayout(topRowWidget);
 	topRowHbox->setContentsMargins(0, 2, 0, 1);
 	topRowHbox->setSpacing(4);
 	topRowHbox->addWidget(undoBar);
 	topRowHbox->addWidget(cmdBtn);
-	topRowHbox->addWidget(grooveBtn);
-	topRowHbox->addWidget(audioToolsBtn);
-	topRowHbox->addWidget(contentBtn);
-	topRowHbox->addWidget(scriptsBtn);
-	topRowHbox->addSpacing(4);
+	topRowHbox->addWidget(toolsQuickBtn);
+	topRowHbox->addWidget(m_mixerDrawerBtn);
+	topRowHbox->addWidget(m_windowOverviewBtn);
+	topRowHbox->addSpacing(3);
 	topRowHbox->addWidget(layoutBar);
 	updateUndoRedoButtons();
 
-	addSpacingToToolBar(8);
+	addSpacingToToolBar(6);
 	const int olStripCol = addWidgetToToolBar(topRowWidget, 0);
 	addWidgetToToolBar(m_telemetryWidget, 1, olStripCol);
 	m_toolBarLayout->setColumnStretch( 100, 1 );
@@ -752,7 +796,7 @@ void MainWindow::finalize()
 		ConfigManager::inst()->value( "audioengine", "audiodev" ) ) )
 	{
 		QMessageBox::critical(nullptr, "Audio device setup failed",
-			tr("Failed to setup audio device for playback. Try adjusting your audio device settings (e.g. the sample rate), then restart LMMS."));
+			tr("Failed to setup audio device for playback. Try adjusting your audio device settings (e.g. the sample rate), then restart OpenLoops Studio."));
 
 		// if so, offer the audio settings section of the setup dialog
 		SetupDialog sd( SetupDialog::ConfigTab::AudioSettings );

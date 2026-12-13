@@ -85,6 +85,7 @@ public:
 
 	Fader* fader() const { return m_fader; }
 	void updatePdcDisplay();
+	void updateMeterFader();
 
 public slots:
 	void renameChannel();
@@ -100,10 +101,13 @@ private slots:
 	void moveChannelRight();
 
 private:
+	class ChannelMeterFaderWidget;
+
 	bool confirmRemoval(int index);
 	QString elideName(const QString& name);
 	MixerChannel* mixerChannel() const;
 	auto isMasterChannel() const -> bool { return m_channelIndex == 0; }
+	void updateChannelNumberBadge();
 
 private:
 	SendButtonIndicator* m_sendButton;
@@ -117,16 +121,18 @@ private:
 	Knob* m_stereoWidthKnob = nullptr;
 	AutomatableButton* m_invertPhaseButton = nullptr;
 	AutomatableButton* m_swapStereoButton = nullptr;
-	LcdWidget* m_channelNumberLcd;
+	LcdWidget* m_channelNumberLcd = nullptr;
+	QLabel* m_channelNumLabel = nullptr;
 	QLabel* m_pdcLabel = nullptr;
 	int m_lastDisplayedPdcSamples = -1;
 	QLineEdit* m_renameLineEdit;
-	QGraphicsView* m_renameLineEditView;
-	QLabel* m_sendArrow;
+	QGraphicsView* m_renameLineEditView = nullptr;
+	QLabel* m_sendArrow = nullptr;
 	AutomatableButton* m_muteButton;
 	AutomatableButton* m_soloButton;
 	PeakIndicator* m_peakIndicator = nullptr;
 	Fader* m_fader;
+	ChannelMeterFaderWidget* m_meterFader = nullptr;
 	EffectRackView* m_effectRackView;
 	MixerView* m_mixerView;
 	int m_channelIndex = 0;

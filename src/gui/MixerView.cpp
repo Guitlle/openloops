@@ -141,27 +141,35 @@ MixerView::MixerView(Mixer* mixer) :
 	channelArea->setWidget(m_channelAreaWidget);
 	channelArea->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	channelArea->setFrameStyle(QFrame::NoFrame);
-	channelArea->setMinimumWidth(mixerChannelSize.width() * 3);
+	channelArea->setMinimumWidth(mixerChannelSize.width() * 2);
 	channelArea->setWidgetResizable(true);
-
-	int const scrollBarExtent = style()->pixelMetric(QStyle::PM_ScrollBarExtent);
-	channelArea->setMinimumHeight(mixerChannelSize.height() + scrollBarExtent);
+	channelArea->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
+	m_channelAreaWidget->setStyleSheet(QStringLiteral("background: transparent;"));
 
 	ml->addWidget(channelArea, 1);
 
-	// show the add new mixer channel button
-	auto newChannelBtn = new QPushButton(embed::getIconPixmap("new_channel"), QString(), this);
+	// Slim dark studio add-channel button
+	auto newChannelBtn = new QPushButton(QStringLiteral("+"), this);
 	newChannelBtn->setObjectName("newChannelBtn");
-	newChannelBtn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Expanding);
-	newChannelBtn->setFixedWidth(mixerChannelSize.width());
+	newChannelBtn->setToolTip(tr("Add Mixer Channel (Shift+Insert)"));
+	newChannelBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+	newChannelBtn->setFixedWidth(34);
+	newChannelBtn->setCursor(Qt::PointingHandCursor);
 	newChannelBtn->setFocusPolicy(Qt::NoFocus);
+	newChannelBtn->setStyleSheet(QStringLiteral(
+		"QPushButton#newChannelBtn {"
+		"  background: #101723; color: #94A3B8; border: 1px solid #233044; border-radius: 5px;"
+		"  font-size: 18px; font-weight: 700;"
+		"}"
+		"QPushButton#newChannelBtn:hover { background: #162235; color: #38BDF8; border-color: #38BDF8; }"
+		"QPushButton#newChannelBtn:pressed { background: #0C4A6E; color: #FFFFFF; }"));
 	connect(newChannelBtn, SIGNAL(clicked()), this, SLOT(addNewChannel()));
 	ml->addWidget(newChannelBtn, 0);
 
 	// add the stacked layout for the effect racks of mixer channels
 	ml->addWidget(m_racksWidget, 0);
 
-	setMinimumSize(360, 260);
+	setMinimumSize(360, 210);
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
 	setCurrentMixerChannel(m_mixerChannelViews[0]);
@@ -343,13 +351,11 @@ void MixerView::updateMixerChannel(int index)
 	if (sendModelCurrentToThis == nullptr)
 	{
 		thisLine->m_sendKnob->setVisible(false);
-		thisLine->m_sendArrow->setVisible(false);
 	}
 	else
 	{
 		thisLine->m_sendKnob->setVisible(true);
 		thisLine->m_sendKnob->setModel(sendModelCurrentToThis);
-		thisLine->m_sendArrow->setVisible(true);
 	}
 
 	const auto sendModelThisToCurrent = mixer->channelSendModel(index, currentIndex);
@@ -609,6 +615,7 @@ void MixerView::updateFaders()
 			m_mixerChannelViews[i]->m_fader->setPeak_R(opr/fallOff);
 		}
 
+		m_mixerChannelViews[i]->updateMeterFader();
 		m_mixerChannelViews[i]->updatePdcDisplay();
 	}
 }

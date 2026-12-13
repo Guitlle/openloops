@@ -170,6 +170,7 @@ private:
 
 	// tab-widget with all children
 	TabWidget * m_tabWidget;
+	QPointer<QWidget> m_instrumentViewHost;
 	PluginView * m_instrumentView;
 	InstrumentSoundShapingView * m_ssView;
 	MidiFxChainView* m_midiFxView;

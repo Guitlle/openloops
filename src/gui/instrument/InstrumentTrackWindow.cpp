@@ -545,24 +545,61 @@ void InstrumentTrackWindow::updateName()
 
 void InstrumentTrackWindow::updateInstrumentView()
 {
-	delete m_instrumentView;
+	if (m_instrumentViewHost)
+	{
+		delete m_instrumentViewHost;
+		m_instrumentViewHost = nullptr;
+		m_instrumentView = nullptr;
+	}
+	else
+	{
+		delete m_instrumentView;
+		m_instrumentView = nullptr;
+	}
 	if( m_track->m_instrument != nullptr )
 	{
 		m_instrumentView = m_track->m_instrument->createView( m_tabWidget );
-		m_tabWidget->addTab( m_instrumentView, tr( "Plugin" ), "plugin_tab", 0 );
-		m_tabWidget->setActiveTab( 0 );
 
 		// If instrument is resizable, unset size constraints on tabs.
 		// Otherwise, match the wider of the instrument view and the top control bar
-		// (so the tab bar and tabs like MIDI FX fill the window cleanly with no dead strip).
+		// (so the tab bar and tabs like MIDI FX fill the window cleanly with no dead strip),
+		// while centering fixed-art views inside a dark card so their bitmap never tiles.
 		const int headerW = m_generalSettingsWidget
 			? m_generalSettingsWidget->sizeHint().width()
 			: INSTRUMENT_WIDTH;
-		const int targetWidth = std::max({INSTRUMENT_WIDTH, m_instrumentView->width(), headerW});
+		const QPixmap bgTex = m_instrumentView->palette().brush(QPalette::Window).texture();
+		const int artW = !bgTex.isNull()
+			? bgTex.width()
+			: std::max({INSTRUMENT_WIDTH - 4, m_instrumentView->minimumWidth(), m_instrumentView->sizeHint().width()});
+		const int artH = !bgTex.isNull()
+			? bgTex.height()
+			: std::max({INSTRUMENT_HEIGHT - 4, m_instrumentView->minimumHeight(), m_instrumentView->sizeHint().height()});
+		const int targetWidth = std::max({INSTRUMENT_WIDTH, artW + 4, headerW});
 		const int targetTabHeight = std::max(
 			INSTRUMENT_HEIGHT + GRAPHIC_TAB_HEIGHT - 4 - 1,
-			m_instrumentView->maximumHeight() + GRAPHIC_TAB_HEIGHT - 1);
+			std::max(artH, m_instrumentView->maximumHeight() < QWIDGETSIZE_MAX ? m_instrumentView->maximumHeight() : artH) + GRAPHIC_TAB_HEIGHT - 1);
 		const int targetChildHeight = std::max(120, targetTabHeight - GRAPHIC_TAB_HEIGHT);
+
+		QWidget* pluginTabPage = m_instrumentView;
+		if (!m_instrumentView->isResizable() && artW > 0 && artH > 0 && artW < targetWidth - 4)
+		{
+			auto* host = new QWidget(m_tabWidget);
+			host->setObjectName(QStringLiteral("instrumentArtworkCard"));
+			host->setAutoFillBackground(true);
+			host->setStyleSheet(QStringLiteral("QWidget#instrumentArtworkCard { background: #141923; }"));
+			auto* hostLayout = new QVBoxLayout(host);
+			hostLayout->setContentsMargins(0, 0, 0, 0);
+			hostLayout->setSpacing(0);
+			hostLayout->setAlignment(Qt::AlignCenter);
+			m_instrumentView->setParent(host);
+			m_instrumentView->setFixedSize(artW, artH);
+			hostLayout->addWidget(m_instrumentView, 0, Qt::AlignCenter);
+			m_instrumentViewHost = host;
+			pluginTabPage = host;
+		}
+
+		m_tabWidget->addTab( pluginTabPage, tr( "Plugin" ), "plugin_tab", 0 );
+		m_tabWidget->setActiveTab( 0 );
 
 		const auto tabMaxSize = m_instrumentView->isResizable()
 			? QSize{QWIDGETSIZE_MAX, QWIDGETSIZE_MAX}
@@ -589,7 +626,7 @@ void InstrumentTrackWindow::updateInstrumentView()
 		refreshPresetBar();
 		m_pianoView->setVisible(m_track->m_instrument->hasNoteInput());
 		// adjust window size
-		adjustTabSize(m_instrumentView);
+		adjustTabSize(pluginTabPage);
 		adjustTabSize(m_midiFxView);
 		adjustTabSize(m_ssView);
 		adjustTabSize(m_effectView);

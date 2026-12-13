@@ -92,10 +92,10 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_armButton->setText(tr("R"));
 	m_armButton->setCheckable(true);
 	m_armButton->setChecked(_t->isRecordArmed());
-	m_armButton->setFixedSize(18, 18);
+	m_armButton->setFixedSize(15, 18);
 	m_armButton->setToolTip(tr("Arm this audio track for live recording"));
 	m_armButton->setStyleSheet(QStringLiteral(
-		"QToolButton { background: #2a2e35; color: #9ea6b2; border: 1px solid #404752; border-radius: 3px; font-weight: bold; font-size: 10px; padding: 0px; }"
+		"QToolButton { background: #2a2e35; color: #9ea6b2; border: 1px solid #404752; border-radius: 3px; font-weight: bold; font-size: 9px; padding: 0px; }"
 		"QToolButton:hover { border-color: #d9534f; color: #ffffff; }"
 		"QToolButton:checked { background: #d63031; color: #ffffff; border-color: #ff6b6b; }"));
 	connect(m_armButton, &QToolButton::toggled, this, [this](bool checked) {
@@ -114,10 +114,10 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_monitorButton->setText(tr("M"));
 	m_monitorButton->setCheckable(true);
 	m_monitorButton->setChecked(_t->isMonitorInput());
-	m_monitorButton->setFixedSize(18, 18);
+	m_monitorButton->setFixedSize(15, 18);
 	m_monitorButton->setToolTip(tr("Live input monitoring (hear input through track & mixer FX when armed)"));
 	m_monitorButton->setStyleSheet(QStringLiteral(
-		"QToolButton { background: #2a2e35; color: #9ea6b2; border: 1px solid #404752; border-radius: 3px; font-weight: bold; font-size: 10px; padding: 0px; }"
+		"QToolButton { background: #2a2e35; color: #9ea6b2; border: 1px solid #404752; border-radius: 3px; font-weight: bold; font-size: 9px; padding: 0px; }"
 		"QToolButton:hover { border-color: #f39c12; color: #ffffff; }"
 		"QToolButton:checked { background: #e67e22; color: #ffffff; border-color: #f8c471; }"));
 	connect(m_monitorButton, &QToolButton::toggled, this, [this](bool checked) {
@@ -136,10 +136,10 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_takeLanesButton->setText(tr("T"));
 	m_takeLanesButton->setCheckable(true);
 	m_takeLanesButton->setChecked(_t->takeLanesExpanded());
-	m_takeLanesButton->setFixedSize(18, 18);
+	m_takeLanesButton->setFixedSize(15, 18);
 	m_takeLanesButton->setToolTip(tr("Expand/collapse Take Lanes for swipe comping (Shift+Drag on takes)"));
 	m_takeLanesButton->setStyleSheet(QStringLiteral(
-		"QToolButton { background: #2a2e35; color: #9ea6b2; border: 1px solid #404752; border-radius: 3px; font-weight: bold; font-size: 10px; padding: 0px; }"
+		"QToolButton { background: #2a2e35; color: #9ea6b2; border: 1px solid #404752; border-radius: 3px; font-weight: bold; font-size: 9px; padding: 0px; }"
 		"QToolButton:hover { border-color: #38bdf8; color: #ffffff; }"
 		"QToolButton:checked { background: #0284c7; color: #ffffff; border-color: #38bdf8; }"));
 	connect(m_takeLanesButton, &QToolButton::toggled, this, [this](bool checked) {
@@ -153,7 +153,7 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	m_autoLanesButton->setCheckable(true);
 	m_autoLanesButton->setChecked(_t->automationLanesExpanded());
 	m_autoLanesButton->setFixedHeight(18);
-	m_autoLanesButton->setMinimumWidth(18);
+	m_autoLanesButton->setMinimumWidth(15);
 	m_autoLanesButton->setContextMenuPolicy(Qt::CustomContextMenu);
 	m_autoLanesButton->setToolTip(tr("Automation Lanes — Left-click to toggle (or add first lane), Right-click to add parameter lane"));
 	connect(m_autoLanesButton, &QToolButton::clicked, this, [this]() {
@@ -185,7 +185,7 @@ SampleTrackView::SampleTrackView( SampleTrack * _t, TrackContainerView* tcv ) :
 	masterLayout->setContentsMargins(0, 1, 0, 0);
 	auto layout = new QHBoxLayout();
 	layout->setContentsMargins(0, 0, 0, 0);
-	layout->setSpacing(3);
+	layout->setSpacing(2);
 	layout->addWidget(m_tlb);
 	layout->addWidget(m_armButton);
 	layout->addWidget(m_monitorButton);

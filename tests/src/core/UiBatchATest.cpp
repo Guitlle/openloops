@@ -249,18 +249,17 @@ private slots:
 			QCOMPARE(pane->elideMode(), Qt::ElideNone);
 		}
 
-		// 1. Arrange preset: Song left + (Piano Roll [active] | Pattern Editor | Automation Editor) right, Mixer hidden
+		// 1. Arrange preset: Full-width Main Stage (Song [active] | Piano Roll | Pattern | Automation) in Left pane, Right & Bottom hidden
 		ws.applyPreset(MainWindow::WorkspaceLayout::Arrange);
 		QCoreApplication::processEvents();
 		QCOMPARE(ws.visibleDockCount(), 4);
 		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::SongEditor), StudioDockWorkspace::Pane::Left);
-		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::PianoRoll), StudioDockWorkspace::Pane::Right);
-		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::PatternEditor), StudioDockWorkspace::Pane::Right);
-		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::AutomationEditor), StudioDockWorkspace::Pane::Right);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::PianoRoll), StudioDockWorkspace::Pane::Left);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::PatternEditor), StudioDockWorkspace::Pane::Left);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::AutomationEditor), StudioDockWorkspace::Pane::Left);
 		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::Mixer), StudioDockWorkspace::Pane::Hidden);
-		QCOMPARE(rightPane->currentWidget(), static_cast<QWidget*>(pianoW));
-		QVERIFY(leftPane->isVisible() && rightPane->isVisible() && !bottomPane->isVisible());
-		QVERIFY(leftPane->geometry().right() <= rightPane->geometry().left() + 16);
+		QCOMPARE(leftPane->currentWidget(), static_cast<QWidget*>(songW));
+		QVERIFY(leftPane->isVisible() && !rightPane->isVisible() && !bottomPane->isVisible());
 
 		// 2. Compose preset: Song left + (Piano Roll [active] | Automation Editor) right
 		ws.applyPreset(MainWindow::WorkspaceLayout::Compose);
@@ -275,15 +274,16 @@ private slots:
 		const QByteArray composeState = ws.saveDockState();
 		QVERIFY(!composeState.isEmpty());
 
-		// 3. Beat preset: Pattern left + (Song [active] | Mixer) right
+		// 3. Beat preset: Pattern left + Song right + Mixer in Bottom drawer
 		ws.applyPreset(MainWindow::WorkspaceLayout::Beat);
 		QCoreApplication::processEvents();
 		QCOMPARE(ws.visibleDockCount(), 3);
 		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::PatternEditor), StudioDockWorkspace::Pane::Left);
 		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::SongEditor), StudioDockWorkspace::Pane::Right);
-		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::Mixer), StudioDockWorkspace::Pane::Right);
+		QCOMPARE(ws.panelPane(StudioDockWorkspace::PanelId::Mixer), StudioDockWorkspace::Pane::Bottom);
 		QCOMPARE(rightPane->currentWidget(), static_cast<QWidget*>(songW));
 		QVERIFY(leftPane->geometry().right() <= rightPane->geometry().left() + 16);
+		QVERIFY(bottomPane->isVisible());
 
 		// 4. Mix preset: Compact Song top + taller full-width Mixer bottom
 		ws.applyPreset(MainWindow::WorkspaceLayout::Mix);
@@ -421,6 +421,75 @@ private slots:
 		QVERIFY(tf.isVisible());
 		tf.hide();
 		QVERIFY(!tf.isVisible());
+	}
+
+	void testFloatingWindowClampingHideAllAndExposeOverview()
+	{
+		StudioDockWorkspace ws;
+		ws.resize(1000, 620);
+		ws.show();
+
+		auto* songW = new QLabel(QStringLiteral("Song"));
+		QVERIFY(ws.registerPanel(StudioDockWorkspace::PanelId::SongEditor, songW, QStringLiteral("Song Editor"), QStringLiteral("dock_song_editor")));
+		ws.applyPreset(MainWindow::WorkspaceLayout::Arrange);
+		QCoreApplication::processEvents();
+
+		// Open two floating plugin windows (including a tall one) and verify they stay inside bounds
+		auto* synthA = new QLabel(QStringLiteral("TripleOscillator"));
+		synthA->setFixedSize(310, 440);
+		auto* fxB = new QLabel(QStringLiteral("Parametric EQ"));
+		fxB->setFixedSize(360, 260);
+
+		QVERIFY(ws.openPluginWidget(synthA, nullptr, QStringLiteral("TripleOscillator")));
+		QVERIFY(ws.openPluginWidget(fxB, nullptr, QStringLiteral("Parametric EQ")));
+		QCoreApplication::processEvents();
+
+		QCOMPARE(ws.floatingPluginCount(), 2);
+		QVERIFY(ws.isPluginWidgetOpen(synthA));
+		QVERIFY(ws.isPluginWidgetOpen(fxB));
+
+		// Both floating frames must be clamped fully inside the workspace bounds
+		QWidget* frameA = synthA->parentWidget();
+		QWidget* frameB = fxB->parentWidget();
+		QVERIFY(frameA && frameB);
+		QVERIFY(frameA->x() >= 0 && frameA->y() >= 0);
+		QVERIFY(frameA->geometry().right() <= ws.width());
+		QVERIFY(frameA->geometry().bottom() <= ws.height());
+		QVERIFY(frameB->geometry().right() <= ws.width());
+		QVERIFY(frameB->geometry().bottom() <= ws.height());
+
+		// Toggle Hide All (F12) hides both and keeps count tracked; second toggle restores them
+		ws.toggleHideAllFloatingPlugins();
+		QCoreApplication::processEvents();
+		QVERIFY(ws.areFloatingPluginsHidden());
+		QVERIFY(!ws.isPluginWidgetOpen(synthA));
+		QVERIFY(!ws.isPluginWidgetOpen(fxB));
+		QCOMPARE(ws.floatingPluginCount(), 2);
+
+		ws.toggleHideAllFloatingPlugins();
+		QCoreApplication::processEvents();
+		QVERIFY(!ws.areFloatingPluginsHidden());
+		QVERIFY(ws.isPluginWidgetOpen(synthA));
+		QVERIFY(ws.isPluginWidgetOpen(fxB));
+
+		// Open KDE-style Exposé Overview (F10), verify it renders cleanly, then click/focus synthA
+		ws.toggleWindowOverview();
+		QCoreApplication::processEvents();
+		QVERIFY(ws.isWindowOverviewVisible());
+		const QPixmap overviewShot = ws.grab();
+		QVERIFY(!overviewShot.isNull() && overviewShot.width() == 1000 && overviewShot.height() == 620);
+
+		ws.focusFloatingPlugin(synthA);
+		QCoreApplication::processEvents();
+		QVERIFY(!ws.isWindowOverviewVisible());
+		QVERIFY(ws.isPluginWidgetOpen(synthA));
+
+		// Close All cleans up cleanly
+		ws.closeAllFloatingPlugins();
+		QCoreApplication::processEvents();
+		QCOMPARE(ws.floatingPluginCount(), 0);
+		QVERIFY(!ws.isPluginWidgetOpen(synthA));
+		QVERIFY(!ws.isPluginWidgetOpen(fxB));
 	}
 };
 

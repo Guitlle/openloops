@@ -25,17 +25,25 @@
 #include "MixerChannelView.h"
 
 #include <QCheckBox>
+#include <QCoreApplication>
 #include <QFont>
-#include <QGraphicsProxyWidget>
-#include <QGraphicsScene>
-#include <QGraphicsView>
+#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
+#include <QLinearGradient>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QStackedWidget>
 #include <QVBoxLayout>
+#include <QWheelEvent>
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
 
 #include "AudioEngine.h"
 #include "AutomatableButton.h"
@@ -56,87 +64,354 @@
 #include "Song.h"
 
 namespace lmms::gui {
+
+class MixerChannelView::ChannelMeterFaderWidget : public QWidget
+{
+public:
+	ChannelMeterFaderWidget(FloatModel* volumeModel, BoolModel* muteModel, QWidget* parent = nullptr)
+		: QWidget(parent)
+		, m_volumeModel(volumeModel)
+		, m_muteModel(muteModel)
+	{
+		setMinimumHeight(56);
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+		setCursor(Qt::PointingHandCursor);
+		setToolTip(tr("Channel Volume Fader — drag to adjust, scroll to nudge, Ctrl+click or double-click for 100% (0 dB), right-click for automation"));
+
+		if (m_volumeModel)
+		{
+			connect(m_volumeModel, &FloatModel::dataChanged, this, [this]() { update(); });
+		}
+		if (m_muteModel)
+		{
+			connect(m_muteModel, &BoolModel::dataChanged, this, [this]() { update(); });
+		}
+	}
+
+	std::function<void()> onStripClicked;
+	std::function<void(const QPoint&)> onContextMenuRequested;
+
+	void setLevels(float l, float r)
+	{
+		const float cl = std::clamp(l, 0.0f, 1.25f);
+		const float cr = std::clamp(r, 0.0f, 1.25f);
+		if (std::abs(cl - m_left) > 0.004f || std::abs(cr - m_right) > 0.004f)
+		{
+			m_left = cl;
+			m_right = cr;
+			update();
+		}
+	}
+
+	void setAccentColor(const QColor& col)
+	{
+		if (m_accentColor != col)
+		{
+			m_accentColor = col;
+			update();
+		}
+	}
+
+protected:
+	void paintEvent(QPaintEvent*) override
+	{
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+
+		const QRect r = rect().adjusted(2, 2, -2, -2);
+		p.fillRect(r, QColor(QStringLiteral("#0B111E")));
+		p.setPen(QColor(QStringLiteral("#233044")));
+		p.drawRect(r);
+
+		const bool muted = m_muteModel && m_muteModel->value();
+		const float val = m_volumeModel ? m_volumeModel->value() : 1.0f;
+
+		const int trackTop = r.top() + kCapHalfH + 2;
+		const int trackBottom = r.bottom() - kCapHalfH - 2;
+		const int trackH = std::max(10, trackBottom - trackTop);
+
+		// Stereo peak meter bars behind the fader
+		const int barW = std::max(5, (r.width() - 18) / 2);
+		const int centerX = r.center().x();
+		const int xL = centerX - barW - 2;
+		const int xR = centerX + 2;
+
+		auto drawBar = [&](int x, float peak) {
+			const int innerH = std::max(4, r.height() - 6);
+			p.fillRect(QRect(x, r.top() + 3, barW, innerH), QColor(QStringLiteral("#131C2E")));
+			const float db = peak > 1e-5f ? 20.0f * std::log10(peak) : -60.0f;
+			const float norm = std::clamp((db + 48.0f) / 48.0f, 0.0f, 1.0f);
+			const int fillH = static_cast<int>(std::lround(norm * static_cast<float>(innerH)));
+			if (fillH > 0)
+			{
+				QLinearGradient grad(x, r.bottom() - 3, x, r.top() + 3);
+				if (muted)
+				{
+					grad.setColorAt(0.0, QColor(QStringLiteral("#334155")));
+					grad.setColorAt(1.0, QColor(QStringLiteral("#64748B")));
+				}
+				else
+				{
+					grad.setColorAt(0.0, QColor(QStringLiteral("#10B981")));
+					grad.setColorAt(0.72, QColor(QStringLiteral("#34D399")));
+					grad.setColorAt(0.88, QColor(QStringLiteral("#F59E0B")));
+					grad.setColorAt(1.0, QColor(QStringLiteral("#EF4444")));
+				}
+				p.fillRect(QRect(x, r.bottom() - 3 - fillH, barW, fillH), grad);
+			}
+			if (!muted && peak >= 0.99f)
+			{
+				p.fillRect(QRect(x, r.top() + 3, barW, 3), QColor(QStringLiteral("#EF4444")));
+			}
+		};
+
+		drawBar(xL, m_left);
+		drawBar(xR, m_right);
+
+		// Scale ticks (200% / +6dB, 100% / 0dB unity, 50% / -6dB, 25% / -12dB)
+		static constexpr float kTickVals[] = {2.0f, 1.0f, 0.5f, 0.25f};
+		for (float tv : kTickVals)
+		{
+			const int ty = valueToY(tv, trackTop, trackH);
+			const bool isUnity = (std::abs(tv - 1.0f) < 0.01f);
+			p.setPen(QPen(isUnity ? QColor(QStringLiteral("#38BDF8")) : QColor(QStringLiteral("#475569")), isUnity ? 1.4 : 1.0));
+			p.drawLine(r.left() + 2, ty, r.left() + (isUnity ? 7 : 5), ty);
+			p.drawLine(r.right() - (isUnity ? 7 : 5), ty, r.right() - 2, ty);
+		}
+
+		// Center fader groove
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(QStringLiteral("#060A12")));
+		p.drawRoundedRect(QRectF(centerX - 1.5, trackTop, 3.0, trackH), 1.5, 1.5);
+
+		// Draggable studio fader cap
+		const int capY = valueToY(val, trackTop, trackH);
+		const int capW = std::max(22, r.width() - 12);
+		const QRectF capRect(centerX - capW * 0.5, capY - kCapHalfH, capW, kCapHalfH * 2.0);
+
+		QLinearGradient capGrad(capRect.topLeft(), capRect.bottomLeft());
+		capGrad.setColorAt(0.0, QColor(m_dragging ? QStringLiteral("#475569") : QStringLiteral("#334155")));
+		capGrad.setColorAt(0.48, QColor(QStringLiteral("#1E293B")));
+		capGrad.setColorAt(1.0, QColor(QStringLiteral("#0F172A")));
+		p.setBrush(capGrad);
+		p.setPen(QPen(muted
+			? QColor(QStringLiteral("#64748B"))
+			: (m_dragging ? QColor(QStringLiteral("#38BDF8")) : QColor(QStringLiteral("#64748B"))), 1.1));
+		p.drawRoundedRect(capRect, 3.0, 3.0);
+
+		const QColor lineCol = muted
+			? QColor(QStringLiteral("#94A3B8"))
+			: (val > 1.01f ? QColor(QStringLiteral("#F59E0B"))
+				: (m_accentColor.isValid() ? m_accentColor : QColor(QStringLiteral("#22D3EE"))));
+		p.setPen(QPen(lineCol, 2.0));
+		p.drawLine(QPointF(capRect.left() + 3.0, capY), QPointF(capRect.right() - 3.0, capY));
+	}
+
+	void mousePressEvent(QMouseEvent* event) override
+	{
+		if (onStripClicked) { onStripClicked(); }
+		if (event->button() == Qt::LeftButton)
+		{
+			if (event->modifiers() & Qt::ControlModifier)
+			{
+				applyValue(1.0f);
+				event->accept();
+				return;
+			}
+			m_dragging = true;
+			applyValue(yToValue(event->position().y()));
+			update();
+			event->accept();
+			return;
+		}
+		if (event->button() == Qt::RightButton && onContextMenuRequested)
+		{
+			onContextMenuRequested(event->globalPosition().toPoint());
+			event->accept();
+			return;
+		}
+		QWidget::mousePressEvent(event);
+	}
+
+	void mouseMoveEvent(QMouseEvent* event) override
+	{
+		if (m_dragging)
+		{
+			applyValue(yToValue(event->position().y()));
+			event->accept();
+			return;
+		}
+		QWidget::mouseMoveEvent(event);
+	}
+
+	void mouseReleaseEvent(QMouseEvent* event) override
+	{
+		if (event->button() == Qt::LeftButton && m_dragging)
+		{
+			m_dragging = false;
+			update();
+			event->accept();
+			return;
+		}
+		QWidget::mouseReleaseEvent(event);
+	}
+
+	void mouseDoubleClickEvent(QMouseEvent* event) override
+	{
+		if (event->button() == Qt::LeftButton)
+		{
+			applyValue(1.0f);
+			event->accept();
+			return;
+		}
+		QWidget::mouseDoubleClickEvent(event);
+	}
+
+	void wheelEvent(QWheelEvent* event) override
+	{
+		if (!m_volumeModel) { return; }
+		const float step = (event->modifiers() & Qt::ShiftModifier) ? 0.01f : 0.05f;
+		const float delta = (event->angleDelta().y() > 0) ? step : -step;
+		applyValue(m_volumeModel->value() + delta);
+		event->accept();
+	}
+
+private:
+	static constexpr int kCapHalfH = 7;
+
+	float valueToNorm(float v) const noexcept
+	{
+		const float minV = m_volumeModel ? m_volumeModel->minValue() : 0.0f;
+		const float maxV = m_volumeModel ? m_volumeModel->maxValue() : 2.0f;
+		if (maxV <= minV) { return 0.5f; }
+		return std::clamp((v - minV) / (maxV - minV), 0.0f, 1.0f);
+	}
+
+	int valueToY(float v, int trackTop, int trackH) const noexcept
+	{
+		const float norm = valueToNorm(v);
+		return trackTop + static_cast<int>(std::lround((1.0f - norm) * static_cast<float>(trackH)));
+	}
+
+	float yToValue(qreal y) const noexcept
+	{
+		const QRect r = rect().adjusted(2, 2, -2, -2);
+		const int trackTop = r.top() + kCapHalfH + 2;
+		const int trackBottom = r.bottom() - kCapHalfH - 2;
+		const int trackH = std::max(10, trackBottom - trackTop);
+		const float norm = std::clamp(1.0f - static_cast<float>(y - trackTop) / static_cast<float>(trackH), 0.0f, 1.0f);
+		const float minV = m_volumeModel ? m_volumeModel->minValue() : 0.0f;
+		const float maxV = m_volumeModel ? m_volumeModel->maxValue() : 2.0f;
+		return minV + norm * (maxV - minV);
+	}
+
+	void applyValue(float v)
+	{
+		if (!m_volumeModel) { return; }
+		const float clamped = std::clamp(v, m_volumeModel->minValue(), m_volumeModel->maxValue());
+		m_volumeModel->setValue(clamped);
+		update();
+	}
+
+	FloatModel* m_volumeModel = nullptr;
+	BoolModel* m_muteModel = nullptr;
+	QColor m_accentColor;
+	float m_left = 0.0f;
+	float m_right = 0.0f;
+	bool m_dragging = false;
+};
+
 MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int channelIndex)
 	: QWidget(parent)
 	, m_mixerView(mixerView)
 	, m_channelIndex(channelIndex)
 {
-	auto retainSizeWhenHidden = [](QWidget* widget) {
-		auto sizePolicy = widget->sizePolicy();
-		sizePolicy.setRetainSizeWhenHidden(true);
-		widget->setSizePolicy(sizePolicy);
-	};
-
-	auto receiveArrowContainer = new QWidget{};
-	auto receiveArrowLayout = new QVBoxLayout{receiveArrowContainer};
-	m_receiveArrow = new QLabel{};
-	m_receiveArrow->setPixmap(embed::getIconPixmap("receive_bg_arrow"));
-	receiveArrowLayout->setContentsMargins(0, 0, 0, 0);
-	receiveArrowLayout->setSpacing(0);
-	receiveArrowLayout->addWidget(m_receiveArrow, 0, Qt::AlignHCenter);
-
-	auto sendButtonContainer = new QWidget{};
-	auto sendButtonLayout = new QVBoxLayout{sendButtonContainer};
-	m_sendButton = new SendButtonIndicator{this, this, mixerView};
-	sendButtonLayout->setContentsMargins(0, 0, 0, 0);
-	sendButtonLayout->setSpacing(0);
-	sendButtonLayout->addWidget(m_sendButton, 0, Qt::AlignHCenter);
-
-	m_receiveArrowOrSendButton = new QStackedWidget{this};
-	m_receiveArrowStackedIndex = m_receiveArrowOrSendButton->addWidget(receiveArrowContainer);
-	m_sendButtonStackedIndex = m_receiveArrowOrSendButton->addWidget(sendButtonContainer);
-	retainSizeWhenHidden(m_receiveArrowOrSendButton);
-
-	m_sendKnob = new Knob{KnobType::Bright26, this, tr("Channel send amount")};
-	retainSizeWhenHidden(m_sendKnob);
-
-	m_sendArrow = new QLabel{};
-	m_sendArrow->setPixmap(embed::getIconPixmap("send_bg_arrow"));
-	retainSizeWhenHidden(m_sendArrow);
-
-	m_channelNumberLcd = new LcdWidget{2, this};
-	m_channelNumberLcd->setValue(channelIndex);
-	retainSizeWhenHidden(m_channelNumberLcd);
+	setFixedWidth(channelIndex == 0 ? 84 : 78);
+	setMinimumHeight(200);
+	setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
 
 	const auto mixerChannel = Engine::mixer()->mixerChannel(channelIndex);
 	const auto mixerName = mixerChannel->m_name;
 	setToolTip(mixerName);
 
-	m_renameLineEdit = new QLineEdit{mixerName, nullptr};
-	m_renameLineEdit->setFixedWidth(65);
-	m_renameLineEdit->setFont(adjustedToPixelSize(font(), LARGE_FONT_SIZE));
+	// 1. Compact Header Row: Channel index badge + inline editable name (no rotated sideways text!)
+	m_channelNumLabel = new QLabel(this);
+	m_channelNumLabel->setAlignment(Qt::AlignCenter);
+	m_channelNumLabel->setFixedSize(18, 18);
+	updateChannelNumberBadge();
+
+	m_renameLineEdit = new QLineEdit{mixerName, this};
 	m_renameLineEdit->setReadOnly(true);
+	m_renameLineEdit->setFrame(false);
+	m_renameLineEdit->setFixedHeight(18);
+	m_renameLineEdit->setStyleSheet(QStringLiteral(
+		"QLineEdit { background: transparent; color: #E2E8F0; font-size: 10px; font-weight: 700; padding: 0 2px; border: none; }"
+		"QLineEdit:!read-only { background: #0B111E; border: 1px solid #38BDF8; border-radius: 3px; color: #FFFFFF; }"));
 	m_renameLineEdit->installEventFilter(this);
 
-	auto renameLineEditScene = new QGraphicsScene{};
-	m_renameLineEditView = new QGraphicsView{};
-	m_renameLineEditView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	m_renameLineEditView->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	m_renameLineEditView->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-	m_renameLineEditView->setScene(renameLineEditScene);
+	auto* headerRow = new QHBoxLayout();
+	headerRow->setContentsMargins(0, 0, 0, 0);
+	headerRow->setSpacing(3);
+	headerRow->addWidget(m_channelNumLabel, 0);
+	headerRow->addWidget(m_renameLineEdit, 1);
 
-	auto renameLineEditProxy = renameLineEditScene->addWidget(m_renameLineEdit);
-	renameLineEditProxy->setRotation(-90);
-	m_renameLineEditView->setFixedSize(m_renameLineEdit->height() + 5, m_renameLineEdit->width() + 5);
+	// 2. Compact Routing / Send Strip (side-by-side so hidden send knob never creates a giant vertical blank gap!)
+	auto receiveArrowContainer = new QWidget{this};
+	auto receiveArrowLayout = new QVBoxLayout{receiveArrowContainer};
+	m_receiveArrow = new QLabel{receiveArrowContainer};
+	m_receiveArrow->setPixmap(embed::getIconPixmap("receive_bg_arrow"));
+	receiveArrowLayout->setContentsMargins(0, 0, 0, 0);
+	receiveArrowLayout->setSpacing(0);
+	receiveArrowLayout->addWidget(m_receiveArrow, 0, Qt::AlignCenter);
 
-	m_muteButton = new AutomatableButton(this, tr("Mute"));
-	m_muteButton->setObjectName("btn-mute");
-	m_muteButton->setToolTip(tr("Mute this channel"));
-	m_muteButton->setCheckable(true);
-	m_muteButton->setModel(&mixerChannel->m_muteModel);
+	auto sendButtonContainer = new QWidget{this};
+	auto sendButtonLayout = new QVBoxLayout{sendButtonContainer};
+	m_sendButton = new SendButtonIndicator{sendButtonContainer, this, mixerView};
+	sendButtonLayout->setContentsMargins(0, 0, 0, 0);
+	sendButtonLayout->setSpacing(0);
+	sendButtonLayout->addWidget(m_sendButton, 0, Qt::AlignCenter);
 
-	m_soloButton = new AutomatableButton(this, tr("Solo"));
-	m_soloButton->setObjectName("btn-solo");
-	m_soloButton->setToolTip(tr("Solo this channel"));
-	m_soloButton->setCheckable(true);
-	m_soloButton->setModel(&mixerChannel->m_soloModel);
+	m_receiveArrowOrSendButton = new QStackedWidget{this};
+	m_receiveArrowStackedIndex = m_receiveArrowOrSendButton->addWidget(receiveArrowContainer);
+	m_sendButtonStackedIndex = m_receiveArrowOrSendButton->addWidget(sendButtonContainer);
+	m_receiveArrowOrSendButton->setFixedHeight(20);
 
-	auto soloMuteLayout = new QVBoxLayout();
-	soloMuteLayout->setContentsMargins(0, 2, 0, 2);
-	soloMuteLayout->setSpacing(2);
-	soloMuteLayout->addWidget(m_soloButton, 0, Qt::AlignHCenter);
-	soloMuteLayout->addWidget(m_muteButton, 0, Qt::AlignHCenter);
+	m_sendKnob = new Knob{KnobType::Small17, this, tr("Channel send amount")};
+	m_sendArrow = new QLabel{this};
+	m_sendArrow->hide();
 
+	auto* sendRow = new QHBoxLayout();
+	sendRow->setContentsMargins(0, 0, 0, 0);
+	sendRow->setSpacing(2);
+	sendRow->addWidget(m_receiveArrowOrSendButton, 0, Qt::AlignVCenter);
+	sendRow->addWidget(m_sendKnob, 0, Qt::AlignVCenter);
+	sendRow->addStretch(1);
+
+	// 3. Responsive Studio Stereo Meter + Fader (synced with hidden legacy Fader for peak/keyboard/automation compat)
+	m_fader = new Fader{&mixerChannel->m_volumeModel, tr("Fader %1").arg(channelIndex), this};
+	m_fader->hide();
+
+	m_meterFader = new ChannelMeterFaderWidget(&mixerChannel->m_volumeModel, &mixerChannel->m_muteModel, this);
+	m_meterFader->onStripClicked = [this]() {
+		if (m_mixerView->isInputStripSelected() || m_mixerView->currentMixerChannel() != this)
+		{
+			m_mixerView->setCurrentMixerChannel(this);
+		}
+	};
+	m_meterFader->onContextMenuRequested = [this](const QPoint& globalPos) {
+		if (m_fader)
+		{
+			QContextMenuEvent ev(QContextMenuEvent::Mouse, QPoint(4, 4), globalPos);
+			QCoreApplication::sendEvent(m_fader, &ev);
+		}
+	};
+
+	// 4. Peak Readout Pill
+	m_peakIndicator = new PeakIndicator(this);
+	m_peakIndicator->setFixedHeight(16);
+	connect(m_fader, &Fader::peakChanged, m_peakIndicator, &PeakIndicator::updatePeak);
+
+	// 5. Side-by-side Pan & Stereo Separation knobs (saves ~34px vertical height!)
 	m_panKnob = new Knob{KnobType::Small17, tr("PAN"), this, Knob::LabelRendering::LegacyFixedFontSize, tr("Channel panning")};
 	m_panKnob->setModel(&mixerChannel->m_panModel);
 	m_panKnob->setHintText(tr("Pan:"), "%");
@@ -145,15 +420,48 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	m_stereoWidthKnob->setModel(&mixerChannel->m_stereoWidthModel);
 	m_stereoWidthKnob->setHintText(tr("Stereo sep:"), "%");
 
+	auto* knobsRow = new QHBoxLayout();
+	knobsRow->setContentsMargins(0, 0, 0, 0);
+	knobsRow->setSpacing(4);
+	knobsRow->addStretch(1);
+	knobsRow->addWidget(m_panKnob);
+	knobsRow->addWidget(m_stereoWidthKnob);
+	knobsRow->addStretch(1);
+
+	// 6. Sleek Studio Controls Grid: M | S / Ø | ⇄
+	const QString muteStyle = QStringLiteral(
+		"QPushButton { background: #1B2436; color: #94A3B8; border: 1px solid #2A364B; border-radius: 3px; font-size: 9px; font-weight: 700; padding: 0px; }"
+		"QPushButton:hover { border-color: #EF4444; color: #FFFFFF; }"
+		"QPushButton:checked { background: #7F1D1D; color: #FECACA; border-color: #EF4444; }");
+	const QString soloStyle = QStringLiteral(
+		"QPushButton { background: #1B2436; color: #94A3B8; border: 1px solid #2A364B; border-radius: 3px; font-size: 9px; font-weight: 700; padding: 0px; }"
+		"QPushButton:hover { border-color: #10B981; color: #FFFFFF; }"
+		"QPushButton:checked { background: #065F46; color: #6EE7B7; border-color: #10B981; }");
 	const QString utilBtnStyle = QStringLiteral(
-		"QPushButton { background: #262b34; color: #94a3b8; border: 1px solid #3b4252; border-radius: 3px; font-size: 9px; font-weight: bold; padding: 0px; }"
-		"QPushButton:hover { border-color: #38bdf8; color: #ffffff; }"
-		"QPushButton:checked { background: #0284c7; color: #ffffff; border-color: #38bdf8; }");
+		"QPushButton { background: #1B2436; color: #94A3B8; border: 1px solid #2A364B; border-radius: 3px; font-size: 9px; font-weight: 700; padding: 0px; }"
+		"QPushButton:hover { border-color: #38BDF8; color: #FFFFFF; }"
+		"QPushButton:checked { background: #0284C7; color: #FFFFFF; border-color: #38BDF8; }");
+
+	m_muteButton = new AutomatableButton(this, tr("Mute"));
+	m_muteButton->setText(QStringLiteral("M"));
+	m_muteButton->setToolTip(tr("Mute this channel"));
+	m_muteButton->setCheckable(true);
+	m_muteButton->setFixedHeight(18);
+	m_muteButton->setStyleSheet(muteStyle);
+	m_muteButton->setModel(&mixerChannel->m_muteModel);
+
+	m_soloButton = new AutomatableButton(this, tr("Solo"));
+	m_soloButton->setText(QStringLiteral("S"));
+	m_soloButton->setToolTip(tr("Solo this channel"));
+	m_soloButton->setCheckable(true);
+	m_soloButton->setFixedHeight(18);
+	m_soloButton->setStyleSheet(soloStyle);
+	m_soloButton->setModel(&mixerChannel->m_soloModel);
 
 	m_invertPhaseButton = new AutomatableButton(this, tr("Invert polarity (Ø)"));
 	m_invertPhaseButton->setText(QStringLiteral("Ø"));
 	m_invertPhaseButton->setCheckable(true);
-	m_invertPhaseButton->setFixedSize(16, 14);
+	m_invertPhaseButton->setFixedHeight(18);
 	m_invertPhaseButton->setToolTip(tr("Invert channel polarity (180° phase flip)"));
 	m_invertPhaseButton->setStyleSheet(utilBtnStyle);
 	m_invertPhaseButton->setModel(&mixerChannel->m_invertPhaseModel);
@@ -161,51 +469,76 @@ MixerChannelView::MixerChannelView(QWidget* parent, MixerView* mixerView, int ch
 	m_swapStereoButton = new AutomatableButton(this, tr("Swap L/R"));
 	m_swapStereoButton->setText(QStringLiteral("⇄"));
 	m_swapStereoButton->setCheckable(true);
-	m_swapStereoButton->setFixedSize(16, 14);
+	m_swapStereoButton->setFixedHeight(18);
 	m_swapStereoButton->setToolTip(tr("Swap Left and Right stereo channels"));
 	m_swapStereoButton->setStyleSheet(utilBtnStyle);
 	m_swapStereoButton->setModel(&mixerChannel->m_swapStereoModel);
 
-	auto stereoUtilRow = new QHBoxLayout();
-	stereoUtilRow->setContentsMargins(0, 1, 0, 1);
-	stereoUtilRow->setSpacing(2);
-	stereoUtilRow->addWidget(m_invertPhaseButton);
-	stereoUtilRow->addWidget(m_swapStereoButton);
+	auto* btnGrid = new QGridLayout();
+	btnGrid->setContentsMargins(0, 0, 0, 0);
+	btnGrid->setHorizontalSpacing(2);
+	btnGrid->setVerticalSpacing(2);
+	btnGrid->addWidget(m_muteButton, 0, 0);
+	btnGrid->addWidget(m_soloButton, 0, 1);
+	btnGrid->addWidget(m_invertPhaseButton, 1, 0);
+	btnGrid->addWidget(m_swapStereoButton, 1, 1);
 
-	m_fader = new Fader{&mixerChannel->m_volumeModel, tr("Fader %1").arg(channelIndex), this};
-
-	m_peakIndicator = new PeakIndicator(this);
-	connect(m_fader, &Fader::peakChanged, m_peakIndicator, &PeakIndicator::updatePeak);
-
-	m_pdcLabel = new QLabel(QStringLiteral("0.0ms"), this);
+	// 7. Compact PDC footer
+	m_pdcLabel = new QLabel(QStringLiteral("0ms"), this);
 	m_pdcLabel->setAlignment(Qt::AlignCenter);
+	m_pdcLabel->setFixedHeight(14);
 	m_pdcLabel->setFont(adjustedToPixelSize(font(), SMALL_FONT_SIZE));
 
 	m_effectRackView = new EffectRackView{&mixerChannel->m_fxChain, mixerView->m_racksWidget};
 	m_effectRackView->setFixedWidth(EffectRackView::DEFAULT_WIDTH);
 
-	auto mainLayout = new QVBoxLayout{this};
-	mainLayout->setContentsMargins(4, 4, 4, 4);
-	mainLayout->setSpacing(2);
+	auto* mainLayout = new QVBoxLayout{this};
+	mainLayout->setContentsMargins(5, 7, 5, 4);
+	mainLayout->setSpacing(3);
 
-	mainLayout->addWidget(m_receiveArrowOrSendButton, 0, Qt::AlignHCenter);
-	mainLayout->addWidget(m_sendKnob, 0, Qt::AlignHCenter);
-	mainLayout->addWidget(m_sendArrow, 0, Qt::AlignHCenter);
-	mainLayout->addWidget(m_channelNumberLcd, 0, Qt::AlignHCenter);
-	mainLayout->addWidget(m_renameLineEditView, 0, Qt::AlignHCenter);
-	mainLayout->addLayout(soloMuteLayout);
-	mainLayout->addWidget(m_panKnob, 0, Qt::AlignHCenter);
-	mainLayout->addWidget(m_stereoWidthKnob, 0, Qt::AlignHCenter);
-	mainLayout->addLayout(stereoUtilRow);
+	mainLayout->addLayout(headerRow);
+	mainLayout->addLayout(sendRow);
+	mainLayout->addWidget(m_meterFader, 1);
 	mainLayout->addWidget(m_peakIndicator);
-	mainLayout->addWidget(m_fader, 1, Qt::AlignHCenter);
-	mainLayout->addWidget(m_pdcLabel, 0, Qt::AlignHCenter);
+	mainLayout->addLayout(knobsRow);
+	mainLayout->addLayout(btnGrid);
+	mainLayout->addWidget(m_pdcLabel);
 
 	updatePdcDisplay();
-
 	connect(m_renameLineEdit, &QLineEdit::editingFinished, this, &MixerChannelView::renameFinished);
 
 	setFocusPolicy(Qt::StrongFocus);
+}
+
+void MixerChannelView::updateChannelNumberBadge()
+{
+	if (!m_channelNumLabel) { return; }
+	if (m_channelIndex == 0)
+	{
+		m_channelNumLabel->setText(QStringLiteral("M"));
+		m_channelNumLabel->setStyleSheet(QStringLiteral(
+			"background: #0C4A6E; color: #7DD3FC; border: 1px solid #0284C7; border-radius: 3px; font-family: monospace; font-size: 9px; font-weight: 800;"));
+	}
+	else
+	{
+		m_channelNumLabel->setText(QString::number(m_channelIndex));
+		m_channelNumLabel->setStyleSheet(QStringLiteral(
+			"background: #1B2436; color: #94A3B8; border: 1px solid #2A364B; border-radius: 3px; font-family: monospace; font-size: 9px; font-weight: 700;"));
+	}
+}
+
+void MixerChannelView::updateMeterFader()
+{
+	if (!m_meterFader || !m_fader) { return; }
+	m_meterFader->setLevels(m_fader->getPeak_L(), m_fader->getPeak_R());
+	if (const auto* ch = mixerChannel(); ch && ch->color().has_value())
+	{
+		m_meterFader->setAccentColor(*ch->color());
+	}
+	else
+	{
+		m_meterFader->setAccentColor(isMasterChannel() ? QColor(QStringLiteral("#38BDF8")) : QColor(QStringLiteral("#22D3EE")));
+	}
 }
 
 void MixerChannelView::contextMenuEvent(QContextMenuEvent*)
@@ -245,28 +578,32 @@ void MixerChannelView::contextMenuEvent(QContextMenuEvent*)
 
 void MixerChannelView::paintEvent(QPaintEvent*)
 {
-	static constexpr auto innerBorderSize = 3;
-	static constexpr auto outerBorderSize = 1;
-
 	const auto channel = mixerChannel();
 	const auto isActive = !m_mixerView->isInputStripSelected() && m_mixerView->currentMixerChannel() == this;
-	const auto width = rect().width();
-	const auto height = rect().height();
-	auto painter = QPainter{this};
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing, true);
 
-	if (channel->color().has_value() && !channel->m_muteModel.value())
+	const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+	const QColor bg = isActive ? QColor(QStringLiteral("#141F30")) : QColor(QStringLiteral("#101723"));
+	const QColor border = isActive ? QColor(QStringLiteral("#38BDF8")) : QColor(QStringLiteral("#233044"));
+
+	p.setPen(QPen(border, isActive ? 1.5 : 1.0));
+	p.setBrush(bg);
+	p.drawRoundedRect(r, 5.0, 5.0);
+
+	// Top 3px color accent bar
+	QColor accent = isMasterChannel() ? QColor(QStringLiteral("#38BDF8")) : QColor(QStringLiteral("#334155"));
+	if (channel && channel->color().has_value())
 	{
-		painter.fillRect(rect(), channel->color()->darker(isActive ? 120 : 150));
+		accent = channel->m_muteModel.value() ? channel->color()->darker(200) : *channel->color();
 	}
-	else { painter.fillRect(rect(), isActive ? backgroundActive().color() : painter.background().color()); }
-
-	// inner border
-	painter.setPen(isActive ? strokeInnerActive() : strokeInnerInactive());
-	painter.drawRect(1, 1, width - innerBorderSize, height - innerBorderSize);
-
-	// outer border
-	painter.setPen(isActive ? strokeOuterActive() : strokeOuterInactive());
-	painter.drawRect(0, 0, width - outerBorderSize, height - outerBorderSize);
+	else if (isActive)
+	{
+		accent = QColor(QStringLiteral("#22D3EE"));
+	}
+	p.setPen(Qt::NoPen);
+	p.setBrush(accent);
+	p.drawRoundedRect(QRectF(4.0, 1.5, width() - 8.0, 3.0), 1.5, 1.5);
 }
 
 void MixerChannelView::mousePressEvent(QMouseEvent*)
@@ -299,8 +636,8 @@ void MixerChannelView::keyPressEvent(QKeyEvent* ke)
 
 void MixerChannelView::setChannelIndex(int index)
 {
-	m_channelNumberLcd->setValue(index);
 	m_channelIndex = index;
+	updateChannelNumberBadge();
 }
 
 void MixerChannelView::renameChannel()
@@ -308,12 +645,7 @@ void MixerChannelView::renameChannel()
 	m_inRename = true;
 	setToolTip("");
 	m_renameLineEdit->setReadOnly(false);
-
-	m_channelNumberLcd->hide();
-	m_renameLineEdit->setFixedWidth(m_renameLineEdit->width());
 	m_renameLineEdit->setText(mixerChannel()->m_name);
-
-	m_renameLineEditView->setFocus();
 	m_renameLineEdit->selectAll();
 	m_renameLineEdit->setFocus();
 }
@@ -324,8 +656,6 @@ void MixerChannelView::renameFinished()
 
 	m_renameLineEdit->deselect();
 	m_renameLineEdit->setReadOnly(true);
-	m_renameLineEdit->setFixedWidth(m_renameLineEdit->width());
-	m_channelNumberLcd->show();
 
 	auto newName = m_renameLineEdit->text();
 	setFocus();
@@ -440,10 +770,9 @@ void MixerChannelView::moveChannelRight()
 
 QString MixerChannelView::elideName(const QString& name)
 {
-	const auto maxTextHeight = m_renameLineEdit->width();
+	const int maxTextWidth = std::max(46, m_renameLineEdit->width() - 4);
 	const auto metrics = QFontMetrics{m_renameLineEdit->font()};
-	const auto elidedName = metrics.elidedText(name, Qt::ElideRight, maxTextHeight);
-	return elidedName;
+	return metrics.elidedText(name, Qt::ElideRight, maxTextWidth);
 }
 
 MixerChannel* MixerChannelView::mixerChannel() const

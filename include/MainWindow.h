@@ -314,6 +314,8 @@ private:
 	QPushButton* m_redoBtn = nullptr;
 	QPushButton* m_undoHistoryBtn = nullptr;
 	QMenu* m_undoHistoryMenu = nullptr;
+	QPushButton* m_mixerDrawerBtn = nullptr;
+	QPushButton* m_windowOverviewBtn = nullptr;
 	WorkspaceLayout m_activeLayout = WorkspaceLayout::Free;
 	std::array<QPushButton*, 4> m_layoutButtons{};
 	int m_telemetryTickCounter = 0;

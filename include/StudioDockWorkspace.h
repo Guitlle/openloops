@@ -38,6 +38,7 @@ class QScrollArea;
 class QSplitter;
 class QStackedWidget;
 class QTabWidget;
+class QTimer;
 class QToolButton;
 
 namespace lmms::gui
@@ -73,10 +74,16 @@ public:
 	};
 
 	static constexpr quint32 kStateMagic = 0x4F4C5753u; // "OLWS"
-	static constexpr int kStateVersion = 7;
+	static constexpr int kStateVersion = 8;
 
 	explicit StudioDockWorkspace(QWidget* parent = nullptr);
-	~StudioDockWorkspace() override = default;
+	~StudioDockWorkspace() override;
+
+signals:
+	void panelVisibilityChanged();
+	void floatingPluginsChanged(int openCount, bool allHidden);
+
+public:
 
 	bool registerPanel(
 		PanelId id,
@@ -98,7 +105,7 @@ public:
 	void showPanel(PanelId id);
 	void movePanelToPane(PanelId id, Pane pane);
 
-	// Dynamic internal plugin tabs (Instruments, FX, etc.)
+	// Dynamic internal floating plugin windows (Instruments, FX, etc.)
 	bool openPluginWidget(
 		QWidget* content,
 		SubWindow* subWindow,
@@ -112,6 +119,17 @@ public:
 	void movePluginWidgetToPane(QWidget* content, Pane pane);
 	void popOutPluginWidget(QWidget* content);
 
+	// Floating window management: Exposé overview (F10 / hot-corner), Hide All (F12), Pin
+	int floatingPluginCount() const;
+	bool areFloatingPluginsHidden() const { return m_floatingHidden; }
+	void toggleHideAllFloatingPlugins();
+	void closeAllFloatingPlugins();
+	void focusFloatingPlugin(QWidget* content);
+	bool isWindowOverviewVisible() const;
+	void showWindowOverview();
+	void hideWindowOverview();
+	void toggleWindowOverview();
+
 	// Collapse/expand a pane down to its tab bar strip
 	bool isPaneCollapsed(Pane pane) const;
 	void setPaneCollapsed(Pane pane, bool collapsed);
@@ -124,6 +142,7 @@ public:
 
 protected:
 	void resizeEvent(QResizeEvent* event) override;
+	bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
 	struct PanelEntry
@@ -145,6 +164,8 @@ private:
 		QString title;
 		QIcon icon;
 		bool visible = false;
+		bool pinned = false;
+		bool hiddenByHideAll = false;
 		Pane pane = Pane::Hidden;
 		Pane preferredPane = Pane::Right;
 		std::function<void()> onClose;
@@ -156,6 +177,9 @@ private:
 	void updatePaneVisibility();
 	void showPaneContextMenu(Pane pane, const QPoint& globalPos, int tabIndex);
 	void clampFloatingFrame(QWidget* frame) const;
+	void emitFloatingPluginsChanged();
+	void rebuildWindowOverview();
+	void positionOverlayAndHotCorner();
 	PanelId panelIdForWidget(const QWidget* content) const;
 	int pluginIndexForContent(const QWidget* content) const;
 	int pluginIndexForTabWidget(const QWidget* tabPage) const;
@@ -168,6 +192,11 @@ private:
 	QTabWidget* m_bottomTabs = nullptr;
 	QLabel* m_emptyState = nullptr;
 	QWidget* m_hiddenHost = nullptr;
+	QWidget* m_overviewOverlay = nullptr;
+	QWidget* m_hotCornerZone = nullptr;
+	QTimer* m_hotCornerTimer = nullptr;
+	bool m_floatingHidden = false;
+	bool m_destroying = false;
 
 	std::array<PanelEntry, static_cast<size_t>(PanelId::Count)> m_panels{};
 	QHash<const QWidget*, PanelId> m_contentToPanel;
