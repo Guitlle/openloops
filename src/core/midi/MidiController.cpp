@@ -26,6 +26,7 @@
 
 #include "AudioEngine.h"
 #include "MidiController.h"
+#include "MidiRouter.h"
 
 namespace lmms
 {
@@ -73,6 +74,10 @@ void MidiController::updateName()
 
 void MidiController::processInEvent(const MidiEvent& event, const TimePos& time, f_cnt_t offset)
 {
+	if (!MidiRouter::instance()->isRemoteEnabledForEvent(event))
+	{
+		return;
+	}
 	switch(event.type())
 	{
 		case MidiControlChange:

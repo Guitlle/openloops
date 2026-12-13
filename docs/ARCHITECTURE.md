@@ -23,7 +23,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ```
 
-### Running the Headless CTest Suite (34 Suites)
+### Running the Headless CTest Suite (36 Suites)
 Every core subsystem and modern built-in plugin has automated offline DSP, XML round-trip, and headless Qt `offscreen` GUI verification:
 
 ```bash
@@ -95,6 +95,7 @@ Audio callbacks (`Effect::processImpl`, `Effect::processAudioBufferImpl`, `Instr
 | **Content & Plugin Manager** | `src/core/ContentManager.cpp`, `src/gui/modals/ContentManagerDialog.cpp`, `data/content/catalog.json` | Manifest-driven streaming downloader with per-platform `platform_sha256` verification, automatic `.deb`/`.zip`/`.tar.*`/`.7z` archive extraction (for CLAP plugins, Linux `.vst3` bundles, SoundFonts, and companion factory data), and multi-file uninstall tracking. |
 | **Offline DSP & Track Freeze** | `src/core/AsyncJob.cpp`, `src/core/TrackFreezer.cpp`, `src/core/AudioTools.cpp` | `AsyncAudioJob` seam for off-RT bouncing, non-destructive `TrackFreezer`, WSOLA time-stretch/pitch-shift, transient detection/slicing, and Song range consolidation. |
 | **Live Recording & Mixer `IN` Strip** | `src/core/AudioRecorder.cpp`, `src/gui/MixerInputStrip.cpp`, `src/gui/widgets/InputMonitorPill.cpp`, `src/core/audio/AudioJack.cpp`, `src/core/audio/AudioPortAudio.cpp` | Lock-free ring buffer WAV capture, 64-bar retrospective ring with `RetroBucketMeta` clock tracking and `FlowTagSpan` tagging, pre-capture DC blocker, Butterworth HPF, phase invert, Input FX chain, direct monitor, latency offset, `<audioinput>` XML persistence, Count-In, On-Input auto-threshold, and Split-Take comping. |
+| **Plug-and-Play MIDI Router** | `include/MidiRouter.h`, `src/core/midi/MidiRouter.cpp`, `src/core/midi/MidiPort.cpp`, `src/core/midi/MidiAlsaSeq.cpp`, `src/gui/widgets/SessionTelemetryWidget.cpp` | Zero-config `Track` auto-play to the focused `InstrumentTrack` with duplicate-note prevention and clean NoteOff/Sustain-Off flushing, per-device `Track` / `Remote` role persistence, canonical ALSA device key reconnect across dynamic client ID changes and unplugged XML saves, lock-free RT MIDI activity telemetry pill, and hot-plug notifications. |
 | **Local JSON-RPC Server** | `src/core/rpc/OpenLoopsRpcServer.cpp` | Unix domain socket JSON-RPC 2.0 server dispatching UI/model mutations onto the Qt main thread cleanly. |
 
 ---

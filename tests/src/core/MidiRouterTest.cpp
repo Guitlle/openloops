@@ -1,0 +1,547 @@
+/*
+ * MidiRouterTest.cpp - Integration and unit tests for zero-config MidiRouter,
+ *                      device roles, duplicate suppression, hot-plug ALSA key
+ *                      reconnect, and toolbar telemetry pill.
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include <QCoreApplication>
+#include <QDomDocument>
+#include <QHash>
+#include <QSet>
+#include <QSignalSpy>
+#include <QThread>
+#include <QtTest>
+
+#include <cstdint>
+
+#include "AudioEngine.h"
+#include "ConfigManager.h"
+#include "Engine.h"
+#include "InstrumentTrack.h"
+#include "MidiClient.h"
+#include "MidiController.h"
+#include "MidiEvent.h"
+#include "MidiPort.h"
+#include "MidiRouter.h"
+#include "Note.h"
+#include "Piano.h"
+#include "PluginFactory.h"
+#include "SessionTelemetryWidget.h"
+#include "Song.h"
+
+using namespace lmms;
+using namespace lmms::gui;
+
+namespace
+{
+
+class MockSequencedMidiClient : public QObject, public MidiClient
+{
+	Q_OBJECT
+public:
+	explicit MockSequencedMidiClient(QObject* parent = nullptr)
+		: QObject(parent)
+	{
+	}
+
+	~MockSequencedMidiClient() override = default;
+
+	void processOutEvent(const MidiEvent&, const TimePos&, const MidiPort*) override {}
+
+	void applyPortMode(MidiPort*) override {}
+
+	void removePort(MidiPort* port) override
+	{
+		for (auto it = m_readableSubs.begin(); it != m_readableSubs.end(); ++it)
+		{
+			it.value().remove(port);
+		}
+		for (auto it = m_writableSubs.begin(); it != m_writableSubs.end(); ++it)
+		{
+			it.value().remove(port);
+		}
+		MidiClient::removePort(port);
+	}
+
+	QStringList readablePorts() const override
+	{
+		return m_readablePorts;
+	}
+
+	QStringList writablePorts() const override
+	{
+		return m_writablePorts;
+	}
+
+	QString sourcePortName(const MidiEvent& event) const override
+	{
+		const auto id = reinterpret_cast<uintptr_t>(event.sourcePort());
+		return m_idToPort.value(id);
+	}
+
+	void subscribeReadablePort(MidiPort* port, const QString& dest, bool subscribe = true) override
+	{
+		if (subscribe)
+		{
+			m_readableSubs[dest].insert(port);
+		}
+		else
+		{
+			m_readableSubs[dest].remove(port);
+		}
+	}
+
+	void subscribeWritablePort(MidiPort* port, const QString& dest, bool subscribe = true) override
+	{
+		if (subscribe)
+		{
+			m_writableSubs[dest].insert(port);
+		}
+		else
+		{
+			m_writableSubs[dest].remove(port);
+		}
+	}
+
+	void connectRPChanged(QObject* receiver, const char* member) override
+	{
+		connect(this, SIGNAL(readablePortsChanged()), receiver, member);
+	}
+
+	void connectWPChanged(QObject* receiver, const char* member) override
+	{
+		connect(this, SIGNAL(writablePortsChanged()), receiver, member);
+	}
+
+	bool isRaw() const override
+	{
+		return false;
+	}
+
+	void setPorts(const QStringList& readable, const QStringList& writable = QStringList())
+	{
+		m_readablePorts = readable;
+		m_writablePorts = writable;
+		for (const QString& port : m_readablePorts)
+		{
+			ensurePortToken(port);
+		}
+		for (const QString& port : m_writablePorts)
+		{
+			ensurePortToken(port);
+		}
+		emit readablePortsChanged();
+		emit writablePortsChanged();
+	}
+
+	const void* ensurePortToken(const QString& portName)
+	{
+		auto it = m_portToId.constFind(portName);
+		if (it != m_portToId.constEnd())
+		{
+			return reinterpret_cast<const void*>(it.value());
+		}
+		const uintptr_t id = m_nextTokenId++;
+		m_portToId.insert(portName, id);
+		m_idToPort.insert(id, portName);
+		return reinterpret_cast<const void*>(id);
+	}
+
+	void emitExternalEvent(const QString& portName, MidiEventTypes type, int channel, int p1, int p2)
+	{
+		const void* src = ensurePortToken(portName);
+		MidiEvent ev(type, static_cast<int8_t>(channel), static_cast<int16_t>(p1), static_cast<int16_t>(p2), src);
+		ev.setSource(MidiEvent::Source::External);
+
+		const auto ports = m_midiPorts;
+		const QSet<MidiPort*> subs = m_readableSubs.value(portName);
+		for (MidiPort* port : ports)
+		{
+			if (subs.contains(port))
+			{
+				port->processInEvent(ev);
+			}
+		}
+	}
+
+	bool isSubscribedReadable(const QString& portName, MidiPort* port) const
+	{
+		return m_readableSubs.value(portName).contains(port);
+	}
+
+signals:
+	void readablePortsChanged();
+	void writablePortsChanged();
+
+private:
+	QStringList m_readablePorts;
+	QStringList m_writablePorts;
+	QHash<QString, QSet<MidiPort*>> m_readableSubs;
+	QHash<QString, QSet<MidiPort*>> m_writableSubs;
+	QHash<QString, uintptr_t> m_portToId;
+	QHash<uintptr_t, QString> m_idToPort;
+	uintptr_t m_nextTokenId = 1;
+};
+
+class TestMidiController : public MidiController
+{
+public:
+	explicit TestMidiController(Model* parent)
+		: MidiController(parent)
+	{
+	}
+
+	using MidiController::m_midiPort;
+	float lastValue() const { return m_lastValue; }
+};
+
+} // namespace
+
+class MidiRouterTest : public QObject
+{
+	Q_OBJECT
+
+private slots:
+	void initTestCase()
+	{
+		qputenv("OPENLOOPS_DISABLE_RPC", "1");
+		QDir::addSearchPath(QStringLiteral("plugins"), QCoreApplication::applicationDirPath() + QStringLiteral("/../plugins"));
+		ConfigManager::inst()->setValue("app", "configured", "1");
+		ConfigManager::inst()->setValue("audioengine", "audiodev", "Dummy (no sound output)");
+		Engine::init(true);
+		PluginFactory::instance()->discoverPlugins();
+	}
+
+	void cleanupTestCase()
+	{
+		MidiRouter::instance()->detachClient();
+		if (auto* song = Engine::getSong())
+		{
+			song->clearProject();
+		}
+		Engine::destroy();
+	}
+
+	void testAutoPlayFocusAndCleanNoteHandoff()
+	{
+		auto* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+		song->clearProject();
+
+		MockSequencedMidiClient mock;
+		const QString keyboardPort = QStringLiteral("20:0 Launchkey Mini:Launchkey Mini MIDI 1");
+		const QString throughPort = QStringLiteral("14:0 Midi Through:Midi Through Port-0");
+		mock.setPorts({keyboardPort, throughPort});
+
+		auto* router = MidiRouter::instance();
+		router->setAutoAssignEnabled(true);
+		QSignalSpy modifiedSpy(song, &Song::modified);
+		router->attachClient(&mock);
+		QCOMPARE(modifiedSpy.count(), 0);
+
+		auto* trackA = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		auto* trackB = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(trackA && trackB);
+		trackA->loadInstrument(QStringLiteral("tripleoscillator"));
+		trackB->loadInstrument(QStringLiteral("tripleoscillator"));
+
+		int aNoteOn = 0;
+		int aNoteOff = 0;
+		int bNoteOn = 0;
+		connect(trackA, &InstrumentTrack::midiNoteOn, this, [&aNoteOn](const Note&) { ++aNoteOn; });
+		connect(trackA, &InstrumentTrack::midiNoteOff, this, [&aNoteOff](const Note&) { ++aNoteOff; });
+		connect(trackB, &InstrumentTrack::midiNoteOn, this, [&bNoteOn](const Note&) { ++bNoteOn; });
+
+		// Verify switching focus & playing via zero-config router do not mark song modified
+		modifiedSpy.clear();
+		router->setFocusedTrack(trackA);
+		QCOMPARE(router->focusedTrack(), trackA);
+		QCOMPARE(modifiedSpy.count(), 0);
+
+		// Play C4 + Sustain pedal on Track A via zero-config router
+		mock.emitExternalEvent(keyboardPort, MidiNoteOn, 0, 60, 100);
+		mock.emitExternalEvent(keyboardPort, MidiControlChange, 0, MidiControllerSustain, 127);
+		QCOMPARE(aNoteOn, 1);
+		QCOMPARE(aNoteOff, 0);
+		QCOMPARE(bNoteOn, 0);
+		QVERIFY(trackA->isSustainPedalPressed());
+
+		// Switch focus to Track B -> Track A gets NoteOff + Sustain-Off cleanly
+		router->setFocusedTrack(trackB);
+		QCOMPARE(router->focusedTrack(), trackB);
+		QCOMPARE(aNoteOff, 1);
+		QVERIFY(!trackA->isSustainPedalPressed());
+		QCOMPARE(modifiedSpy.count(), 0);
+
+		// Subsequent notes route exclusively to Track B
+		mock.emitExternalEvent(keyboardPort, MidiNoteOn, 0, 64, 110);
+		QCOMPARE(bNoteOn, 1);
+		QCOMPARE(aNoteOn, 1);
+		mock.emitExternalEvent(keyboardPort, MidiNoteOff, 0, 64, 0);
+
+		router->detachClient();
+		song->clearProject();
+	}
+
+	void testDuplicateNotePreventionWhenExplicitlySubscribed()
+	{
+		auto* song = Engine::getSong();
+		song->clearProject();
+
+		MockSequencedMidiClient mock;
+		const QString keyboardPort = QStringLiteral("20:0 KeyStep 32:KeyStep 32 MIDI 1");
+		mock.setPorts({keyboardPort});
+
+		auto* router = MidiRouter::instance();
+		router->setAutoAssignEnabled(true);
+		router->attachClient(&mock);
+
+		auto* trackB = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(trackB != nullptr);
+		trackB->loadInstrument(QStringLiteral("tripleoscillator"));
+		router->setFocusedTrack(trackB);
+
+		// Explicitly subscribe Track B's own MidiPort to keyboardPort
+		trackB->midiPort()->setClientForTesting(&mock);
+		trackB->midiPort()->subscribeReadablePort(keyboardPort, true);
+		QVERIFY(trackB->midiPort()->isInputEnabled());
+		QVERIFY(trackB->midiPort()->readablePorts().value(keyboardPort, false));
+
+		int noteOnCount = 0;
+		connect(trackB, &InstrumentTrack::midiNoteOn, this, [&noteOnCount](const Note&) {
+			++noteOnCount;
+		});
+		mock.emitExternalEvent(keyboardPort, MidiNoteOn, 0, 67, 96);
+		// Must fire ONCE via explicit track subscription, NOT twice from MidiRouter auto-play
+		QCOMPARE(noteOnCount, 1);
+		mock.emitExternalEvent(keyboardPort, MidiNoteOff, 0, 67, 0);
+
+		// Unsubscribe explicit port -> MidiRouter auto-play seamlessly resumes delivering once
+		trackB->midiPort()->subscribeReadablePort(keyboardPort, false);
+		mock.emitExternalEvent(keyboardPort, MidiNoteOn, 0, 69, 96);
+		QCOMPARE(noteOnCount, 2);
+		mock.emitExternalEvent(keyboardPort, MidiNoteOff, 0, 69, 0);
+
+		router->detachClient();
+		song->clearProject();
+	}
+
+	void testDeviceRolesTrackVsRemoteAndConfigRoundTrip()
+	{
+		auto* song = Engine::getSong();
+		song->clearProject();
+
+		MockSequencedMidiClient mock;
+		const QString keyPort = QStringLiteral("20:0 MPK mini 3:MPK mini 3 MIDI 1");
+		const QString throughPort = QStringLiteral("14:0 Midi Through:Midi Through Port-0");
+		mock.setPorts({keyPort, throughPort});
+
+		auto* router = MidiRouter::instance();
+		router->setAutoAssignEnabled(true);
+		router->attachClient(&mock);
+
+		// External hardware defaults Track=true, Remote=true; Midi Through defaults false, false
+		QVERIFY(router->isTrackPortEnabled(keyPort));
+		QVERIFY(router->isRemotePortEnabled(keyPort));
+		QVERIFY(!router->isTrackPortEnabled(throughPort));
+		QVERIFY(!router->isRemotePortEnabled(throughPort));
+		QCOMPARE(router->connectedExternalDeviceCount(), 1);
+
+		// Midi Through events must not trigger auto-play even if injected
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		track->loadInstrument(QStringLiteral("tripleoscillator"));
+		router->setFocusedTrack(track);
+
+		int trackNoteCount = 0;
+		connect(track, &InstrumentTrack::midiNoteOn, this, [&trackNoteCount](const Note&) {
+			++trackNoteCount;
+		});
+
+		const void* throughTok = mock.ensurePortToken(throughPort);
+		MidiEvent throughNote(MidiNoteOn, 0, 60, 100, throughTok);
+		throughNote.setSource(MidiEvent::Source::External);
+		router->processInEvent(throughNote);
+		QCOMPARE(trackNoteCount, 0);
+
+		// Attach a TestMidiController to CC 74 on keyPort via public MidiPort XML settings
+		TestMidiController ctrl(song);
+		ctrl.m_midiPort.setClientForTesting(&mock);
+		QDomDocument doc(QStringLiteral("test"));
+		QDomElement ctrlPortElem = doc.createElement(QStringLiteral("midiport"));
+		ctrlPortElem.setAttribute(QStringLiteral("inputchannel"), 0);
+		ctrlPortElem.setAttribute(QStringLiteral("inputcontroller"), 74);
+		ctrlPortElem.setAttribute(QStringLiteral("readable"), 1);
+		ctrlPortElem.setAttribute(QStringLiteral("inports"), keyPort);
+		ctrl.m_midiPort.loadSettings(ctrlPortElem);
+
+		// Toggle Track=false -> auto-play blocked, Remote CC still arrives
+		router->setDeviceTrackEnabled(keyPort, false);
+		mock.emitExternalEvent(keyPort, MidiNoteOn, 0, 62, 100);
+		QCOMPARE(trackNoteCount, 0);
+		mock.emitExternalEvent(keyPort, MidiControlChange, 0, 74, 90);
+		QVERIFY(qAbs(ctrl.lastValue() - (90.0f / 127.0f)) < 0.02f);
+		Controller::triggerFrameCounter();
+		(void)ctrl.currentValue(0);
+		Controller::triggerFrameCounter();
+		QVERIFY(qAbs(ctrl.currentValue(0) - (90.0f / 127.0f)) < 0.02f);
+
+		// Toggle Track=true, Remote=false -> auto-play works, Remote CC ignored
+		router->setDeviceTrackEnabled(keyPort, true);
+		router->setDeviceRemoteEnabled(keyPort, false);
+		mock.emitExternalEvent(keyPort, MidiNoteOn, 0, 62, 100);
+		QCOMPARE(trackNoteCount, 1);
+		mock.emitExternalEvent(keyPort, MidiNoteOff, 0, 62, 0);
+		mock.emitExternalEvent(keyPort, MidiControlChange, 0, 74, 127);
+		QVERIFY(qAbs(ctrl.lastValue() - (90.0f / 127.0f)) < 0.02f);
+		Controller::triggerFrameCounter();
+		(void)ctrl.currentValue(0);
+		Controller::triggerFrameCounter();
+		QVERIFY(qAbs(ctrl.currentValue(0) - (90.0f / 127.0f)) < 0.02f);
+
+		// ConfigManager save/load round-trip
+		router->setDeviceTrackEnabled(keyPort, false);
+		router->setDeviceRemoteEnabled(keyPort, false);
+		router->saveConfig();
+		const QString savedJson = ConfigManager::inst()->value(QStringLiteral("midi"), QStringLiteral("deviceroles"));
+		router->setDeviceTrackEnabled(keyPort, true);
+		router->setDeviceRemoteEnabled(keyPort, true);
+		QVERIFY(router->isTrackPortEnabled(keyPort));
+		QVERIFY(router->isRemotePortEnabled(keyPort));
+		ConfigManager::inst()->setValue(QStringLiteral("midi"), QStringLiteral("deviceroles"), savedJson);
+		router->loadConfig();
+		QVERIFY(!router->isTrackPortEnabled(keyPort));
+		QVERIFY(!router->isRemotePortEnabled(keyPort));
+
+		// Reset back to default roles so later tests start clean
+		router->setDeviceTrackEnabled(keyPort, true);
+		router->setDeviceRemoteEnabled(keyPort, true);
+		router->detachClient();
+		song->clearProject();
+	}
+
+	void testHotPlugCanonicalKeyReconnectAndProjectXmlPersistence()
+	{
+		auto* song = Engine::getSong();
+		song->clearProject();
+
+		MockSequencedMidiClient mock;
+		const QString portV1 = QStringLiteral("20:0 APC mini:APC mini MIDI 1");
+		const QString portV2 = QStringLiteral("28:0 APC mini:APC mini MIDI 1");
+		QCOMPARE(MidiPort::canonicalDeviceKey(portV1), QStringLiteral("APC mini:APC mini MIDI 1"));
+		QCOMPARE(MidiPort::canonicalDeviceKey(portV2), QStringLiteral("APC mini:APC mini MIDI 1"));
+		QCOMPARE(MidiPort::friendlyDeviceName(portV1), QStringLiteral("APC mini MIDI 1"));
+		QVERIFY(!MidiPort::isInternalOrThroughPort(portV1));
+		QVERIFY(MidiPort::isInternalOrThroughPort(QStringLiteral("14:0 Midi Through:Midi Through Port-0")));
+
+		auto* router = MidiRouter::instance();
+		QSignalSpy hotPlugSpy(router, &MidiRouter::deviceHotPlugged);
+
+		// Baseline attach should NOT fire hot-plug toast notifications
+		mock.setPorts({portV1});
+		router->attachClient(&mock);
+		QCOMPARE(hotPlugSpy.count(), 0);
+		QCOMPARE(router->connectedExternalDeviceCount(), 1);
+
+		// Create an InstrumentTrack and explicitly subscribe it to portV1
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		track->loadInstrument(QStringLiteral("tripleoscillator"));
+		track->midiPort()->setClientForTesting(&mock);
+		track->midiPort()->subscribeReadablePort(portV1, true);
+		QVERIFY(mock.isSubscribedReadable(portV1, track->midiPort()));
+
+		// Unplug device -> hot-plug disconnect signal once, MIDI 0 connected
+		mock.setPorts({});
+		QCOMPARE(hotPlugSpy.count(), 1);
+		QCOMPARE(hotPlugSpy.at(0).at(1).toBool(), false);
+		QCOMPARE(router->connectedExternalDeviceCount(), 0);
+
+		// Saving project XML while unplugged must preserve canonical key
+		QDomDocument doc(QStringLiteral("test"));
+		QDomElement elem = doc.createElement(QStringLiteral("midiport"));
+		track->midiPort()->saveSettings(doc, elem);
+		QVERIFY(elem.attribute(QStringLiteral("inports")).contains(QStringLiteral("APC mini:APC mini MIDI 1")));
+
+		// Fresh track loads XML BEFORE device is plugged back in -> later replug on new ALSA addr 28:0 auto-connects!
+		auto* loadedTrack = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(loadedTrack != nullptr);
+		loadedTrack->loadInstrument(QStringLiteral("tripleoscillator"));
+		loadedTrack->midiPort()->setClientForTesting(&mock);
+		loadedTrack->midiPort()->loadSettings(elem);
+		QVERIFY(loadedTrack->midiPort()->desiredReadableKeys().contains(QStringLiteral("APC mini:APC mini MIDI 1")));
+
+		// Replug on shifted ALSA client ID 28:0 -> both ports + global router auto-resubscribe!
+		mock.setPorts({portV2});
+		QCOMPARE(hotPlugSpy.count(), 2);
+		QCOMPARE(hotPlugSpy.at(1).at(1).toBool(), true);
+		QCOMPARE(router->connectedExternalDeviceCount(), 1);
+		QVERIFY(track->midiPort()->readablePorts().value(portV2, false));
+		QVERIFY(loadedTrack->midiPort()->readablePorts().value(portV2, false));
+		QVERIFY(mock.isSubscribedReadable(portV2, track->midiPort()));
+		QVERIFY(mock.isSubscribedReadable(portV2, loadedTrack->midiPort()));
+
+		router->detachClient();
+		song->clearProject();
+	}
+
+	void testTelemetryBadgeFormattingAndPillWidget()
+	{
+		MidiActivitySnapshot noteSnap;
+		noteSnap.type = MidiNoteOn;
+		noteSnap.data1 = 60;
+		noteSnap.data2 = 100;
+		QCOMPARE(MidiRouter::formatMidiEventBadge(noteSnap), QStringLiteral("C4 100"));
+
+		MidiActivitySnapshot ccSnap;
+		ccSnap.type = MidiControlChange;
+		ccSnap.data1 = 74;
+		ccSnap.data2 = 64;
+		QCOMPARE(MidiRouter::formatMidiEventBadge(ccSnap), QStringLiteral("CC74 64"));
+
+		MidiActivitySnapshot pbSnap;
+		pbSnap.type = MidiPitchBend;
+		pbSnap.data1 = 12288; // +50%
+		QCOMPARE(MidiRouter::formatMidiEventBadge(pbSnap), QStringLiteral("PB +50%"));
+
+		MidiActivitySnapshot pcSnap;
+		pcSnap.type = MidiProgramChange;
+		pcSnap.data1 = 7;
+		QCOMPARE(MidiRouter::formatMidiEventBadge(pcSnap), QStringLiteral("PC 007"));
+
+		// Verify staccato NoteOn velocity hold across immediate NoteOff
+		MockSequencedMidiClient mock;
+		const QString port = QStringLiteral("20:0 Arturia MiniLab:Arturia MiniLab MIDI 1");
+		mock.setPorts({port});
+		auto* router = MidiRouter::instance();
+		router->attachClient(&mock);
+
+		SessionTelemetryWidget telemetry;
+		telemetry.refreshTelemetry();
+		QCOMPARE(telemetry.midiText(), QStringLiteral("MIDI 1"));
+
+		mock.emitExternalEvent(port, MidiNoteOn, 0, 60, 100);
+		mock.emitExternalEvent(port, MidiNoteOff, 0, 60, 0);
+		const MidiActivitySnapshot recorded = router->activitySnapshot();
+		QCOMPARE(recorded.type, MidiNoteOn);
+		QCOMPARE(recorded.data1, 60);
+		QCOMPARE(recorded.data2, 100);
+
+		telemetry.refreshTelemetry();
+		QCOMPARE(telemetry.midiText(), QStringLiteral("● C4 100"));
+
+		router->detachClient();
+	}
+};
+
+QTEST_MAIN(MidiRouterTest)
+#include "MidiRouterTest.moc"

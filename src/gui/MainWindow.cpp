@@ -29,6 +29,7 @@
 #include <QDesktopServices>
 #include <QDomElement>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QMdiArea>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -52,6 +53,7 @@
 #include "FileBrowser.h"
 #include "FileDialog.h"
 #include "Metronome.h"
+#include "MidiRouter.h"
 #include "MixerView.h"
 #include "GuiApplication.h"
 #include "ImportFilter.h"
@@ -614,6 +616,23 @@ void MainWindow::finalize()
 	m_telemetryWidget = new SessionTelemetryWidget(m_toolBar);
 	connect(m_telemetryWidget, &SessionTelemetryWidget::pdcClicked, this, &MainWindow::toggleMixerWin);
 	connect(m_telemetryWidget, &SessionTelemetryWidget::recordClicked, this, [this]() { showAudioTools(nullptr); });
+	connect(m_telemetryWidget, &SessionTelemetryWidget::midiSettingsClicked, this, [this]() {
+		SetupDialog sd(SetupDialog::ConfigTab::MidiSettings);
+		sd.exec();
+	});
+	connect(MidiRouter::instance(), &MidiRouter::deviceHotPlugged, this,
+		[this](const QString& displayName, bool connected) {
+			if (!isVisible() || QGuiApplication::platformName().contains(QStringLiteral("offscreen"), Qt::CaseInsensitive))
+			{
+				return;
+			}
+			TextFloat::displayMessage(
+				connected ? tr("MIDI Device Connected") : tr("MIDI Device Disconnected"),
+				displayName,
+				embed::getIconPixmap("piano"),
+				2500,
+				this);
+		});
 
 	// Compact global 100-step Undo / Redo / History dropdown pill
 	auto* undoBar = new QFrame(m_toolBar);

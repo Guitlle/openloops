@@ -49,6 +49,7 @@ public:
 	QString peakText() const;
 	QString pdcText() const;
 	QString recordText() const;
+	QString midiText() const;
 
 	//! Pure formatting helpers (also exercised directly by unit tests)
 	static QString formatBarsBeatsTicks(int totalTicks, int ticksPerBar, int beatsPerBar);
@@ -61,16 +62,20 @@ public slots:
 signals:
 	void pdcClicked();
 	void recordClicked();
+	void midiSettingsClicked();
 
 private:
 	void updatePeakButton(float linearPeak);
 	void updatePdcButton();
 	void updateRecordButton();
+	void updateMidiButton();
+	void openMidiQuickMenu();
 
 	QPushButton* m_timeBtn = nullptr;
 	QPushButton* m_peakBtn = nullptr;
 	QPushButton* m_pdcBtn = nullptr;
 	QPushButton* m_recBtn = nullptr;
+	QPushButton* m_midiBtn = nullptr;
 
 	TimeFormat m_timeFormat = TimeFormat::BarsBeatsTicks;
 	float m_heldPeakLin = 0.0f;
@@ -80,6 +85,7 @@ private:
 	int m_lastPdcSampleRate = -1;
 	int m_lastPeakBand = -1;
 	int m_lastRecState = -1;
+	int m_lastMidiState = -1;
 };
 
 } // namespace lmms::gui

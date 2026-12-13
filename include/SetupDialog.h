@@ -39,6 +39,7 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QSlider;
+class QTableWidget;
 
 
 namespace lmms::gui
@@ -195,8 +196,11 @@ private:
 	QComboBox * m_midiInterfaces;
 	MswMap m_midiIfaceSetupWidgets;
 	trMap m_midiIfaceNames;
-	QComboBox * m_assignableMidiDevices;
+	QCheckBox * m_midiAutoPlayCheckBox = nullptr;
+	QTableWidget * m_midiDevicesTable = nullptr;
 	bool m_midiAutoQuantize;
+
+	void populateMidiDevicesTable();
 
 	// Paths settings widgets.
 	QString m_workingDir;

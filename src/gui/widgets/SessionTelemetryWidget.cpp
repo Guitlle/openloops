@@ -16,11 +16,18 @@
 #include "AudioEngine.h"
 #include "AudioRecorder.h"
 #include "Engine.h"
+#include "InstrumentTrack.h"
+#include "MidiClient.h"
+#include "MidiDummy.h"
+#include "MidiRouter.h"
 #include "Mixer.h"
 #include "SampleTrack.h"
 #include "Song.h"
 
+#include <QAction>
+#include <QDateTime>
 #include <QHBoxLayout>
+#include <QMenu>
 #include <QPushButton>
 #include <algorithm>
 #include <cmath>
@@ -86,9 +93,19 @@ SessionTelemetryWidget::SessionTelemetryWidget(QWidget* parent)
 	connect(m_recBtn, &QPushButton::clicked, this, &SessionTelemetryWidget::recordClicked);
 	layout->addWidget(m_recBtn);
 
+	m_midiBtn = new QPushButton(QStringLiteral("MIDI 0"), this);
+	m_midiBtn->setFlat(true);
+	m_midiBtn->setCursor(Qt::PointingHandCursor);
+	m_midiBtn->setFixedHeight(22);
+	m_midiBtn->setMinimumWidth(68);
+	m_midiBtn->setToolTip(tr("MIDI devices & activity monitor (click for quick routing menu)"));
+	connect(m_midiBtn, &QPushButton::clicked, this, &SessionTelemetryWidget::openMidiQuickMenu);
+	layout->addWidget(m_midiBtn);
+
 	updatePeakButton(0.0f);
 	updatePdcButton();
 	updateRecordButton();
+	updateMidiButton();
 }
 
 void SessionTelemetryWidget::setTimeFormat(TimeFormat fmt)
@@ -117,6 +134,7 @@ QString SessionTelemetryWidget::timeText() const { return m_timeBtn ? m_timeBtn-
 QString SessionTelemetryWidget::peakText() const { return m_peakBtn ? m_peakBtn->text() : QString(); }
 QString SessionTelemetryWidget::pdcText() const { return m_pdcBtn ? m_pdcBtn->text() : QString(); }
 QString SessionTelemetryWidget::recordText() const { return m_recBtn ? m_recBtn->text() : QString(); }
+QString SessionTelemetryWidget::midiText() const { return m_midiBtn ? m_midiBtn->text() : QString(); }
 
 QString SessionTelemetryWidget::formatBarsBeatsTicks(int totalTicks, int ticksPerBar, int beatsPerBar)
 {
@@ -368,8 +386,166 @@ void SessionTelemetryWidget::updateRecordButton()
 	}
 }
 
+void SessionTelemetryWidget::updateMidiButton()
+{
+	auto* router = MidiRouter::instance();
+	const MidiActivitySnapshot snap = router->activitySnapshot();
+	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+	const qint64 ageMs = nowMs - snap.timestampMs;
+	const bool isFlashing = (snap.sequence > 0 && ageMs >= 0 && ageMs <= 900);
+
+	const int extCount = router->connectedExternalDeviceCount();
+	int midiState = 0; // 0 = idle/0 devs, 1 = idle with devices, 2 = active flash
+	QString text;
+
+	if (isFlashing)
+	{
+		const QString badge = MidiRouter::formatMidiEventBadge(snap);
+		if (!badge.isEmpty())
+		{
+			midiState = 2;
+			text = QStringLiteral("● %1").arg(badge);
+		}
+	}
+	if (midiState == 0)
+	{
+		midiState = (extCount > 0) ? 1 : 0;
+		text = QStringLiteral("MIDI %1").arg(extCount);
+	}
+
+	if (m_midiBtn->text() != text)
+	{
+		m_midiBtn->setText(text);
+	}
+
+	if (midiState != m_lastMidiState)
+	{
+		m_lastMidiState = midiState;
+		switch (midiState)
+		{
+			case 2:
+				m_midiBtn->setStyleSheet(QStringLiteral(
+					"QPushButton { background: #064E3B; color: #6EE7B7; border: 1px solid #10B981;"
+					"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 700; }"
+					"QPushButton:hover { background: #065F46; color: #FFFFFF; }"
+				));
+				break;
+			case 1:
+				m_midiBtn->setStyleSheet(QStringLiteral(
+					"QPushButton { background: #161E2B; color: #CBD5E1; border: 1px solid #2A3548;"
+					"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 600; }"
+					"QPushButton:hover { border-color: #10B981; color: #6EE7B7; }"
+				));
+				break;
+			default:
+				m_midiBtn->setStyleSheet(QStringLiteral(
+					"QPushButton { background: #161E2B; color: #64748B; border: 1px solid #222C3D;"
+					"  border-radius: 3px; padding: 0 6px; font-family: monospace; font-size: 10px; font-weight: 600; }"
+					"QPushButton:hover { border-color: #10B981; color: #E2E8F0; }"
+				));
+				break;
+		}
+	}
+
+	auto* target = router->focusedTrack();
+	const QString trackName = target ? target->name() : tr("None");
+	const QString autoState = router->isAutoAssignEnabled() ? tr("On") : tr("Off");
+	m_midiBtn->setToolTip(tr("%1 connected MIDI input(s) | Target: %2 | Auto-Play: %3 — click for quick menu")
+		.arg(extCount)
+		.arg(trackName, autoState));
+}
+
+void SessionTelemetryWidget::openMidiQuickMenu()
+{
+	auto* router = MidiRouter::instance();
+	router->ensureFallbackFocusedTrack();
+
+	QMenu menu(this);
+	auto* focused = router->focusedTrack();
+	QAction* targetAct = menu.addAction(
+		tr("Target Track: %1").arg(focused ? focused->name() : tr("None")));
+	targetAct->setEnabled(false);
+
+	QAction* autoPlayAct = menu.addAction(tr("Auto-Play Selected Track"));
+	autoPlayAct->setCheckable(true);
+	autoPlayAct->setChecked(router->isAutoAssignEnabled());
+	connect(autoPlayAct, &QAction::toggled, this, [router](bool on) {
+		router->setAutoAssignEnabled(on);
+	});
+
+	menu.addSeparator();
+
+	const QVector<MidiDeviceInfo> devs = router->devices();
+	bool addedAny = false;
+	for (const MidiDeviceInfo& dev : devs)
+	{
+		if (!dev.connected)
+		{
+			continue;
+		}
+		addedAny = true;
+		const QString subTitle = dev.isInternal
+			? tr("%1 (Internal)").arg(dev.displayName)
+			: dev.displayName;
+		QMenu* sub = menu.addMenu(subTitle);
+
+		QAction* trackRole = sub->addAction(tr("Track Input (Auto-Play)"));
+		trackRole->setCheckable(true);
+		trackRole->setChecked(dev.trackEnabled);
+		const QString key = dev.key;
+		connect(trackRole, &QAction::toggled, this, [router, key](bool on) {
+			router->setDeviceTrackEnabled(key, on);
+		});
+
+		QAction* remoteRole = sub->addAction(tr("Remote / MIDI Learn"));
+		remoteRole->setCheckable(true);
+		remoteRole->setChecked(dev.remoteEnabled);
+		connect(remoteRole, &QAction::toggled, this, [router, key](bool on) {
+			router->setDeviceRemoteEnabled(key, on);
+		});
+	}
+	if (!addedAny)
+	{
+		auto* client = router->client();
+		if (client && client->isRaw() && dynamic_cast<MidiDummy*>(client) == nullptr)
+		{
+			QMenu* sub = menu.addMenu(tr("Raw MIDI Input"));
+			const QString rawKey = QStringLiteral("__lmms_raw__");
+			QAction* trackRole = sub->addAction(tr("Track Input (Auto-Play)"));
+			trackRole->setCheckable(true);
+			trackRole->setChecked(router->isTrackPortEnabled(QString()));
+			connect(trackRole, &QAction::toggled, this, [router, rawKey](bool on) {
+				router->setDeviceTrackEnabled(rawKey, on);
+			});
+			QAction* remoteRole = sub->addAction(tr("Remote / MIDI Learn"));
+			remoteRole->setCheckable(true);
+			remoteRole->setChecked(router->isRemotePortEnabled(QString()));
+			connect(remoteRole, &QAction::toggled, this, [router, rawKey](bool on) {
+				router->setDeviceRemoteEnabled(rawKey, on);
+			});
+		}
+		else
+		{
+			QAction* noneAct = menu.addAction(tr("No MIDI inputs detected"));
+			noneAct->setEnabled(false);
+		}
+	}
+
+	menu.addSeparator();
+	QAction* panicAct = menu.addAction(tr("MIDI Panic (All Notes Off)"));
+	connect(panicAct, &QAction::triggered, this, [router]() {
+		router->panicAllNotes();
+	});
+
+	QAction* settingsAct = menu.addAction(tr("MIDI Settings..."));
+	connect(settingsAct, &QAction::triggered, this, &SessionTelemetryWidget::midiSettingsClicked);
+
+	menu.exec(m_midiBtn->mapToGlobal(QPoint(0, m_midiBtn->height())));
+}
+
 void SessionTelemetryWidget::refreshTelemetry()
 {
+	MidiRouter::instance()->ensureFallbackFocusedTrack();
 	if (auto* song = Engine::getSong())
 	{
 		QString timeStr;
@@ -402,6 +578,7 @@ void SessionTelemetryWidget::refreshTelemetry()
 	updatePeakButton(masterPeak);
 	updatePdcButton();
 	updateRecordButton();
+	updateMidiButton();
 }
 
 } // namespace lmms::gui

@@ -49,9 +49,11 @@
 #include "ConfigManager.h"
 #include "DeprecationHelper.h"
 #include "GuiApplication.h"
+#include "InstrumentTrack.h"
 #include "InstrumentTrackView.h"
 #include "MainWindow.h"
 #include "MidiClip.h"
+#include "MidiRouter.h"
 #include "PatternEditor.h"
 #include "PianoRoll.h"
 #include "RenameDialog.h"
@@ -835,6 +837,10 @@ void MidiClipView::bulkClearNotesOutOfBounds(QVector<ClipView*> clipvs)
 
 void MidiClipView::mousePressEvent( QMouseEvent * _me )
 {
+	if (auto* clip = getMidiClip())
+	{
+		MidiRouter::instance()->setFocusedTrack(clip->instrumentTrack());
+	}
 	const auto pos = position(_me);
 
 	const bool displayPattern = fixedClips() || (pixelsPerBar() >= 96 && m_legacySEPattern);

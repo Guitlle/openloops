@@ -205,6 +205,10 @@ Open via **`Tools → Content & Plugin Manager...`**:
   * **Master Peak / Clip Pill:** Shows live peak hold in dBFS and latches red on `CLIP`; click to reset.
   * **PDC Pill:** Shows total Master DAG PDC latency in milliseconds (hover for sample count, click to open Mixer).
   * **REC Pill:** Shows `ARMED`, `COUNT`, `WAIT IN`, or live `REC MM:SS` timer; click to open Audio Recorder & Editor.
+  * **MIDI Pill:** Shows connected external MIDI input count (`MIDI 1`), flashes live incoming notes/CCs/bend/program badges (`● C4 98`, `● CC74 82`, `● PB +25%`), and opens a quick-routing popover for Auto-Play Selected Track, per-device **Track / Remote** role toggles, MIDI Panic, and Preferences.
+* **Plug-and-Play MIDI Routing & Per-Device Roles (`Edit → Settings → MIDI`):**
+  * External hardware keyboards and pads default to **`Track = On`** (automatically play whichever Instrument Track you select, click, or edit with a crisp **3 px emerald focus stripe**, flushing held notes and sustain cleanly on track switch without dirtying the project) and **`Remote = On`** (allowed to drive linked knobs, Loop Deck footswitches, and MIDI Learn). Internal virtual ports like `Midi Through` default to off.
+  * Unplugging and re-plugging USB MIDI devices automatically restores both Auto-Play routing and explicit track/controller `inports` across shifting ALSA client IDs (`20:0 → 28:0`), and preserves unplugged bindings in project XML.
 
 ---
 

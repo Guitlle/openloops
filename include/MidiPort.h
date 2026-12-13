@@ -81,7 +81,8 @@ public:
 			MidiClient* client,
 			MidiEventProcessor* eventProcessor,
 			Model* parent = nullptr,
-			Mode mode = Mode::Disabled );
+			Mode mode = Mode::Disabled,
+			bool systemPort = false );
 	~MidiPort() override;
 
 	void setName( const QString& name );
@@ -125,6 +126,16 @@ public:
 
 	void subscribeReadablePort( const QString& port, bool subscribe = true );
 	void subscribeWritablePort( const QString& port, bool subscribe = true );
+
+	static QString canonicalDeviceKey( const QString& portName );
+	static QString friendlyDeviceName( const QString& portName );
+	static bool isInternalOrThroughPort( const QString& portName );
+
+	void setSystemPort( bool system ) { m_systemPort = system; }
+	bool isSystemPort() const { return m_systemPort; }
+	const QStringList& desiredReadableKeys() const { return m_desiredReadableKeys; }
+	const QStringList& desiredWritableKeys() const { return m_desiredWritableKeys; }
+	void setClientForTesting( MidiClient* client );
 
 	const Map& readablePorts() const
 	{
@@ -172,9 +183,13 @@ private:
 
 	Map m_readablePorts;
 	Map m_writablePorts;
+	QStringList m_desiredReadableKeys;
+	QStringList m_desiredWritableKeys;
+	bool m_systemPort;
 
 
 	friend class gui::ControllerConnectionDialog;
+	friend class MidiRouter;
 	friend class gui::InstrumentMidiIOView;
 
 

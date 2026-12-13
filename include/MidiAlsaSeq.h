@@ -30,6 +30,7 @@
 #ifdef LMMS_HAVE_ALSA
 #include <alsa/asoundlib.h>
 
+#include <QHash>
 #include <QMap>
 #include <QMutex>
 #include <QThread>
@@ -125,6 +126,8 @@ private:
 
 #ifdef LMMS_HAVE_ALSA
 	QMutex m_seqMutex;
+	mutable QMutex m_portNameMutex;
+	QHash<uint16_t, QString> m_addrToPortName;
 	snd_seq_t * m_seqHandle;
 	struct Ports
 	{

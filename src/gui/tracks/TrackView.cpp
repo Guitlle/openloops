@@ -39,6 +39,8 @@
 #include "DeprecationHelper.h"
 #include "Engine.h"
 #include "FadeButton.h"
+#include "InstrumentTrack.h"
+#include "MidiRouter.h"
 #include "StringPairDrag.h"
 #include "Track.h"
 #include "TrackGrip.h"
@@ -221,6 +223,10 @@ void TrackView::mousePressEvent( QMouseEvent * me )
 	}
 	else if( me->button() == Qt::LeftButton )
 	{
+		if (auto* inst = dynamic_cast<InstrumentTrack*>(getTrack()))
+		{
+			MidiRouter::instance()->setFocusedTrack(inst);
+		}
 		if (pos.x() > widgetTotal - ResizeGripWidth && pos.x() <= widgetTotal)
 		{
 			m_action = Action::ResizeHorizontal;

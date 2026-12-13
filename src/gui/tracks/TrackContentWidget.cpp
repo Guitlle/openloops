@@ -37,6 +37,8 @@
 #include "DeprecationHelper.h"
 #include "Engine.h"
 #include "GuiApplication.h"
+#include "InstrumentTrack.h"
+#include "MidiRouter.h"
 #include "PatternEditor.h"
 #include "PatternStore.h"
 #include "SampleClip.h"
@@ -557,6 +559,10 @@ void TrackContentWidget::dropEvent( QDropEvent * de )
 
 void TrackContentWidget::mousePressEvent( QMouseEvent * me )
 {
+	if (auto* inst = dynamic_cast<InstrumentTrack*>(m_trackView->getTrack()))
+	{
+		MidiRouter::instance()->setFocusedTrack(inst);
+	}
 	const auto pos = position(me);
 
 	// Enable box select if control is held when clicking an empty space

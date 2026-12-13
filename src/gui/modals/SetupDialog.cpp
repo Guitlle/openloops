@@ -26,11 +26,13 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QGroupBox>
+#include <QHeaderView>
 #include <QImageReader>
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
 #include <QScrollArea>
+#include <QTableWidget>
 
 #include <algorithm>
 
@@ -39,6 +41,9 @@
 #include "Engine.h"
 #include "FileDialog.h"
 #include "MainWindow.h"
+#include "MidiDummy.h"
+#include "MidiPort.h"
+#include "MidiRouter.h"
 #include "MidiSetupWidget.h"
 #include "ProjectJournal.h"
 #include "SetupDialog.h"
@@ -757,26 +762,31 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 
 	connect(m_midiInterfaces, &QComboBox::textActivated, this, &SetupDialog::midiInterfaceChanged);
 
-	// MIDI autoassign group
-	QGroupBox * midiAutoAssignBox = new QGroupBox(tr("Automatically assign MIDI controller to selected track"), midi_w);
-	QVBoxLayout * midiAutoAssignLayout = new QVBoxLayout(midiAutoAssignBox);
+	// MIDI Input Devices & Roles group
+	QGroupBox * midiDevicesBox = new QGroupBox(tr("MIDI Input Devices & Roles"), midi_w);
+	QVBoxLayout * midiDevicesLayout = new QVBoxLayout(midiDevicesBox);
 
-	m_assignableMidiDevices = new QComboBox(midiAutoAssignBox);
-	midiAutoAssignLayout->addWidget(m_assignableMidiDevices);
-	m_assignableMidiDevices->addItem("none");
-	if ( !Engine::audioEngine()->midiClient()->isRaw() )
-	{
-		m_assignableMidiDevices->addItems(Engine::audioEngine()->midiClient()->readablePorts());
-	}
-	else
-	{
-		m_assignableMidiDevices->addItem("all");
-	}
-	int current = m_assignableMidiDevices->findText(ConfigManager::inst()->value("midi", "midiautoassign"));
-	if (current >= 0)
-	{
-		m_assignableMidiDevices->setCurrentIndex(current);
-	}
+	m_midiAutoPlayCheckBox = new QCheckBox(
+		tr("Auto-play selected Instrument Track from Track-enabled devices"),
+		midiDevicesBox);
+	m_midiAutoPlayCheckBox->setChecked(MidiRouter::instance()->isAutoAssignEnabled());
+	m_midiAutoPlayCheckBox->setToolTip(
+		tr("Automatically routes incoming Track-enabled MIDI keyboards and pads to the currently focused Instrument Track."));
+	midiDevicesLayout->addWidget(m_midiAutoPlayCheckBox);
+
+	m_midiDevicesTable = new QTableWidget(0, 3, midiDevicesBox);
+	m_midiDevicesTable->setHorizontalHeaderLabels({tr("Device"), tr("Track"), tr("Remote")});
+	m_midiDevicesTable->verticalHeader()->setVisible(false);
+	m_midiDevicesTable->setSelectionMode(QAbstractItemView::NoSelection);
+	m_midiDevicesTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+	m_midiDevicesTable->setMinimumHeight(130);
+	m_midiDevicesTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+	m_midiDevicesTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+	m_midiDevicesTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+	midiDevicesLayout->addWidget(m_midiDevicesTable);
+
+	populateMidiDevicesTable();
+	connect(MidiRouter::instance(), &MidiRouter::devicesChanged, this, &SetupDialog::populateMidiDevicesTable);
 
 	// MIDI Recording tab
 	auto* midiRecordingTab = new QGroupBox(tr("Behavior when recording"), midi_w);
@@ -792,7 +802,7 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 	// MIDI layout ordering.
 	midi_layout->addWidget(midiInterfaceBox);
 	midi_layout->addWidget(ms_w);
-	midi_layout->addWidget(midiAutoAssignBox);
+	midi_layout->addWidget(midiDevicesBox);
 	midi_layout->addWidget(midiRecordingTab);
 	midi_layout->addStretch();
 
@@ -1042,9 +1052,33 @@ void SetupDialog::accept()
 					QString::number(m_bufferSize));
 	ConfigManager::inst()->setValue("audioengine", "mididev",
 					m_midiIfaceNames[m_midiInterfaces->currentText()]);
-	ConfigManager::inst()->setValue("midi", "midiautoassign",
-					m_assignableMidiDevices->currentText());
 	ConfigManager::inst()->setValue("midi", "autoquantize", QString::number(m_midiAutoQuantize));
+
+	if (m_midiAutoPlayCheckBox)
+	{
+		MidiRouter::instance()->setAutoAssignEnabled(m_midiAutoPlayCheckBox->isChecked());
+	}
+	if (m_midiDevicesTable)
+	{
+		for (int r = 0; r < m_midiDevicesTable->rowCount(); ++r)
+		{
+			const QTableWidgetItem* nameItem = m_midiDevicesTable->item(r, 0);
+			const QTableWidgetItem* trackItem = m_midiDevicesTable->item(r, 1);
+			const QTableWidgetItem* remoteItem = m_midiDevicesTable->item(r, 2);
+			if (!nameItem || !trackItem || !remoteItem)
+			{
+				continue;
+			}
+			const QString key = nameItem->data(Qt::UserRole).toString();
+			if (key.isEmpty())
+			{
+				continue;
+			}
+			MidiRouter::instance()->setDeviceTrackEnabled(key, trackItem->checkState() == Qt::Checked);
+			MidiRouter::instance()->setDeviceRemoteEnabled(key, remoteItem->checkState() == Qt::Checked);
+		}
+	}
+	MidiRouter::instance()->saveConfig();
 
 
 	ConfigManager::inst()->setWorkingDir(QDir::fromNativeSeparators(m_workingDir));
@@ -1355,6 +1389,109 @@ void SetupDialog::midiInterfaceChanged(const QString & iface)
 void SetupDialog::toggleMidiAutoQuantization(bool enabled)
 {
 	m_midiAutoQuantize = enabled;
+}
+
+void SetupDialog::populateMidiDevicesTable()
+{
+	if (!m_midiDevicesTable)
+	{
+		return;
+	}
+
+	QHash<QString, QPair<bool, bool>> pending;
+	for (int r = 0; r < m_midiDevicesTable->rowCount(); ++r)
+	{
+		const QTableWidgetItem* nameItem = m_midiDevicesTable->item(r, 0);
+		const QTableWidgetItem* trackItem = m_midiDevicesTable->item(r, 1);
+		const QTableWidgetItem* remoteItem = m_midiDevicesTable->item(r, 2);
+		if (!nameItem || !trackItem || !remoteItem)
+		{
+			continue;
+		}
+		const QString key = nameItem->data(Qt::UserRole).toString();
+		if (!key.isEmpty())
+		{
+			pending.insert(key, {trackItem->checkState() == Qt::Checked, remoteItem->checkState() == Qt::Checked});
+		}
+	}
+
+	auto* router = MidiRouter::instance();
+	const QVector<MidiDeviceInfo> devs = router->devices();
+	auto* client = router->client();
+	const bool isRawHardware = devs.isEmpty() && client && client->isRaw()
+		&& dynamic_cast<MidiDummy*>(client) == nullptr;
+
+	m_midiDevicesTable->setRowCount(0);
+
+	if (devs.isEmpty() && !isRawHardware)
+	{
+		m_midiDevicesTable->setRowCount(1);
+		auto* emptyItem = new QTableWidgetItem(tr("No MIDI input devices detected"));
+		emptyItem->setFlags(Qt::ItemIsEnabled);
+		emptyItem->setForeground(QColor(QStringLiteral("#94A3B8")));
+		m_midiDevicesTable->setItem(0, 0, emptyItem);
+		for (int c = 1; c < 3; ++c)
+		{
+			auto* blank = new QTableWidgetItem();
+			blank->setFlags(Qt::ItemIsEnabled);
+			m_midiDevicesTable->setItem(0, c, blank);
+		}
+		return;
+	}
+
+	auto appendRow = [this, &pending](const QString& key, const QString& label, bool trackDef, bool remoteDef, bool dim) {
+		const int row = m_midiDevicesTable->rowCount();
+		m_midiDevicesTable->insertRow(row);
+
+		auto* nameItem = new QTableWidgetItem(label);
+		nameItem->setData(Qt::UserRole, key);
+		nameItem->setFlags(Qt::ItemIsEnabled);
+		if (dim)
+		{
+			nameItem->setForeground(QColor(QStringLiteral("#94A3B8")));
+		}
+		m_midiDevicesTable->setItem(row, 0, nameItem);
+
+		const bool trackVal = pending.contains(key) ? pending.value(key).first : trackDef;
+		const bool remoteVal = pending.contains(key) ? pending.value(key).second : remoteDef;
+
+		auto* trackItem = new QTableWidgetItem();
+		trackItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+		trackItem->setCheckState(trackVal ? Qt::Checked : Qt::Unchecked);
+		trackItem->setToolTip(tr("Route incoming notes/controllers from this device to focused Instrument Track"));
+		m_midiDevicesTable->setItem(row, 1, trackItem);
+
+		auto* remoteItem = new QTableWidgetItem();
+		remoteItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+		remoteItem->setCheckState(remoteVal ? Qt::Checked : Qt::Unchecked);
+		remoteItem->setToolTip(tr("Allow this device to drive linked knobs (MidiController), LoopDeck, and MIDI Learn"));
+		m_midiDevicesTable->setItem(row, 2, remoteItem);
+	};
+
+	if (isRawHardware)
+	{
+		appendRow(
+			QStringLiteral("__lmms_raw__"),
+			tr("Hardware MIDI Input (Raw)"),
+			router->isTrackPortEnabled(QString()),
+			router->isRemotePortEnabled(QString()),
+			false);
+		return;
+	}
+
+	for (const MidiDeviceInfo& dev : devs)
+	{
+		QString label = dev.displayName;
+		if (dev.isInternal)
+		{
+			label += tr(" (Internal)");
+		}
+		else if (!dev.connected)
+		{
+			label += tr(" [Offline]");
+		}
+		appendRow(dev.key, label, dev.trackEnabled, dev.remoteEnabled, dev.isInternal || !dev.connected);
+	}
 }
 
 

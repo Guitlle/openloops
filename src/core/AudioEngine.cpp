@@ -34,6 +34,7 @@
 #include "Hardware.h"
 #include "InstrumentTrack.h"
 #include "LoopDeck.h"
+#include "MidiRouter.h"
 #include "Mixer.h"
 #include "PatternStore.h"
 #include "Song.h"
@@ -162,6 +163,7 @@ AudioEngine::~AudioEngine()
 		m_workers[w]->wait( 500 );
 	}
 
+	MidiRouter::instance()->detachClient();
 	delete m_midiClient;
 	delete m_audioDev;
 
@@ -183,6 +185,8 @@ void AudioEngine::initDevices()
 		m_audioDev = tryAudioDevices();
 		m_midiClient = tryMidiClients();
 	}
+	MidiRouter::instance()->loadConfig();
+	MidiRouter::instance()->attachClient( m_midiClient );
 	// Loading audio device may have changed the sample rate
 	emit sampleRateChanged();
 }

@@ -35,6 +35,7 @@
 #include "embed.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
+#include "MidiRouter.h"
 #include "RenameDialog.h"
 #include "TrackFreezer.h"
 #include "TrackRenameLineEdit.h"
@@ -63,6 +64,7 @@ TrackLabelButton::TrackLabelButton( TrackView * _tv, QWidget * _parent ) :
 	setIconSize( QSize( 24, 24 ) );
 	connect(m_renameLineEdit, &TrackRenameLineEdit::editingFinished, this, &TrackLabelButton::renameFinished);
 	connect( m_trackView->getTrack(), SIGNAL(dataChanged()), this, SLOT(update()));
+	connect(MidiRouter::instance(), &MidiRouter::focusedTrackChanged, this, [this](InstrumentTrack*) { update(); });
 	connect( m_trackView->getTrack()->getMutedModel(), SIGNAL(dataChanged()), this, SLOT(update()));
 	connect( m_trackView->getTrack(), SIGNAL(nameChanged()), this, SLOT(nameChanged()));
 }
@@ -162,6 +164,13 @@ void TrackLabelButton::mousePressEvent( QMouseEvent * _me )
 	}
 	else
 	{
+		if( _me->button() == Qt::LeftButton )
+		{
+			if (auto* inst = dynamic_cast<InstrumentTrack*>(m_trackView->getTrack()))
+			{
+				MidiRouter::instance()->setFocusedTrack(inst);
+			}
+		}
 		m_buttonRect = QRect( this->mapToGlobal( pos() ), size() );
 		_me->ignore();
 	}
@@ -219,6 +228,13 @@ void TrackLabelButton::paintEvent(QPaintEvent* pe)
 		}
 	}
 	QToolButton::paintEvent(pe);
+
+	if (auto* inst = dynamic_cast<InstrumentTrack*>(m_trackView->getTrack());
+		inst && MidiRouter::instance()->focusedTrack() == inst)
+	{
+		QPainter p(this);
+		p.fillRect(0, 2, 3, height() - 4, QColor(QStringLiteral("#10B981")));
+	}
 
 	if (isFrozen && !isInCompactMode() && m_renameLineEdit->isHidden())
 	{

@@ -26,6 +26,9 @@
 #include <QDomElement>
 
 #include "MidiPort.h"
+#include "MidiRouter.h"
+
+#include <QRegularExpression>
 #include "AudioEngine.h"
 #include "Engine.h"
 #include "LoopDeck.h"
@@ -49,7 +52,8 @@ MidiPort::MidiPort( const QString& name,
 					MidiClient* client,
 					MidiEventProcessor* eventProcessor,
 					Model* parent,
-					Mode mode ) :
+					Mode mode,
+					bool systemPort ) :
 	Model( parent ),
 	m_readablePortsMenu( nullptr ),
 	m_writablePortsMenu( nullptr ),
@@ -66,7 +70,8 @@ MidiPort::MidiPort( const QString& name,
 	m_outputProgramModel( 1, 1, MidiProgramCount, this, tr( "Output MIDI program" ) ),
 	m_baseVelocityModel( MidiMaxVelocity/2, 1, MidiMaxVelocity, this, tr( "Base velocity" ) ),
 	m_readableModel( false, this, tr( "Receive MIDI-events" ) ),
-	m_writableModel( false, this, tr( "Send MIDI-events" ) )
+	m_writableModel( false, this, tr( "Send MIDI-events" ) ),
+	m_systemPort( systemPort )
 {
 	m_midiClient->addPort( this );
 
@@ -134,9 +139,11 @@ void MidiPort::processInEvent( const MidiEvent& event, const TimePos& time )
 {
 	if (event.source() == MidiEvent::Source::External)
 	{
+		auto* router = MidiRouter::instance();
+		router->recordActivityRT(event);
 		if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck() && ae->loopDeck()->hasMidiInputInterestRT())
 		{
-			if (ae->loopDeck()->handleMidiEventRT(event))
+			if (router->isRemoteEnabledForEvent(event) && ae->loopDeck()->handleMidiEventRT(event))
 			{
 				return; // Consumed by Loop Deck footswitch / MIDI binding or MIDI Learn
 			}
@@ -213,38 +220,48 @@ void MidiPort::saveSettings( QDomDocument& doc, QDomElement& thisElement )
 
 	if( isInputEnabled() )
 	{
-		QString rp;
+		QStringList savedPorts;
+		QStringList coveredKeys;
 		for( Map::ConstIterator it = m_readablePorts.begin(); it != m_readablePorts.end(); ++it )
 		{
 			if( it.value() )
 			{
-				rp += it.key() + ",";
+				savedPorts.push_back( it.key() );
+				coveredKeys.push_back( canonicalDeviceKey( it.key() ) );
 			}
 		}
-		// cut off comma
-		if( rp.length() > 0 )
+		for( const QString& desiredKey : m_desiredReadableKeys )
 		{
-			rp.truncate( rp.length() - 1 );
+			if( !desiredKey.isEmpty() && !coveredKeys.contains( desiredKey ) )
+			{
+				savedPorts.push_back( desiredKey );
+				coveredKeys.push_back( desiredKey );
+			}
 		}
-		thisElement.setAttribute( "inports", rp );
+		thisElement.setAttribute( "inports", savedPorts.join( ',' ) );
 	}
 
 	if( isOutputEnabled() )
 	{
-		QString wp;
+		QStringList savedPorts;
+		QStringList coveredKeys;
 		for( Map::ConstIterator it = m_writablePorts.begin(); it != m_writablePorts.end(); ++it )
 		{
 			if( it.value() )
 			{
-				wp += it.key() + ",";
+				savedPorts.push_back( it.key() );
+				coveredKeys.push_back( canonicalDeviceKey( it.key() ) );
 			}
 		}
-		// cut off comma
-		if( wp.length() > 0 )
+		for( const QString& desiredKey : m_desiredWritableKeys )
 		{
-			wp.truncate( wp.length() - 1 );
+			if( !desiredKey.isEmpty() && !coveredKeys.contains( desiredKey ) )
+			{
+				savedPorts.push_back( desiredKey );
+				coveredKeys.push_back( desiredKey );
+			}
 		}
-		thisElement.setAttribute( "outports", wp );
+		thisElement.setAttribute( "outports", savedPorts.join( ',' ) );
 	}
 }
 
@@ -267,27 +284,49 @@ void MidiPort::loadSettings( const QDomElement& thisElement )
 
 	// restore connections
 
+	m_desiredReadableKeys.clear();
 	if( isInputEnabled() )
 	{
-		QStringList rp = thisElement.attribute( "inports" ).split( ',' );
+		const QStringList rp = thisElement.attribute( "inports" ).split( ',', Qt::SkipEmptyParts );
+		for( const QString& rawPort : rp )
+		{
+			const QString key = canonicalDeviceKey( rawPort );
+			if( !key.isEmpty() && !m_desiredReadableKeys.contains( key ) )
+			{
+				m_desiredReadableKeys.push_back( key );
+			}
+		}
 		for( Map::ConstIterator it = m_readablePorts.begin(); it != m_readablePorts.end(); ++it )
 		{
-			if( it.value() != ( rp.indexOf( it.key() ) != -1 ) )
+			const QString key = canonicalDeviceKey( it.key() );
+			const bool desired = rp.contains( it.key() ) || (!key.isEmpty() && m_desiredReadableKeys.contains( key ));
+			if( it.value() != desired )
 			{
-				subscribeReadablePort( it.key() );
+				subscribeReadablePort( it.key(), desired );
 			}
 		}
 		emit readablePortsChanged();
 	}
 
+	m_desiredWritableKeys.clear();
 	if( isOutputEnabled() )
 	{
-		QStringList wp = thisElement.attribute( "outports" ).split( ',' );
+		const QStringList wp = thisElement.attribute( "outports" ).split( ',', Qt::SkipEmptyParts );
+		for( const QString& rawPort : wp )
+		{
+			const QString key = canonicalDeviceKey( rawPort );
+			if( !key.isEmpty() && !m_desiredWritableKeys.contains( key ) )
+			{
+				m_desiredWritableKeys.push_back( key );
+			}
+		}
 		for( Map::ConstIterator it = m_writablePorts.begin(); it != m_writablePorts.end(); ++it )
 		{
-			if( it.value() != ( wp.indexOf( it.key() ) != -1 ) )
+			const QString key = canonicalDeviceKey( it.key() );
+			const bool desired = wp.contains( it.key() ) || (!key.isEmpty() && m_desiredWritableKeys.contains( key ));
+			if( it.value() != desired )
 			{
-				subscribeWritablePort( it.key() );
+				subscribeWritablePort( it.key(), desired );
 			}
 		}
 		emit writablePortsChanged();
@@ -306,9 +345,79 @@ void MidiPort::loadSettings( const QDomElement& thisElement )
 
 
 
+QString MidiPort::canonicalDeviceKey( const QString& portName )
+{
+	static const QRegularExpression s_alsaPrefix( QStringLiteral("^\\d+:\\d+\\s+") );
+	QString key = portName.trimmed();
+	key.remove( s_alsaPrefix );
+	return key;
+}
+
+
+
+
+QString MidiPort::friendlyDeviceName( const QString& portName )
+{
+	const QString key = canonicalDeviceKey( portName );
+	const int colon = key.indexOf( QLatin1Char(':') );
+	if( colon >= 0 )
+	{
+		const QString clientPart = key.left( colon ).trimmed();
+		const QString portPart = key.mid( colon + 1 ).trimmed();
+		if( !portPart.isEmpty() )
+		{
+			if( portPart.startsWith( clientPart, Qt::CaseInsensitive ) )
+			{
+				return portPart;
+			}
+			if( !clientPart.isEmpty() )
+			{
+				return QStringLiteral("%1: %2").arg( clientPart, portPart );
+			}
+			return portPart;
+		}
+	}
+	return key;
+}
+
+
+
+
+bool MidiPort::isInternalOrThroughPort( const QString& portName )
+{
+	const QString lower = canonicalDeviceKey( portName ).toLower();
+	return lower.isEmpty()
+		|| lower.contains( QStringLiteral("midi through") )
+		|| lower == QStringLiteral("system")
+		|| lower.startsWith( QStringLiteral("system:") )
+		|| lower == QStringLiteral("lmms")
+		|| lower.startsWith( QStringLiteral("lmms:") )
+		|| lower == QStringLiteral("openloops")
+		|| lower.startsWith( QStringLiteral("openloops:") );
+}
+
+
+
+
 void MidiPort::subscribeReadablePort( const QString& port, bool subscribe )
 {
 	m_readablePorts[port] = subscribe;
+
+	const QString key = canonicalDeviceKey( port );
+	if( !key.isEmpty() )
+	{
+		if( subscribe )
+		{
+			if( !m_desiredReadableKeys.contains( key ) )
+			{
+				m_desiredReadableKeys.push_back( key );
+			}
+		}
+		else
+		{
+			m_desiredReadableKeys.removeAll( key );
+		}
+	}
 
 	// make sure, MIDI-port is configured for input
 	if( subscribe == true && !isInputEnabled() )
@@ -325,6 +434,22 @@ void MidiPort::subscribeReadablePort( const QString& port, bool subscribe )
 void MidiPort::subscribeWritablePort( const QString& port, bool subscribe )
 {
 	m_writablePorts[port] = subscribe;
+
+	const QString key = canonicalDeviceKey( port );
+	if( !key.isEmpty() )
+	{
+		if( subscribe )
+		{
+			if( !m_desiredWritableKeys.contains( key ) )
+			{
+				m_desiredWritableKeys.push_back( key );
+			}
+		}
+		else
+		{
+			m_desiredWritableKeys.removeAll( key );
+		}
+	}
 
 	// make sure, MIDI-port is configured for output
 	if( subscribe == true && !isOutputEnabled() )
@@ -376,7 +501,7 @@ void MidiPort::updateMidiPortMode()
 	emit writablePortsChanged();
 	emit modeChanged();
 
-	if( Engine::getSong() )
+	if( !m_systemPort && Engine::getSong() )
 	{
 		Engine::getSong()->setModified();
 	}
@@ -387,22 +512,38 @@ void MidiPort::updateMidiPortMode()
 
 void MidiPort::updateReadablePorts()
 {
-	// first save all selected ports
-	QStringList selectedPorts;
+	// Preserve canonical keys for currently active ports as well as disconnected desired keys
+	QStringList desiredKeys = m_desiredReadableKeys;
 	for( Map::ConstIterator it = m_readablePorts.begin(); it != m_readablePorts.end(); ++it )
 	{
 		if( it.value() )
 		{
-			selectedPorts.push_back( it.key() );
+			const QString key = canonicalDeviceKey( it.key() );
+			if( !key.isEmpty() && !desiredKeys.contains( key ) )
+			{
+				desiredKeys.push_back( key );
+			}
 		}
 	}
+	m_desiredReadableKeys = desiredKeys;
 
+	const Map previousPorts = m_readablePorts;
 	m_readablePorts.clear();
 	const QStringList& wp = m_midiClient->readablePorts();
-	// now insert new ports and restore selections
+	// Insert current ports and restore/re-establish matching subscriptions
 	for (const auto& port : wp)
 	{
-		m_readablePorts[port] = (selectedPorts.indexOf(port) != -1);
+		const QString key = canonicalDeviceKey( port );
+		const bool shouldSubscribe = !key.isEmpty() && desiredKeys.contains( key );
+		if( shouldSubscribe && !previousPorts.value( port, false ) )
+		{
+			m_readablePorts[port] = true;
+			m_midiClient->subscribeReadablePort( this, port, true );
+		}
+		else
+		{
+			m_readablePorts[port] = shouldSubscribe;
+		}
 	}
 
 	emit readablePortsChanged();
@@ -413,22 +554,38 @@ void MidiPort::updateReadablePorts()
 
 void MidiPort::updateWritablePorts()
 {
-	// first save all selected ports
-	QStringList selectedPorts;
+	// Preserve canonical keys for currently active ports as well as disconnected desired keys
+	QStringList desiredKeys = m_desiredWritableKeys;
 	for( Map::ConstIterator it = m_writablePorts.begin(); it != m_writablePorts.end(); ++it )
 	{
 		if( it.value() )
 		{
-			selectedPorts.push_back( it.key() );
+			const QString key = canonicalDeviceKey( it.key() );
+			if( !key.isEmpty() && !desiredKeys.contains( key ) )
+			{
+				desiredKeys.push_back( key );
+			}
 		}
 	}
+	m_desiredWritableKeys = desiredKeys;
 
+	const Map previousPorts = m_writablePorts;
 	m_writablePorts.clear();
 	const QStringList & wp = m_midiClient->writablePorts();
-	// now insert new ports and restore selections
+	// Insert current ports and restore/re-establish matching subscriptions
 	for (const auto& port : wp)
 	{
-		m_writablePorts[port] = (selectedPorts.indexOf(port) != -1);
+		const QString key = canonicalDeviceKey( port );
+		const bool shouldSubscribe = !key.isEmpty() && desiredKeys.contains( key );
+		if( shouldSubscribe && !previousPorts.value( port, false ) )
+		{
+			m_writablePorts[port] = true;
+			m_midiClient->subscribeWritablePort( this, port, true );
+		}
+		else
+		{
+			m_writablePorts[port] = shouldSubscribe;
+		}
 	}
 
 	emit writablePortsChanged();
@@ -448,6 +605,33 @@ void MidiPort::updateOutputProgram()
 void MidiPort::invalidateCilent()
 {
 	m_midiClient = &s_dummyClient;
+}
+
+
+
+
+void MidiPort::setClientForTesting( MidiClient* client )
+{
+	if( m_midiClient == client )
+	{
+		return;
+	}
+	if( m_midiClient )
+	{
+		m_midiClient->removePort( this );
+	}
+	m_midiClient = client ? client : &s_dummyClient;
+	m_readablePorts.clear();
+	m_writablePorts.clear();
+	m_midiClient->addPort( this );
+	if( !m_midiClient->isRaw() )
+	{
+		updateReadablePorts();
+		updateWritablePorts();
+		m_midiClient->connectRPChanged( this, SLOT(updateReadablePorts()));
+		m_midiClient->connectWPChanged( this, SLOT(updateWritablePorts()));
+	}
+	updateMidiPortMode();
 }
 
 

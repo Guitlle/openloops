@@ -351,6 +351,17 @@ QString MidiAlsaSeq::sourcePortName( const MidiEvent & _event ) const
 	if( _event.sourcePort() )
 	{
 		const auto addr = static_cast<const snd_seq_addr_t*>(_event.sourcePort());
+		const uint16_t key = (static_cast<uint16_t>(addr->client & 0xFF) << 8)
+			| static_cast<uint16_t>(addr->port & 0xFF);
+		{
+			QMutexLocker locker(&m_portNameMutex);
+			const auto it = m_addrToPortName.constFind(key);
+			if (it != m_addrToPortName.constEnd())
+			{
+				return it.value();
+			}
+		}
+		QMutexLocker seqLocker(const_cast<QMutex*>(&m_seqMutex));
 		return portName( m_seqHandle, addr );
 	}
 	return MidiClient::sourcePortName( _event );
@@ -503,19 +514,14 @@ void MidiAlsaSeq::run()
 			}
 			m_seqMutex.unlock();
 
-			snd_seq_addr_t * source = nullptr;
+			snd_seq_addr_t * source = &ev->source;
 			MidiPort * dest = nullptr;
 			for( int i = 0; i < m_portIDs.size(); ++i )
 			{
 				if( m_portIDs.values()[i][0] == ev->dest.port )
 				{
 					dest = m_portIDs.keys()[i];
-				}
-				if( ( m_portIDs.values()[i][1] != -1 &&
-						m_portIDs.values()[i][1] == ev->source.port ) ||
-							m_portIDs.values()[i][0] == ev->source.port )
-				{
-					source = &ev->source;
+					break;
 				}
 			}
 
@@ -633,6 +639,7 @@ void MidiAlsaSeq::updatePortList()
 {
 	QStringList readablePorts;
 	QStringList writablePorts;
+	QHash<uint16_t, QString> addrMap;
 
 	// get input- and output-ports
 	snd_seq_client_info_t * cinfo;
@@ -645,36 +652,44 @@ void MidiAlsaSeq::updatePortList()
 
 	m_seqMutex.lock();
 
+	const int selfClient = snd_seq_client_id(m_seqHandle);
+
 	while( snd_seq_query_next_client( m_seqHandle, cinfo ) >= 0 )
 	{
 		int client = snd_seq_client_info_get_client( cinfo );
+		if (client == selfClient || client == SND_SEQ_CLIENT_SYSTEM)
+		{
+			continue;
+		}
 
 		snd_seq_port_info_set_client( pinfo, client );
 		snd_seq_port_info_set_port( pinfo, -1 );
 		while( snd_seq_query_next_port( m_seqHandle, pinfo ) >= 0 )
 		{
-			// we need both READ and SUBS_READ
-			if( ( snd_seq_port_info_get_capability( pinfo )
-			     & ( SND_SEQ_PORT_CAP_READ |
-					SND_SEQ_PORT_CAP_SUBS_READ ) ) ==
-					( SND_SEQ_PORT_CAP_READ |
-					  	SND_SEQ_PORT_CAP_SUBS_READ ) )
-			{
-				readablePorts.push_back( portName( cinfo, pinfo ) );
-			}
-			if( ( snd_seq_port_info_get_capability( pinfo )
-			     & ( SND_SEQ_PORT_CAP_WRITE |
-					SND_SEQ_PORT_CAP_SUBS_WRITE ) ) ==
-					( SND_SEQ_PORT_CAP_WRITE |
-					  	SND_SEQ_PORT_CAP_SUBS_WRITE ) )
-			{
-				writablePorts.push_back( portName( cinfo, pinfo ) );
-			}
+			const unsigned int cap = snd_seq_port_info_get_capability(pinfo);
+			const bool canRead = (cap & (SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ))
+				== (SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ);
+			const bool canWrite = (cap & (SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE))
+				== (SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE);
+			if (!canRead && !canWrite) { continue; }
+
+			const QString name = portName(cinfo, pinfo);
+			const int port = snd_seq_port_info_get_port(pinfo);
+			const uint16_t addrKey = (static_cast<uint16_t>(client & 0xFF) << 8)
+				| static_cast<uint16_t>(port & 0xFF);
+			addrMap.insert(addrKey, name);
+
+			if (canRead) { readablePorts.push_back(name); }
+			if (canWrite) { writablePorts.push_back(name); }
 		}
 	}
 
 	m_seqMutex.unlock();
 
+	{
+		QMutexLocker locker(&m_portNameMutex);
+		m_addrToPortName.swap(addrMap);
+	}
 
 	snd_seq_client_info_free( cinfo );
 	snd_seq_port_info_free( pinfo );

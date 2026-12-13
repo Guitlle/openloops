@@ -23,6 +23,7 @@ set(LMMS_TESTS
 	src/core/LoopDeckTest.cpp
 	src/core/MathTest.cpp
 	src/core/MidiFxTest.cpp
+	src/core/MidiRouterTest.cpp
 	src/core/MixerPdcTest.cpp
 	src/core/ModulatorTest.cpp
 	src/core/ParametricEqTest.cpp
@@ -119,6 +120,8 @@ add_dependencies(LoopDeckTest tripleoscillator)
 set_target_properties(LoopDeckTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(MidiFxTest tripleoscillator)
 set_target_properties(MidiFxTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(MidiRouterTest tripleoscillator)
+set_target_properties(MidiRouterTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(MixerPdcTest openloops_test_clap clapeffect clapinstrument)
 set_target_properties(MixerPdcTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(ModulatorTest tripleoscillator openloops_test_clap clapinstrument)

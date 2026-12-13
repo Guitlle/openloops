@@ -59,6 +59,7 @@
 #include "LeftRightNav.h"
 #include "MainWindow.h"
 #include "MidiFxChainView.h"
+#include "MidiRouter.h"
 #include "ModulatorRackView.h"
 #include "PianoView.h"
 #include "PluginFactory.h"
@@ -716,6 +717,10 @@ void InstrumentTrackWindow::closeEvent( QCloseEvent* event )
 
 void InstrumentTrackWindow::focusInEvent( QFocusEvent* )
 {
+	if (model())
+	{
+		MidiRouter::instance()->setFocusedTrack(model());
+	}
 	if(m_pianoView->isVisible()) {
 		m_pianoView->setFocus();
 	}

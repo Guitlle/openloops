@@ -34,6 +34,7 @@
 #include "ControllerConnectionDialog.h"
 #include "ControllerConnection.h"
 #include "MidiController.h"
+#include "MidiRouter.h"
 #include "MidiClient.h"
 #include "MidiPortMenu.h"
 #include "LcdSpinBox.h"
@@ -67,6 +68,10 @@ public:
 
 	void processInEvent( const MidiEvent& event, const TimePos& time, f_cnt_t offset = 0 ) override
 	{
+		if( !MidiRouter::instance()->isRemoteEnabledForEvent( event ) )
+		{
+			return;
+		}
 		if( event.type() == MidiControlChange &&
 			( m_midiPort.inputChannel() == 0 || m_midiPort.inputChannel() == event.channel() + 1 ) )
 		{
@@ -356,11 +361,12 @@ void ControllerConnectionDialog::midiToggled()
 		if( !m_midiController )
 		{
 			m_midiController = new AutoDetectMidiController( Engine::getSong() );
+			m_midiController->m_midiPort.setSystemPort( true );
 
 			MidiPort::Map map = m_midiController->m_midiPort.readablePorts();
 			for( MidiPort::Map::Iterator it = map.begin(); it != map.end(); ++it )
 			{
-				it.value() = true;
+				it.value() = MidiRouter::instance()->isRemotePortEnabled( it.key() );
 			}
 			m_midiController->subscribeReadablePorts( map );
 

@@ -66,6 +66,7 @@
 #include "lmms_math.h"
 #include "MainWindow.h"
 #include "MidiClip.h"
+#include "MidiRouter.h"
 #include "PatternStore.h"
 #include "PianoView.h"
 #include "PositionLine.h"
@@ -930,6 +931,7 @@ void PianoRoll::setCurrentMidiClip( MidiClip* newMidiClip )
 		this, SLOT(update()));
 	connect(m_midiClip, &MidiClip::lengthChanged, this, qOverload<>(&QWidget::update));
 
+	MidiRouter::instance()->setFocusedTrack(m_midiClip->instrumentTrack());
 	update();
 	emit currentMidiClipChanged();
 }
@@ -1695,6 +1697,8 @@ void PianoRoll::mousePressEvent(QMouseEvent * me )
 	{
 		return;
 	}
+
+	MidiRouter::instance()->setFocusedTrack(m_midiClip->instrumentTrack());
 
 	const auto pos = position(me);
 

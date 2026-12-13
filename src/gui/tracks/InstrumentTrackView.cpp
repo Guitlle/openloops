@@ -50,6 +50,7 @@
 #include "MidiClient.h"
 #include "MidiCCRackView.h"
 #include "MidiPortMenu.h"
+#include "MidiRouter.h"
 #include "TrackContainerView.h"
 #include "Mixer.h"
 #include "MixerChannelLcdSpinBox.h"
@@ -82,6 +83,8 @@ InstrumentTrackView::InstrumentTrackView( InstrumentTrack * _it, TrackContainerV
 
 	connect(ConfigManager::inst(), SIGNAL(valueChanged(QString,QString,QString)),
 			this, SLOT(handleConfigChange(QString,QString,QString)));
+
+	MidiRouter::instance()->setFocusedTrack(_it);
 
 	connect(_it, &InstrumentTrack::instrumentChanged, this, &InstrumentTrackView::onInstrumentChanged);
 
@@ -355,6 +358,10 @@ void InstrumentTrackView::toggleInstrumentWindow( bool _on )
 		{
 			topLevelInstrumentTrackWindow()->m_itv->m_tlb->setChecked(false);
 		}
+	}
+	if (_on)
+	{
+		MidiRouter::instance()->setFocusedTrack(model());
 	}
 
 	getInstrumentTrackWindow()->toggleVisibility( _on );

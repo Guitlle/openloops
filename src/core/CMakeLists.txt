@@ -156,6 +156,7 @@ set(LMMS_SRCS
 	core/midi/MidiSndio.cpp
 	core/midi/MidiApple.cpp
 	core/midi/MidiPort.cpp
+	core/midi/MidiRouter.cpp
 	core/midi/MidiWinMM.cpp
 
 	PARENT_SCOPE
