@@ -62,3 +62,53 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: ctest --test-dir build/tests --output-on-failure
+
+  clang20-rtsan:
+    name: Clang 20 RealtimeSanitizer (RTSan DSP Verification)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang 20, RTSan Runtime & Audio Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-20 \
+            libclang-rt-20-dev \
+            cmake \
+            ninja-build \
+            pkg-config \
+            qt6-base-dev \
+            qt6-svg-dev \
+            qt6-tools-dev \
+            libfftw3-dev \
+            libsndfile1-dev \
+            libsamplerate0-dev \
+            libfluidsynth-dev \
+            liblilv-dev \
+            lv2-dev \
+            libasound2-dev \
+            libjack-jackd2-dev \
+            portaudio19-dev \
+            libvorbis-dev \
+            libmp3lame-dev \
+            libogg-dev \
+            libflac-dev \
+            libx11-xcb-dev \
+            libgl1-mesa-dev
+
+      - name: Configure with Clang 20 + RealtimeSanitizer (-DWANT_RTSAN=ON)
+        run: |
+          cmake -B build-rtsan -G Ninja \
+            -DCMAKE_C_COMPILER=clang-20 \
+            -DCMAKE_CXX_COMPILER=clang++-20 \
+            -DWANT_RTSAN=ON
+
+      - name: Build RTSan DSP Verification Suite
+        run: cmake --build build-rtsan --target RtsanDspTest -j$(nproc)
+
+      - name: Run RTSan DSP Real-Time Safety Suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build-rtsan/tests -R RtsanDspTest --output-on-failure

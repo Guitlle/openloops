@@ -1,0 +1,344 @@
+/*
+ * RtsanDspTest.cpp - Real-time safety verification suite for pure-DSP engines
+ *                    under Clang 20 RealtimeSanitizer (-DWANT_RTSAN=ON)
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include <QtTest>
+
+#include <array>
+#include <cmath>
+#include <numbers>
+
+#include "LmmsCommonMacros.h"
+#include "SampleFrame.h"
+
+#include "plugins/AutoFilter/AutoFilterDsp.h"
+#include "plugins/ChorusFlanger/ChorusFlangerDsp.h"
+#include "plugins/DeEsser/DeEsserDsp.h"
+#include "plugins/DrumRack/DrumRackDsp.h"
+#include "plugins/GrooveShaper/GrooveShaperDsp.h"
+#include "plugins/Limiter/LimiterDsp.h"
+#include "plugins/LoFiColor/LoFiColorDsp.h"
+#include "plugins/NoiseGate/NoiseGateDsp.h"
+#include "plugins/SoftClipper/SoftClipperDsp.h"
+#include "plugins/StereoUtility/StereoUtilityDsp.h"
+#include "plugins/TransientShaper/TransientShaperDsp.h"
+#include "plugins/Tuner/TunerDsp.h"
+
+using namespace lmms;
+
+namespace
+{
+
+constexpr int kBlockSize = 256;
+constexpr int kNumBlocks = 16;
+constexpr double kSampleRate = 48000.0;
+
+void fillTestSignal(SampleFrame* buf, int frames, int blockIdx) noexcept LMMS_NONBLOCKING
+{
+	const float basePhase = static_cast<float>(blockIdx * frames);
+	for (int i = 0; i < frames; ++i)
+	{
+		const float t = (basePhase + static_cast<float>(i)) / static_cast<float>(kSampleRate);
+		const float sL = 0.45f * std::sin(2.0f * std::numbers::pi_v<float> * 220.0f * t)
+			+ 0.25f * std::sin(2.0f * std::numbers::pi_v<float> * 5500.0f * t);
+		const float sR = 0.45f * std::sin(2.0f * std::numbers::pi_v<float> * 330.0f * t)
+			+ 0.25f * std::sin(2.0f * std::numbers::pi_v<float> * 6200.0f * t);
+		buf[i] = SampleFrame(sL, sR);
+	}
+}
+
+bool allFinite(const SampleFrame* buf, int frames) noexcept LMMS_NONBLOCKING
+{
+	for (int i = 0; i < frames; ++i)
+	{
+		if (!std::isfinite(buf[i][0]) || !std::isfinite(buf[i][1]))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool runAutoFilterRt(StereoAutoFilterDsp& dsp, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	StereoAutoFilterDsp::Params p{};
+	p.cutoffHz = 1200.0f;
+	p.resonance = 0.55f;
+	p.lfoRateHz = 2.5f;
+	p.lfoDepth = 0.5f;
+	p.envDepth = 0.4f;
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		fillTestSignal(buf, kBlockSize, b);
+		dsp.processBlock(buf, kBlockSize, kSampleRate, p);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+bool runChorusFlangerRt(StereoChorusFlangerDsp& dsp, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	StereoChorusFlangerDsp::Params p{};
+	p.rateHz = 1.2f;
+	p.depth = 0.6f;
+	p.feedback = 0.35f;
+	p.stereoSpreadDeg = 120.0f;
+	p.mix = 0.5f;
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		fillTestSignal(buf, kBlockSize, b);
+		dsp.processBlock(buf, kBlockSize, kSampleRate, p);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+bool runDeEsserRt(StereoDeEsserDsp& dsp, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	StereoDeEsserDsp::Params p{};
+	p.mode = DeEsserMode::SplitBand;
+	p.bandwidthQ = 2.0f;
+	p.thresholdDb = -20.0f;
+	p.maxRangeDb = 12.0f;
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		fillTestSignal(buf, kBlockSize, b);
+		dsp.processBlock(buf, kBlockSize, kSampleRate, p);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+bool runGrooveShaperRt(GrooveShaperDsp& dsp, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	GrooveShaperParams p{};
+	p.timeMode = TimeShaperMode::HalfTime;
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		fillTestSignal(buf, kBlockSize, b);
+		dsp.processBlock(buf, kBlockSize, p, static_cast<float>(kSampleRate), 128.0f);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+bool runLimiterRt(StereoLimiterDsp& dsp, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	StereoLimiterDsp::Params p{};
+	p.inputGainDb = 6.0f;
+	p.ceilingDb = -0.3f;
+	p.releaseMs = 80.0f;
+	p.lookaheadMs = 2.0f;
+	p.truePeak = true;
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		fillTestSignal(buf, kBlockSize, b);
+		dsp.processBlock(buf, kBlockSize, kSampleRate, p);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+bool runLoFiColorRt(LoFiColorDsp& dsp, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	LoFiColorParams p{};
+	p.wobbleRateHz = 1.5f;
+	p.bitDepth = 10.0f;
+	p.drive = 0.4f;
+	p.mix = 0.8f;
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		fillTestSignal(buf, kBlockSize, b);
+		dsp.processBlock(buf, kBlockSize, static_cast<float>(kSampleRate), p);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+bool runNoiseGateRt(StereoNoiseGateDsp& dsp, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	StereoNoiseGateDsp::Params p{};
+	p.thresholdDb = -24.0f;
+	p.hysteresisDb = 3.0f;
+	p.attackMs = 2.0f;
+	p.holdMs = 20.0f;
+	p.releaseMs = 100.0f;
+	p.floorDb = -40.0f;
+	p.ratio = 4.0f;
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		fillTestSignal(buf, kBlockSize, b);
+		dsp.processBlock(buf, nullptr, kBlockSize, kSampleRate, p);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+bool runSoftClipperRt(SoftClipperDsp& dsp, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	SoftClipperParams p{};
+	p.curve = ClipCurve::Cubic;
+	p.driveDb = 6.0f;
+	p.ceilingDb = -0.5f;
+	p.mix = 1.0f;
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		fillTestSignal(buf, kBlockSize, b);
+		dsp.processBlock(buf, kBlockSize, p, static_cast<float>(kSampleRate));
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+bool runStereoUtilityRt(StereoUtilityDsp& dsp, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	StereoUtilityDsp::Params p{};
+	p.gainDb = 1.5f;
+	p.pan = 0.1f;
+	p.monoBassHz = 120.0f;
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		fillTestSignal(buf, kBlockSize, b);
+		dsp.processBlock(buf, kBlockSize, kSampleRate, p);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+bool runTransientShaperRt(StereoTransientShaperDsp& dsp, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	StereoTransientShaperDsp::Params p{};
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		fillTestSignal(buf, kBlockSize, b);
+		dsp.processBlock(buf, kBlockSize, kSampleRate, p);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+bool runTunerRt(StereoTunerDsp& dsp, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	StereoTunerDsp::Params p{};
+	p.muteOutput = false;
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		fillTestSignal(buf, kBlockSize, b);
+		dsp.processBlock(buf, kBlockSize, kSampleRate, p);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+bool runDrumRackRt(DrumRackDsp& dsp, const SampleFrame* padSample, int padFrames, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	DrumRackDsp::SampleView view{};
+	view.data = padSample;
+	view.numFrames = padFrames;
+	view.sampleRate = static_cast<float>(kSampleRate);
+
+	DrumRackDsp::PadParams params{};
+	params.chokeGroup = 1;
+
+	dsp.triggerPad(0, 0.9f, 0.0f, 0, view, params, static_cast<float>(kSampleRate));
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		for (int i = 0; i < kBlockSize; ++i) { buf[i] = SampleFrame(0.0f, 0.0f); }
+		if (b == 4)
+		{
+			dsp.triggerPad(1, 0.8f, 0.0f, 16, view, params, static_cast<float>(kSampleRate));
+		}
+		dsp.render(buf, kBlockSize, 1.0f);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+} // namespace
+
+class RtsanDspTest : public QObject
+{
+	Q_OBJECT
+
+private slots:
+	void testAllPureDspEnginesAreRealTimeSafe()
+	{
+		std::array<SampleFrame, kBlockSize> buf{};
+		std::array<SampleFrame, 1024> drumSample{};
+		fillTestSignal(drumSample.data(), static_cast<int>(drumSample.size()), 0);
+
+		{
+			StereoAutoFilterDsp dsp;
+			dsp.reset();
+			QVERIFY(runAutoFilterRt(dsp, buf.data()));
+		}
+		{
+			StereoChorusFlangerDsp dsp;
+			dsp.reset();
+			QVERIFY(runChorusFlangerRt(dsp, buf.data()));
+		}
+		{
+			StereoDeEsserDsp dsp;
+			dsp.reset();
+			QVERIFY(runDeEsserRt(dsp, buf.data()));
+		}
+		{
+			GrooveShaperDsp dsp;
+			dsp.reset();
+			QVERIFY(runGrooveShaperRt(dsp, buf.data()));
+		}
+		{
+			StereoLimiterDsp dsp;
+			dsp.reset();
+			QVERIFY(runLimiterRt(dsp, buf.data()));
+		}
+		{
+			LoFiColorDsp dsp;
+			dsp.reset();
+			QVERIFY(runLoFiColorRt(dsp, buf.data()));
+		}
+		{
+			StereoNoiseGateDsp dsp;
+			dsp.reset();
+			QVERIFY(runNoiseGateRt(dsp, buf.data()));
+		}
+		{
+			SoftClipperDsp dsp;
+			dsp.reset();
+			QVERIFY(runSoftClipperRt(dsp, buf.data()));
+		}
+		{
+			StereoUtilityDsp dsp;
+			dsp.reset();
+			QVERIFY(runStereoUtilityRt(dsp, buf.data()));
+		}
+		{
+			StereoTransientShaperDsp dsp;
+			dsp.reset();
+			QVERIFY(runTransientShaperRt(dsp, buf.data()));
+		}
+		{
+			StereoTunerDsp dsp;
+			dsp.reset();
+			QVERIFY(runTunerRt(dsp, buf.data()));
+		}
+		{
+			DrumRackDsp dsp;
+			dsp.reset();
+			QVERIFY(runDrumRackRt(dsp, drumSample.data(), static_cast<int>(drumSample.size()), buf.data()));
+		}
+	}
+};
+
+QTEST_MAIN(RtsanDspTest)
+#include "RtsanDspTest.moc"
