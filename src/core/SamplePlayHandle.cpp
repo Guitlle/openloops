@@ -25,10 +25,16 @@
 #include "SamplePlayHandle.h"
 #include "AudioEngine.h"
 #include "AudioBusHandle.h"
+#include "AudioTools.h"
 #include "Engine.h"
 #include "PatternTrack.h"
+#include "SampleBuffer.h"
 #include "SampleClip.h"
 #include "SampleTrack.h"
+#include "Song.h"
+
+#include <algorithm>
+#include <cmath>
 
 namespace lmms
 {
@@ -60,6 +66,15 @@ SamplePlayHandle::SamplePlayHandle( SampleClip* clip ) :
 {
 	m_track = clip->getTrack();
 	setAudioBusHandle(((SampleTrack *)clip->getTrack())->audioBusHandle());
+	setWarpParameters(clip->warpMode(), clip->sourceBpm(), clip->pitchSemitones());
+}
+
+void SamplePlayHandle::setWarpParameters(WarpMode mode, float sourceBpm, float pitchSemitones)
+{
+	m_warpMode = mode;
+	m_sourceBpm = std::clamp(sourceBpm, 20.0f, 300.0f);
+	m_pitchSemitones = std::clamp(pitchSemitones, -24.0f, 24.0f);
+	m_stretcherReady = false;
 }
 
 
@@ -105,12 +120,95 @@ void SamplePlayHandle::play( SampleFrame* buffer )
 	if( !( m_track && m_track->isMuted() )
 				&& !(m_patternTrack && m_patternTrack->isMuted()))
 	{
-/*		StereoVolumeVector v =
-			{ { m_volumeModel->value() / DefaultVolume,
-				m_volumeModel->value() / DefaultVolume } };*/
-		// SamplePlayHandle always plays the sample at its original pitch;
-		// it is used only for previews, SampleTracks and the metronome.
-		if (!m_sample->play(workingBuffer, &m_state, frames))
+		const bool useElastic = (m_warpMode == WarpMode::Beats || m_warpMode == WarpMode::Tonal)
+			&& m_sample && !m_sample->buffer().empty();
+		if (useElastic)
+		{
+			const SampleBuffer& buf = m_sample->buffer();
+			const sample_rate_t srcSr = buf.sampleRate() > 0 ? buf.sampleRate() : 44100;
+			const sample_rate_t outSr = Engine::audioEngine()->outputSampleRate();
+			const f_cnt_t startF = m_sample->startFrame();
+			const f_cnt_t endF = m_sample->endFrame();
+
+			if (!m_stretcherReady)
+			{
+				m_stretcher.configure(srcSr, outSr, m_warpMode);
+				m_stretcher.reset(static_cast<double>(startF));
+				m_stretcherReady = true;
+			}
+
+			const double projectBpm = Engine::getSong()
+				? static_cast<double>(Engine::getSong()->getTempo())
+				: 120.0;
+			const double tempoRatio = std::max(1.0, projectBpm) / static_cast<double>(m_sourceBpm);
+			const double pitchRatio = std::pow(2.0, static_cast<double>(m_pitchSemitones) / 12.0);
+
+			const f_cnt_t written = m_stretcher.process(
+				buf.data(), static_cast<f_cnt_t>(buf.size()),
+				startF, endF, m_sample->reversed(),
+				workingBuffer, frames, tempoRatio, pitchRatio);
+
+			if (written < frames)
+			{
+				zeroSampleFrames(workingBuffer + written, frames - written);
+			}
+
+			// Apply non-destructive clip properties (Gain, Fades/Declick, Mono, SwapLR, InvertPhase)
+			const float amp = m_sample->amplification();
+			const bool mono = m_sample->monoSum();
+			const bool swapLR = m_sample->swapStereo();
+			const bool invPhase = m_sample->invertPhase();
+			const FadeCurve curve = m_sample->fadeCurve();
+
+			const f_cnt_t fadeOrigin = m_sample->fadeStartFrame() >= 0 ? m_sample->fadeStartFrame() : startF;
+			const f_cnt_t fadeSpan = std::max<f_cnt_t>(0, endF - fadeOrigin);
+			const float declickMs = declickDurationMs(m_sample->declickMode());
+			const f_cnt_t declickFrames = declickMs > 0.0f
+				? static_cast<f_cnt_t>(std::lround(declickMs * 0.001f * static_cast<float>(srcSr)))
+				: 0;
+			const f_cnt_t effFadeIn = std::min(fadeSpan, std::max<f_cnt_t>(m_sample->fadeInFrames(), declickFrames));
+			const f_cnt_t effFadeOut = std::min(fadeSpan, std::max<f_cnt_t>(m_sample->fadeOutFrames(), declickFrames));
+			const double srcPerOut = (static_cast<double>(srcSr) / static_cast<double>(outSr)) * tempoRatio;
+			const double blockEndSrc = m_stretcher.currentSourceFrame();
+			const double blockStartSrc = blockEndSrc - static_cast<double>(written) * srcPerOut;
+
+			for (f_cnt_t i = 0; i < written; ++i)
+			{
+				SampleFrame& v = workingBuffer[i];
+				v[0] *= amp;
+				v[1] *= amp;
+
+				if (effFadeIn > 0 || effFadeOut > 0)
+				{
+					const double curSrc = blockStartSrc + static_cast<double>(i) * srcPerOut;
+					float env = 1.0f;
+					const double rel = curSrc - static_cast<double>(fadeOrigin);
+					if (effFadeIn > 0 && rel >= 0.0 && rel < static_cast<double>(effFadeIn))
+					{
+						const float t = effFadeIn > 1 ? static_cast<float>(rel / static_cast<double>(effFadeIn - 1)) : 1.0f;
+						env *= evaluateFadeCurve(t, curve);
+					}
+					const double rem = static_cast<double>(endF - 1) - curSrc;
+					if (effFadeOut > 0 && rem >= 0.0 && rem < static_cast<double>(effFadeOut))
+					{
+						const float t = effFadeOut > 1 ? static_cast<float>(rem / static_cast<double>(effFadeOut - 1)) : 1.0f;
+						env *= evaluateFadeCurve(t, curve);
+					}
+					v[0] *= env;
+					v[1] *= env;
+				}
+
+				if (mono)
+				{
+					const float m = 0.5f * (v[0] + v[1]);
+					v[0] = m;
+					v[1] = m;
+				}
+				if (swapLR) { std::swap(v[0], v[1]); }
+				if (invPhase) { v[0] = -v[0]; v[1] = -v[1]; }
+			}
+		}
+		else if (!m_sample->play(workingBuffer, &m_state, frames))
 		{
 			zeroSampleFrames(workingBuffer, frames);
 		}
@@ -140,6 +238,16 @@ bool SamplePlayHandle::isFromTrack( const Track * _track ) const
 
 f_cnt_t SamplePlayHandle::totalFrames() const
 {
+	if ((m_warpMode == WarpMode::Beats || m_warpMode == WarpMode::Tonal) && m_sourceBpm > 1.0f)
+	{
+		const double projectBpm = Engine::getSong()
+			? static_cast<double>(Engine::getSong()->getTempo())
+			: 120.0;
+		const double tempoStretch = static_cast<double>(m_sourceBpm) / std::max(1.0, projectBpm);
+		return static_cast<f_cnt_t>((m_sample->endFrame() - m_sample->startFrame())
+			* (static_cast<double>(Engine::audioEngine()->outputSampleRate()) / m_sample->sampleRate())
+			* tempoStretch);
+	}
 	const double freqRatio = static_cast<double>(m_sample->frequency()) / static_cast<double>(DefaultBaseFreq);
 	return static_cast<f_cnt_t>((m_sample->endFrame() - m_sample->startFrame())
 		* (static_cast<double>(Engine::audioEngine()->outputSampleRate()) / m_sample->sampleRate())

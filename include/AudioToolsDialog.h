@@ -27,6 +27,7 @@
 
 #include "AudioTools.h"
 #include "LmmsTypes.h"
+#include "RealtimeStretcher.h"
 #include "lmms_export.h"
 
 class QCheckBox;
@@ -137,6 +138,8 @@ private:
 		bool invertPhase = false;
 		bool swapStereo = false;
 		bool monoSum = false;
+		WarpMode warpMode = WarpMode::Off;
+		float sourceBpm = 120.0f;
 
 		bool operator==(const ClipPropsSnapshot& o) const noexcept
 		{
@@ -149,7 +152,9 @@ private:
 				&& reversed == o.reversed
 				&& invertPhase == o.invertPhase
 				&& swapStereo == o.swapStereo
-				&& monoSum == o.monoSum;
+				&& monoSum == o.monoSum
+				&& warpMode == o.warpMode
+				&& std::abs(sourceBpm - o.sourceBpm) < 1e-3f;
 		}
 		bool operator!=(const ClipPropsSnapshot& o) const noexcept { return !(*this == o); }
 	};
@@ -236,6 +241,15 @@ private:
 	QCheckBox* m_phaseCheck = nullptr;
 	QCheckBox* m_swapCheck = nullptr;
 	QCheckBox* m_monoCheck = nullptr;
+
+	// Real-time Elastic / Warp controls
+	QPushButton* m_warpToggleBtn = nullptr;
+	QComboBox* m_warpModeCombo = nullptr;
+	QDoubleSpinBox* m_sourceBpmSpin = nullptr;
+	QPushButton* m_detectBpmBtn = nullptr;
+	QPushButton* m_halfBpmBtn = nullptr;
+	QPushButton* m_doubleBpmBtn = nullptr;
+	QLabel* m_warpInfoLabel = nullptr;
 
 	QTimer m_meterTimer;
 };

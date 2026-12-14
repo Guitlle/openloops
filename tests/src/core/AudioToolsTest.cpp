@@ -464,6 +464,104 @@ private slots:
 		QVERIFY(take2->isPlaying());
 		track->updateClips();
 	}
+
+	void realtimeElasticWarpAndIndependentPitch()
+	{
+		constexpr int sr = 48000;
+		// 1.0 second 440 Hz stereo sine wave
+		auto sine440 = makeSineBuffer(440.0f, 0.7f, sr, sr);
+
+		// 1. Tempo-only stretch (1.25x faster -> 0.8s output) while keeping pitch at 440 Hz
+		{
+			RealtimeStretcher stretcher;
+			stretcher.configure(sr, sr, WarpMode::Tonal);
+			stretcher.reset(0.0);
+			std::vector<SampleFrame> rendered;
+			std::vector<SampleFrame> block(256);
+			while (!stretcher.isFinished() && rendered.size() < static_cast<size_t>(sr * 2))
+			{
+				const f_cnt_t n = stretcher.process(
+					sine440->data(), static_cast<f_cnt_t>(sine440->size()),
+					0, static_cast<f_cnt_t>(sine440->size()), false,
+					block.data(), 256, 1.25, 1.0);
+				if (n <= 0) { break; }
+				rendered.insert(rendered.end(), block.begin(), block.begin() + n);
+			}
+			// Expected length ~ 48000 / 1.25 = 38400 frames (within one grain tolerance)
+			QVERIFY2(std::abs(static_cast<int>(rendered.size()) - 38400) < 3000,
+				qPrintable(QStringLiteral("Unexpected stretched length: %1").arg(rendered.size())));
+			auto outBuf = std::make_shared<SampleBuffer>(std::move(rendered), sr);
+			const PitchEstimate pe = AudioTools::estimatePitch(*outBuf, 4000, static_cast<f_cnt_t>(outBuf->size()) - 4000);
+			QVERIFY(pe.valid);
+			QVERIFY2(std::abs(pe.frequencyHz - 440.0f) < 12.0f,
+				qPrintable(QStringLiteral("Tempo-only stretch shifted pitch to %1 Hz").arg(pe.frequencyHz)));
+		}
+
+		// 2. Pitch-only shift (+7 semitones -> ~659.25 Hz) while keeping 1.0s duration unchanged
+		{
+			RealtimeStretcher stretcher;
+			stretcher.configure(sr, sr, WarpMode::Tonal);
+			stretcher.reset(0.0);
+			const double pitchRatio = std::pow(2.0, 7.0 / 12.0);
+			std::vector<SampleFrame> rendered;
+			std::vector<SampleFrame> block(256);
+			while (!stretcher.isFinished() && rendered.size() < static_cast<size_t>(sr * 2))
+			{
+				const f_cnt_t n = stretcher.process(
+					sine440->data(), static_cast<f_cnt_t>(sine440->size()),
+					0, static_cast<f_cnt_t>(sine440->size()), false,
+					block.data(), 256, 1.0, pitchRatio);
+				if (n <= 0) { break; }
+				rendered.insert(rendered.end(), block.begin(), block.begin() + n);
+			}
+			QVERIFY2(std::abs(static_cast<int>(rendered.size()) - sr) < 3000,
+				qPrintable(QStringLiteral("Pitch-only shift altered duration to %1").arg(rendered.size())));
+			auto outBuf = std::make_shared<SampleBuffer>(std::move(rendered), sr);
+			const PitchEstimate pe = AudioTools::estimatePitch(*outBuf, 4000, static_cast<f_cnt_t>(outBuf->size()) - 4000);
+			QVERIFY(pe.valid);
+			QVERIFY2(std::abs(pe.frequencyHz - 659.25f) < 18.0f,
+				qPrintable(QStringLiteral("Expected ~659.25 Hz (+7 st), got %1 Hz").arg(pe.frequencyHz)));
+		}
+
+		// 3. SampleClip musical bar length stays invariant when project BPM changes + XML round-trip
+		Song* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+		const int origTempo = song->getTempo();
+		song->setTempo(120);
+
+		auto* track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		QVERIFY(track != nullptr);
+		auto* clip = dynamic_cast<SampleClip*>(track->createClip(TimePos(0)));
+		QVERIFY(clip != nullptr);
+		// 2.0 seconds at 120 BPM = exact 1 bar (4 beats = 192 ticks)
+		auto barBuf = makeSineBuffer(330.0f, 0.5f, sr * 2, sr);
+		clip->setSampleBuffer(barBuf);
+		clip->setSourceBpm(120.0f);
+		clip->setWarpMode(WarpMode::Tonal);
+		clip->setPitchSemitones(-2.0f);
+
+		const int warpedLen120 = clip->sampleLength().getTicks();
+		QCOMPARE(warpedLen120, DefaultTicksPerBar);
+
+		// Change project tempo to 150 BPM -> warped clip musical length MUST remain 1 bar (192 ticks)!
+		song->setTempo(150);
+		QCOMPARE(clip->sampleLength().getTicks(), DefaultTicksPerBar);
+
+		// XML save/load round-trip preserves warp_mode and source_bpm
+		QDomDocument doc;
+		QDomElement el = doc.createElement("sampleclip");
+		clip->saveSettings(doc, el);
+		QCOMPARE(el.attribute("warp_mode").toInt(), static_cast<int>(WarpMode::Tonal));
+		QCOMPARE(el.attribute("source_bpm").toFloat(), 120.0f);
+
+		auto* restored = dynamic_cast<SampleClip*>(track->createClip(TimePos(DefaultTicksPerBar)));
+		QVERIFY(restored != nullptr);
+		restored->loadSettings(el);
+		QCOMPARE(restored->warpMode(), WarpMode::Tonal);
+		QVERIFY(std::abs(restored->sourceBpm() - 120.0f) < 0.05f);
+
+		song->setTempo(origTempo);
+	}
 };
 
 QTEST_GUILESS_MAIN(AudioToolsTest)

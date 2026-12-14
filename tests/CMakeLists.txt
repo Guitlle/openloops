@@ -147,12 +147,13 @@ add_dependencies(Vst3HostTest openloops-vst3-scanner openloops_test_vst3 openloo
 set_target_properties(Vst3HostTest PROPERTIES ENABLE_EXPORTS ON)
 
 # Lightweight real-time safety DSP test (links only QtTest + hiir; runs under Clang 20 -DWANT_RTSAN=ON in CI)
-add_executable(RtsanDspTest src/core/RtsanDspTest.cpp)
+add_executable(RtsanDspTest src/core/RtsanDspTest.cpp ../src/core/RealtimeStretcher.cpp)
 target_include_directories(RtsanDspTest PRIVATE
 	"${CMAKE_SOURCE_DIR}"
 	"${CMAKE_SOURCE_DIR}/include"
 	"${CMAKE_BINARY_DIR}"
 	"${CMAKE_BINARY_DIR}/include"
+	"${CMAKE_BINARY_DIR}/src"
 )
 target_link_libraries(RtsanDspTest PRIVATE hiir ${QT_QTTEST_LIBRARY} Qt${QT_VERSION_MAJOR}::Core)
 target_compile_features(RtsanDspTest PRIVATE cxx_std_20)

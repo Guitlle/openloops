@@ -10,6 +10,7 @@ set(LMMS_SRCS
 	core/AudioRecorder.cpp
 	core/AudioResampler.cpp
 	core/AudioTools.cpp
+	core/RealtimeStretcher.cpp
 	core/AutomatableModel.cpp
 	core/AutomationClip.cpp
 	core/AutomationNode.cpp

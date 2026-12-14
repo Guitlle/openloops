@@ -198,6 +198,40 @@ void SampleClipView::constructContextMenu(QMenu* cm)
 		}
 	});
 
+	auto* warpAct = cm->addAction(
+		m_clip->isWarped() ? tr("⚡ Warp to Project BPM (Active: %1 BPM)").arg(m_clip->sourceBpm(), 0, 'f', 1)
+		                   : tr("⚡ Warp to Project BPM (Non-Destructive)"),
+		this, [this]() {
+			if (m_clip->isWarped())
+			{
+				m_clip->setWarpMode(WarpMode::Off);
+			}
+			else
+			{
+				m_clip->warpToProjectBpm(m_clip->lastActiveWarpMode());
+			}
+			update();
+		});
+	warpAct->setCheckable(true);
+	warpAct->setChecked(m_clip->isWarped());
+	warpAct->setEnabled(hasSample);
+
+	auto* warpModeMenu = cm->addMenu(tr("Warp Mode"));
+	warpModeMenu->setEnabled(hasSample);
+	auto addWarpOpt = [&](const QString& label, WarpMode mode) {
+		auto* a = warpModeMenu->addAction(label, this, [this, mode]() {
+			if (mode == WarpMode::Off) { m_clip->setWarpMode(WarpMode::Off); }
+			else { m_clip->warpToProjectBpm(mode); }
+			update();
+		});
+		a->setCheckable(true);
+		a->setChecked(m_clip->warpMode() == mode);
+	};
+	addWarpOpt(tr("Off"), WarpMode::Off);
+	addWarpOpt(tr("Tonal (Backing/Vocals)"), WarpMode::Tonal);
+	addWarpOpt(tr("Beats (Drums)"), WarpMode::Beats);
+	addWarpOpt(tr("Re-Pitch (Tape)"), WarpMode::RePitch);
+
 	auto* sliceMenu = cm->addMenu(tr("Slice at transients (Auto-Slice)"));
 	sliceMenu->setEnabled(hasSample);
 	for (const auto& [label, sens] : std::array<std::pair<QString, float>, 3>{
@@ -840,6 +874,37 @@ void SampleClipView::paintEvent( QPaintEvent * pe )
 			f.setBold(true);
 			painter.setFont(f);
 			painter.drawText(QRect(w - bw - 3, h - 14, bw, 12), Qt::AlignCenter, badge);
+		}
+
+		// Non-destructive Warp / Pitch badge pill (top-right)
+		if ((m_clip->isWarped() || std::abs(m_clip->pitchSemitones()) > 0.05f) && w >= 48)
+		{
+			QString pill;
+			if (m_clip->isWarped())
+			{
+				pill = QStringLiteral("⚡%1").arg(static_cast<int>(std::lround(m_clip->sourceBpm())));
+			}
+			if (std::abs(m_clip->pitchSemitones()) > 0.05f)
+			{
+				const float st = m_clip->pitchSemitones();
+				const QString pStr = QStringLiteral("%1%2st")
+					.arg(st > 0.0f ? QStringLiteral("+") : QStringLiteral(""))
+					.arg(st, 0, 'f', std::abs(st - std::round(st)) < 0.05f ? 0 : 1);
+				pill = pill.isEmpty() ? pStr : (pill + QLatin1Char(' ') + pStr);
+			}
+			QFont f = painter.font();
+			f.setPixelSize(9);
+			f.setBold(true);
+			painter.setFont(f);
+			const int pw = QFontMetrics(f).horizontalAdvance(pill) + 8;
+			if (pw + 6 < w)
+			{
+				painter.setPen(Qt::NoPen);
+				painter.setBrush(m_clip->isWarped() ? QColor(2, 132, 199, 215) : QColor(124, 58, 237, 210));
+				painter.drawRoundedRect(w - pw - 3, 2, pw, 12, 3, 3);
+				painter.setPen(QColor(240, 249, 255));
+				painter.drawText(QRect(w - pw - 3, 2, pw, 12), Qt::AlignCenter, pill);
+			}
 		}
 
 		if (m_audioDragMode == AudioDragMode::SwipeComp)

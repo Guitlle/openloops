@@ -1103,6 +1103,56 @@ void AudioToolsDialog::buildUi()
 	pRow2->addWidget(resetBtn);
 	propsVBox->addLayout(pRow2);
 
+	// Row 3: Real-Time Elastic / Warp (Non-Destructive BPM Lock & Independent Pitch)
+	auto* pRowWarp = new QHBoxLayout();
+	m_warpToggleBtn = new QPushButton(tr("⚡ Warp"), propsGroup);
+	m_warpToggleBtn->setCheckable(true);
+	m_warpToggleBtn->setToolTip(tr("Lock clip tempo to project BPM in real time without modifying the source audio. "
+		"In Tonal/Beats modes, Pitch shifts key independently of speed!"));
+	m_warpToggleBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { padding: 3px 10px; font-weight: bold; }"
+		"QPushButton:checked { background: #0284c7; color: #f0f9ff; border: 1px solid #38bdf8; }"));
+	pRowWarp->addWidget(m_warpToggleBtn);
+
+	pRowWarp->addWidget(new QLabel(tr("Mode:"), propsGroup));
+	m_warpModeCombo = new QComboBox(propsGroup);
+	m_warpModeCombo->addItem(tr("Tonal (Backing/Vocals)"), static_cast<int>(WarpMode::Tonal));
+	m_warpModeCombo->addItem(tr("Beats (Drums)"), static_cast<int>(WarpMode::Beats));
+	m_warpModeCombo->addItem(tr("Re-Pitch (Tape)"), static_cast<int>(WarpMode::RePitch));
+	m_warpModeCombo->setToolTip(tr("Elastic stretching algorithm: Tonal (48 ms WSOLA for backing tracks/vocals), "
+		"Beats (24 ms WSOLA for percussion), or Re-Pitch (classic speed+pitch resampling)"));
+	pRowWarp->addWidget(m_warpModeCombo);
+
+	pRowWarp->addWidget(new QLabel(tr("Source BPM:"), propsGroup));
+	m_sourceBpmSpin = new QDoubleSpinBox(propsGroup);
+	m_sourceBpmSpin->setRange(20.0, 300.0);
+	m_sourceBpmSpin->setDecimals(2);
+	m_sourceBpmSpin->setSingleStep(1.0);
+	m_sourceBpmSpin->setValue(120.0);
+	m_sourceBpmSpin->setSuffix(QStringLiteral(" BPM"));
+	m_sourceBpmSpin->setToolTip(tr("Original tempo of this audio clip; OpenLoops stretches it live to match your project BPM"));
+	pRowWarp->addWidget(m_sourceBpmSpin);
+
+	m_detectBpmBtn = new QPushButton(tr("Detect"), propsGroup);
+	m_detectBpmBtn->setToolTip(tr("Auto-estimate original BPM of this clip"));
+	pRowWarp->addWidget(m_detectBpmBtn);
+
+	m_halfBpmBtn = new QPushButton(tr("÷2"), propsGroup);
+	m_halfBpmBtn->setFixedWidth(40);
+	m_halfBpmBtn->setToolTip(tr("Halve Source BPM (plays twice as fast)"));
+	pRowWarp->addWidget(m_halfBpmBtn);
+
+	m_doubleBpmBtn = new QPushButton(tr("×2"), propsGroup);
+	m_doubleBpmBtn->setFixedWidth(40);
+	m_doubleBpmBtn->setToolTip(tr("Double Source BPM (plays half as fast)"));
+	pRowWarp->addWidget(m_doubleBpmBtn);
+
+	m_warpInfoLabel = new QLabel(propsGroup);
+	m_warpInfoLabel->setStyleSheet(QStringLiteral("color: #38bdf8; font-size: 11px;"));
+	pRowWarp->addWidget(m_warpInfoLabel);
+	pRowWarp->addStretch(1);
+	propsVBox->addLayout(pRowWarp);
+
 	root->addWidget(propsGroup);
 
 	// ------------------------------------------------------------------
@@ -1148,6 +1198,35 @@ void AudioToolsDialog::buildUi()
 	connect(m_phaseCheck, &QCheckBox::toggled, this, &AudioToolsDialog::onClipPropertyChanged);
 	connect(m_swapCheck, &QCheckBox::toggled, this, &AudioToolsDialog::onClipPropertyChanged);
 	connect(m_monoCheck, &QCheckBox::toggled, this, &AudioToolsDialog::onClipPropertyChanged);
+	connect(m_warpToggleBtn, &QPushButton::toggled, this, &AudioToolsDialog::onClipPropertyChanged);
+	connect(m_warpModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &AudioToolsDialog::onClipPropertyChanged);
+	connect(m_sourceBpmSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &AudioToolsDialog::onClipPropertyChanged);
+	connect(m_detectBpmBtn, &QPushButton::clicked, this, [this]() {
+		if (!m_targetClip) { return; }
+		auto buf = activeBuffer();
+		if (!buf || buf->empty()) { return; }
+		const float detected = AudioTools::estimateBpm(*buf);
+		if (detected >= 20.0f && detected <= 300.0f)
+		{
+			m_sourceBpmSpin->setValue(static_cast<double>(detected));
+			if (m_analysisLabel)
+			{
+				m_analysisLabel->setText(tr("Detected Source BPM: %1 BPM").arg(detected, 0, 'f', 1));
+			}
+		}
+		else if (m_analysisLabel)
+		{
+			m_analysisLabel->setText(tr("Could not detect clear tempo — enter Source BPM manually"));
+		}
+	});
+	connect(m_halfBpmBtn, &QPushButton::clicked, this, [this]() {
+		if (!m_sourceBpmSpin) { return; }
+		m_sourceBpmSpin->setValue(std::clamp(m_sourceBpmSpin->value() * 0.5, 20.0, 300.0));
+	});
+	connect(m_doubleBpmBtn, &QPushButton::clicked, this, [this]() {
+		if (!m_sourceBpmSpin) { return; }
+		m_sourceBpmSpin->setValue(std::clamp(m_sourceBpmSpin->value() * 2.0, 20.0, 300.0));
+	});
 	connect(resetBtn, &QPushButton::clicked, this, &AudioToolsDialog::onResetPropertiesClicked);
 }
 
@@ -1417,6 +1496,8 @@ AudioToolsDialog::ClipPropsSnapshot AudioToolsDialog::captureClipProps(SampleCli
 	snap.invertPhase = clip->invertPhase();
 	snap.swapStereo = clip->swapStereo();
 	snap.monoSum = clip->monoSum();
+	snap.warpMode = clip->warpMode();
+	snap.sourceBpm = clip->sourceBpm();
 	return snap;
 }
 
@@ -1437,6 +1518,8 @@ void AudioToolsDialog::applyClipProps(SampleClip* clip, const ClipPropsSnapshot&
 	clip->setInvertPhase(props.invertPhase);
 	clip->setSwapStereo(props.swapStereo);
 	clip->setMonoSum(props.monoSum);
+	clip->setSourceBpm(props.sourceBpm);
+	clip->setWarpMode(props.warpMode);
 }
 
 void AudioToolsDialog::syncControlsFromClip()
@@ -1453,6 +1536,12 @@ void AudioToolsDialog::syncControlsFromClip()
 	m_phaseCheck->setEnabled(hasClip);
 	m_swapCheck->setEnabled(hasClip);
 	m_monoCheck->setEnabled(hasClip);
+	if (m_warpToggleBtn) { m_warpToggleBtn->setEnabled(hasClip); }
+	if (m_warpModeCombo) { m_warpModeCombo->setEnabled(hasClip); }
+	if (m_sourceBpmSpin) { m_sourceBpmSpin->setEnabled(hasClip); }
+	if (m_detectBpmBtn) { m_detectBpmBtn->setEnabled(hasClip); }
+	if (m_halfBpmBtn) { m_halfBpmBtn->setEnabled(hasClip); }
+	if (m_doubleBpmBtn) { m_doubleBpmBtn->setEnabled(hasClip); }
 
 	if (hasClip)
 	{
@@ -1468,6 +1557,29 @@ void AudioToolsDialog::syncControlsFromClip()
 		m_swapCheck->setChecked(m_lastClipProps.swapStereo);
 		m_monoCheck->setChecked(m_lastClipProps.monoSum);
 
+		const bool warped = (m_lastClipProps.warpMode != WarpMode::Off);
+		if (m_warpToggleBtn) { m_warpToggleBtn->setChecked(warped); }
+		if (m_warpModeCombo)
+		{
+			const WarpMode displayMode = warped ? m_lastClipProps.warpMode : m_targetClip->lastActiveWarpMode();
+			const int idx = m_warpModeCombo->findData(static_cast<int>(displayMode));
+			if (idx >= 0) { m_warpModeCombo->setCurrentIndex(idx); }
+		}
+		if (m_sourceBpmSpin) { m_sourceBpmSpin->setValue(static_cast<double>(m_lastClipProps.sourceBpm)); }
+		if (m_warpInfoLabel)
+		{
+			if (warped && m_lastClipProps.sourceBpm > 1.0f)
+			{
+				const double projBpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
+				const double ratio = projBpm / static_cast<double>(m_lastClipProps.sourceBpm);
+				m_warpInfoLabel->setText(tr("→ %1 BPM (%2×)").arg(projBpm, 0, 'f', 1).arg(ratio, 0, 'f', 2));
+			}
+			else
+			{
+				m_warpInfoLabel->clear();
+			}
+		}
+
 		m_waveformWidget->setBuffer(m_targetClip->sample().shareBuffer());
 		m_waveformWidget->setVisualOverlay(
 			AudioTools::dbToLinear(m_lastClipProps.gainDb),
@@ -1479,6 +1591,8 @@ void AudioToolsDialog::syncControlsFromClip()
 	else
 	{
 		m_lastClipProps = ClipPropsSnapshot{};
+		if (m_warpToggleBtn) { m_warpToggleBtn->setChecked(false); }
+		if (m_warpInfoLabel) { m_warpInfoLabel->clear(); }
 		m_waveformWidget->setBuffer(m_standaloneBuffer);
 		m_waveformWidget->setVisualOverlay(1.0f, 0.0f, 0.0f, FadeCurve::Smooth, false);
 	}
@@ -2094,6 +2208,10 @@ void AudioToolsDialog::onAuditionClicked()
 
 	auto alive = std::make_shared<std::atomic<bool>>(true);
 	auto* handle = new SamplePlayHandle(sample, true);
+	if (m_targetClip)
+	{
+		handle->setWarpParameters(m_targetClip->warpMode(), m_targetClip->sourceBpm(), m_targetClip->pitchSemitones());
+	}
 	handle->setAliveToken(alive);
 	m_previewHandle = handle;
 	m_previewAlive = std::move(alive);
@@ -2103,7 +2221,18 @@ void AudioToolsDialog::onAuditionClicked()
 	m_auditionStartFrame = s;
 	m_auditionEndFrame = e;
 	m_auditionSampleRate = buf->sampleRate() > 0 ? static_cast<double>(buf->sampleRate()) : 44100.0;
-	m_auditionSpeedRatio = std::pow(2.0, pitchSemitones / 12.0);
+	if (m_targetClip && m_targetClip->isWarped() && m_targetClip->sourceBpm() > 1.0f)
+	{
+		const double projBpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
+		const double tempoRatio = projBpm / static_cast<double>(m_targetClip->sourceBpm());
+		m_auditionSpeedRatio = (m_targetClip->warpMode() == WarpMode::RePitch)
+			? (tempoRatio * std::pow(2.0, pitchSemitones / 12.0))
+			: tempoRatio;
+	}
+	else
+	{
+		m_auditionSpeedRatio = std::pow(2.0, pitchSemitones / 12.0);
+	}
 	m_auditionClock.restart();
 	m_auditionActive = true;
 
@@ -2211,6 +2340,10 @@ void AudioToolsDialog::onClipPropertyChanged()
 	after.invertPhase = m_phaseCheck->isChecked();
 	after.swapStereo = m_swapCheck->isChecked();
 	after.monoSum = m_monoCheck->isChecked();
+	after.sourceBpm = m_sourceBpmSpin ? static_cast<float>(m_sourceBpmSpin->value()) : 120.0f;
+	after.warpMode = (m_warpToggleBtn && m_warpToggleBtn->isChecked() && m_warpModeCombo)
+		? static_cast<WarpMode>(m_warpModeCombo->currentData().toInt())
+		: WarpMode::Off;
 
 	if (before == after) { return; }
 
@@ -2218,6 +2351,20 @@ void AudioToolsDialog::onClipPropertyChanged()
 	applyClipProps(m_targetClip, after);
 	m_applyingInternalEdit = false;
 	m_lastClipProps = after;
+
+	if (m_warpInfoLabel)
+	{
+		if (after.warpMode != WarpMode::Off && after.sourceBpm > 1.0f)
+		{
+			const double projBpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
+			const double ratio = projBpm / static_cast<double>(after.sourceBpm);
+			m_warpInfoLabel->setText(tr("→ %1 BPM (%2×)").arg(projBpm, 0, 'f', 1).arg(ratio, 0, 'f', 2));
+		}
+		else
+		{
+			m_warpInfoLabel->clear();
+		}
+	}
 
 	m_waveformWidget->setVisualOverlay(
 		AudioTools::dbToLinear(after.gainDb),

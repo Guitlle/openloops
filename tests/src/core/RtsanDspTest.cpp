@@ -19,6 +19,7 @@
 #include <numbers>
 
 #include "LmmsCommonMacros.h"
+#include "RealtimeStretcher.h"
 #include "SampleFrame.h"
 
 #include "plugins/AutoFilter/AutoFilterDsp.h"
@@ -336,6 +337,20 @@ private slots:
 			DrumRackDsp dsp;
 			dsp.reset();
 			QVERIFY(runDrumRackRt(dsp, drumSample.data(), static_cast<int>(drumSample.size()), buf.data()));
+		}
+		{
+			RealtimeStretcher stretcher;
+			auto runStretcher = [](RealtimeStretcher& st, const SampleFrame* src, f_cnt_t srcLen, SampleFrame* out) noexcept LMMS_NONBLOCKING -> bool {
+				st.configure(static_cast<sample_rate_t>(kSampleRate), static_cast<sample_rate_t>(kSampleRate), WarpMode::Tonal);
+				st.reset(0.0);
+				for (int b = 0; b < kNumBlocks; ++b)
+				{
+					const f_cnt_t n = st.process(src, srcLen, 0, srcLen, false, out, kBlockSize, 1.15, 0.8909);
+					if (n > 0 && !allFinite(out, n)) { return false; }
+				}
+				return true;
+			};
+			QVERIFY(runStretcher(stretcher, drumSample.data(), static_cast<f_cnt_t>(drumSample.size()), buf.data()));
 		}
 	}
 };

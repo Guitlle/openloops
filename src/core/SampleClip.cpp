@@ -92,7 +92,11 @@ SampleClip::SampleClip(const SampleClip& orig) :
 	m_declickMode(orig.m_declickMode),
 	m_invertPhase(orig.m_invertPhase),
 	m_swapStereo(orig.m_swapStereo),
-	m_monoSum(orig.m_monoSum)
+	m_monoSum(orig.m_monoSum),
+	m_warpMode(orig.m_warpMode),
+	m_lastActiveWarpMode(orig.m_lastActiveWarpMode),
+	m_sourceBpm(orig.m_sourceBpm),
+	m_sourceBpmSet(orig.m_sourceBpmSet)
 {
 	saveJournallingState( false );
 	setSampleFile( "" );
@@ -297,7 +301,11 @@ void SampleClip::updateLength()
 
 void SampleClip::tempoChanged()
 {
-	Clip::setStartTimeOffset(std::round(1.0f * m_startFrameOffset / Engine::framesPerTick()));
+	if (!isWarped())
+	{
+		Clip::setStartTimeOffset(std::round(1.0f * m_startFrameOffset / Engine::framesPerTick()));
+	}
+	applySampleProperties();
 	updateLength();
 	emit sampleChanged();
 }
@@ -308,9 +316,25 @@ void SampleClip::setStartTimeOffset(const TimePos& startTimeOffset)
 	Clip::setStartTimeOffset(startTimeOffset);
 }
 
+double SampleClip::sourceFramesPerTick() const
+{
+	const double sr = m_sample.sampleRate() > 0 ? static_cast<double>(m_sample.sampleRate()) : 44100.0;
+	if (isWarped() && m_sourceBpm > 1.0f)
+	{
+		// 4 beats = DefaultTicksPerBar (192 ticks -> 48 ticks per quarter-note beat)
+		constexpr double ticksPerBeat = static_cast<double>(DefaultTicksPerBar) / 4.0;
+		return (sr * 60.0) / (static_cast<double>(m_sourceBpm) * ticksPerBeat);
+	}
+	return Engine::framesPerTick(static_cast<sample_rate_t>(sr));
+}
 
 TimePos SampleClip::sampleLength() const
 {
+	if (isWarped() && m_sourceBpm > 1.0f)
+	{
+		const double fpt = sourceFramesPerTick();
+		return fpt > 0.0 ? static_cast<int>(std::lround(static_cast<double>(m_sample.sampleSize()) / fpt)) : 0;
+	}
 	const double freqRatio = static_cast<double>(m_sample.frequency()) / static_cast<double>(DefaultBaseFreq);
 	return static_cast<int>((static_cast<double>(m_sample.sampleSize()) * freqRatio)
 		/ Engine::framesPerTick(m_sample.sampleRate()));
@@ -335,9 +359,24 @@ void SampleClip::setSamplePlayLength(f_cnt_t length)
 void SampleClip::applySampleProperties()
 {
 	m_sample.setAmplification(AudioTools::dbToLinear(m_gainDb));
-	// freqRatio = frequency / DefaultBaseFreq = 2^(-pitchSemitones / 12)
-	const float freq = static_cast<float>(DefaultBaseFreq * std::pow(2.0, -static_cast<double>(m_pitchSemitones) / 12.0));
-	m_sample.setFrequency(freq);
+	if (m_warpMode == WarpMode::Beats || m_warpMode == WarpMode::Tonal)
+	{
+		// RealtimeStretcher handles independent tempoRatio and pitchRatio
+		m_sample.setFrequency(DefaultBaseFreq);
+	}
+	else if (m_warpMode == WarpMode::RePitch && m_sourceBpm > 1.0f)
+	{
+		const double projectBpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
+		const double tempoStretch = static_cast<double>(m_sourceBpm) / std::max(1.0, projectBpm);
+		const double pitchStretch = std::pow(2.0, -static_cast<double>(m_pitchSemitones) / 12.0);
+		m_sample.setFrequency(static_cast<float>(DefaultBaseFreq * tempoStretch * pitchStretch));
+	}
+	else
+	{
+		// freqRatio = frequency / DefaultBaseFreq = 2^(-pitchSemitones / 12)
+		const float freq = static_cast<float>(DefaultBaseFreq * std::pow(2.0, -static_cast<double>(m_pitchSemitones) / 12.0));
+		m_sample.setFrequency(freq);
+	}
 	const double sr = m_sample.sampleRate() > 0 ? static_cast<double>(m_sample.sampleRate()) : 44100.0;
 	const float effInMs = std::max(0.0f, effectiveFadeInMs());
 	const float effOutMs = std::max(0.0f, effectiveFadeOutMs());
@@ -490,11 +529,72 @@ void SampleClip::resetAudioProperties()
 	m_invertPhase = false;
 	m_swapStereo = false;
 	m_monoSum = false;
+	m_warpMode = WarpMode::Off;
 	m_sample.setReversed(false);
 	applySampleProperties();
 	updateLength();
 	emit sampleChanged();
 	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+void SampleClip::setWarpMode(WarpMode mode)
+{
+	if (m_warpMode == mode) { return; }
+	m_warpMode = mode;
+	if (mode != WarpMode::Off)
+	{
+		m_lastActiveWarpMode = mode;
+	}
+	applySampleProperties();
+	updateLength();
+	emit sampleChanged();
+	emit playbackPositionChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+void SampleClip::setSourceBpm(float bpm)
+{
+	const float clamped = std::clamp(bpm, 20.0f, 300.0f);
+	const bool changed = std::abs(m_sourceBpm - clamped) >= 1e-3f || !m_sourceBpmSet;
+	m_sourceBpm = clamped;
+	m_sourceBpmSet = true;
+	if (!changed) { return; }
+	applySampleProperties();
+	updateLength();
+	emit sampleChanged();
+	emit playbackPositionChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+float SampleClip::detectAndSetSourceBpm()
+{
+	if (m_sample.buffer().empty()) { return 0.0f; }
+	const float detected = AudioTools::estimateBpm(m_sample.buffer());
+	if (detected >= 20.0f && detected <= 300.0f)
+	{
+		setSourceBpm(detected);
+		return m_sourceBpm;
+	}
+	return 0.0f;
+}
+
+void SampleClip::warpToProjectBpm(WarpMode mode)
+{
+	if (mode == WarpMode::Off)
+	{
+		setWarpMode(WarpMode::Off);
+		return;
+	}
+	if (!m_sourceBpmSet)
+	{
+		const float detected = detectAndSetSourceBpm();
+		if (detected <= 0.0f)
+		{
+			const float songBpm = Engine::getSong() ? static_cast<float>(Engine::getSong()->getTempo()) : 120.0f;
+			setSourceBpm(songBpm);
+		}
+	}
+	setWarpMode(mode);
 }
 
 
@@ -558,6 +658,14 @@ void SampleClip::saveSettings( QDomDocument & _doc, QDomElement & _this )
 	if (m_swapStereo) { _this.setAttribute("swap_stereo", "1"); }
 	if (m_monoSum) { _this.setAttribute("mono_sum", "1"); }
 	if (m_takeLane > 0) { _this.setAttribute("take_lane", m_takeLane); }
+	if (m_warpMode != WarpMode::Off)
+	{
+		_this.setAttribute("warp_mode", static_cast<int>(m_warpMode));
+	}
+	if (m_sourceBpmSet || m_warpMode != WarpMode::Off)
+	{
+		_this.setAttribute("source_bpm", QString::number(m_sourceBpm, 'f', 2));
+	}
 
 	if (m_nameSet) // Only if it's changed from the filename
 	{
@@ -601,6 +709,18 @@ void SampleClip::loadSettings( const QDomElement & _this )
 	m_invertPhase = _this.attribute("invert_phase", "0").toInt() != 0;
 	m_swapStereo = _this.attribute("swap_stereo", "0").toInt() != 0;
 	m_monoSum = _this.attribute("mono_sum", "0").toInt() != 0;
+	m_warpMode = static_cast<WarpMode>(std::clamp(_this.attribute("warp_mode", "0").toInt(), 0, 3));
+	if (m_warpMode != WarpMode::Off) { m_lastActiveWarpMode = m_warpMode; }
+	if (_this.hasAttribute("source_bpm"))
+	{
+		m_sourceBpm = std::clamp(_this.attribute("source_bpm", "120").toFloat(), 20.0f, 300.0f);
+		m_sourceBpmSet = true;
+	}
+	else
+	{
+		m_sourceBpm = 120.0f;
+		m_sourceBpmSet = false;
+	}
 	applySampleProperties();
 
 	changeLength( _this.attribute( "len" ).toInt() );

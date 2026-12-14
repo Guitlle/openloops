@@ -29,8 +29,9 @@
 #include <atomic>
 #include <memory>
 
-#include "Sample.h"
 #include "PlayHandle.h"
+#include "RealtimeStretcher.h"
+#include "Sample.h"
 
 namespace lmms
 {
@@ -75,6 +76,9 @@ public:
 		m_patternTrack = pt;
 	}
 
+	//! Configure real-time elastic warping (also set automatically from SampleClip* ctor).
+	void setWarpParameters(WarpMode mode, float sourceBpm, float pitchSemitones);
+
 	//! Optional atomic liveness token cleared in ~SamplePlayHandle() to prevent stale pointer removal.
 	void setAliveToken(std::shared_ptr<std::atomic<bool>> token)
 	{
@@ -90,6 +94,12 @@ private:
 	bool m_doneMayReturnTrue = true;
 	bool m_ownAudioBusHandle = false;
 	std::shared_ptr<std::atomic<bool>> m_aliveToken;
+
+	WarpMode m_warpMode = WarpMode::Off;
+	float m_sourceBpm = 120.0f;
+	float m_pitchSemitones = 0.0f;
+	RealtimeStretcher m_stretcher;
+	bool m_stretcherReady = false;
 } ;
 
 

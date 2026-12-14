@@ -28,6 +28,7 @@
 #include <memory>
 
 #include "Clip.h"
+#include "RealtimeStretcher.h"
 #include "Sample.h"
 
 namespace lmms
@@ -141,6 +142,25 @@ public:
 	//! Reset non-destructive audio clip parameters back to defaults.
 	void resetAudioProperties();
 
+	// ---- Real-Time Non-Destructive Elastic Audio Warping ----
+	WarpMode warpMode() const noexcept { return m_warpMode; }
+	void setWarpMode(WarpMode mode);
+	bool isWarped() const noexcept { return m_warpMode != WarpMode::Off; }
+	WarpMode lastActiveWarpMode() const noexcept { return m_lastActiveWarpMode; }
+
+	float sourceBpm() const noexcept { return m_sourceBpm; }
+	void setSourceBpm(float bpm);
+	bool hasSourceBpmSet() const noexcept { return m_sourceBpmSet; }
+
+	//! Estimate BPM via AudioTools::estimateBpm(), store as sourceBpm, and return it (0 if undetected).
+	float detectAndSetSourceBpm();
+
+	//! Auto-detect source BPM (if unset) and enable real-time warping locked to project tempo.
+	void warpToProjectBpm(WarpMode mode = WarpMode::Tonal);
+
+	//! Source sample frames per musical tick when warped (or Engine::framesPerTick when unwarped).
+	double sourceFramesPerTick() const;
+
 public slots:
 	void setSampleFile(const QString& sf);
 	void toggleRecord();
@@ -172,6 +192,10 @@ private:
 	bool m_invertPhase = false;
 	bool m_swapStereo = false;
 	bool m_monoSum = false;
+	WarpMode m_warpMode = WarpMode::Off;
+	WarpMode m_lastActiveWarpMode = WarpMode::Tonal;
+	float m_sourceBpm = 120.0f;
+	bool m_sourceBpmSet = false;
 
 	QString m_name; //!< Display name
 	QString m_origName;
