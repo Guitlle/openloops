@@ -299,7 +299,19 @@ std::vector<ClapPresetInfo> ClapControlBase::availablePresets(bool forceRescan) 
 {
 	auto* mgr = Engine::getClapManager();
 	if (!mgr || m_pluginId.isEmpty()) { return {}; }
-	return mgr->discoverPresets(m_pluginId.toStdString(), forceRescan);
+	std::vector<ClapPresetInfo> presets = mgr->discoverPresets(m_pluginId.toStdString(), forceRescan);
+
+	// Dexed (JUCE CLAP) embeds its active 32-voice DX7 cartridge inside its CLAP state XML.
+	if (m_instance && m_instance->isValid() && m_instance->supportsState()
+		&& m_pluginId.contains(QLatin1String("dexed"), Qt::CaseInsensitive))
+	{
+		const std::vector<uint8_t> stateBytes = m_instance->saveState();
+		auto cartVoices = ClapManager::extractDexedCartridgePresets(stateBytes);
+		presets.insert(presets.end(),
+			std::make_move_iterator(cartVoices.begin()),
+			std::make_move_iterator(cartVoices.end()));
+	}
+	return presets;
 }
 
 bool ClapControlBase::loadPreset(const ClapPresetInfo& preset)
@@ -337,6 +349,29 @@ bool ClapControlBase::loadPreset(const ClapPresetInfo& preset)
 						static_cast<size_t>(bytes.size())));
 				}
 			}
+		}
+	}
+	else if (preset.source == ClapPresetInfo::Source::ObXfFxp)
+	{
+		if (m_instance->supportsState() && !preset.location.empty())
+		{
+			QFile f(QString::fromStdString(preset.location));
+			if (f.open(QIODevice::ReadOnly))
+			{
+				const std::vector<uint8_t> stateBytes = ClapManager::convertObXfFxpToClapState(f.readAll());
+				if (!stateBytes.empty())
+				{
+					ok = m_instance->loadState(stateBytes);
+				}
+			}
+		}
+	}
+	else if (preset.source == ClapPresetInfo::Source::DexedCartridge)
+	{
+		if (preset.programIndex >= 0 && preset.programIndex < 128)
+		{
+			m_instance->pushMidi(0xC0, static_cast<uint8_t>(preset.programIndex), 0, 0);
+			ok = true;
 		}
 	}
 

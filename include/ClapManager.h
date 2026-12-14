@@ -40,8 +40,10 @@ struct LMMS_EXPORT ClapPresetInfo
 {
 	enum class Source
 	{
-		ClapNative,    //!< Discovered via CLAP preset-discovery & loaded via CLAP_EXT_PRESET_LOAD
-		OpenLoopsState //!< Saved via CLAP_EXT_STATE (.clapstate) in OpenLoops user presets dir
+		ClapNative,     //!< Discovered via CLAP preset-discovery & loaded via CLAP_EXT_PRESET_LOAD
+		OpenLoopsState, //!< Saved via CLAP_EXT_STATE (.clapstate) in OpenLoops user/factory presets dir
+		ObXfFxp,        //!< OB-Xf categorized .fxp patch loaded via VC2!-wrapped CLAP_EXT_STATE
+		DexedCartridge  //!< Dexed 32-voice DX7 cartridge program switched via MIDI Program Change
 	};
 
 	Source source = Source::ClapNative;
@@ -51,6 +53,7 @@ struct LMMS_EXPORT ClapPresetInfo
 	uint32_t locationKind = CLAP_PRESET_DISCOVERY_LOCATION_FILE;
 	std::string location;
 	std::string loadKey;
+	int programIndex = -1;
 	bool isUser = false;
 };
 
@@ -104,12 +107,16 @@ public:
 	//! Instantiate a CLAP plugin by ID
 	std::unique_ptr<ClapPluginInstance> createInstance(const std::string& pluginId);
 
-	//! Discover native CLAP presets (cached lazily) merged with OpenLoops user state presets
+	//! Discover native CLAP presets (cached lazily) merged with OpenLoops factory & user state presets
 	std::vector<ClapPresetInfo> discoverPresets(const std::string& pluginId, bool forceRescan = false);
 	bool hasCachedPresets(const std::string& pluginId) const;
 	static QString userPresetDir(const std::string& pluginId);
 	static QString saveUserPresetFile(
 		const std::string& pluginId, const QString& presetName, std::span<const uint8_t> stateBytes);
+	//! Decode the 32 voice names from a Dexed CLAP state XML (<cartridge sysex="..."/>)
+	static std::vector<ClapPresetInfo> extractDexedCartridgePresets(std::span<const uint8_t> stateBytes);
+	//! Convert an OB-Xf .fxp file into a VC2!-framed CLAP_EXT_STATE payload
+	static std::vector<uint8_t> convertObXfFxpToClapState(const QByteArray& fxpBytes);
 
 	//! Clear discovered plugin cache (does not unload active instances)
 	void clear();
@@ -123,6 +130,8 @@ private:
 	static Plugin::Type classifyFeatures(const char* const* features);
 	std::vector<ClapPresetInfo> scanNativeClapPresets(const ClapPluginInfo& info);
 	static std::vector<ClapPresetInfo> scanUserStatePresets(const std::string& pluginId);
+	static std::vector<ClapPresetInfo> scanFactoryStatePresets(const std::string& pluginId);
+	static std::vector<ClapPresetInfo> scanObXfFxpPresets(const ClapPluginInfo& info);
 
 	QStringList m_searchPaths;
 	std::unordered_map<std::string, ClapPluginInfo> m_plugins;

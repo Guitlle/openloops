@@ -580,6 +580,49 @@ private slots:
 		ConfigManager::inst()->setWorkingDir(origUserDir);
 		Engine::destroy();
 	}
+
+	void obXfAndDexedBundledPresets()
+	{
+		// 1. OB-Xf .fxp -> VC2! single-program-format="1" conversion
+		const QByteArray sampleFxp = QByteArrayLiteral(
+			"CcnK\x00\x00\x01\x00" "FPCh" "OBXf"
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?> "
+			"<OB-Xf ob-xf_version=\"2025-12-13\" Volume=\"0.35\" Polyphony=\"1.0\"/>");
+		const std::vector<uint8_t> vc2 = ClapManager::convertObXfFxpToClapState(sampleFxp);
+		QVERIFY(vc2.size() > 20);
+		QVERIFY(std::memcmp(vc2.data(), "VC2!", 4) == 0);
+		const QByteArray xmlOut(reinterpret_cast<const char*>(vc2.data() + 8), static_cast<int>(vc2.size() - 9));
+		QVERIFY(xmlOut.contains("single-program-format=\"1\""));
+		QVERIFY(xmlOut.contains("<program "));
+		QVERIFY(xmlOut.contains("Volume=\"0.35\""));
+
+		// 2. Dexed 32-voice DX7 SysEx cartridge decoding
+		QByteArray sysex(4104, '\0');
+		sysex[0] = static_cast<char>(0xF0);
+		sysex[1] = static_cast<char>(0x43);
+		sysex[2] = 0x00;
+		sysex[3] = 0x09;
+		sysex[4] = 0x20;
+		sysex[5] = 0x00;
+		const char* name0 = "E.PIANO 1 ";
+		const char* name1 = "BASS 1    ";
+		std::memcpy(sysex.data() + 6 + 0 * 128 + 118, name0, 10);
+		std::memcpy(sysex.data() + 6 + 1 * 128 + 118, name1, 10);
+		sysex[4103] = static_cast<char>(0xF7);
+
+		const QByteArray dexedXml = QByteArrayLiteral("VC2!\x00\x00\x00\x00"
+			"<root><cartridge program=\"0\" voiceName=\"E.PIANO 1 \" sysex=\"")
+			+ sysex.toBase64() + QByteArrayLiteral("\"/></root>");
+		const auto voices = ClapManager::extractDexedCartridgePresets(std::span<const uint8_t>(
+			reinterpret_cast<const uint8_t*>(dexedXml.constData()),
+			static_cast<size_t>(dexedXml.size())));
+		QCOMPARE(voices.size(), size_t{32});
+		QCOMPARE(voices[0].source, ClapPresetInfo::Source::DexedCartridge);
+		QCOMPARE(voices[0].programIndex, 0);
+		QCOMPARE(QString::fromStdString(voices[0].name), QStringLiteral("01: E.PIANO 1"));
+		QCOMPARE(voices[1].programIndex, 1);
+		QCOMPARE(QString::fromStdString(voices[1].name), QStringLiteral("02: BASS 1"));
+	}
 };
 
 QTEST_MAIN(ClapHostTest)

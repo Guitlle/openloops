@@ -77,9 +77,13 @@ ClapPresetBar::ClapPresetBar(ClapControlBase* controlBase, QWidget* parent)
 
 	if (cb)
 	{
-		// If ClapManager already indexed this plugin, adopt cached list with zero extra scan cost
+		// If ClapManager already indexed this plugin (or it uses fast local presets like OB-Xf/Dexed),
+		// adopt the preset list right away so the count badge is immediately visible.
+		const QString pid = cb->pluginId();
+		const bool fastLocal = pid.contains(QLatin1String("ob-xf"), Qt::CaseInsensitive)
+			|| pid.contains(QLatin1String("dexed"), Qt::CaseInsensitive);
 		if (auto* mgr = Engine::getClapManager();
-			mgr && mgr->hasCachedPresets(cb->pluginId().toStdString()))
+			(mgr && mgr->hasCachedPresets(pid.toStdString())) || fastLocal)
 		{
 			ensurePresetsLoaded(false);
 		}
@@ -170,9 +174,17 @@ void ClapPresetBar::updateButtonLabel()
 	}
 	else if (m_presetsLoaded)
 	{
-		label = m_presets.empty()
-			? tr("No presets (click Save)")
-			: tr("Select Preset (%1)").arg(m_presets.size());
+		if (m_presets.empty())
+		{
+			label = tr("Use Show UI or Save");
+			m_presetBtn->setToolTip(tr("This plugin does not expose CLAP preset discovery. "
+				"Open Show UI to browse factory banks, or click Save to store .clapstate presets here."));
+		}
+		else
+		{
+			label = tr("Select Preset (%1)").arg(m_presets.size());
+			m_presetBtn->setToolTip(tr("Browse and search CLAP factory & user presets"));
+		}
 	}
 	else
 	{
