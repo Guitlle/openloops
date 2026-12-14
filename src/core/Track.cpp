@@ -40,6 +40,7 @@
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
+#include "FolderTrack.h"
 #include "LoopStateTrack.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
@@ -127,6 +128,7 @@ Track * Track::create( Type tt, TrackContainer * tc )
 		case Type::HiddenAutomation:
 						t = new class AutomationTrack( tc, true ); break;
 		case Type::LoopState: t = new class LoopStateTrack( tc ); break;
+		case Type::Folder: t = new class FolderTrack( tc ); break;
 		default: break;
 	}
 
@@ -218,6 +220,10 @@ void Track::saveTrack(QDomDocument& doc, QDomElement& element, bool presetMode)
 	{
 		element.setAttribute("automation_lanes_expanded", "1");
 	}
+	if (!presetMode && m_folderId > 0)
+	{
+		element.setAttribute("folder_id", m_folderId);
+	}
 	
 	QDomElement tsDe = doc.createElement( nodeName() );
 	// let actual track (InstrumentTrack, PatternTrack, SampleTrack etc.) save its settings
@@ -272,6 +278,7 @@ void Track::loadTrack(const QDomElement& element, bool presetMode)
 			}
 		}
 		m_automationLanesExpanded = element.attribute("automation_lanes_expanded", "0").toInt() != 0;
+		m_folderId = std::max(0, element.attribute("folder_id", "0").toInt());
 	}
 
 	if (presetMode)
@@ -544,6 +551,10 @@ void Track::toggleSolo()
 	// Should we use the new behavior of solo or the older/legacy one?
 	const bool soloLegacyBehavior = ConfigManager::inst()->value("app", "sololegacybehavior", "0").toInt();
 
+	const auto* selfFolder = dynamic_cast<const FolderTrack*>(this);
+	const int selfOwnFolderId = selfFolder ? selfFolder->ownFolderId() : 0;
+	const int selfParentFolderId = folderId();
+
 	for (const auto& track : tl)
 	{
 		if (solo)
@@ -553,10 +564,19 @@ void Track::toggleSolo()
 			{
 				track->m_mutedBeforeSolo = track->isMuted();
 			}
+			const auto* trackAsFolder = dynamic_cast<const FolderTrack*>(track);
+			const bool isChildOfSelfFolder = (selfOwnFolderId > 0 && track->folderId() == selfOwnFolderId);
+			const bool isParentFolderOfSelf = (selfParentFolderId > 0 && trackAsFolder && trackAsFolder->ownFolderId() == selfParentFolderId);
+
 			// Don't mute AutomationTracks (keep their original state) unless we are on the sololegacybehavior mode
-			if (track == this)
+			if (track == this || isParentFolderOfSelf)
 			{
 				track->setMuted(false);
+			}
+			else if (isChildOfSelfFolder)
+			{
+				// Keep each child's pre-solo mute state so muted children stay muted while active children play
+				track->setMuted(track->m_mutedBeforeSolo);
 			}
 			else if (soloLegacyBehavior || track->type() != Type::Automation)
 			{
@@ -645,6 +665,14 @@ std::vector<AutomationTrack*> Track::ownedAutomationTracks() const
 		}
 	}
 	return result;
+}
+
+void Track::setFolderId(int folderId)
+{
+	const int clamped = std::max(0, folderId);
+	if (m_folderId == clamped) { return; }
+	m_folderId = clamped;
+	emit folderMembershipChanged();
 }
 
 } // namespace lmms

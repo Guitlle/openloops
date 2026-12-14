@@ -36,6 +36,8 @@
 #include "AudioEngine.h"
 #include "AutomationClip.h"
 #include "AutomationTrack.h"
+#include "FolderTrack.h"
+#include "FolderTrackView.h"
 #include "DataFile.h"
 #include "MainWindow.h"
 #include "FileBrowser.h"
@@ -343,17 +345,32 @@ void TrackContainerView::scrollToTrackView( TrackView * _tv )
 
 void TrackContainerView::realignTracks()
 {
+	auto isHiddenByFolder = [this](const Track* t) -> bool {
+		if (!t || t->folderId() <= 0) { return false; }
+		if (const auto* ft = FolderTrack::findByFolderId(m_tc, t->folderId()))
+		{
+			return !ft->isExpanded();
+		}
+		return false;
+	};
+
 	for (const auto& trackView : m_trackViews)
 	{
-		if (auto* at = dynamic_cast<AutomationTrack*>(trackView->getTrack());
+		Track* trk = trackView->getTrack();
+		if (auto* at = dynamic_cast<AutomationTrack*>(trk);
 			at && at->isSubLane())
 		{
-			const bool shouldShow = at->ownerTrack() && at->ownerTrack()->automationLanesExpanded();
+			Track* owner = at->ownerTrack();
+			const bool shouldShow = owner && owner->automationLanesExpanded() && !isHiddenByFolder(owner);
 			trackView->setVisible(shouldShow);
 			if (shouldShow)
 			{
 				trackView->update();
 			}
+		}
+		else if (isHiddenByFolder(trk))
+		{
+			trackView->hide();
 		}
 		else
 		{
@@ -474,7 +491,7 @@ void TrackContainerView::toggleAllAutomationLanes()
 
 TrackView * TrackContainerView::createTrackView( Track * _t )
 {
-	if (!_t || !m_tc) { return nullptr; }
+	if (!_t || !m_tc || !getGUI() || !getGUI()->songEditor()) { return nullptr; }
 
 	// Guard against stale queued trackAdded(Track*) signals if the track was deleted
 	// before Qt delivered the queued event (e.g. rapid Undo -> Redo of track deletion).

@@ -82,6 +82,7 @@ public:
 		Automation,
 		HiddenAutomation,
 		LoopState,
+		Folder,
 		Count
 	} ;
 
@@ -280,6 +281,10 @@ public:
 	std::vector<AutomationTrack*> ownedAutomationTracks() const;
 	void notifyAutomationLanesChanged() { emit automationLanesChanged(); }
 
+	//! Folder / Bus Track membership (0 = top-level, > 0 = child of FolderTrack with matching ownFolderId).
+	int folderId() const noexcept { return m_folderId; }
+	void setFolderId(int folderId);
+
 public slots:
 	virtual void setName(const QString& newName);
 
@@ -332,6 +337,7 @@ protected:
 private:
 	bool m_mutedBeforeSolo;
 	bool m_automationLanesExpanded = false;
+	int m_folderId = 0;
 
 	clipVector m_clips;
 
@@ -348,6 +354,7 @@ signals:
 	void clipAdded( lmms::Clip * );
 	void colorChanged();
 	void automationLanesChanged();
+	void folderMembershipChanged();
 } ;
 
 

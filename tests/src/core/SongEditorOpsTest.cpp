@@ -39,10 +39,12 @@
 #include "ComboBoxModel.h"
 #include "ConfigManager.h"
 #include "Engine.h"
+#include "FolderTrack.h"
 #include "GuiApplication.h"
 #include "InputMonitorPill.h"
 #include "InstrumentSoundShaping.h"
 #include "InstrumentTrack.h"
+#include "Mixer.h"
 #include "LoopDeck.h"
 #include "LoopDeckView.h"
 #include "LoopStateClip.h"
@@ -720,6 +722,117 @@ private slots:
 		QCoreApplication::processEvents();
 		QVERIFY(!patDrum->automationLanesExpanded());
 		QVERIFY(peViews[idxPatLane]->isHidden());
+
+		song->clearProject();
+		QCoreApplication::processEvents();
+	}
+
+	void folderBusTracksCollapseRoutingAndXml()
+	{
+		Song* song = Engine::getSong();
+		SongEditor* editor = m_gui->songEditor()->m_editor;
+		QVERIFY(song && editor);
+
+		auto* folder = dynamic_cast<FolderTrack*>(Track::create(Track::Type::Folder, song));
+		auto* kick = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		auto* snare = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		auto* bass = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(folder && kick && snare && bass);
+
+		folder->setName(QStringLiteral("Drums Bus"));
+		kick->setName(QStringLiteral("Kick"));
+		snare->setName(QStringLiteral("Snare"));
+		bass->setName(QStringLiteral("Bass"));
+
+		const int busCh = folder->ensureBusChannel();
+		QVERIFY(busCh > 0);
+		QCOMPARE(Engine::mixer()->mixerChannel(busCh)->m_name, QStringLiteral("Drums Bus"));
+
+		// Add Kick & Snare into Drums Bus -> automatically routes both to busCh!
+		folder->addChildTrack(kick, true);
+		folder->addChildTrack(snare, true);
+		QCOMPARE(kick->folderId(), folder->ownFolderId());
+		QCOMPARE(snare->folderId(), folder->ownFolderId());
+		QCOMPARE(bass->folderId(), 0);
+		QCOMPARE(kick->mixerChannelModel()->value(), busCh);
+		QCOMPARE(snare->mixerChannelModel()->value(), busCh);
+		QCOMPARE(folder->childTracks().size(), size_t{2});
+
+		// Group Mute syncs with Mixer Bus Channel
+		folder->setMuted(true);
+		QVERIFY(Engine::mixer()->mixerChannel(busCh)->m_muteModel.value());
+		folder->setMuted(false);
+		QVERIFY(!Engine::mixer()->mixerChannel(busCh)->m_muteModel.value());
+
+		// Group Solo keeps folder children audible and mutes unrelated tracks
+		folder->setSolo(true);
+		folder->toggleSolo();
+		QVERIFY(!folder->isMuted());
+		QVERIFY(!kick->isMuted());
+		QVERIFY(!snare->isMuted());
+		QVERIFY(bass->isMuted());
+		folder->setSolo(false);
+		folder->toggleSolo();
+		QVERIFY(!bass->isMuted());
+
+		// Soloing a child track keeps its parent FolderTrack and Bus Mixer Channel unmuted
+		kick->setSolo(true);
+		kick->toggleSolo();
+		QVERIFY(!kick->isMuted());
+		QVERIFY(!folder->isMuted());
+		QVERIFY(!Engine::mixer()->mixerChannel(busCh)->m_muteModel.value());
+		QVERIFY(snare->isMuted());
+		QVERIFY(bass->isMuted());
+		kick->setSolo(false);
+		kick->toggleSolo();
+		QVERIFY(!snare->isMuted());
+		QVERIFY(!bass->isMuted());
+
+		QCoreApplication::processEvents();
+		auto findView = [&](Track* t) -> TrackView* {
+			for (TrackView* tv : editor->trackViews())
+			{
+				if (tv && tv->getTrack() == t) { return tv; }
+			}
+			return nullptr;
+		};
+		TrackView* kickView = findView(kick);
+		TrackView* snareView = findView(snare);
+		TrackView* bassView = findView(bass);
+		QVERIFY(kickView && snareView && bassView);
+
+		// Collapse folder -> Kick & Snare hide, Bass stays visible!
+		folder->setExpanded(false);
+		QCoreApplication::processEvents();
+		QVERIFY(kickView->isHidden());
+		QVERIFY(snareView->isHidden());
+		QVERIFY(!bassView->isHidden());
+
+		// Expand folder -> Kick & Snare reappear!
+		folder->setExpanded(true);
+		QCoreApplication::processEvents();
+		QVERIFY(!kickView->isHidden());
+		QVERIFY(!snareView->isHidden());
+
+		// XML save/load round-trip preserves own_folder_id, folder_expanded, bus_channel, and child folder_id
+		QDomDocument doc("openloops-folder-test");
+		QDomElement folderEl = doc.createElement("track");
+		folder->saveSettings(doc, folderEl);
+		QDomElement kickEl = doc.createElement("track");
+		kick->saveSettings(doc, kickEl);
+		QCOMPARE(kickEl.attribute("folder_id").toInt(), folder->ownFolderId());
+
+		auto* folderRestored = dynamic_cast<FolderTrack*>(Track::create(Track::Type::Folder, song));
+		QVERIFY(folderRestored != nullptr);
+		folderRestored->loadSettings(folderEl);
+		QCOMPARE(folderRestored->ownFolderId(), folder->ownFolderId());
+		QCOMPARE(folderRestored->busChannel(), busCh);
+		QVERIFY(folderRestored->isExpanded());
+
+		// Ungroup keeps tracks cleanly at top-level
+		folder->ungroupAllChildren();
+		QCOMPARE(kick->folderId(), 0);
+		QCOMPARE(snare->folderId(), 0);
 
 		song->clearProject();
 		QCoreApplication::processEvents();

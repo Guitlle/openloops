@@ -42,6 +42,7 @@
 #include "PatternEditor.h"
 #include "PatternStore.h"
 #include "SampleClip.h"
+#include "FolderTrack.h"
 #include "SampleTrack.h"
 #include "Song.h"
 #include "SongEditor.h"
@@ -671,6 +672,49 @@ void TrackContentWidget::paintEvent( QPaintEvent * pe )
 			{
 				const int y = lane * kLaneHeight;
 				p.drawLine(0, y, width(), y);
+			}
+		}
+
+		// FolderTrack timeline overview: show combined child clip regions (especially helpful when collapsed)
+		if (auto* ft = dynamic_cast<FolderTrack*>(getTrack()))
+		{
+			const QColor accent = ft->accentColor();
+			QColor tint = accent;
+			tint.setAlpha(ft->isExpanded() ? 16 : 28);
+			p.fillRect(rect(), tint);
+
+			const int scrollTicks = tcv->currentPosition().getTicks();
+			const double pxPerTick = static_cast<double>(ppb) / static_cast<double>(TimePos::ticksPerBar());
+			const auto children = ft->childTracks();
+			const int childCount = static_cast<int>(children.size());
+			if (childCount > 0 && pxPerTick > 0.0)
+			{
+				const int innerTop = 4;
+				const int innerH = std::max(8, height() - 8);
+				const int stripH = std::max(3, innerH / std::min(childCount, 6));
+				QColor fillCol = accent;
+				fillCol.setAlpha(ft->isExpanded() ? 95 : 155);
+				QColor edgeCol = accent.lighter(120);
+				edgeCol.setAlpha(210);
+
+				for (int ci = 0; ci < childCount; ++ci)
+				{
+					Track* child = children[static_cast<size_t>(ci)];
+					if (!child) { continue; }
+					const int y = innerTop + (ci % 6) * stripH;
+					for (const Clip* clip : child->getClips())
+					{
+						if (!clip || clip->isMuted()) { continue; }
+						const int x0 = static_cast<int>(std::llround((clip->startPosition().getTicks() - scrollTicks) * pxPerTick));
+						const int x1 = static_cast<int>(std::llround((clip->endPosition().getTicks() - scrollTicks) * pxPerTick));
+						if (x1 < 0 || x0 > width()) { continue; }
+						const int cx0 = std::max(0, x0);
+						const int cw = std::max(2, std::min(width(), x1) - cx0);
+						p.setPen(edgeCol);
+						p.setBrush(fillCol);
+						p.drawRoundedRect(cx0, y, cw, std::max(3, stripH - 1), 2, 2);
+					}
+				}
 			}
 		}
 	}

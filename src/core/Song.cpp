@@ -66,6 +66,7 @@
 #include "PianoRoll.h"
 #include "ProjectJournal.h"
 #include "ProjectNotes.h"
+#include "FolderTrack.h"
 #include "SampleTrack.h"
 #include "Scale.h"
 #include "SongEditor.h"
@@ -1827,6 +1828,14 @@ void Song::addSampleTrack()
 void Song::addAutomationTrack()
 {
 	( void )Track::create( Track::Type::Automation, this );
+}
+
+void Song::addFolderTrack()
+{
+	if (auto* ft = dynamic_cast<FolderTrack*>(Track::create(Track::Type::Folder, this)))
+	{
+		ft->ensureBusChannel();
+	}
 }
 
 

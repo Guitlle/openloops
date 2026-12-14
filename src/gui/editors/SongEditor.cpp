@@ -1176,13 +1176,18 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	m_addAutomationTrackAction = new QAction(embed::getIconPixmap("add_automation"),
 											 tr("Add automation-track"), this);
 
+	m_addFolderTrackAction = new QAction(embed::getIconPixmap("project_open"),
+										 tr("Add Folder / Bus Track"), this);
+
 	connect(m_addPatternTrackAction, SIGNAL(triggered()), m_editor->m_song, SLOT(addPatternTrack()));
 	connect(m_addSampleTrackAction, SIGNAL(triggered()), m_editor->m_song, SLOT(addSampleTrack()));
 	connect(m_addAutomationTrackAction, SIGNAL(triggered()), m_editor->m_song, SLOT(addAutomationTrack()));
+	connect(m_addFolderTrackAction, SIGNAL(triggered()), m_editor->m_song, SLOT(addFolderTrack()));
 
 	trackActionsToolBar->addAction( m_addPatternTrackAction );
 	trackActionsToolBar->addAction( m_addSampleTrackAction );
 	trackActionsToolBar->addAction( m_addAutomationTrackAction );
+	trackActionsToolBar->addAction( m_addFolderTrackAction );
 
 	m_autoRecBtn = new QToolButton(m_toolBar);
 	m_autoRecBtn->setCheckable(true);
