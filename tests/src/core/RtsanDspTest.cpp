@@ -341,11 +341,17 @@ private slots:
 		{
 			RealtimeStretcher stretcher;
 			auto runStretcher = [](RealtimeStretcher& st, const SampleFrame* src, f_cnt_t srcLen, SampleFrame* out) noexcept LMMS_NONBLOCKING -> bool {
+				const WarpMarker markers[3] = {
+					WarpMarker{0, 0.0},
+					WarpMarker{srcLen / 2, 1.5},
+					WarpMarker{srcLen, 4.0}
+				};
 				st.configure(static_cast<sample_rate_t>(kSampleRate), static_cast<sample_rate_t>(kSampleRate), WarpMode::Tonal);
+				st.setWarpMarkers(markers, 3);
 				st.reset(0.0);
 				for (int b = 0; b < kNumBlocks; ++b)
 				{
-					const f_cnt_t n = st.process(src, srcLen, 0, srcLen, false, out, kBlockSize, 1.15, 0.8909);
+					const f_cnt_t n = st.process(src, srcLen, 0, srcLen, false, out, kBlockSize, 1.15, 0.8909, 128.0);
 					if (n > 0 && !allFinite(out, n)) { return false; }
 				}
 				return true;

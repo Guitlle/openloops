@@ -77,7 +77,8 @@ public:
 	}
 
 	//! Configure real-time elastic warping (also set automatically from SampleClip* ctor).
-	void setWarpParameters(WarpMode mode, float sourceBpm, float pitchSemitones);
+	void setWarpParameters(WarpMode mode, float sourceBpm, float pitchSemitones,
+		const WarpMarker* markers = nullptr, size_t markerCount = 0);
 
 	//! Optional atomic liveness token cleared in ~SamplePlayHandle() to prevent stale pointer removal.
 	void setAliveToken(std::shared_ptr<std::atomic<bool>> token)
@@ -100,6 +101,8 @@ private:
 	float m_pitchSemitones = 0.0f;
 	RealtimeStretcher m_stretcher;
 	bool m_stretcherReady = false;
+	std::array<WarpMarker, RealtimeStretcher::kMaxWarpMarkers> m_warpMarkers{};
+	size_t m_warpMarkerCount = 0;
 } ;
 
 

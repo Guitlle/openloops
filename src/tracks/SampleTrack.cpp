@@ -198,11 +198,12 @@ bool SampleTrack::play( const TimePos & _start, const f_cnt_t _frames,
 			{
 				if( sClip->isPlaying() == false && _start >= (sClip->startPosition() + sClip->startTimeOffset()) )
 				{
-					const double bufferFramesPerTick = sClip->sourceFramesPerTick();
-					f_cnt_t sampleStart = static_cast<f_cnt_t>(std::llround(bufferFramesPerTick * ( _start - sClip->startPosition() - sClip->startTimeOffset() )));
-					f_cnt_t clipOriginFrame = std::max<f_cnt_t>(0,
-						static_cast<f_cnt_t>(std::llround(bufferFramesPerTick * (-sClip->startTimeOffset().getTicks()))));
-					f_cnt_t clipFrameLength = static_cast<f_cnt_t>(std::llround(bufferFramesPerTick * ( sClip->endPosition() - sClip->startPosition() - sClip->startTimeOffset() )));
+					const double relStartTicks = static_cast<double>(_start - sClip->startPosition() - sClip->startTimeOffset());
+					const double relOriginTicks = static_cast<double>(-sClip->startTimeOffset().getTicks());
+					const double relEndTicks = static_cast<double>(sClip->endPosition() - sClip->startPosition() - sClip->startTimeOffset());
+					f_cnt_t sampleStart = std::max<f_cnt_t>(0, static_cast<f_cnt_t>(std::llround(sClip->sourceFrameForTick(relStartTicks))));
+					f_cnt_t clipOriginFrame = std::max<f_cnt_t>(0, static_cast<f_cnt_t>(std::llround(sClip->sourceFrameForTick(relOriginTicks))));
+					f_cnt_t clipFrameLength = std::max<f_cnt_t>(0, static_cast<f_cnt_t>(std::llround(sClip->sourceFrameForTick(relEndTicks))));
 					f_cnt_t sampleBufferLength = sClip->sample().sampleSize();
 					//if the Clip smaller than the sample length we play only until Clip end
 					//else we play the sample to the end but nothing more

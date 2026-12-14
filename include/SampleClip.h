@@ -161,6 +161,20 @@ public:
 	//! Source sample frames per musical tick when warped (or Engine::framesPerTick when unwarped).
 	double sourceFramesPerTick() const;
 
+	//! Piecewise warp markers (sorted by sourceFrame, strictly monotonic in beatPos).
+	const std::vector<WarpMarker>& warpMarkers() const noexcept { return m_warpMarkers; }
+	void setWarpMarkers(std::vector<WarpMarker> markers);
+	void addOrUpdateWarpMarker(f_cnt_t sourceFrame, double beatPos);
+	void removeWarpMarker(size_t index);
+	void clearWarpMarkers();
+	//! Detect major transients and create quantized warp markers (plus clip start/end anchors).
+	void autoDetectWarpMarkers(float sensitivity = 0.45f);
+
+	//! Map a relative musical tick offset into a source sample frame (respects warp markers + sourceBpm).
+	double sourceFrameForTick(double relTicks) const;
+	//! Map a source sample frame into a relative musical tick offset (respects warp markers + sourceBpm).
+	double tickForSourceFrame(double srcFrame) const;
+
 public slots:
 	void setSampleFile(const QString& sf);
 	void toggleRecord();
@@ -196,6 +210,7 @@ private:
 	WarpMode m_lastActiveWarpMode = WarpMode::Tonal;
 	float m_sourceBpm = 120.0f;
 	bool m_sourceBpmSet = false;
+	std::vector<WarpMarker> m_warpMarkers;
 
 	QString m_name; //!< Display name
 	QString m_origName;

@@ -66,14 +66,25 @@ SamplePlayHandle::SamplePlayHandle( SampleClip* clip ) :
 {
 	m_track = clip->getTrack();
 	setAudioBusHandle(((SampleTrack *)clip->getTrack())->audioBusHandle());
-	setWarpParameters(clip->warpMode(), clip->sourceBpm(), clip->pitchSemitones());
+	const auto& wm = clip->warpMarkers();
+	setWarpParameters(clip->warpMode(), clip->sourceBpm(), clip->pitchSemitones(), wm.data(), wm.size());
 }
 
-void SamplePlayHandle::setWarpParameters(WarpMode mode, float sourceBpm, float pitchSemitones)
+void SamplePlayHandle::setWarpParameters(WarpMode mode, float sourceBpm, float pitchSemitones,
+	const WarpMarker* markers, size_t markerCount)
 {
 	m_warpMode = mode;
 	m_sourceBpm = std::clamp(sourceBpm, 20.0f, 300.0f);
 	m_pitchSemitones = std::clamp(pitchSemitones, -24.0f, 24.0f);
+	m_warpMarkerCount = 0;
+	if (markers && markerCount > 0)
+	{
+		m_warpMarkerCount = std::min(markerCount, RealtimeStretcher::kMaxWarpMarkers);
+		for (size_t i = 0; i < m_warpMarkerCount; ++i)
+		{
+			m_warpMarkers[i] = markers[i];
+		}
+	}
 	m_stretcherReady = false;
 }
 
@@ -120,7 +131,8 @@ void SamplePlayHandle::play( SampleFrame* buffer )
 	if( !( m_track && m_track->isMuted() )
 				&& !(m_patternTrack && m_patternTrack->isMuted()))
 	{
-		const bool useElastic = (m_warpMode == WarpMode::Beats || m_warpMode == WarpMode::Tonal)
+		const bool useElastic = (m_warpMode == WarpMode::Beats || m_warpMode == WarpMode::Tonal
+				|| (m_warpMode == WarpMode::RePitch && m_warpMarkerCount >= 2))
 			&& m_sample && !m_sample->buffer().empty();
 		if (useElastic)
 		{
@@ -133,6 +145,7 @@ void SamplePlayHandle::play( SampleFrame* buffer )
 			if (!m_stretcherReady)
 			{
 				m_stretcher.configure(srcSr, outSr, m_warpMode);
+				m_stretcher.setWarpMarkers(m_warpMarkers.data(), m_warpMarkerCount);
 				m_stretcher.reset(static_cast<double>(startF));
 				m_stretcherReady = true;
 			}
@@ -142,11 +155,12 @@ void SamplePlayHandle::play( SampleFrame* buffer )
 				: 120.0;
 			const double tempoRatio = std::max(1.0, projectBpm) / static_cast<double>(m_sourceBpm);
 			const double pitchRatio = std::pow(2.0, static_cast<double>(m_pitchSemitones) / 12.0);
+			const double blockStartSrc = m_stretcher.currentSourceFrame();
 
 			const f_cnt_t written = m_stretcher.process(
 				buf.data(), static_cast<f_cnt_t>(buf.size()),
 				startF, endF, m_sample->reversed(),
-				workingBuffer, frames, tempoRatio, pitchRatio);
+				workingBuffer, frames, tempoRatio, pitchRatio, projectBpm);
 
 			if (written < frames)
 			{
@@ -168,9 +182,8 @@ void SamplePlayHandle::play( SampleFrame* buffer )
 				: 0;
 			const f_cnt_t effFadeIn = std::min(fadeSpan, std::max<f_cnt_t>(m_sample->fadeInFrames(), declickFrames));
 			const f_cnt_t effFadeOut = std::min(fadeSpan, std::max<f_cnt_t>(m_sample->fadeOutFrames(), declickFrames));
-			const double srcPerOut = (static_cast<double>(srcSr) / static_cast<double>(outSr)) * tempoRatio;
 			const double blockEndSrc = m_stretcher.currentSourceFrame();
-			const double blockStartSrc = blockEndSrc - static_cast<double>(written) * srcPerOut;
+			const double srcPerOut = written > 0 ? ((blockEndSrc - blockStartSrc) / static_cast<double>(written)) : 0.0;
 
 			for (f_cnt_t i = 0; i < written; ++i)
 			{
@@ -238,14 +251,30 @@ bool SamplePlayHandle::isFromTrack( const Track * _track ) const
 
 f_cnt_t SamplePlayHandle::totalFrames() const
 {
-	if ((m_warpMode == WarpMode::Beats || m_warpMode == WarpMode::Tonal) && m_sourceBpm > 1.0f)
+	const bool useElastic = (m_warpMode == WarpMode::Beats || m_warpMode == WarpMode::Tonal
+		|| (m_warpMode == WarpMode::RePitch && m_warpMarkerCount >= 2));
+	if (useElastic && m_sourceBpm > 1.0f)
 	{
 		const double projectBpm = Engine::getSong()
 			? static_cast<double>(Engine::getSong()->getTempo())
 			: 120.0;
+		const double outSr = static_cast<double>(Engine::audioEngine()->outputSampleRate());
+		if (m_warpMarkerCount >= 2)
+		{
+			const sample_rate_t srcSr = m_sample->sampleRate() > 0 ? m_sample->sampleRate() : 44100;
+			const double startBeat = RealtimeStretcher::mapSourceFrameToBeat(
+				static_cast<double>(m_sample->startFrame()), m_warpMarkers.data(), m_warpMarkerCount,
+				static_cast<double>(m_sourceBpm), srcSr);
+			const double endBeat = RealtimeStretcher::mapSourceFrameToBeat(
+				static_cast<double>(m_sample->endFrame()), m_warpMarkers.data(), m_warpMarkerCount,
+				static_cast<double>(m_sourceBpm), srcSr);
+			const double beats = std::max(0.0, endBeat - startBeat);
+			const double sec = beats * (60.0 / std::max(1.0, projectBpm));
+			return static_cast<f_cnt_t>(std::lround(sec * outSr));
+		}
 		const double tempoStretch = static_cast<double>(m_sourceBpm) / std::max(1.0, projectBpm);
 		return static_cast<f_cnt_t>((m_sample->endFrame() - m_sample->startFrame())
-			* (static_cast<double>(Engine::audioEngine()->outputSampleRate()) / m_sample->sampleRate())
+			* (outSr / m_sample->sampleRate())
 			* tempoStretch);
 	}
 	const double freqRatio = static_cast<double>(m_sample->frequency()) / static_cast<double>(DefaultBaseFreq);

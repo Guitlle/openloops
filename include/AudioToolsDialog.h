@@ -140,6 +140,7 @@ private:
 		bool monoSum = false;
 		WarpMode warpMode = WarpMode::Off;
 		float sourceBpm = 120.0f;
+		std::vector<WarpMarker> warpMarkers;
 
 		bool operator==(const ClipPropsSnapshot& o) const noexcept
 		{
@@ -154,7 +155,8 @@ private:
 				&& swapStereo == o.swapStereo
 				&& monoSum == o.monoSum
 				&& warpMode == o.warpMode
-				&& std::abs(sourceBpm - o.sourceBpm) < 1e-3f;
+				&& std::abs(sourceBpm - o.sourceBpm) < 1e-3f
+				&& warpMarkers == o.warpMarkers;
 		}
 		bool operator!=(const ClipPropsSnapshot& o) const noexcept { return !(*this == o); }
 	};
@@ -249,6 +251,8 @@ private:
 	QPushButton* m_detectBpmBtn = nullptr;
 	QPushButton* m_halfBpmBtn = nullptr;
 	QPushButton* m_doubleBpmBtn = nullptr;
+	QPushButton* m_autoWarpMarkersBtn = nullptr;
+	QPushButton* m_clearWarpMarkersBtn = nullptr;
 	QLabel* m_warpInfoLabel = nullptr;
 
 	QTimer m_meterTimer;

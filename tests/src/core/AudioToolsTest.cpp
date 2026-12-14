@@ -560,6 +560,41 @@ private slots:
 		QCOMPARE(restored->warpMode(), WarpMode::Tonal);
 		QVERIFY(std::abs(restored->sourceBpm() - 120.0f) < 0.05f);
 
+		// 4. Piecewise Warp Markers: tighten first half (0..48000 -> 1.0 beat instead of 2.0) and stretch second half (48000..96000 -> 3.0 beats)
+		std::vector<WarpMarker> markers = {
+			WarpMarker{0, 0.0},
+			WarpMarker{sr, 1.0},
+			WarpMarker{sr * 2, 4.0}
+		};
+		clip->setWarpMarkers(markers);
+		QCOMPARE(clip->warpMarkers().size(), size_t{3});
+		// Beat 1.0 (48 ticks) maps to frame 48000; Beat 2.5 (120 ticks) maps to frame 72000!
+		QVERIFY(std::abs(clip->sourceFrameForTick(48.0) - static_cast<double>(sr)) < 2.0);
+		QVERIFY(std::abs(clip->sourceFrameForTick(120.0) - static_cast<double>(sr * 3 / 2)) < 2.0);
+		// Total clip length still 4 beats = 1 bar (192 ticks)
+		QCOMPARE(clip->sampleLength().getTicks(), DefaultTicksPerBar);
+
+		// Local tempo ratio in segment 0 (0..48000 -> 1.0 beat at 120 BPM) must be 2.0x faster!
+		RealtimeStretcher pieceSt;
+		pieceSt.configure(sr, sr, WarpMode::Tonal);
+		pieceSt.setWarpMarkers(markers.data(), markers.size());
+		const double ratioSeg0 = pieceSt.localTempoRatioForSourceFrame(sr * 0.5, 1.0, 120.0);
+		const double ratioSeg1 = pieceSt.localTempoRatioForSourceFrame(sr * 1.5, 1.0, 120.0);
+		QVERIFY2(std::abs(ratioSeg0 - 2.0) < 1e-3, qPrintable(QString("ratioSeg0=%1").arg(ratioSeg0)));
+		QVERIFY2(std::abs(ratioSeg1 - (2.0 / 3.0)) < 1e-3, qPrintable(QString("ratioSeg1=%1").arg(ratioSeg1)));
+
+		// XML round-trip of warp_markers attribute
+		QDomDocument doc2;
+		QDomElement el2 = doc2.createElement("sampleclip");
+		clip->saveSettings(doc2, el2);
+		QVERIFY(!el2.attribute("warp_markers").isEmpty());
+		auto* restored2 = dynamic_cast<SampleClip*>(track->createClip(TimePos(DefaultTicksPerBar * 2)));
+		QVERIFY(restored2 != nullptr);
+		restored2->loadSettings(el2);
+		QCOMPARE(restored2->warpMarkers().size(), size_t{3});
+		QCOMPARE(restored2->warpMarkers()[1].sourceFrame, f_cnt_t{sr});
+		QVERIFY(std::abs(restored2->warpMarkers()[1].beatPos - 1.0) < 1e-3);
+
 		song->setTempo(origTempo);
 	}
 };

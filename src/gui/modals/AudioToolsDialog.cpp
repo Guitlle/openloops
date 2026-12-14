@@ -222,25 +222,120 @@ public:
 
 	void setOnSelectionChanged(std::function<void()> cb) { m_onSelectionChanged = std::move(cb); }
 
+	void setWarpOverlay(bool enabled, float sourceBpm, std::vector<WarpMarker> markers)
+	{
+		m_warpEnabled = enabled;
+		m_warpSourceBpm = std::clamp(sourceBpm, 20.0f, 300.0f);
+		m_warpMarkers = std::move(markers);
+		if (m_dragWarpMarkerIdx >= static_cast<int>(m_warpMarkers.size()))
+		{
+			m_dragWarpMarkerIdx = -1;
+		}
+		update();
+	}
+
+	void setOnWarpMarkersChanged(std::function<void(const std::vector<WarpMarker>&)> cb)
+	{
+		m_onWarpMarkersChanged = std::move(cb);
+	}
+
 protected:
-	f_cnt_t xToFrame(int x) const
+	static constexpr int kWarpRulerHeight = 18;
+
+	int frameToX(f_cnt_t frame) const
+	{
+		if (!m_buffer || m_buffer->empty() || width() <= 1) { return 0; }
+		return static_cast<int>(std::llround(
+			(static_cast<double>(frame) / static_cast<double>(m_buffer->size())) * static_cast<double>(width())));
+	}
+
+	int hitTestWarpMarker(int x, int y) const
+	{
+		if ((!m_warpEnabled && m_warpMarkers.empty()) || y > kWarpRulerHeight + 6) { return -1; }
+		int bestIdx = -1;
+		int bestDist = 9;
+		for (size_t i = 0; i < m_warpMarkers.size(); ++i)
+		{
+			const int mx = frameToX(m_warpMarkers[i].sourceFrame);
+			const int dist = std::abs(x - mx);
+			if (dist <= bestDist)
+			{
+				bestDist = dist;
+				bestIdx = static_cast<int>(i);
+			}
+		}
+		return bestIdx;
+	}
+
+	f_cnt_t xToFrame(int x, bool snapZero = true) const
 	{
 		if (!m_buffer || m_buffer->empty() || width() <= 1) { return 0; }
 		const double frac = std::clamp(static_cast<double>(x) / static_cast<double>(width()), 0.0, 1.0);
 		f_cnt_t f = static_cast<f_cnt_t>(std::llround(frac * static_cast<double>(m_buffer->size())));
-		if (m_snapZeroCross && f > 0 && f < static_cast<f_cnt_t>(m_buffer->size()))
+		if (snapZero && m_snapZeroCross && f > 0 && f < static_cast<f_cnt_t>(m_buffer->size()))
 		{
 			f = AudioTools::findZeroCrossing(*m_buffer, f, 256);
 		}
 		return f;
 	}
 
+	void addWarpMarkerAtX(int x)
+	{
+		if (!m_buffer || m_buffer->empty() || !m_onWarpMarkersChanged) { return; }
+		const f_cnt_t frame = xToFrame(x, false);
+		const sample_rate_t sr = m_buffer->sampleRate() > 0 ? m_buffer->sampleRate() : 44100;
+		const double beat = RealtimeStretcher::mapSourceFrameToBeat(
+			static_cast<double>(frame), m_warpMarkers.data(), m_warpMarkers.size(),
+			static_cast<double>(m_warpSourceBpm), sr);
+		std::vector<WarpMarker> next = m_warpMarkers;
+		next.push_back(WarpMarker{frame, std::max(0.0, beat)});
+		std::sort(next.begin(), next.end(), [](const WarpMarker& a, const WarpMarker& b) {
+			return a.sourceFrame < b.sourceFrame;
+		});
+		m_warpMarkers = next;
+		m_onWarpMarkersChanged(m_warpMarkers);
+		update();
+	}
+
+	void mouseDoubleClickEvent(QMouseEvent* ev) override
+	{
+		if (ev->button() == Qt::LeftButton && m_buffer && !m_buffer->empty()
+			&& (m_warpEnabled || !m_warpMarkers.empty())
+			&& static_cast<int>(ev->position().y()) <= kWarpRulerHeight + 6)
+		{
+			addWarpMarkerAtX(static_cast<int>(ev->position().x()));
+			return;
+		}
+		QWidget::mouseDoubleClickEvent(ev);
+	}
+
 	void mousePressEvent(QMouseEvent* ev) override
 	{
+		const int mx = static_cast<int>(ev->position().x());
+		const int my = static_cast<int>(ev->position().y());
+
 		if (ev->button() == Qt::LeftButton && m_buffer && !m_buffer->empty())
 		{
+			// Ctrl+click adds a new Warp Marker at the clicked waveform position
+			if ((ev->modifiers() & Qt::ControlModifier) && (m_warpEnabled || !m_warpMarkers.empty()))
+			{
+				addWarpMarkerAtX(mx);
+				return;
+			}
+			// Dragging an existing Warp Marker flag adjusts its musical beat anchor
+			const int hit = hitTestWarpMarker(mx, my);
+			if (hit >= 0)
+			{
+				m_dragWarpMarkerIdx = hit;
+				m_dragWarpStartX = mx;
+				m_dragWarpOrigBeat = m_warpMarkers[static_cast<size_t>(hit)].beatPos;
+				setCursor(Qt::SizeHorCursor);
+				update();
+				return;
+			}
+
 			m_dragging = true;
-			m_dragAnchor = xToFrame(static_cast<int>(ev->position().x()));
+			m_dragAnchor = xToFrame(mx);
 			m_selStart = m_dragAnchor;
 			m_selEnd = m_dragAnchor;
 			if (m_onSelectionChanged) { m_onSelectionChanged(); }
@@ -248,15 +343,50 @@ protected:
 		}
 		else if (ev->button() == Qt::RightButton)
 		{
+			const int hit = hitTestWarpMarker(mx, my);
+			if (hit >= 0 && m_onWarpMarkersChanged)
+			{
+				m_warpMarkers.erase(m_warpMarkers.begin() + hit);
+				m_onWarpMarkersChanged(m_warpMarkers);
+				update();
+				return;
+			}
 			clearSelection();
 		}
 	}
 
 	void mouseMoveEvent(QMouseEvent* ev) override
 	{
+		const int mx = static_cast<int>(ev->position().x());
+		if (m_dragWarpMarkerIdx >= 0 && m_dragWarpMarkerIdx < static_cast<int>(m_warpMarkers.size())
+			&& m_buffer && !m_buffer->empty() && width() > 1)
+		{
+			const sample_rate_t sr = m_buffer->sampleRate() > 0 ? m_buffer->sampleRate() : 44100;
+			const double totalSec = static_cast<double>(m_buffer->size()) / static_cast<double>(sr);
+			const double totalBeats = std::max(0.25, totalSec * (static_cast<double>(m_warpSourceBpm) / 60.0));
+			const double deltaBeats = (static_cast<double>(mx - m_dragWarpStartX) / static_cast<double>(width())) * totalBeats;
+			double newBeat = std::max(0.0, m_dragWarpOrigBeat + deltaBeats);
+			// Snap to 1/4 beat unless Shift is held for fine adjustment
+			if (!(ev->modifiers() & Qt::ShiftModifier))
+			{
+				newBeat = std::round(newBeat * 4.0) * 0.25;
+			}
+			const size_t idx = static_cast<size_t>(m_dragWarpMarkerIdx);
+			if (idx > 0)
+			{
+				newBeat = std::max(newBeat, m_warpMarkers[idx - 1].beatPos + 0.125);
+			}
+			if (idx + 1 < m_warpMarkers.size())
+			{
+				newBeat = std::min(newBeat, m_warpMarkers[idx + 1].beatPos - 0.125);
+			}
+			m_warpMarkers[idx].beatPos = newBeat;
+			update();
+			return;
+		}
 		if (m_dragging && m_buffer && !m_buffer->empty())
 		{
-			const f_cnt_t cur = xToFrame(static_cast<int>(ev->position().x()));
+			const f_cnt_t cur = xToFrame(mx);
 			m_selStart = std::min(m_dragAnchor, cur);
 			m_selEnd = std::max(m_dragAnchor, cur);
 			if (m_onSelectionChanged) { m_onSelectionChanged(); }
@@ -268,6 +398,17 @@ protected:
 	{
 		if (ev->button() == Qt::LeftButton)
 		{
+			if (m_dragWarpMarkerIdx >= 0)
+			{
+				m_dragWarpMarkerIdx = -1;
+				unsetCursor();
+				if (m_onWarpMarkersChanged)
+				{
+					m_onWarpMarkersChanged(m_warpMarkers);
+				}
+				update();
+				return;
+			}
 			m_dragging = false;
 		}
 	}
@@ -433,6 +574,72 @@ protected:
 			}
 		}
 
+		// Draw Warp Beat Ruler & Interactive Golden-Amber Warp Markers
+		if ((m_warpEnabled || !m_warpMarkers.empty()) && total > 0)
+		{
+			p.fillRect(0, 0, w, kWarpRulerHeight, QColor(15, 23, 42, 205));
+			p.setPen(QColor(51, 65, 85));
+			p.drawLine(0, kWarpRulerHeight, w, kWarpRulerHeight);
+
+			const sample_rate_t sr = m_buffer->sampleRate() > 0 ? m_buffer->sampleRate() : 44100;
+			const double totalBeats = RealtimeStretcher::mapSourceFrameToBeat(
+				static_cast<double>(total), m_warpMarkers.data(), m_warpMarkers.size(),
+				static_cast<double>(m_warpSourceBpm), sr);
+			QFont rf = p.font();
+			rf.setPixelSize(9);
+			p.setFont(rf);
+
+			const int maxBeat = std::min(256, static_cast<int>(std::ceil(totalBeats)));
+			for (int b = 0; b <= maxBeat; ++b)
+			{
+				const double sf = RealtimeStretcher::mapBeatToSourceFrame(
+					static_cast<double>(b), m_warpMarkers.data(), m_warpMarkers.size(),
+					static_cast<double>(m_warpSourceBpm), sr);
+				if (sf < 0.0 || sf > static_cast<double>(total)) { continue; }
+				const int bx = static_cast<int>(std::llround((sf / static_cast<double>(total)) * w));
+				const bool isBar = (b % 4 == 0);
+				p.setPen(isBar ? QColor(56, 189, 248, 85) : QColor(71, 85, 105, 55));
+				p.drawLine(bx, kWarpRulerHeight, bx, h);
+				if (isBar || maxBeat <= 16)
+				{
+					p.setPen(isBar ? QColor(125, 211, 252) : QColor(148, 163, 184));
+					const QString bLbl = QStringLiteral("%1.%2").arg(b / 4 + 1).arg(b % 4 + 1);
+					p.drawText(bx + 2, 12, bLbl);
+				}
+			}
+
+			for (size_t i = 0; i < m_warpMarkers.size(); ++i)
+			{
+				const auto& wm = m_warpMarkers[i];
+				const int mx = frameToX(wm.sourceFrame);
+				const bool isDragged = (static_cast<int>(i) == m_dragWarpMarkerIdx);
+				const QColor col = isDragged ? QColor(253, 224, 71) : QColor(245, 158, 11);
+
+				p.setPen(QPen(col, isDragged ? 2.0 : 1.3));
+				p.drawLine(mx, kWarpRulerHeight, mx, h);
+
+				// Diamond/flag handle on the ruler
+				QPolygonF flag;
+				flag << QPointF(mx, 2.0) << QPointF(mx + 6.0, 9.0) << QPointF(mx, 17.0) << QPointF(mx - 6.0, 9.0);
+				p.setPen(QPen(QColor(15, 23, 42), 1.0));
+				p.setBrush(col);
+				p.drawPolygon(flag);
+
+				if (isDragged)
+				{
+					const int barNum = static_cast<int>(std::floor(wm.beatPos / 4.0)) + 1;
+					const double beatInBar = std::fmod(wm.beatPos, 4.0) + 1.0;
+					const QString pill = QStringLiteral(" %1.%2 ")
+						.arg(barNum).arg(beatInBar, 0, 'f', 2);
+					const int pw = QFontMetrics(rf).horizontalAdvance(pill) + 6;
+					const int px = std::clamp(mx - pw / 2, 2, std::max(2, w - pw - 2));
+					p.fillRect(px, kWarpRulerHeight + 3, pw, 14, QColor(15, 23, 42, 230));
+					p.setPen(col);
+					p.drawText(QRect(px, kWarpRulerHeight + 3, pw, 14), Qt::AlignCenter, pill);
+				}
+			}
+		}
+
 		// Draw selected region highlight
 		if (m_selEnd > m_selStart)
 		{
@@ -487,6 +694,14 @@ private:
 	float m_fadeOutMs = 0.0f;
 	FadeCurve m_fadeCurve = FadeCurve::Smooth;
 	bool m_reversed = false;
+
+	bool m_warpEnabled = false;
+	float m_warpSourceBpm = 120.0f;
+	std::vector<WarpMarker> m_warpMarkers;
+	int m_dragWarpMarkerIdx = -1;
+	int m_dragWarpStartX = 0;
+	double m_dragWarpOrigBeat = 0.0;
+	std::function<void(const std::vector<WarpMarker>&)> m_onWarpMarkersChanged;
 
 	bool m_snapZeroCross = true;
 	bool m_dragging = false;
@@ -1147,6 +1362,15 @@ void AudioToolsDialog::buildUi()
 	m_doubleBpmBtn->setToolTip(tr("Double Source BPM (plays half as fast)"));
 	pRowWarp->addWidget(m_doubleBpmBtn);
 
+	m_autoWarpMarkersBtn = new QPushButton(tr("+ Markers"), propsGroup);
+	m_autoWarpMarkersBtn->setToolTip(tr("Auto-detect transients and place quantized Warp Markers on the beat grid "
+		"(double-click top ruler or Ctrl+click waveform to add, drag flags to adjust, right-click to delete)"));
+	pRowWarp->addWidget(m_autoWarpMarkersBtn);
+
+	m_clearWarpMarkersBtn = new QPushButton(tr("Clear"), propsGroup);
+	m_clearWarpMarkersBtn->setToolTip(tr("Remove all Warp Markers from this clip"));
+	pRowWarp->addWidget(m_clearWarpMarkersBtn);
+
 	m_warpInfoLabel = new QLabel(propsGroup);
 	m_warpInfoLabel->setStyleSheet(QStringLiteral("color: #38bdf8; font-size: 11px;"));
 	pRowWarp->addWidget(m_warpInfoLabel);
@@ -1226,6 +1450,59 @@ void AudioToolsDialog::buildUi()
 	connect(m_doubleBpmBtn, &QPushButton::clicked, this, [this]() {
 		if (!m_sourceBpmSpin) { return; }
 		m_sourceBpmSpin->setValue(std::clamp(m_sourceBpmSpin->value() * 2.0, 20.0, 300.0));
+	});
+	auto pushWarpUndo = [this](const QString& label, const ClipPropsSnapshot& before) {
+		if (!m_targetClip) { return; }
+		const ClipPropsSnapshot after = captureClipProps(m_targetClip);
+		m_lastClipProps = after;
+		syncControlsFromClip();
+		if (before == after) { return; }
+		if (auto* journal = Engine::projectJournal();
+			journal && journal->isJournalling() && !journal->isApplyingHistory())
+		{
+			QPointer<AudioToolsDialog> safeDlg(this);
+			QPointer<SampleClip> safeClip(m_targetClip);
+			auto applyPropsState = [safeDlg, safeClip](const ClipPropsSnapshot& snap) {
+				if (!safeClip) { return; }
+				if (safeDlg) { safeDlg->m_applyingInternalEdit = true; }
+				applyClipProps(safeClip, snap);
+				if (safeDlg)
+				{
+					safeDlg->m_applyingInternalEdit = false;
+					safeDlg->syncControlsFromClip();
+				}
+			};
+			journal->pushCommand(
+				label,
+				[applyPropsState, before]() { applyPropsState(before); },
+				[applyPropsState, after]() { applyPropsState(after); },
+				QStringLiteral("Audio"));
+		}
+	};
+
+	connect(m_autoWarpMarkersBtn, &QPushButton::clicked, this, [this, pushWarpUndo]() {
+		if (!m_targetClip) { return; }
+		const ClipPropsSnapshot before = m_lastClipProps;
+		m_applyingInternalEdit = true;
+		m_targetClip->autoDetectWarpMarkers(0.45f);
+		m_applyingInternalEdit = false;
+		pushWarpUndo(tr("Auto-Detect Warp Markers"), before);
+	});
+	connect(m_clearWarpMarkersBtn, &QPushButton::clicked, this, [this, pushWarpUndo]() {
+		if (!m_targetClip) { return; }
+		const ClipPropsSnapshot before = m_lastClipProps;
+		m_applyingInternalEdit = true;
+		m_targetClip->clearWarpMarkers();
+		m_applyingInternalEdit = false;
+		pushWarpUndo(tr("Clear Warp Markers"), before);
+	});
+	m_waveformWidget->setOnWarpMarkersChanged([this, pushWarpUndo](const std::vector<WarpMarker>& markers) {
+		if (!m_targetClip) { return; }
+		const ClipPropsSnapshot before = m_lastClipProps;
+		m_applyingInternalEdit = true;
+		m_targetClip->setWarpMarkers(markers);
+		m_applyingInternalEdit = false;
+		pushWarpUndo(tr("Edit Warp Markers"), before);
 	});
 	connect(resetBtn, &QPushButton::clicked, this, &AudioToolsDialog::onResetPropertiesClicked);
 }
@@ -1498,6 +1775,7 @@ AudioToolsDialog::ClipPropsSnapshot AudioToolsDialog::captureClipProps(SampleCli
 	snap.monoSum = clip->monoSum();
 	snap.warpMode = clip->warpMode();
 	snap.sourceBpm = clip->sourceBpm();
+	snap.warpMarkers = clip->warpMarkers();
 	return snap;
 }
 
@@ -1519,6 +1797,7 @@ void AudioToolsDialog::applyClipProps(SampleClip* clip, const ClipPropsSnapshot&
 	clip->setSwapStereo(props.swapStereo);
 	clip->setMonoSum(props.monoSum);
 	clip->setSourceBpm(props.sourceBpm);
+	clip->setWarpMarkers(props.warpMarkers);
 	clip->setWarpMode(props.warpMode);
 }
 
@@ -1542,6 +1821,8 @@ void AudioToolsDialog::syncControlsFromClip()
 	if (m_detectBpmBtn) { m_detectBpmBtn->setEnabled(hasClip); }
 	if (m_halfBpmBtn) { m_halfBpmBtn->setEnabled(hasClip); }
 	if (m_doubleBpmBtn) { m_doubleBpmBtn->setEnabled(hasClip); }
+	if (m_autoWarpMarkersBtn) { m_autoWarpMarkersBtn->setEnabled(hasClip); }
+	if (m_clearWarpMarkersBtn) { m_clearWarpMarkersBtn->setEnabled(hasClip && !m_targetClip->warpMarkers().empty()); }
 
 	if (hasClip)
 	{
@@ -1572,7 +1853,10 @@ void AudioToolsDialog::syncControlsFromClip()
 			{
 				const double projBpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
 				const double ratio = projBpm / static_cast<double>(m_lastClipProps.sourceBpm);
-				m_warpInfoLabel->setText(tr("→ %1 BPM (%2×)").arg(projBpm, 0, 'f', 1).arg(ratio, 0, 'f', 2));
+				const size_t nM = m_lastClipProps.warpMarkers.size();
+				QString info = tr("→ %1 BPM (%2×)").arg(projBpm, 0, 'f', 1).arg(ratio, 0, 'f', 2);
+				if (nM > 0) { info += tr(" · %1M").arg(nM); }
+				m_warpInfoLabel->setText(info);
 			}
 			else
 			{
@@ -1587,6 +1871,7 @@ void AudioToolsDialog::syncControlsFromClip()
 			m_lastClipProps.fadeOutMs,
 			m_lastClipProps.fadeCurve,
 			m_lastClipProps.reversed);
+		m_waveformWidget->setWarpOverlay(warped, m_lastClipProps.sourceBpm, m_lastClipProps.warpMarkers);
 	}
 	else
 	{
@@ -1595,6 +1880,7 @@ void AudioToolsDialog::syncControlsFromClip()
 		if (m_warpInfoLabel) { m_warpInfoLabel->clear(); }
 		m_waveformWidget->setBuffer(m_standaloneBuffer);
 		m_waveformWidget->setVisualOverlay(1.0f, 0.0f, 0.0f, FadeCurve::Smooth, false);
+		m_waveformWidget->setWarpOverlay(false, 120.0f, {});
 	}
 	m_updatingControls = false;
 }
@@ -2210,7 +2496,9 @@ void AudioToolsDialog::onAuditionClicked()
 	auto* handle = new SamplePlayHandle(sample, true);
 	if (m_targetClip)
 	{
-		handle->setWarpParameters(m_targetClip->warpMode(), m_targetClip->sourceBpm(), m_targetClip->pitchSemitones());
+		const auto& wm = m_targetClip->warpMarkers();
+		handle->setWarpParameters(m_targetClip->warpMode(), m_targetClip->sourceBpm(),
+			m_targetClip->pitchSemitones(), wm.data(), wm.size());
 	}
 	handle->setAliveToken(alive);
 	m_previewHandle = handle;
@@ -2344,6 +2632,7 @@ void AudioToolsDialog::onClipPropertyChanged()
 	after.warpMode = (m_warpToggleBtn && m_warpToggleBtn->isChecked() && m_warpModeCombo)
 		? static_cast<WarpMode>(m_warpModeCombo->currentData().toInt())
 		: WarpMode::Off;
+	after.warpMarkers = m_targetClip->warpMarkers();
 
 	if (before == after) { return; }
 
@@ -2358,13 +2647,17 @@ void AudioToolsDialog::onClipPropertyChanged()
 		{
 			const double projBpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
 			const double ratio = projBpm / static_cast<double>(after.sourceBpm);
-			m_warpInfoLabel->setText(tr("→ %1 BPM (%2×)").arg(projBpm, 0, 'f', 1).arg(ratio, 0, 'f', 2));
+			QString info = tr("→ %1 BPM (%2×)").arg(projBpm, 0, 'f', 1).arg(ratio, 0, 'f', 2);
+			if (!after.warpMarkers.empty()) { info += tr(" · %1M").arg(after.warpMarkers.size()); }
+			m_warpInfoLabel->setText(info);
 		}
 		else
 		{
 			m_warpInfoLabel->clear();
 		}
 	}
+	if (m_clearWarpMarkersBtn) { m_clearWarpMarkersBtn->setEnabled(!after.warpMarkers.empty()); }
+	m_waveformWidget->setWarpOverlay(after.warpMode != WarpMode::Off, after.sourceBpm, after.warpMarkers);
 
 	m_waveformWidget->setVisualOverlay(
 		AudioTools::dbToLinear(after.gainDb),

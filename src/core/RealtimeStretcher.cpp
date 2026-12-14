@@ -40,13 +40,139 @@ void RealtimeStretcher::configure(sample_rate_t srcRate, sample_rate_t outRate, 
 	m_searchRadius = std::clamp(static_cast<int>(std::lround(static_cast<double>(m_srcRate) * searchSec)), 32, 1024);
 }
 
+void RealtimeStretcher::setWarpMarkers(const WarpMarker* markers, size_t count) noexcept
+{
+	m_warpMarkerCount = 0;
+	if (!markers || count == 0) { return; }
+
+	const size_t n = std::min(count, kMaxWarpMarkers);
+	for (size_t i = 0; i < n; ++i)
+	{
+		if (m_warpMarkerCount > 0)
+		{
+			const WarpMarker& prev = m_warpMarkers[m_warpMarkerCount - 1];
+			if (markers[i].sourceFrame <= prev.sourceFrame || markers[i].beatPos <= prev.beatPos + 1e-6)
+			{
+				continue;
+			}
+		}
+		m_warpMarkers[m_warpMarkerCount++] = markers[i];
+	}
+}
+
 void RealtimeStretcher::reset(double startSourceFrame) noexcept
 {
 	m_idealSrcPos = startSourceFrame;
+	m_exactSrcPos = startSourceFrame;
 	m_grains[0] = Grain{};
 	m_grains[1] = Grain{};
 	m_initialized = false;
 	m_finished = false;
+}
+
+double RealtimeStretcher::localTempoRatioForSourceFrame(
+	double srcFrame, double defaultTempoRatio, double projectBpm) const noexcept
+{
+	if (m_warpMarkerCount < 2 || m_srcRate == 0 || projectBpm <= 0.0)
+	{
+		return defaultTempoRatio;
+	}
+
+	if (srcFrame < static_cast<double>(m_warpMarkers[0].sourceFrame)
+		|| srcFrame >= static_cast<double>(m_warpMarkers[m_warpMarkerCount - 1].sourceFrame))
+	{
+		return defaultTempoRatio;
+	}
+
+	for (size_t i = 0; i + 1 < m_warpMarkerCount; ++i)
+	{
+		const double s0 = static_cast<double>(m_warpMarkers[i].sourceFrame);
+		const double s1 = static_cast<double>(m_warpMarkers[i + 1].sourceFrame);
+		if (srcFrame >= s0 && srcFrame < s1)
+		{
+			const double dSrc = s1 - s0;
+			const double dBeat = m_warpMarkers[i + 1].beatPos - m_warpMarkers[i].beatPos;
+			if (dSrc > 1.0 && dBeat > 1e-6)
+			{
+				const double framesPerBeat = dSrc / dBeat;
+				const double beatsPerSec = projectBpm / 60.0;
+				const double ratio = (framesPerBeat * beatsPerSec) / static_cast<double>(m_srcRate);
+				return std::clamp(ratio, 0.125, 8.0);
+			}
+			break;
+		}
+	}
+	return defaultTempoRatio;
+}
+
+double RealtimeStretcher::mapBeatToSourceFrame(
+	double beat, const WarpMarker* markers, size_t count,
+	double sourceBpm, sample_rate_t srcRate) noexcept
+{
+	const double sr = srcRate > 0 ? static_cast<double>(srcRate) : 44100.0;
+	const double bpm = std::clamp(sourceBpm, 20.0, 300.0);
+	const double defaultFramesPerBeat = (sr * 60.0) / bpm;
+
+	if (!markers || count == 0)
+	{
+		return beat * defaultFramesPerBeat;
+	}
+	if (count == 1)
+	{
+		return static_cast<double>(markers[0].sourceFrame) + (beat - markers[0].beatPos) * defaultFramesPerBeat;
+	}
+	if (beat <= markers[0].beatPos)
+	{
+		return static_cast<double>(markers[0].sourceFrame) + (beat - markers[0].beatPos) * defaultFramesPerBeat;
+	}
+	for (size_t i = 0; i + 1 < count; ++i)
+	{
+		if (beat <= markers[i + 1].beatPos)
+		{
+			const double dBeat = markers[i + 1].beatPos - markers[i].beatPos;
+			const double dSrc = static_cast<double>(markers[i + 1].sourceFrame - markers[i].sourceFrame);
+			const double t = dBeat > 1e-9 ? ((beat - markers[i].beatPos) / dBeat) : 0.0;
+			return static_cast<double>(markers[i].sourceFrame) + t * dSrc;
+		}
+	}
+	const WarpMarker& last = markers[count - 1];
+	return static_cast<double>(last.sourceFrame) + (beat - last.beatPos) * defaultFramesPerBeat;
+}
+
+double RealtimeStretcher::mapSourceFrameToBeat(
+	double srcFrame, const WarpMarker* markers, size_t count,
+	double sourceBpm, sample_rate_t srcRate) noexcept
+{
+	const double sr = srcRate > 0 ? static_cast<double>(srcRate) : 44100.0;
+	const double bpm = std::clamp(sourceBpm, 20.0, 300.0);
+	const double defaultBeatsPerFrame = bpm / (sr * 60.0);
+
+	if (!markers || count == 0)
+	{
+		return srcFrame * defaultBeatsPerFrame;
+	}
+	if (count == 1)
+	{
+		return markers[0].beatPos + (srcFrame - static_cast<double>(markers[0].sourceFrame)) * defaultBeatsPerFrame;
+	}
+	if (srcFrame <= static_cast<double>(markers[0].sourceFrame))
+	{
+		return markers[0].beatPos + (srcFrame - static_cast<double>(markers[0].sourceFrame)) * defaultBeatsPerFrame;
+	}
+	for (size_t i = 0; i + 1 < count; ++i)
+	{
+		const double s0 = static_cast<double>(markers[i].sourceFrame);
+		const double s1 = static_cast<double>(markers[i + 1].sourceFrame);
+		if (srcFrame <= s1)
+		{
+			const double dSrc = s1 - s0;
+			const double dBeat = markers[i + 1].beatPos - markers[i].beatPos;
+			const double t = dSrc > 1e-9 ? ((srcFrame - s0) / dSrc) : 0.0;
+			return markers[i].beatPos + t * dBeat;
+		}
+	}
+	const WarpMarker& last = markers[count - 1];
+	return last.beatPos + (srcFrame - static_cast<double>(last.sourceFrame)) * defaultBeatsPerFrame;
 }
 
 SampleFrame RealtimeStretcher::sampleHermite(
@@ -159,7 +285,8 @@ f_cnt_t RealtimeStretcher::process(
 	SampleFrame* dst,
 	f_cnt_t numFrames,
 	double tempoRatio,
-	double pitchRatio) noexcept
+	double pitchRatio,
+	double projectBpm) noexcept
 {
 	if (!srcData || !dst || numFrames <= 0 || totalSrcFrames <= 0 || regionEnd <= regionStart)
 	{
@@ -171,18 +298,17 @@ f_cnt_t RealtimeStretcher::process(
 	pitchRatio = std::clamp(pitchRatio, 0.25, 4.0);
 
 	const double srRatio = static_cast<double>(m_srcRate) / static_cast<double>(m_outRate);
-	const double idealStep = tempoRatio * srRatio;
 
-	// Re-Pitch mode: pure Hermite resampling at tempoRatio * pitchRatio (zero WSOLA overhead)
+	// Re-Pitch mode: pure Hermite resampling at localTempoRatio * pitchRatio (zero WSOLA overhead)
 	if (m_mode == WarpMode::RePitch)
 	{
-		const double step = tempoRatio * pitchRatio * srRatio;
 		if (!m_initialized)
 		{
 			if (m_idealSrcPos < static_cast<double>(regionStart))
 			{
 				m_idealSrcPos = static_cast<double>(regionStart);
 			}
+			m_exactSrcPos = m_idealSrcPos;
 			m_initialized = true;
 		}
 
@@ -194,8 +320,10 @@ f_cnt_t RealtimeStretcher::process(
 				m_finished = true;
 				break;
 			}
+			const double localTempo = localTempoRatioForSourceFrame(m_idealSrcPos, tempoRatio, projectBpm);
 			dst[written] = sampleHermite(srcData, totalSrcFrames, regionStart, regionEnd, reversed, m_idealSrcPos);
-			m_idealSrcPos += step;
+			m_idealSrcPos += localTempo * pitchRatio * srRatio;
+			m_exactSrcPos = m_idealSrcPos;
 		}
 		return written;
 	}
@@ -210,6 +338,7 @@ f_cnt_t RealtimeStretcher::process(
 		{
 			m_idealSrcPos = static_cast<double>(regionStart);
 		}
+		m_exactSrcPos = m_idealSrcPos;
 		// Seed Grain 0 at mid-point (pos = m_hopOut) and Grain 1 at start (pos = 0)
 		// so that from output sample 0 the two Hann windows already sum to exact 1.0!
 		m_grains[0].srcStart = m_idealSrcPos - static_cast<double>(m_hopOut) * grainStep;
@@ -228,12 +357,15 @@ f_cnt_t RealtimeStretcher::process(
 	f_cnt_t written = 0;
 	for (; written < numFrames; ++written)
 	{
+		const double localTempoNow = localTempoRatioForSourceFrame(m_exactSrcPos, tempoRatio, projectBpm);
+
 		// Relaunch any grain that finished its full Hann cycle
 		for (int g = 0; g < 2; ++g)
 		{
 			if (m_grains[g].pos >= m_grainLen)
 			{
-				m_idealSrcPos += static_cast<double>(m_hopOut) * idealStep;
+				const double hopTempo = localTempoRatioForSourceFrame(m_idealSrcPos, tempoRatio, projectBpm);
+				m_idealSrcPos += static_cast<double>(m_hopOut) * hopTempo * srRatio;
 				if (m_idealSrcPos >= static_cast<double>(regionEnd))
 				{
 					m_grains[g].active = false;
@@ -275,6 +407,7 @@ f_cnt_t RealtimeStretcher::process(
 		}
 
 		dst[written] = sum;
+		m_exactSrcPos += localTempoNow * srRatio;
 	}
 
 	return written;

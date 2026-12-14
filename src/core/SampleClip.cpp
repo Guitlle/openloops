@@ -96,7 +96,8 @@ SampleClip::SampleClip(const SampleClip& orig) :
 	m_warpMode(orig.m_warpMode),
 	m_lastActiveWarpMode(orig.m_lastActiveWarpMode),
 	m_sourceBpm(orig.m_sourceBpm),
-	m_sourceBpmSet(orig.m_sourceBpmSet)
+	m_sourceBpmSet(orig.m_sourceBpmSet),
+	m_warpMarkers(orig.m_warpMarkers)
 {
 	saveJournallingState( false );
 	setSampleFile( "" );
@@ -328,12 +329,40 @@ double SampleClip::sourceFramesPerTick() const
 	return Engine::framesPerTick(static_cast<sample_rate_t>(sr));
 }
 
+double SampleClip::sourceFrameForTick(double relTicks) const
+{
+	const sample_rate_t sr = m_sample.sampleRate() > 0 ? m_sample.sampleRate() : 44100;
+	if (isWarped() && m_sourceBpm > 1.0f)
+	{
+		constexpr double ticksPerBeat = static_cast<double>(DefaultTicksPerBar) / 4.0;
+		const double beat = relTicks / ticksPerBeat;
+		return RealtimeStretcher::mapBeatToSourceFrame(
+			beat, m_warpMarkers.data(), m_warpMarkers.size(),
+			static_cast<double>(m_sourceBpm), sr);
+	}
+	return relTicks * Engine::framesPerTick(sr);
+}
+
+double SampleClip::tickForSourceFrame(double srcFrame) const
+{
+	const sample_rate_t sr = m_sample.sampleRate() > 0 ? m_sample.sampleRate() : 44100;
+	if (isWarped() && m_sourceBpm > 1.0f)
+	{
+		constexpr double ticksPerBeat = static_cast<double>(DefaultTicksPerBar) / 4.0;
+		const double beat = RealtimeStretcher::mapSourceFrameToBeat(
+			srcFrame, m_warpMarkers.data(), m_warpMarkers.size(),
+			static_cast<double>(m_sourceBpm), sr);
+		return beat * ticksPerBeat;
+	}
+	const double fpt = Engine::framesPerTick(sr);
+	return fpt > 0.0 ? (srcFrame / fpt) : 0.0;
+}
+
 TimePos SampleClip::sampleLength() const
 {
 	if (isWarped() && m_sourceBpm > 1.0f)
 	{
-		const double fpt = sourceFramesPerTick();
-		return fpt > 0.0 ? static_cast<int>(std::lround(static_cast<double>(m_sample.sampleSize()) / fpt)) : 0;
+		return static_cast<int>(std::lround(std::max(0.0, tickForSourceFrame(static_cast<double>(m_sample.sampleSize())))));
 	}
 	const double freqRatio = static_cast<double>(m_sample.frequency()) / static_cast<double>(DefaultBaseFreq);
 	return static_cast<int>((static_cast<double>(m_sample.sampleSize()) * freqRatio)
@@ -530,11 +559,126 @@ void SampleClip::resetAudioProperties()
 	m_swapStereo = false;
 	m_monoSum = false;
 	m_warpMode = WarpMode::Off;
+	m_warpMarkers.clear();
 	m_sample.setReversed(false);
 	applySampleProperties();
 	updateLength();
 	emit sampleChanged();
 	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+void SampleClip::setWarpMarkers(std::vector<WarpMarker> markers)
+{
+	std::sort(markers.begin(), markers.end(), [](const WarpMarker& a, const WarpMarker& b) {
+		return a.sourceFrame < b.sourceFrame;
+	});
+
+	std::vector<WarpMarker> cleaned;
+	cleaned.reserve(std::min(markers.size(), RealtimeStretcher::kMaxWarpMarkers));
+	const f_cnt_t maxFrame = static_cast<f_cnt_t>(m_sample.sampleSize());
+	for (const WarpMarker& m : markers)
+	{
+		if (cleaned.size() >= RealtimeStretcher::kMaxWarpMarkers) { break; }
+		WarpMarker cm = m;
+		cm.sourceFrame = std::clamp(cm.sourceFrame, f_cnt_t{0}, std::max<f_cnt_t>(0, maxFrame));
+		cm.beatPos = std::max(0.0, cm.beatPos);
+		if (!cleaned.empty())
+		{
+			if (cm.sourceFrame <= cleaned.back().sourceFrame) { continue; }
+			if (cm.beatPos <= cleaned.back().beatPos + 1e-4)
+			{
+				cm.beatPos = cleaned.back().beatPos + 0.0625;
+			}
+		}
+		cleaned.push_back(cm);
+	}
+
+	if (cleaned == m_warpMarkers) { return; }
+	m_warpMarkers = std::move(cleaned);
+	updateLength();
+	emit sampleChanged();
+	emit playbackPositionChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+void SampleClip::addOrUpdateWarpMarker(f_cnt_t sourceFrame, double beatPos)
+{
+	std::vector<WarpMarker> next = m_warpMarkers;
+	bool updated = false;
+	for (auto& m : next)
+	{
+		if (std::abs(static_cast<long long>(m.sourceFrame) - static_cast<long long>(sourceFrame)) < 64)
+		{
+			m.sourceFrame = sourceFrame;
+			m.beatPos = std::max(0.0, beatPos);
+			updated = true;
+			break;
+		}
+	}
+	if (!updated)
+	{
+		next.push_back(WarpMarker{sourceFrame, std::max(0.0, beatPos)});
+	}
+	setWarpMarkers(std::move(next));
+}
+
+void SampleClip::removeWarpMarker(size_t index)
+{
+	if (index >= m_warpMarkers.size()) { return; }
+	std::vector<WarpMarker> next = m_warpMarkers;
+	next.erase(next.begin() + static_cast<ptrdiff_t>(index));
+	setWarpMarkers(std::move(next));
+}
+
+void SampleClip::clearWarpMarkers()
+{
+	if (m_warpMarkers.empty()) { return; }
+	m_warpMarkers.clear();
+	updateLength();
+	emit sampleChanged();
+	emit playbackPositionChanged();
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+}
+
+void SampleClip::autoDetectWarpMarkers(float sensitivity)
+{
+	if (m_sample.buffer().empty()) { return; }
+	if (!m_sourceBpmSet)
+	{
+		detectAndSetSourceBpm();
+	}
+	const sample_rate_t sr = m_sample.sampleRate() > 0 ? m_sample.sampleRate() : 44100;
+	const f_cnt_t totalF = static_cast<f_cnt_t>(m_sample.sampleSize());
+	const double bpm = std::clamp(static_cast<double>(m_sourceBpm), 20.0, 300.0);
+	const double framesPerBeat = (static_cast<double>(sr) * 60.0) / bpm;
+	const double totalBeats = framesPerBeat > 0.0 ? (static_cast<double>(totalF) / framesPerBeat) : 0.0;
+
+	// Detect major transients and snap each strong downbeat/beat transient to its nearest quarter-beat grid
+	const auto transients = AudioTools::detectTransients(m_sample.buffer(), sensitivity, 0.18f);
+	std::vector<WarpMarker> markers;
+	markers.push_back(WarpMarker{0, 0.0});
+
+	for (f_cnt_t trFrame : transients)
+	{
+		if (trFrame <= static_cast<f_cnt_t>(framesPerBeat * 0.25)) { continue; }
+		if (trFrame >= totalF - static_cast<f_cnt_t>(framesPerBeat * 0.25)) { continue; }
+		const double rawBeat = static_cast<double>(trFrame) / framesPerBeat;
+		// Quantize to nearest half-beat (0.5) so minor human drift snaps cleanly onto the beat grid
+		const double snappedBeat = std::round(rawBeat * 2.0) * 0.5;
+		if (snappedBeat <= markers.back().beatPos + 0.45) { continue; }
+		if (markers.size() + 1 >= RealtimeStretcher::kMaxWarpMarkers) { break; }
+		markers.push_back(WarpMarker{trFrame, snappedBeat});
+	}
+
+	const double endBeat = std::max(markers.back().beatPos + 0.5, std::round(totalBeats * 2.0) * 0.5);
+	markers.push_back(WarpMarker{totalF, endBeat});
+
+	if (!isWarped())
+	{
+		m_warpMode = m_lastActiveWarpMode;
+		applySampleProperties();
+	}
+	setWarpMarkers(std::move(markers));
 }
 
 void SampleClip::setWarpMode(WarpMode mode)
@@ -666,6 +810,16 @@ void SampleClip::saveSettings( QDomDocument & _doc, QDomElement & _this )
 	{
 		_this.setAttribute("source_bpm", QString::number(m_sourceBpm, 'f', 2));
 	}
+	if (!m_warpMarkers.empty())
+	{
+		QStringList parts;
+		parts.reserve(static_cast<int>(m_warpMarkers.size()));
+		for (const auto& m : m_warpMarkers)
+		{
+			parts.append(QStringLiteral("%1:%2").arg(m.sourceFrame).arg(m.beatPos, 0, 'f', 4));
+		}
+		_this.setAttribute("warp_markers", parts.join(QLatin1Char(',')));
+	}
 
 	if (m_nameSet) // Only if it's changed from the filename
 	{
@@ -720,6 +874,33 @@ void SampleClip::loadSettings( const QDomElement & _this )
 	{
 		m_sourceBpm = 120.0f;
 		m_sourceBpmSet = false;
+	}
+	m_warpMarkers.clear();
+	if (const QString wmStr = _this.attribute("warp_markers"); !wmStr.isEmpty())
+	{
+		std::vector<WarpMarker> parsed;
+		for (const QString& token : wmStr.split(QLatin1Char(','), Qt::SkipEmptyParts))
+		{
+			const int sep = token.indexOf(QLatin1Char(':'));
+			if (sep <= 0) { continue; }
+			bool okF = false, okB = false;
+			const f_cnt_t f = static_cast<f_cnt_t>(token.left(sep).toLongLong(&okF));
+			const double b = token.mid(sep + 1).toDouble(&okB);
+			if (okF && okB) { parsed.push_back(WarpMarker{f, b}); }
+		}
+		std::sort(parsed.begin(), parsed.end(), [](const WarpMarker& a, const WarpMarker& b) {
+			return a.sourceFrame < b.sourceFrame;
+		});
+		for (const auto& m : parsed)
+		{
+			if (m_warpMarkers.size() >= RealtimeStretcher::kMaxWarpMarkers) { break; }
+			if (!m_warpMarkers.empty()
+				&& (m.sourceFrame <= m_warpMarkers.back().sourceFrame || m.beatPos <= m_warpMarkers.back().beatPos + 1e-6))
+			{
+				continue;
+			}
+			m_warpMarkers.push_back(m);
+		}
 	}
 	applySampleProperties();
 
