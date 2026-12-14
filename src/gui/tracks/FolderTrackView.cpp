@@ -198,12 +198,18 @@ void FolderTrackView::assignMixerChannel(int channelIndex)
 void FolderTrackView::createNewMixerChannel()
 {
 	if (!m_folderTrack || !Engine::mixer()) { return; }
-	const int chIdx = Engine::mixer()->createChannel();
+	const int chIdx = (getGUI() && getGUI()->mixerView())
+		? getGUI()->mixerView()->addNewChannel()
+		: Engine::mixer()->createChannel();
 	if (chIdx > 0 && chIdx < Engine::mixer()->numChannels())
 	{
 		if (auto* mc = Engine::mixer()->mixerChannel(chIdx))
 		{
 			mc->m_name = m_folderTrack->name();
+		}
+		if (getGUI() && getGUI()->mixerView())
+		{
+			getGUI()->mixerView()->refreshDisplay();
 		}
 		m_folderTrack->setBusChannel(chIdx);
 	}

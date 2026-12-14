@@ -251,7 +251,27 @@ protected slots:
 	void reverseNotes();
 	void constrainNoteLengths(bool constrainMax);
 
+public:
+	enum class StrumDirection
+	{
+		Up,
+		Down,
+		Alternate
+	};
+
+	bool isScaleSnapEnabled() const { return m_scaleSnapEnabled; }
+	int snapKeyToScale(int key) const;
+
+public slots:
 	void changeSnapMode();
+	void setScaleSnapEnabled(bool enabled);
+	void snapSelectedNotesToScale();
+	void strumSelectedChords(int stepTicks, StrumDirection direction = StrumDirection::Up, int velocityRamp = 0, bool preserveEnd = true);
+	void openStrumDialog();
+	void humanizeNotes(int timingTicks, int velocityRange, int lengthTicks = 0, uint32_t seed = 0);
+	void openHumanizeDialog();
+	void applyVelocityRamp(int startVol, int endVol, float curve = 1.0f);
+	void openVelocityRampDialog();
 
 
 signals:
@@ -261,6 +281,7 @@ signals:
 	void semiToneMarkerMenuChordSetEnabled(bool);
 	void editModeChanged(int mode);
 	void slideModeChanged(bool enabled);
+	void scaleSnapChanged(bool enabled);
 
 
 private:
@@ -518,6 +539,7 @@ private:
 	int m_strumCurrentVertical = 0;
 	float m_strumHeightRatio = 0.0f;
 	bool m_strumEnabled = false;
+	bool m_scaleSnapEnabled = false;
 	//! Handles updating all of the note positions when performing a strum
 	void updateStrumPos(QMouseEvent* me, bool initial, bool warp);
 
@@ -641,6 +663,7 @@ private:
 	ComboBox * m_chordComboBox;
 	ComboBox* m_snapComboBox;
 	QPushButton * m_clearGhostButton;
+	QPushButton* m_scaleSnapButton = nullptr;
 
 };
 

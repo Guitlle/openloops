@@ -29,6 +29,10 @@
 #include <QtMath>  // IWYU pragma: keep
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -42,11 +46,14 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QStyleOption>
 #include <QToolButton>
+#include <QVBoxLayout>
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <utility>
 
 #include "AutomationEditor.h"
@@ -1891,7 +1898,8 @@ void PianoRoll::mousePressEvent(QMouseEvent * me )
 
 					m_minResizeLen = 1;
 
-					Note new_note( note_len, note_pos, key_num );
+					const int drawKey = snapKeyToScale(key_num);
+					Note new_note( note_len, note_pos, drawKey );
 					new_note.setSelected( true );
 					new_note.setPanning( m_lastNotePanning );
 					new_note.setVolume( m_lastNoteVolume );
@@ -1906,7 +1914,7 @@ void PianoRoll::mousePressEvent(QMouseEvent * me )
 					if( ! chord.isEmpty() )
 					{
 						// if a chord is selected, create following notes in chord
-						// or arpeggio mode
+						// or arpeggio mode (snapping voices diatonically when Scale Snap is active)
 						const bool arpeggio = me->modifiers() & Qt::ShiftModifier;
 						for( int i = 1; i < chord.size(); i++ )
 						{
@@ -1914,7 +1922,8 @@ void PianoRoll::mousePressEvent(QMouseEvent * me )
 							{
 								note_pos += note_len;
 							}
-							Note new_note( note_len, note_pos, key_num + chord[i] );
+							const int voiceKey = snapKeyToScale(drawKey + chord[i]);
+							Note new_note( note_len, note_pos, voiceKey );
 							new_note.setSelected( true );
 							new_note.setPanning( m_lastNotePanning );
 							new_note.setVolume( m_lastNoteVolume );
@@ -3278,7 +3287,7 @@ void PianoRoll::dragNotes(int x, int y, bool alt, bool shift, bool ctrl)
 
 				// Final position of the note
 				TimePos posTicks(note->oldPos().getTicks() + noteOffset);
-				int key_num = note->oldKey() + off_key;
+				int key_num = snapKeyToScale(note->oldKey() + off_key);
 
 				note->setPos(posTicks);
 				note->setKey(key_num);
@@ -3756,16 +3765,36 @@ void PianoRoll::paintEvent(QPaintEvent * pe )
 		}
 
 		// draw marked semitones after the grid
+		const int rootPitchClass = (m_keyModel.value() > 0 && m_scaleModel.value() > 0)
+			? ((m_keyModel.value() - 1) % KeysPerOctave)
+			: -1;
 		for(x = 0; x < m_markedSemiTones.size(); ++x)
 		{
 			const int key_num = m_markedSemiTones.at(x);
 			const int y = yCoordOfKey(key_num);
 			if(y >= keyAreaBottom() - 1) { break; }
-			p.fillRect(m_whiteKeyWidth + 1,
-				y,
-				width() - 10,
-				m_keyLineHeight,
-				m_markedSemitoneColor);
+			const bool isRoot = (rootPitchClass >= 0) && ((key_num % KeysPerOctave) == rootPitchClass);
+			if (isRoot)
+			{
+				p.fillRect(m_whiteKeyWidth + 1,
+					y,
+					width() - 10,
+					m_keyLineHeight,
+					QColor(56, 189, 248, 34));
+				p.fillRect(m_whiteKeyWidth + 1,
+					y,
+					3,
+					m_keyLineHeight,
+					QColor(56, 189, 248, 210));
+			}
+			else
+			{
+				p.fillRect(m_whiteKeyWidth + 1,
+					y,
+					width() - 10,
+					m_keyLineHeight,
+					m_markedSemitoneColor);
+			}
 		}
 	}
 
@@ -4172,6 +4201,10 @@ void PianoRoll::paintEvent(QPaintEvent * pe )
 	if (hasValidMidiClip() && m_mouseInside && getGUI()->pianoRoll()->hasFocus())
 	{
 		int key_num = getKey(m_lastMouseY);
+		if (m_editMode == EditMode::Draw)
+		{
+			key_num = snapKeyToScale(key_num);
+		}
 		p.fillRect(
 			10,
 			yCoordOfKey(key_num) + 3,
@@ -5319,6 +5352,359 @@ void PianoRoll::quantizeNotes(QuantizeAction mode)
 	Engine::getSong()->setModified();
 }
 
+void PianoRoll::setScaleSnapEnabled(bool enabled)
+{
+	if (m_scaleSnapEnabled == enabled) { return; }
+	m_scaleSnapEnabled = enabled;
+	emit scaleSnapChanged(m_scaleSnapEnabled);
+	update();
+}
+
+int PianoRoll::snapKeyToScale(int key) const
+{
+	const int clamped = std::clamp(key, 0, NumKeys - 1);
+	if (!m_scaleSnapEnabled || m_markedSemiTones.isEmpty())
+	{
+		return clamped;
+	}
+	int bestKey = clamped;
+	int bestDist = NumKeys + 1;
+	for (int marked : m_markedSemiTones)
+	{
+		const int d = std::abs(marked - clamped);
+		if (d < bestDist || (d == bestDist && marked < bestKey))
+		{
+			bestDist = d;
+			bestKey = marked;
+		}
+	}
+	return std::clamp(bestKey, 0, NumKeys - 1);
+}
+
+void PianoRoll::snapSelectedNotesToScale()
+{
+	if (!hasValidMidiClip() || m_markedSemiTones.isEmpty()) { return; }
+
+	NoteVector notes = getSelectedNotes();
+	if (notes.empty())
+	{
+		notes = m_midiClip->notes();
+	}
+	if (notes.empty()) { return; }
+
+	m_midiClip->addJournalCheckPoint();
+
+	for (Note* n : notes)
+	{
+		if (!n) { continue; }
+		const int curKey = n->key();
+		int bestKey = curKey;
+		int bestDist = NumKeys + 1;
+		for (int marked : m_markedSemiTones)
+		{
+			const int d = std::abs(marked - curKey);
+			if (d < bestDist || (d == bestDist && marked < bestKey))
+			{
+				bestDist = d;
+				bestKey = marked;
+			}
+		}
+		n->setKey(std::clamp(bestKey, 0, NumKeys - 1));
+	}
+
+	update();
+	if (getGUI() && getGUI()->songEditor()) { getGUI()->songEditor()->update(); }
+	if (Engine::getSong()) { Engine::getSong()->setModified(); }
+}
+
+void PianoRoll::strumSelectedChords(int stepTicks, StrumDirection direction, int velocityRamp, bool preserveEnd)
+{
+	if (!hasValidMidiClip() || stepTicks <= 0) { return; }
+
+	NoteVector notes = getSelectedNotes();
+	if (notes.empty())
+	{
+		notes = m_midiClip->notes();
+	}
+	if (notes.size() < 2) { return; }
+
+	std::sort(notes.begin(), notes.end(), [](const Note* a, const Note* b) {
+		if (a->pos() != b->pos()) { return a->pos() < b->pos(); }
+		return a->key() < b->key();
+	});
+
+	// Group simultaneous chord notes within a 12-tick tolerance
+	std::vector<NoteVector> chords;
+	constexpr int kChordToleranceTicks = 12;
+	for (Note* n : notes)
+	{
+		if (!n) { continue; }
+		if (chords.empty() || (n->pos().getTicks() - chords.back().front()->pos().getTicks()) > kChordToleranceTicks)
+		{
+			chords.push_back({n});
+		}
+		else
+		{
+			chords.back().push_back(n);
+		}
+	}
+
+	bool anyMultiNoteChord = false;
+	for (const auto& c : chords)
+	{
+		if (c.size() >= 2) { anyMultiNoteChord = true; break; }
+	}
+	if (!anyMultiNoteChord) { return; }
+
+	m_midiClip->addJournalCheckPoint();
+
+	int chordIdx = 0;
+	for (auto& chord : chords)
+	{
+		if (chord.size() < 2) { continue; }
+		const bool goingDown = (direction == StrumDirection::Down)
+			|| (direction == StrumDirection::Alternate && (chordIdx % 2 == 1));
+		std::sort(chord.begin(), chord.end(), [goingDown](const Note* a, const Note* b) {
+			return goingDown ? (a->key() > b->key()) : (a->key() < b->key());
+		});
+
+		const size_t count = chord.size();
+		for (size_t i = 0; i < count; ++i)
+		{
+			Note* n = chord[i];
+			const int offset = static_cast<int>(i) * stepTicks;
+			Note copy(*n);
+			copy.setSelected(n->selected());
+			copy.setPos(TimePos(n->pos().getTicks() + offset));
+			if (preserveEnd && n->length().getTicks() > 0)
+			{
+				copy.setLength(TimePos(std::max(6, n->length().getTicks() - offset)));
+			}
+			if (velocityRamp != 0 && count > 1)
+			{
+				const float t = static_cast<float>(i) / static_cast<float>(count - 1);
+				const int vol = std::clamp(
+					static_cast<int>(n->getVolume()) + static_cast<int>(std::lround(t * velocityRamp)),
+					static_cast<int>(MinVolume),
+					static_cast<int>(MaxVolume));
+				copy.setVolume(static_cast<volume_t>(vol));
+			}
+			m_midiClip->removeNote(n);
+			m_midiClip->addNote(copy, false);
+		}
+		++chordIdx;
+	}
+
+	update();
+	if (getGUI() && getGUI()->songEditor()) { getGUI()->songEditor()->update(); }
+	if (Engine::getSong()) { Engine::getSong()->setModified(); }
+}
+
+void PianoRoll::openStrumDialog()
+{
+	if (!hasValidMidiClip()) { return; }
+
+	QDialog dlg(this);
+	dlg.setWindowTitle(tr("Strum Chords"));
+	auto* form = new QFormLayout(&dlg);
+
+	auto* stepSpin = new QSpinBox(&dlg);
+	stepSpin->setRange(2, 96);
+	stepSpin->setValue(12);
+	stepSpin->setSuffix(tr(" ticks"));
+	form->addRow(tr("Strum spacing:"), stepSpin);
+
+	auto* dirCombo = new QComboBox(&dlg);
+	dirCombo->addItem(tr("Up (Low → High)"), static_cast<int>(StrumDirection::Up));
+	dirCombo->addItem(tr("Down (High → Low)"), static_cast<int>(StrumDirection::Down));
+	dirCombo->addItem(tr("Alternate (Up / Down)"), static_cast<int>(StrumDirection::Alternate));
+	form->addRow(tr("Direction:"), dirCombo);
+
+	auto* velSpin = new QSpinBox(&dlg);
+	velSpin->setRange(-60, 60);
+	velSpin->setValue(10);
+	velSpin->setSuffix(QStringLiteral("%"));
+	form->addRow(tr("Velocity ramp:"), velSpin);
+
+	auto* preserveCheck = new QCheckBox(tr("Keep chord release aligned"), &dlg);
+	preserveCheck->setChecked(true);
+	form->addRow(QString(), preserveCheck);
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+	connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+	form->addRow(buttons);
+
+	if (dlg.exec() == QDialog::Accepted)
+	{
+		strumSelectedChords(
+			stepSpin->value(),
+			static_cast<StrumDirection>(dirCombo->currentData().toInt()),
+			velSpin->value(),
+			preserveCheck->isChecked());
+	}
+}
+
+void PianoRoll::humanizeNotes(int timingTicks, int velocityRange, int lengthTicks, uint32_t seed)
+{
+	if (!hasValidMidiClip()) { return; }
+	if (timingTicks <= 0 && velocityRange <= 0 && lengthTicks <= 0) { return; }
+
+	NoteVector notes = getSelectedNotes();
+	if (notes.empty())
+	{
+		notes = m_midiClip->notes();
+	}
+	if (notes.empty()) { return; }
+
+	m_midiClip->addJournalCheckPoint();
+
+	std::mt19937 rng(seed != 0 ? seed : std::random_device{}());
+	std::uniform_int_distribution<int> timeDist(-std::max(0, timingTicks), std::max(0, timingTicks));
+	std::uniform_int_distribution<int> velDist(-std::max(0, velocityRange), std::max(0, velocityRange));
+	std::uniform_int_distribution<int> lenDist(-std::max(0, lengthTicks), std::max(0, lengthTicks));
+
+	for (Note* n : notes)
+	{
+		if (!n) { continue; }
+		Note copy(*n);
+		copy.setSelected(n->selected());
+		if (timingTicks > 0)
+		{
+			copy.setPos(TimePos(std::max(0, n->pos().getTicks() + timeDist(rng))));
+		}
+		if (velocityRange > 0)
+		{
+			const int vol = std::clamp(
+				static_cast<int>(n->getVolume()) + velDist(rng),
+				static_cast<int>(MinVolume),
+				static_cast<int>(MaxVolume));
+			copy.setVolume(static_cast<volume_t>(vol));
+		}
+		if (lengthTicks > 0 && n->length().getTicks() > 0)
+		{
+			copy.setLength(TimePos(std::max(6, n->length().getTicks() + lenDist(rng))));
+		}
+		m_midiClip->removeNote(n);
+		m_midiClip->addNote(copy, false);
+	}
+
+	update();
+	if (getGUI() && getGUI()->songEditor()) { getGUI()->songEditor()->update(); }
+	if (Engine::getSong()) { Engine::getSong()->setModified(); }
+}
+
+void PianoRoll::openHumanizeDialog()
+{
+	if (!hasValidMidiClip()) { return; }
+
+	QDialog dlg(this);
+	dlg.setWindowTitle(tr("Humanize Notes"));
+	auto* form = new QFormLayout(&dlg);
+
+	auto* timeSpin = new QSpinBox(&dlg);
+	timeSpin->setRange(0, 32);
+	timeSpin->setValue(5);
+	timeSpin->setSuffix(tr(" ticks"));
+	form->addRow(tr("Timing jitter (±):"), timeSpin);
+
+	auto* velSpin = new QSpinBox(&dlg);
+	velSpin->setRange(0, 40);
+	velSpin->setValue(12);
+	velSpin->setSuffix(QStringLiteral("%"));
+	form->addRow(tr("Velocity jitter (±):"), velSpin);
+
+	auto* lenSpin = new QSpinBox(&dlg);
+	lenSpin->setRange(0, 24);
+	lenSpin->setValue(3);
+	lenSpin->setSuffix(tr(" ticks"));
+	form->addRow(tr("Length jitter (±):"), lenSpin);
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+	connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+	form->addRow(buttons);
+
+	if (dlg.exec() == QDialog::Accepted)
+	{
+		humanizeNotes(timeSpin->value(), velSpin->value(), lenSpin->value());
+	}
+}
+
+void PianoRoll::applyVelocityRamp(int startVol, int endVol, float curve)
+{
+	if (!hasValidMidiClip()) { return; }
+
+	NoteVector notes = getSelectedNotes();
+	if (notes.empty())
+	{
+		notes = m_midiClip->notes();
+	}
+	if (notes.empty()) { return; }
+
+	std::sort(notes.begin(), notes.end(), [](const Note* a, const Note* b) {
+		if (a->pos() != b->pos()) { return a->pos() < b->pos(); }
+		return a->key() < b->key();
+	});
+
+	m_midiClip->addJournalCheckPoint();
+
+	const float safeCurve = std::clamp(curve, 0.2f, 5.0f);
+	const size_t count = notes.size();
+	for (size_t i = 0; i < count; ++i)
+	{
+		if (!notes[i]) { continue; }
+		const float t = (count > 1) ? (static_cast<float>(i) / static_cast<float>(count - 1)) : 0.0f;
+		const float shaped = std::pow(t, safeCurve);
+		const int vol = std::clamp(
+			static_cast<int>(std::lround(startVol + (endVol - startVol) * shaped)),
+			static_cast<int>(MinVolume),
+			static_cast<int>(MaxVolume));
+		notes[i]->setVolume(static_cast<volume_t>(vol));
+	}
+
+	update();
+	if (getGUI() && getGUI()->songEditor()) { getGUI()->songEditor()->update(); }
+	if (Engine::getSong()) { Engine::getSong()->setModified(); }
+}
+
+void PianoRoll::openVelocityRampDialog()
+{
+	if (!hasValidMidiClip()) { return; }
+
+	QDialog dlg(this);
+	dlg.setWindowTitle(tr("Velocity Ramp"));
+	auto* form = new QFormLayout(&dlg);
+
+	auto* startSpin = new QSpinBox(&dlg);
+	startSpin->setRange(static_cast<int>(MinVolume), static_cast<int>(MaxVolume));
+	startSpin->setValue(55);
+	startSpin->setSuffix(QStringLiteral("%"));
+	form->addRow(tr("Start velocity:"), startSpin);
+
+	auto* endSpin = new QSpinBox(&dlg);
+	endSpin->setRange(static_cast<int>(MinVolume), static_cast<int>(MaxVolume));
+	endSpin->setValue(115);
+	endSpin->setSuffix(QStringLiteral("%"));
+	form->addRow(tr("End velocity:"), endSpin);
+
+	auto* curveCombo = new QComboBox(&dlg);
+	curveCombo->addItem(tr("Linear"), 1.0);
+	curveCombo->addItem(tr("Exponential (Slow → Fast)"), 2.0);
+	curveCombo->addItem(tr("Logarithmic (Fast → Slow)"), 0.5);
+	form->addRow(tr("Curve:"), curveCombo);
+
+	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+	connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+	form->addRow(buttons);
+
+	if (dlg.exec() == QDialog::Accepted)
+	{
+		applyVelocityRamp(startSpin->value(), endSpin->value(), static_cast<float>(curveCombo->currentData().toDouble()));
+	}
+}
+
 
 
 
@@ -5639,6 +6025,36 @@ PianoRollWindow::PianoRollWindow() :
 	noteToolsButton->addAction(maxLengthAction);
 	noteToolsButton->addAction(reverseAction);
 
+	auto sepAction = new QAction(noteToolsButton);
+	sepAction->setSeparator(true);
+	noteToolsButton->addAction(sepAction);
+
+	auto snapToScaleAction = new QAction(embed::getIconPixmap("scale"), tr("Snap to Scale"), noteToolsButton);
+	connect(snapToScaleAction, &QAction::triggered, m_editor, &PianoRoll::snapSelectedNotesToScale);
+	noteToolsButton->addAction(snapToScaleAction);
+
+	auto strumDialogAction = new QAction(embed::getIconPixmap("arp_free"), tr("Strum Chords..."), noteToolsButton);
+	connect(strumDialogAction, &QAction::triggered, m_editor, &PianoRoll::openStrumDialog);
+	noteToolsButton->addAction(strumDialogAction);
+
+	auto humanizeAction = new QAction(embed::getIconPixmap("tool"), tr("Humanize..."), noteToolsButton);
+	humanizeAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_H));
+	connect(humanizeAction, &QAction::triggered, m_editor, &PianoRoll::openHumanizeDialog);
+	noteToolsButton->addAction(humanizeAction);
+
+	auto velRampAction = new QAction(embed::getIconPixmap("tool"), tr("Velocity Ramp..."), noteToolsButton);
+	velRampAction->setShortcut(keySequence(Qt::SHIFT, Qt::Key_V));
+	connect(velRampAction, &QAction::triggered, m_editor, &PianoRoll::openVelocityRampDialog);
+	noteToolsButton->addAction(velRampAction);
+
+	auto crescendoAction = new QAction(tr("Velocity Crescendo (55% → 115%)"), noteToolsButton);
+	connect(crescendoAction, &QAction::triggered, [this]() { m_editor->applyVelocityRamp(55, 115, 1.0f); });
+	noteToolsButton->addAction(crescendoAction);
+
+	auto decrescendoAction = new QAction(tr("Velocity Decrescendo (115% → 55%)"), noteToolsButton);
+	connect(decrescendoAction, &QAction::triggered, [this]() { m_editor->applyVelocityRamp(115, 55, 1.0f); });
+	noteToolsButton->addAction(decrescendoAction);
+
 	notesActionsToolBar->addWidget(noteToolsButton);
 
 	addToolBarBreak();
@@ -5757,13 +6173,31 @@ PianoRollWindow::PianoRollWindow() :
 	zoomAndNotesToolBar->addSeparator();
 	zoomAndNotesToolBar->addWidget(note_widget);
 
+	m_scaleSnapButton = new QPushButton(tr("Snap"), m_toolBar);
+	m_scaleSnapButton->setCheckable(true);
+	m_scaleSnapButton->setFixedHeight(ComboBox::DEFAULT_HEIGHT);
+	m_scaleSnapButton->setToolTip(tr("Snap to Scale: lock drawn notes, dragged notes, and stamped chords to the active scale"));
+	m_scaleSnapButton->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #1e293b; color: #94a3b8; border: 1px solid #334155; border-radius: 3px; padding: 0 7px; font-size: 11px; font-weight: bold; }"
+		"QPushButton:hover { background: #263449; color: #e2e8f0; }"
+		"QPushButton:checked { background: #0c4a6e; color: #e0f2fe; border: 1px solid #38bdf8; }"));
+	connect(m_scaleSnapButton, &QPushButton::toggled, m_editor, &PianoRoll::setScaleSnapEnabled);
+	connect(m_editor, &PianoRoll::scaleSnapChanged, m_scaleSnapButton, [this](bool enabled) {
+		if (m_scaleSnapButton->isChecked() != enabled)
+		{
+			m_scaleSnapButton->setChecked(enabled);
+		}
+	});
+
 	auto scale_widget = new QWidget();
 	auto scale_hbox = new QHBoxLayout();
 	scale_hbox->setContentsMargins(0, 0, 0, 0);
+	scale_hbox->setSpacing(3);
 	scale_hbox->addWidget(scale_lbl);
 	// Add the key selection between scale label and key
 	scale_hbox->addWidget(m_keyComboBox);
 	scale_hbox->addWidget(m_scaleComboBox);
+	scale_hbox->addWidget(m_scaleSnapButton);
 	scale_widget->setLayout(scale_hbox);
 	zoomAndNotesToolBar->addSeparator();
 	zoomAndNotesToolBar->addWidget(scale_widget);

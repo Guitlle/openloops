@@ -18,8 +18,10 @@
 
 #include "Engine.h"
 #include "FolderTrackView.h"
+#include "GuiApplication.h"
 #include "InstrumentTrack.h"
 #include "Mixer.h"
+#include "MixerView.h"
 #include "SampleTrack.h"
 #include "Song.h"
 #include "TrackContainer.h"
@@ -168,12 +170,18 @@ int FolderTrack::ensureBusChannel()
 	if (busChannel() > 0) { return busChannel(); }
 	Mixer* mixer = Engine::mixer();
 	if (!mixer) { return 0; }
-	const int chIdx = mixer->createChannel();
+	const int chIdx = (gui::getGUI() && gui::getGUI()->mixerView())
+		? gui::getGUI()->mixerView()->addNewChannel()
+		: mixer->createChannel();
 	if (chIdx > 0 && chIdx < mixer->numChannels())
 	{
 		if (auto* ch = mixer->mixerChannel(chIdx))
 		{
 			ch->m_name = name();
+		}
+		if (gui::getGUI() && gui::getGUI()->mixerView())
+		{
+			gui::getGUI()->mixerView()->refreshDisplay();
 		}
 		setBusChannel(chIdx);
 	}

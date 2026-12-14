@@ -36,6 +36,7 @@
 #include "AutomationTrack.h"
 #include "AutomationTrackView.h"
 #include "ClipView.h"
+#include "ComboBox.h"
 #include "ComboBoxModel.h"
 #include "ConfigManager.h"
 #include "Engine.h"
@@ -53,6 +54,7 @@
 #include "MidiClip.h"
 #include "Mixer.h"
 #include "MixerChannelView.h"
+#include "PianoRoll.h"
 #include "MixerInputStrip.h"
 #include "MixerView.h"
 #include "Note.h"
@@ -834,6 +836,120 @@ private slots:
 		QCOMPARE(kick->folderId(), 0);
 		QCOMPARE(snare->folderId(), 0);
 
+		song->clearProject();
+		QCoreApplication::processEvents();
+	}
+
+	void pianoRollScaleSnapStrumHumanizeAndVelocityRamp()
+	{
+		Song* song = Engine::getSong();
+		PianoRollWindow* prWin = m_gui->pianoRoll();
+		QVERIFY(song && prWin);
+		auto* pr = prWin->findChild<PianoRoll*>();
+		QVERIFY(pr != nullptr);
+
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		auto* clip = dynamic_cast<MidiClip*>(track->createClip(TimePos(0)));
+		QVERIFY(clip != nullptr);
+		prWin->setCurrentMidiClip(clip);
+		QCoreApplication::processEvents();
+
+		// 1. Scale Highlight & Scale Snap (C Major: C=0, D=2, E=4, F=5, G=7, A=9, B=11)
+		// Key dropdown: 0="No key", 1="C"; Scale dropdown: 0="No scale", 1="Major"
+		pr->setScaleSnapEnabled(true);
+		QVERIFY(pr->isScaleSnapEnabled());
+		// Find key & scale ComboBoxModels on PianoRollWindow
+		for (ComboBox* cb : prWin->findChildren<ComboBox*>())
+		{
+			if (cb->toolTip() == QStringLiteral("Key")) { cb->model()->setValue(1); } // C
+			if (cb->toolTip() == QStringLiteral("Scale")) { cb->model()->setValue(1); } // Major
+		}
+		QCoreApplication::processEvents();
+
+		QCOMPARE(pr->snapKeyToScale(60), 60); // C4 stays C4
+		QCOMPARE(pr->snapKeyToScale(61), 60); // C#4 snaps down to C4
+		QCOMPARE(pr->snapKeyToScale(66), 65); // F#4 snaps down to F4
+		QCOMPARE(pr->snapKeyToScale(67), 67); // G4 stays G4
+
+		// Snap Selected Notes to Scale
+		clip->addNote(Note(TimePos(48), TimePos(0), 61), false); // C#4
+		clip->addNote(Note(TimePos(48), TimePos(48), 66), false); // F#4
+		pr->snapSelectedNotesToScale();
+		QCOMPARE(clip->notes().size(), size_t{2});
+		QCOMPARE(clip->notes()[0]->key(), 60);
+		QCOMPARE(clip->notes()[1]->key(), 65);
+
+		// 2. Strum Chords (Up + velocity ramp + aligned release)
+		clip->clearNotes();
+		Note nC(TimePos(96), TimePos(0), 60); nC.setVolume(90);
+		Note nE(TimePos(96), TimePos(0), 64); nE.setVolume(90);
+		Note nG(TimePos(96), TimePos(0), 67); nG.setVolume(90);
+		clip->addNote(nC, false);
+		clip->addNote(nE, false);
+		clip->addNote(nG, false);
+
+		pr->strumSelectedChords(12, PianoRoll::StrumDirection::Up, 20, true);
+		QCOMPARE(clip->notes().size(), size_t{3});
+		QCOMPARE(clip->notes()[0]->key(), 60);
+		QCOMPARE(clip->notes()[0]->pos().getTicks(), 0);
+		QCOMPARE(clip->notes()[0]->length().getTicks(), 96);
+		QCOMPARE(static_cast<int>(clip->notes()[0]->getVolume()), 90);
+		QCOMPARE(clip->notes()[1]->key(), 64);
+		QCOMPARE(clip->notes()[1]->pos().getTicks(), 12);
+		QCOMPARE(clip->notes()[1]->length().getTicks(), 84);
+		QCOMPARE(static_cast<int>(clip->notes()[1]->getVolume()), 100);
+		QCOMPARE(clip->notes()[2]->key(), 67);
+		QCOMPARE(clip->notes()[2]->pos().getTicks(), 24);
+		QCOMPARE(clip->notes()[2]->length().getTicks(), 72);
+		QCOMPARE(static_cast<int>(clip->notes()[2]->getVolume()), 110);
+
+		// 3. Velocity Ramp (Crescendo & Decrescendo)
+		clip->clearNotes();
+		for (int i = 0; i < 4; ++i)
+		{
+			Note n(TimePos(48), TimePos(i * 48), 60 + i * 2);
+			n.setVolume(100);
+			clip->addNote(n, false);
+		}
+		pr->applyVelocityRamp(40, 100, 1.0f);
+		QCOMPARE(static_cast<int>(clip->notes()[0]->getVolume()), 40);
+		QCOMPARE(static_cast<int>(clip->notes()[1]->getVolume()), 60);
+		QCOMPARE(static_cast<int>(clip->notes()[2]->getVolume()), 80);
+		QCOMPARE(static_cast<int>(clip->notes()[3]->getVolume()), 100);
+
+		pr->applyVelocityRamp(120, 60, 1.0f);
+		QCOMPARE(static_cast<int>(clip->notes()[0]->getVolume()), 120);
+		QCOMPARE(static_cast<int>(clip->notes()[1]->getVolume()), 100);
+		QCOMPARE(static_cast<int>(clip->notes()[2]->getVolume()), 80);
+		QCOMPARE(static_cast<int>(clip->notes()[3]->getVolume()), 60);
+
+		// 4. Humanize (deterministic seed, bounded timing/velocity/length jitter)
+		clip->clearNotes();
+		for (int i = 0; i < 4; ++i)
+		{
+			Note n(TimePos(48), TimePos((i + 1) * 48), 60);
+			n.setVolume(100);
+			clip->addNote(n, false);
+		}
+		pr->humanizeNotes(6, 15, 4, 42);
+		QCOMPARE(clip->notes().size(), size_t{4});
+		bool anyVaried = false;
+		for (int i = 0; i < 4; ++i)
+		{
+			const Note* n = clip->notes()[i];
+			const int expectedPos = (i + 1) * 48;
+			QVERIFY(std::abs(n->pos().getTicks() - expectedPos) <= 6);
+			QVERIFY(std::abs(static_cast<int>(n->getVolume()) - 100) <= 15);
+			QVERIFY(std::abs(n->length().getTicks() - 48) <= 4);
+			if (n->pos().getTicks() != expectedPos || static_cast<int>(n->getVolume()) != 100)
+			{
+				anyVaried = true;
+			}
+		}
+		QVERIFY(anyVaried);
+
+		pr->setScaleSnapEnabled(false);
 		song->clearProject();
 		QCoreApplication::processEvents();
 	}
