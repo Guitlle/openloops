@@ -266,7 +266,7 @@ void SfxrSynth::renderAudio(float* outL, float* outR, uint32_t numFrames)
 			}
 
 			v.fslide += v.fdslide;
-			v.fperiod *= v.fslide;
+			v.fperiod = std::clamp(v.fperiod * v.fslide, 8.0, 1000000.0);
 			if (v.fperiod > v.fmaxperiod)
 			{
 				v.fperiod = v.fmaxperiod;
@@ -279,7 +279,7 @@ void SfxrSynth::renderAudio(float* outL, float* outR, uint32_t numFrames)
 				v.vibPhase += v.vibSpeed;
 				rfperiod = v.fperiod * (1.0 + std::sin(v.vibPhase) * v.vibAmp);
 			}
-			v.period = std::max(8, static_cast<int>(rfperiod));
+			v.period = std::clamp(static_cast<int>(rfperiod), 8, 1000000);
 
 			v.squareDuty = std::clamp(v.squareDuty + v.squareSlide, 0.0f, 0.5f);
 

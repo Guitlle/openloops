@@ -344,11 +344,11 @@ void SidSynth::renderAudio(float* outL, float* outR, uint32_t numFrames)
 				continue;
 			}
 
-			// Multimode State-Variable SID filter (with 6581 warm saturation)
+			// Multimode State-Variable SID filter (with 6581 warm saturation & stability clamp)
 			const float fltIn = is6581 ? std::tanh(toFilter * 1.15f) : toFilter;
 			const float hp = fltIn - v.lp - qDamp * v.bp;
-			v.bp += fCoeff * hp;
-			v.lp += fCoeff * v.bp;
+			v.bp = std::clamp(v.bp + fCoeff * hp, -4.0f, 4.0f);
+			v.lp = std::clamp(v.lp + fCoeff * v.bp, -4.0f, 4.0f);
 			const float fltOut = (fltMode == 0) ? hp : ((fltMode == 1) ? v.bp : v.lp);
 
 			mix += (dry + fltOut) * v.velocity;

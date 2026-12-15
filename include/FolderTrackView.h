@@ -14,6 +14,9 @@
 #ifndef OPENLOOPS_FOLDER_TRACK_VIEW_H
 #define OPENLOOPS_FOLDER_TRACK_VIEW_H
 
+#include <QPointer>
+
+#include "FolderTrack.h"
 #include "TrackView.h"
 
 class QLabel;
@@ -39,7 +42,7 @@ public:
 	FolderTrackView(FolderTrack* track, TrackContainerView* tcv);
 	~FolderTrackView() override = default;
 
-	FolderTrack* folderTrack() const { return m_folderTrack; }
+	FolderTrack* folderTrack() const { return m_folderTrack.data(); }
 	QMenu* createMixerMenu(QString title, QString newMixerLabel) override;
 
 public slots:
@@ -52,7 +55,7 @@ private slots:
 	void createNewMixerChannel();
 
 private:
-	FolderTrack* m_folderTrack = nullptr;
+	QPointer<FolderTrack> m_folderTrack;
 	QWidget* m_accentBar = nullptr;
 	QPushButton* m_expandBtn = nullptr;
 	TrackLabelButton* m_trackLabel = nullptr;

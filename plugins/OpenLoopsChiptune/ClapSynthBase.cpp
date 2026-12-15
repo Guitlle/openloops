@@ -78,6 +78,7 @@ double ClapSynthBase::getParam(uint32_t id) const
 
 void ClapSynthBase::setParamDirect(uint32_t id, double value)
 {
+	if (!std::isfinite(value)) { return; }
 	for (size_t i = 0; i < m_paramDefs.size(); ++i)
 	{
 		if (m_paramDefs[i].id == id)

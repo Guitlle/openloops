@@ -159,6 +159,10 @@ void FolderTrackView::refreshFolderUi()
 				m_busVolKnob->setEnabled(true);
 			}
 		}
+		else
+		{
+			m_busVolKnob->setEnabled(false);
+		}
 	}
 
 	if (auto* tcv = trackContainerView())

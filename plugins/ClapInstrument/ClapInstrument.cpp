@@ -452,12 +452,14 @@ ClapInstrumentView::ClapInstrumentView(ClapInstrument* instrument, QWidget* pare
 					"QCheckBox { color: #cbd5e1; font-size: 10px; spacing: 5px; border: none; background: transparent; }"
 					"QCheckBox::indicator { width: 13px; height: 13px; border-radius: 3px; border: 1px solid #475569; background: #0f172a; }"
 					"QCheckBox::indicator:checked { background: #38bdf8; border-color: #7dd3fc; }"));
-				connect(cb, &QCheckBox::toggled, this, [model](bool checked) {
-					model->setValue(checked ? 1.0f : 0.0f);
+				QPointer<FloatModel> modelPtr(model);
+				connect(cb, &QCheckBox::toggled, this, [modelPtr](bool checked) {
+					if (modelPtr) { modelPtr->setValue(checked ? 1.0f : 0.0f); }
 				});
-				connect(model, &FloatModel::dataChanged, cb, [cb, model]() {
+				connect(model, &FloatModel::dataChanged, cb, [cb, modelPtr]() {
+					if (!modelPtr) { return; }
 					QSignalBlocker b(cb);
-					cb->setChecked(model->value() >= 0.5f);
+					cb->setChecked(modelPtr->value() >= 0.5f);
 				});
 				grid->addWidget(cb, row, col, Qt::AlignLeft | Qt::AlignVCenter);
 			}
@@ -478,12 +480,14 @@ ClapInstrumentView::ClapInstrumentView(ClapInstrument* instrument, QWidget* pare
 				combo->setStyleSheet(QStringLiteral(
 					"QComboBox { background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 3px; "
 					"font-size: 10px; padding: 1px 4px; min-height: 18px; }"));
-				connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [model, lo](int i) {
-					model->setValue(static_cast<float>(lo + i));
+				QPointer<FloatModel> modelPtr(model);
+				connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [modelPtr, lo](int i) {
+					if (modelPtr) { modelPtr->setValue(static_cast<float>(lo + i)); }
 				});
-				connect(model, &FloatModel::dataChanged, combo, [combo, model, lo, count = enumLabels.size()]() {
+				connect(model, &FloatModel::dataChanged, combo, [combo, modelPtr, lo, count = enumLabels.size()]() {
+					if (!modelPtr) { return; }
 					QSignalBlocker b(combo);
-					const int idx = std::clamp(static_cast<int>(std::lround(model->value())) - lo, 0, static_cast<int>(count) - 1);
+					const int idx = std::clamp(static_cast<int>(std::lround(modelPtr->value())) - lo, 0, static_cast<int>(count) - 1);
 					combo->setCurrentIndex(idx);
 				});
 				vbox->addWidget(lbl);

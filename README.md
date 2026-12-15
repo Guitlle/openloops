@@ -32,14 +32,24 @@ OpenLoops aims to be a fast, modern, scriptable open-source evolution of LMMS's 
 ### Live Performance Loop Deck (Flow Ribbon, Overlapping State Tags & Polar Layer Grid)
 ![OpenLoops Studio Loop Deck](docs/images/loop_deck.png)
 
+### Real-Time Elastic Audio Warp Markers & Collapsible Folder / Bus Tracks
+| Elastic Audio Warp Markers & Beat Ruler | Collapsible Song Editor Folder / Bus Tracks |
+| :---: | :---: |
+| ![Elastic Audio Warp Markers](docs/images/warp-markers-editor.png) | ![Collapsible Folder and Bus Tracks](docs/images/folder-bus-tracks.png) |
+
+### Piano Roll Scale Snap & Bundled Chiptune CLAP Pack (Upgraded Generic CLAP UI)
+| Piano Roll Scale Snap, Strum & Velocity Ramp | Bundled Chiptune CLAP Pack (`123 KB`, Zero Deps) |
+| :---: | :---: |
+| ![Piano Roll Scale Snap](docs/images/pianoroll-scale-snap.png) | ![Bundled Chiptune CLAP UI](docs/images/chiptune-clap-ui.png) |
+
 ### Song Editor Virtual Pattern Rows & Pinned Mixer `IN` Pre-Capture Strip
 | Song Editor Virtual Pattern States & `IN` Pill | Mixer Pinned `IN` Strip & Input FX Chain |
 | :---: | :---: |
 | ![Song Editor Loop States](docs/images/loop_state_song.png) | ![Mixer Input Strip](docs/images/mixer_input_strip.png) |
 
-## Curated Built-in Plugins (37)
+## Curated Built-in Plugins (37 + Bundled Chiptune CLAP Pack)
 
-* **Instruments (9):** `DrumRack` (16-Pad Multi-Sample Drum Machine w/ Starter Kits, Choke Groups & Per-Pad Mixer FX Routing), `AudioFileProcessor` (Sampler), `SlicerT` (Slicer), `TripleOscillator`, `Kicker`, `Sf2Player`, `Lb302`, `Monstro`, `ClapInstrument`
+* **Instruments (9 + 4 Bundled Chiptune CLAPs):** `DrumRack` (16-Pad Multi-Sample Drum Machine w/ Starter Kits, Choke Groups & Per-Pad Mixer FX Routing), `AudioFileProcessor` (Sampler), `SlicerT` (Slicer), `TripleOscillator`, `Kicker`, `Sf2Player`, `Lb302`, `Monstro`, `ClapInstrument` — plus bundled zero-dependency `openloops-chiptune.clap` (`OpenLoops NES`, `OpenLoops FreeBoy`, `OpenLoops SID`, `OpenLoops Sfxr` w/ 27 factory presets) and bundled release synths (`OB-Xf` w/ 488 patches, `Dexed` w/ 32 DX7 voices, `FluidMono` SF2).
 * **Effects & Meters (24):** `ParametricEq` (8-band Visual Parametric EQ), `Limiter` (4x True-Peak Lookahead Brickwall Limiter, Soft Clip / Warm Sat, PDC & ITU-R BS.1770 LUFS Meter), `SoftClipper` (1x–8x Oversampled 8-Curve Clipper & Saturator with Airwindows MIT modes), `StereoUtility` (Gain, Pan, Width, 24 dB/oct Mono-Bass, Allpass Widener, Phase, M/S & Correlation), `AutoFilter` (ZDF SVF Filter with Drive, LFO & Envelope Follower), `ChorusFlanger` (4-in-1 Chorus, Flanger, 6-Stage Phaser & 4-Tap Dimension Expander), `GrooveShaper` (Volume Ducking/Gate w/ Aux 3/4 Trigger & Half-Time / Tape Stop Time Shaper), `LoFiColor` (5-Module Retro Texture: Wobble, Vinyl/Tape Noise, Bit/SR Crush, Drive, Tone & Space), `NoiseGate` (Noise Gate & Expander with Hysteresis, SC HPF & Aux 3/4 External Sidechain), `DeEsser` (Zero-Latency Split-Band & Wide-Band Vocal De-Esser w/ Sibilance Audition), `TransientShaper` (Dual-Envelope Attack/Sustain Transient Processor), `Tuner` (Zero-Latency YIN Chromatic Pitch Tuner w/ A4 Calibration & Silent Mute), `Compressor` (with Aux 3/4 External Sidechain), `ReverbSC` (Sean Costello FDN + Airwindows MIT `Galactic` / `Plate A` / `ClearCoat`, Pre-Delay, Low-Cut, Width & Ducking), `Delay` (with Ping-Pong, Feedback HP/LP & Ducking), `LOMM` (3-band OTT Upward/Downward Multiband Compressor w/ 9 Factory Presets), `Eq`, `SlewDistortion`, `FrequencyShifter`, `Dispersion`, `PeakControllerEffect`, `Oscilloscope`, `SpectrumAnalyzer`, `ClapEffect`
 * **I/O & Open Formats (4):** `MidiImport`, `MidiExport`, `Lv2Instrument`, `Lv2Effect`
 
@@ -48,9 +58,9 @@ OpenLoops aims to be a fast, modern, scriptable open-source evolution of LMMS's 
 Pre-built Linux x86_64 packages (`.AppImage`, portable `.tar.gz`, and `SHA256SUMS.txt`) are published automatically on [GitHub Releases](https://github.com/Guitlle/openloops/releases):
 
 ```bash
-# Run the universal Linux AppImage (bundles Qt 6, all 37 plugins, and assets)
-chmod +x OpenLoops-Studio-0.2.0-alpha.1-linux-x86_64.AppImage
-./OpenLoops-Studio-0.2.0-alpha.1-linux-x86_64.AppImage
+# Run the universal Linux AppImage (bundles Qt 6, all plugins, bundled synths, and assets)
+chmod +x OpenLoops-Studio-0.3.0-alpha.1-linux-x86_64.AppImage
+./OpenLoops-Studio-0.3.0-alpha.1-linux-x86_64.AppImage
 ```
 
 Or extract the portable `.tar.gz` archive (uses your system Qt 6 & audio libraries) and run `./bin/openloops` (plus `./bin/openloops-cli`).
