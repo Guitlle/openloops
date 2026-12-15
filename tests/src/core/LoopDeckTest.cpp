@@ -477,23 +477,29 @@ private slots:
 		QVERIFY(std::abs(deck->tapeStopSpeed() - 1.0f) < 0.05f);
 		deck->setMomentaryModifier(LoopMomentaryModifier::TapeStop, true);
 		QVERIFY(deck->isMomentaryActive(LoopMomentaryModifier::TapeStop));
+		Engine::audioEngine()->requestChangeInModel();
 		Engine::mixer()->prepareMasterMix();
 		for (int i = 0; i < 60; ++i)
 		{
 			deck->processMidiBlockRT(block, 120.0, sr);
 			deck->processAudioBlockRT(nullptr, block, sr);
 		}
-		QVERIFY2(deck->tapeStopSpeed() < 0.35f,
-			qPrintable(QStringLiteral("Expected TapeStop speed < 0.35, got %1").arg(deck->tapeStopSpeed())));
+		const float brakedSpeed = deck->tapeStopSpeed();
+		Engine::audioEngine()->doneChangeInModel();
+		QVERIFY2(brakedSpeed < 0.35f,
+			qPrintable(QStringLiteral("Expected TapeStop speed < 0.35, got %1").arg(brakedSpeed)));
 
 		deck->setMomentaryModifier(LoopMomentaryModifier::TapeStop, false);
+		Engine::audioEngine()->requestChangeInModel();
 		for (int i = 0; i < 30; ++i)
 		{
 			deck->processMidiBlockRT(block, 120.0, sr);
 			deck->processAudioBlockRT(nullptr, block, sr);
 		}
-		QVERIFY2(deck->tapeStopSpeed() > 0.9f,
-			qPrintable(QStringLiteral("Expected TapeStop speed recovery > 0.9, got %1").arg(deck->tapeStopSpeed())));
+		const float recoveredSpeed = deck->tapeStopSpeed();
+		Engine::audioEngine()->doneChangeInModel();
+		QVERIFY2(recoveredSpeed > 0.9f,
+			qPrintable(QStringLiteral("Expected TapeStop speed recovery > 0.9, got %1").arg(recoveredSpeed)));
 
 		// 2. Fill: engaging 16th-note stutter runs cleanly and modulates playback
 		deck->setMomentaryModifier(LoopMomentaryModifier::Fill, true);
