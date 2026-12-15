@@ -292,3 +292,54 @@ Press **`F11`** (or click **`Stage`**) to switch the Loop Deck into full-focus *
 ![OpenLoops Studio Loop Deck Stage Mode](images/loop_deck_stage.png)
 
 * Strips editing toolbars and expands the Phase Rings to **180 px** alongside a giant **`BAR · BEAT`** counter, BPM badge, **`NEXT: <STATE> >Xb`** quantized countdown, **`Click`** toggle, and a live off-RT **`Tuner`** (`A4 · +0¢`) reading directly from your audio input. Press **`F11`** or **`Esc`** to return to Studio Split view.
+
+---
+
+## Real-Time Elastic Audio Warping & Piecewise Warp Markers
+Open any audio clip in the **Audio Clip Editor** (double-click a `SampleClip` or right-click → **`Audio Tools...`**) to stretch and pitch-shift audio non-destructively in real time:
+
+![Elastic Audio Warp Markers Editor](images/warp-markers-editor.png)
+
+* **Enable Warp (`⚡ Warp`):** Toggle **`⚡ Warp`** in the Audio Clip Editor toolbar (or right-click any `SampleClip` → **`Toggle Real-Time Warp`**). Playback automatically syncs to project BPM changes using a lock-free, RTSan-verified WSOLA engine.
+* **Independent Pitch & BPM:** Adjust **Clip BPM**, **Pitch Semitones**, and **Fine Cents** without altering the underlying audio file on disk.
+* **Piecewise Warp Markers:** Click **`+ Markers`** to drop beat-aligned golden-amber warp flags along the waveform's beat ruler, or drag any flag left/right to tighten timing on individual hits or phrases (click **`Clear`** to reset). Every warp edit is wired into **Global Undo**.
+
+---
+
+## Collapsible Song Editor Folder / Bus Tracks
+Organize multi-track arrangements (Drums, Guitars, Synths, Vocals) into collapsible groups routed to shared Mixer buses:
+
+![Collapsible Song Editor Folder and Bus Tracks](images/folder-bus-tracks.png)
+
+* **Create & Group Tracks:** Click the **Add Folder / Bus Track** button on the Song Editor toolbar, or open any track's gear menu → **`Folder / Bus ▸ Move to New Folder Bus`** (or move into an existing folder).
+* **Automatic Bus Routing:** Adding a child track automatically routes its Mixer output to the Folder's dedicated **Bus Mixer Channel**, syncing **rename**, **Bus Volume**, **group Mute**, and **group Solo** (soloing a folder keeps its unmuted children audible; soloing a child keeps its parent bus channel open).
+* **Collapse & Overview:** Click **`▾` / `▸`** on the folder header to collapse/expand child tracks (and their automation sub-lanes). Translucent color-coded clip overview bars remain visible on the Folder row when collapsed, and grouped child tracks display a 4 px color-coded hierarchy stripe on the left.
+
+---
+
+## Piano Roll Scale Snap, Strum, Humanize & Velocity Ramp
+Modernized MIDI composition tools built directly into the Piano Roll:
+
+![Piano Roll Scale Snap and Velocity Ramp](images/pianoroll-scale-snap.png)
+
+* **Scale Highlighting & Scale Snap:** Choose a **Key** (e.g. `C`) and **Scale** (e.g. `Major`, `Minor`, `Dorian`, `Pentatonic`, etc.) to highlight in-scale rows with cyan tonic/root-row markers. Toggle the **`Snap`** pill next to the Scale dropdown to lock newly drawn notes, vertically dragged notes, hover preview, and chord-stamp voices (diatonic chords) to the active scale.
+* **Note Tools Menu (all wired into Global Undo):**
+  * **Snap to Scale:** Quantizes existing selected notes onto the active scale.
+  * **Strum Chords...:** Strums simultaneous chord notes **Up**, **Down**, or **Alternate** with adjustable tick spacing, velocity ramp, and aligned chord release.
+  * **Humanize... (`Shift+H`):** Adds subtle timing, velocity, and length variation.
+  * **Velocity Ramp... (`Shift+V`):** Applies linear, exponential, or logarithmic velocity ramps (plus 1-click **Crescendo** and **Decrescendo** presets).
+
+---
+
+## Bundled Chiptune CLAP Pack & Generic CLAP UI
+OpenLoops Studio bundles **`openloops-chiptune.clap`** (`123 KB`, zero external dependencies) out of the box alongside **OB-Xf** (488 factory `.fxp` patches), **Dexed** (32 DX7 cartridge voices), and **FluidMono** (General MIDI SoundFont):
+
+![Bundled Chiptune CLAP Pack with Upgraded Generic CLAP UI](images/chiptune-clap-ui.png)
+
+* **4 Classic 8-Bit Synths (27 Factory Presets via `CLAP_PRESET_DISCOVERY`):**
+  * **OpenLoops NES** (2A03 APU — includes all 5 original LMMS `Nescaline` presets + 3 starters)
+  * **OpenLoops FreeBoy** (Game Boy DMG PAPU — 6 presets)
+  * **OpenLoops SID** (Commodore 64 MOS 6581/8580 — includes all 6 original LMMS `SID` presets)
+  * **OpenLoops Sfxr** (DrPetter retro game SFX — all 7 classic presets)
+* **Upgraded Generic CLAP UI:** Any headless CLAP plugin automatically renders module-grouped section cards, **checkboxes** for boolean switches, **dropdown selectors** for stepped enums, and **rotary knobs**, alongside the searchable **`Presets ▾`** bar and 1-click **`Automate`** button.
+

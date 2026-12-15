@@ -8,6 +8,8 @@
 
 **OpenLoops Studio** is a lean, modernized, open-source pattern-based Digital Audio Workstation forked from [LMMS](https://lmms.io) (`master` / post-`1.3.0-alpha.2`).
 
+> **Quick Links:** [📖 **User Guide & Workflows**](docs/WORKFLOWS.md) · [🎛️ **Plugins & Bundled Synths**](docs/PLUGINS.md) · [🐍 **CLI & Python Scripting**](docs/CLI_AND_SCRIPTING.md) · [🧱 **Architecture & Testing**](docs/ARCHITECTURE.md) · [⬇️ **Download Linux Releases**](https://github.com/Guitlle/openloops/releases)
+
 ## Vision
 
 OpenLoops aims to be a fast, modern, scriptable open-source evolution of LMMS's pattern-based and Piano Roll workflow:
