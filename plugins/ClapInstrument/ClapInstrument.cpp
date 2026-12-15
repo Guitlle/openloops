@@ -13,6 +13,9 @@
 
 #include "ClapInstrument.h"
 
+#include <QCheckBox>
+#include <QComboBox>
+#include <QFrame>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -23,6 +26,8 @@
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QVBoxLayout>
+
+#include <cmath>
 
 #include "AudioEngine.h"
 #include "AutomationClip.h"
@@ -325,26 +330,182 @@ ClapInstrumentView::ClapInstrumentView(ClapInstrument* instrument, QWidget* pare
 		root->addWidget(m_embedHost, 0, Qt::AlignCenter);
 	}
 
-	// Automatable parameter knob grid (works for both headless and GUI plugins)
+	// Smart generic parameter UI: groups by CLAP module into section cards,
+	// rendering 0/1 stepped params as checkboxes, named stepped params as selectors,
+	// and continuous/numeric params as rotary knobs.
 	auto* scroll = new QScrollArea(this);
 	scroll->setWidgetResizable(true);
-	auto* gridHost = new QWidget(scroll);
-	auto* grid = new QGridLayout(gridHost);
-	grid->setSpacing(6);
+	scroll->setFrameShape(QFrame::NoFrame);
+
+	auto* sectionsHost = new QWidget(scroll);
+	auto* sectionsLayout = new QVBoxLayout(sectionsHost);
+	sectionsLayout->setContentsMargins(4, 4, 4, 4);
+	sectionsLayout->setSpacing(6);
 
 	const auto& params = instrument->paramBindings();
-	const int cols = 4;
-	const size_t maxDisplayed = std::min<size_t>(params.size(), 64);
+	const size_t maxDisplayed = std::min<size_t>(params.size(), 96);
+
+	// Preserve first-seen module order
+	std::vector<std::string> moduleOrder;
+	std::vector<std::vector<size_t>> moduleIndices;
 	for (size_t i = 0; i < maxDisplayed; ++i)
 	{
-		auto* knob = new Knob(KnobType::Bright26, gridHost);
-		knob->setModel(params[i].model.get());
-		knob->setLabel(QString::fromStdString(params[i].info.name));
-		knob->setHintText(QString::fromStdString(params[i].info.name) + ":", "");
-		grid->addWidget(knob, static_cast<int>(i / cols), static_cast<int>(i % cols));
+		if (params[i].info.isHidden()) { continue; }
+		const std::string& mod = params[i].info.module;
+		size_t slot = moduleOrder.size();
+		for (size_t m = 0; m < moduleOrder.size(); ++m)
+		{
+			if (moduleOrder[m] == mod) { slot = m; break; }
+		}
+		if (slot == moduleOrder.size())
+		{
+			moduleOrder.push_back(mod);
+			moduleIndices.emplace_back();
+		}
+		moduleIndices[slot].push_back(i);
 	}
 
-	scroll->setWidget(gridHost);
+	auto isEnumParam = [&](const ClapParamInfo& info, QStringList& outLabels) -> bool {
+		if (!inst || !info.isStepped()) { return false; }
+		const int lo = static_cast<int>(std::lround(info.minValue));
+		const int hi = static_cast<int>(std::lround(info.maxValue));
+		const int count = hi - lo + 1;
+		if (count < 2 || count > 8) { return false; }
+		if (lo == 0 && hi == 1)
+		{
+			// Distinguish true boolean ("Off"/"On") from named 2-way selector ("MOS 6581"/"MOS 8580")
+			const QString t0 = QString::fromStdString(inst->paramValueToText(info.id, 0.0)).trimmed();
+			const QString t1 = QString::fromStdString(inst->paramValueToText(info.id, 1.0)).trimmed();
+			if (t0.isEmpty() || t1.isEmpty()
+				|| t0.compare(QStringLiteral("Off"), Qt::CaseInsensitive) == 0
+				|| t1.compare(QStringLiteral("On"), Qt::CaseInsensitive) == 0
+				|| t0 == QStringLiteral("0"))
+			{
+				return false;
+			}
+		}
+		bool anyTextual = false;
+		outLabels.clear();
+		for (int v = lo; v <= hi; ++v)
+		{
+			const QString txt = QString::fromStdString(inst->paramValueToText(info.id, static_cast<double>(v))).trimmed();
+			if (txt.isEmpty()) { return false; }
+			bool okNum = false;
+			txt.toDouble(&okNum);
+			if (!okNum) { anyTextual = true; }
+			outLabels.append(txt);
+		}
+		return anyTextual;
+	};
+
+	const int cols = 4;
+	for (size_t m = 0; m < moduleOrder.size(); ++m)
+	{
+		const QString modName = QString::fromStdString(moduleOrder[m]);
+		auto* card = new QFrame(sectionsHost);
+		card->setStyleSheet(QStringLiteral(
+			"QFrame { background: #151c27; border: 1px solid #243247; border-radius: 5px; }"));
+		auto* cardLayout = new QVBoxLayout(card);
+		cardLayout->setContentsMargins(7, 5, 7, 6);
+		cardLayout->setSpacing(4);
+
+		if (!modName.isEmpty())
+		{
+			auto* hdr = new QLabel(modName.toUpper(), card);
+			hdr->setStyleSheet(QStringLiteral(
+				"QLabel { color: #38bdf8; font-size: 10px; font-weight: bold; letter-spacing: 0.6px; border: none; background: transparent; }"));
+			cardLayout->addWidget(hdr);
+		}
+
+		auto* grid = new QGridLayout();
+		grid->setHorizontalSpacing(8);
+		grid->setVerticalSpacing(6);
+
+		int cell = 0;
+		for (size_t idx : moduleIndices[m])
+		{
+			const auto& info = params[idx].info;
+			FloatModel* model = params[idx].model.get();
+			QString label = QString::fromStdString(info.name);
+			if (!modName.isEmpty() && label.startsWith(modName + QLatin1Char(' '), Qt::CaseInsensitive)
+				&& label.size() > modName.size() + 1)
+			{
+				label = label.mid(modName.size() + 1);
+			}
+
+			QStringList enumLabels;
+			const bool isEnum = isEnumParam(info, enumLabels);
+			const bool isBool = !isEnum && info.isStepped()
+				&& std::fabs(info.minValue - 0.0) < 1e-6
+				&& std::fabs(info.maxValue - 1.0) < 1e-6;
+
+			const int row = cell / cols;
+			const int col = cell % cols;
+			++cell;
+
+			if (isBool)
+			{
+				auto* cb = new QCheckBox(label, card);
+				cb->setChecked(model->value() >= 0.5f);
+				cb->setToolTip(QString::fromStdString(info.name));
+				cb->setStyleSheet(QStringLiteral(
+					"QCheckBox { color: #cbd5e1; font-size: 10px; spacing: 5px; border: none; background: transparent; }"
+					"QCheckBox::indicator { width: 13px; height: 13px; border-radius: 3px; border: 1px solid #475569; background: #0f172a; }"
+					"QCheckBox::indicator:checked { background: #38bdf8; border-color: #7dd3fc; }"));
+				connect(cb, &QCheckBox::toggled, this, [model](bool checked) {
+					model->setValue(checked ? 1.0f : 0.0f);
+				});
+				connect(model, &FloatModel::dataChanged, cb, [cb, model]() {
+					QSignalBlocker b(cb);
+					cb->setChecked(model->value() >= 0.5f);
+				});
+				grid->addWidget(cb, row, col, Qt::AlignLeft | Qt::AlignVCenter);
+			}
+			else if (isEnum)
+			{
+				auto* box = new QWidget(card);
+				box->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
+				auto* vbox = new QVBoxLayout(box);
+				vbox->setContentsMargins(0, 0, 0, 0);
+				vbox->setSpacing(2);
+				auto* lbl = new QLabel(label, box);
+				lbl->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 9px; border: none; background: transparent;"));
+				auto* combo = new QComboBox(box);
+				combo->addItems(enumLabels);
+				const int lo = static_cast<int>(std::lround(info.minValue));
+				const int initIdx = std::clamp(static_cast<int>(std::lround(model->value())) - lo, 0, static_cast<int>(enumLabels.size()) - 1);
+				combo->setCurrentIndex(initIdx);
+				combo->setStyleSheet(QStringLiteral(
+					"QComboBox { background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 3px; "
+					"font-size: 10px; padding: 1px 4px; min-height: 18px; }"));
+				connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [model, lo](int i) {
+					model->setValue(static_cast<float>(lo + i));
+				});
+				connect(model, &FloatModel::dataChanged, combo, [combo, model, lo, count = enumLabels.size()]() {
+					QSignalBlocker b(combo);
+					const int idx = std::clamp(static_cast<int>(std::lround(model->value())) - lo, 0, static_cast<int>(count) - 1);
+					combo->setCurrentIndex(idx);
+				});
+				vbox->addWidget(lbl);
+				vbox->addWidget(combo);
+				grid->addWidget(box, row, col, Qt::AlignVCenter);
+			}
+			else
+			{
+				auto* knob = new Knob(KnobType::Bright26, card);
+				knob->setModel(model);
+				knob->setLabel(label);
+				knob->setHintText(QString::fromStdString(info.name) + QStringLiteral(":"), QString());
+				grid->addWidget(knob, row, col, Qt::AlignCenter);
+			}
+		}
+
+		cardLayout->addLayout(grid);
+		sectionsLayout->addWidget(card);
+	}
+
+	sectionsLayout->addStretch(1);
+	scroll->setWidget(sectionsHost);
 	m_paramsScroll = scroll;
 	root->addWidget(scroll, 1);
 }

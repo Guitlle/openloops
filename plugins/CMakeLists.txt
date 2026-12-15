@@ -21,3 +21,6 @@ include_directories(SYSTEM
 FOREACH(PLUGIN ${PLUGIN_LIST})
 	ADD_SUBDIRECTORY(${PLUGIN})
 ENDFOREACH()
+
+# Bundled zero-dependency CLAP chiptune pack (NES, FreeBoy, SID, Sfxr)
+ADD_SUBDIRECTORY(OpenLoopsChiptune)

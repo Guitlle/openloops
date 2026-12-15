@@ -85,6 +85,7 @@ QStringList ClapManager::defaultSearchPaths()
 	{
 		const QString appDir = QCoreApplication::applicationDirPath();
 		const QStringList bundledDirs{
+			appDir + QStringLiteral("/share/openloops/clap"),
 			appDir + QStringLiteral("/../share/openloops/clap"),
 			appDir + QStringLiteral("/../share/lmms/openloops/clap"),
 		};
