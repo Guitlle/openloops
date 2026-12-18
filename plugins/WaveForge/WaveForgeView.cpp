@@ -26,6 +26,7 @@
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLinearGradient>
 #include <QMenu>
@@ -51,7 +52,7 @@ namespace
 {
 
 constexpr int kWaveForgeUiWidth = 840;
-constexpr int kWaveForgeUiHeight = 412;
+constexpr int kWaveForgeUiHeight = 478;
 
 void configureComboNoScroll(QComboBox* cb)
 {
@@ -96,7 +97,11 @@ QStringList modSourceNames()
 		QStringLiteral("Vel"),
 		QStringLiteral("Key"),
 		QStringLiteral("ModWh"),
-		QStringLiteral("AT")
+		QStringLiteral("AT"),
+		QStringLiteral("Mac 1"),
+		QStringLiteral("Mac 2"),
+		QStringLiteral("Mac 3"),
+		QStringLiteral("Mac 4")
 	};
 }
 
@@ -1644,10 +1649,185 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 
 	root->addLayout(lowerRow);
 
+	// =========================================================================
+	// 4. Bottom Performance Bar: 4 Named Macros | Voice/Glide/PB | Microtuning (.scl)
+	// =========================================================================
+	auto* perfCard = new QFrame(this);
+	perfCard->setObjectName(QStringLiteral("WFCard"));
+	perfCard->setFixedHeight(62);
+	auto* perfRow = new QHBoxLayout(perfCard);
+	perfRow->setContentsMargins(8, 4, 8, 4);
+	perfRow->setSpacing(8);
+
+	// ---- Section A: 4 Named Performance Macros ----
+	auto* macLbl = new QLabel(tr("MACROS"), perfCard);
+	macLbl->setStyleSheet(QStringLiteral("color: #f59e0b; font-size: 9px; font-weight: bold; letter-spacing: 0.6px;"));
+	perfRow->addWidget(macLbl);
+
+	for (int k = 0; k < WaveForgeInstrument::kMacroCount; ++k)
+	{
+		auto* col = new QVBoxLayout();
+		col->setContentsMargins(0, 0, 0, 0);
+		col->setSpacing(1);
+
+		auto* knobRow = new QHBoxLayout();
+		knobRow->setContentsMargins(0, 0, 0, 0);
+		knobRow->addStretch(1);
+		auto* mk = new Knob(KnobType::Bright26, QString(), perfCard);
+		mk->setModel(&inst->macroModel(k));
+		mk->setHintText(inst->macroName(k) + QStringLiteral(":"), QString());
+		knobRow->addWidget(mk);
+		knobRow->addStretch(1);
+		col->addLayout(knobRow);
+		m_macroKnobs[static_cast<size_t>(k)] = mk;
+
+		auto* nameBtn = new QPushButton(inst->macroName(k), perfCard);
+		nameBtn->setFixedSize(62, 16);
+		nameBtn->setCursor(Qt::PointingHandCursor);
+		nameBtn->setToolTip(tr("Click to rename Macro %1 (assign in MOD MATRIX as Mac %1)").arg(k + 1));
+		nameBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { background: transparent; color: #cbd5e1; border: none; padding: 0px; font-size: 9px; font-weight: bold; }"
+			"QPushButton:hover { color: #fbbf24; background: #1e2736; border-radius: 3px; }"));
+		connect(nameBtn, &QPushButton::clicked, this, [this, k]() { renameMacro(k); });
+		col->addWidget(nameBtn, 0, Qt::AlignHCenter);
+		m_macroNameBtns[static_cast<size_t>(k)] = nameBtn;
+
+		perfRow->addLayout(col);
+	}
+
+	auto makeVDivider = [&]() {
+		auto* div = new QFrame(perfCard);
+		div->setFrameShape(QFrame::VLine);
+		div->setStyleSheet(QStringLiteral("color: #263245;"));
+		return div;
+	};
+	perfRow->addWidget(makeVDivider());
+
+	// ---- Section B: Voice Mode (Poly/Mono/Legato), Glide & Pitch Bend Range ----
+	auto* voiceCol = new QVBoxLayout();
+	voiceCol->setContentsMargins(0, 0, 0, 0);
+	voiceCol->setSpacing(3);
+
+	auto* voiceTop = new QHBoxLayout();
+	voiceTop->setSpacing(4);
+	auto* vLbl = new QLabel(tr("VOICE"), perfCard);
+	vLbl->setStyleSheet(QStringLiteral("color: #38bdf8; font-size: 9px; font-weight: bold; letter-spacing: 0.6px;"));
+	voiceTop->addWidget(vLbl);
+
+	m_voiceModeCombo = new QComboBox(perfCard);
+	configureComboNoScroll(m_voiceModeCombo);
+	m_voiceModeCombo->addItems({tr("Poly"), tr("Mono"), tr("Legato")});
+	m_voiceModeCombo->setFixedWidth(64);
+	connect(m_voiceModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+		if (m_inst) { m_inst->voiceModeModel().setValue(idx); }
+	});
+	voiceTop->addWidget(m_voiceModeCombo);
+
+	m_glideAlwaysBtn = new QPushButton(tr("ALW"), perfCard);
+	m_glideAlwaysBtn->setCheckable(true);
+	m_glideAlwaysBtn->setFixedSize(36, 19);
+	m_glideAlwaysBtn->setToolTip(tr("Always Glide (OFF = glide only on overlapping Legato notes)"));
+	connect(m_glideAlwaysBtn, &QPushButton::toggled, this, [this](bool on) {
+		if (m_inst) { m_inst->glideAlwaysModel().setValue(on); }
+	});
+	voiceTop->addWidget(m_glideAlwaysBtn);
+	voiceCol->addLayout(voiceTop);
+
+	auto* voiceBot = new QHBoxLayout();
+	voiceBot->setSpacing(4);
+	auto* pbLbl = new QLabel(tr("BEND"), perfCard);
+	pbLbl->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 9px; font-weight: bold;"));
+	voiceBot->addWidget(pbLbl);
+
+	m_pbRangeCombo = new QComboBox(perfCard);
+	configureComboNoScroll(m_pbRangeCombo);
+	static constexpr int kPbRanges[7] = {1, 2, 3, 5, 7, 12, 24};
+	for (int r : kPbRanges)
+	{
+		m_pbRangeCombo->addItem(QStringLiteral("±%1 st").arg(r), r);
+	}
+	m_pbRangeCombo->setFixedWidth(62);
+	m_pbRangeCombo->setToolTip(tr("MIDI Pitch Wheel bend range in semitones"));
+	connect(m_pbRangeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+		if (!m_inst || !m_pbRangeCombo || idx < 0) { return; }
+		m_inst->pitchBendRangeModel().setValue(m_pbRangeCombo->itemData(idx).toInt());
+	});
+	voiceBot->addWidget(m_pbRangeCombo);
+	voiceBot->addStretch(1);
+	voiceCol->addLayout(voiceBot);
+
+	perfRow->addLayout(voiceCol);
+
+	auto* glideKnobBox = new QHBoxLayout();
+	glideKnobBox->setContentsMargins(0, 0, 0, 0);
+	makeKnob(perfCard, glideKnobBox, inst->glideMsModel(), tr("GLIDE"), QStringLiteral(" ms"));
+	perfRow->addLayout(glideKnobBox);
+
+	perfRow->addWidget(makeVDivider());
+
+	// ---- Section C: Microtuning (Built-in Scales + Scala .scl Loader) ----
+	auto* tuneCol = new QVBoxLayout();
+	tuneCol->setContentsMargins(0, 0, 0, 0);
+	tuneCol->setSpacing(3);
+
+	auto* tuneTop = new QHBoxLayout();
+	tuneTop->setSpacing(4);
+	auto* tLbl = new QLabel(tr("TUNING"), perfCard);
+	tLbl->setStyleSheet(QStringLiteral("color: #10b981; font-size: 9px; font-weight: bold; letter-spacing: 0.6px;"));
+	tuneTop->addWidget(tLbl);
+
+	m_tuningCombo = new QComboBox(perfCard);
+	configureComboNoScroll(m_tuningCombo);
+	m_tuningCombo->addItems(WaveForgeInstrument::tuningPresetNames());
+	m_tuningCombo->setMinimumWidth(92);
+	m_tuningCombo->setToolTip(tr("Select equal temperament, Just Intonation, EDO, Bohlen-Pierce, or Custom Scala .scl"));
+	connect(m_tuningCombo, qOverload<int>(&QComboBox::activated), this, [this](int idx) {
+		if (!m_inst) { return; }
+		if (idx == WaveForgeInstrument::kBuiltinTuningCount && m_inst->customScalaName().isEmpty())
+		{
+			openScalaFileDialog();
+		}
+		else
+		{
+			m_inst->tuningModeModel().setValue(idx);
+		}
+	});
+	tuneTop->addWidget(m_tuningCombo, 1);
+	tuneCol->addLayout(tuneTop);
+
+	auto* tuneBot = new QHBoxLayout();
+	tuneBot->setSpacing(4);
+	auto* rootLbl = new QLabel(tr("ROOT"), perfCard);
+	rootLbl->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 9px; font-weight: bold;"));
+	tuneBot->addWidget(rootLbl);
+
+	m_tuningRootCombo = new QComboBox(perfCard);
+	configureComboNoScroll(m_tuningRootCombo);
+	m_tuningRootCombo->addItems({"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"});
+	m_tuningRootCombo->setFixedWidth(48);
+	m_tuningRootCombo->setToolTip(tr("Root key (1/1 tonic anchor) for microtuning scale"));
+	connect(m_tuningRootCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+		if (m_inst) { m_inst->tuningRootModel().setValue(idx); }
+	});
+	tuneBot->addWidget(m_tuningRootCombo);
+
+	m_loadSclBtn = new QPushButton(tr("Load .scl"), perfCard);
+	m_loadSclBtn->setFixedHeight(19);
+	m_loadSclBtn->setToolTip(tr("Load a Scala (.scl) microtuning scale file (embedded cleanly into .xpf/.olp)"));
+	connect(m_loadSclBtn, &QPushButton::clicked, this, &WaveForgeView::openScalaFileDialog);
+	tuneBot->addWidget(m_loadSclBtn, 1);
+	tuneCol->addLayout(tuneBot);
+
+	perfRow->addLayout(tuneCol, 1);
+
+	root->addWidget(perfCard);
+
 	if (m_inst)
 	{
 		connect(m_inst, &WaveForgeInstrument::wavetableChanged, this, &WaveForgeView::syncFromModels);
 		connect(m_inst, &WaveForgeInstrument::patchMutated, this, &WaveForgeView::syncFromModels);
+		connect(m_inst, &WaveForgeInstrument::macroNamesChanged, this, &WaveForgeView::syncFromModels);
+		connect(m_inst, &WaveForgeInstrument::tuningChanged, this, &WaveForgeView::syncFromModels);
 	}
 	syncFromModels();
 
@@ -1694,6 +1874,38 @@ void WaveForgeView::openTransientFileDialog()
 	{
 		m_inst->loadTransientFile(file);
 		syncFromModels();
+	}
+}
+
+void WaveForgeView::openScalaFileDialog()
+{
+	if (!m_inst) { return; }
+	const QString file = QFileDialog::getOpenFileName(
+		this,
+		tr("Load Scala Microtuning (.scl)"),
+		QString(),
+		tr("Scala Tuning Files (*.scl);;All Files (*)"));
+	if (!file.isEmpty())
+	{
+		m_inst->loadScalaFile(file);
+		syncFromModels();
+	}
+}
+
+void WaveForgeView::renameMacro(int idx)
+{
+	if (!m_inst) { return; }
+	bool ok = false;
+	const QString next = QInputDialog::getText(
+		this,
+		tr("Rename Macro %1").arg(idx + 1),
+		tr("Short label (up to 12 chars):"),
+		QLineEdit::Normal,
+		m_inst->macroName(idx),
+		&ok);
+	if (ok)
+	{
+		m_inst->setMacroName(idx, next);
 	}
 }
 
@@ -1784,9 +1996,39 @@ void WaveForgeView::syncFromModels()
 		if (m_lfoHzKnobs[static_cast<size_t>(l)]) { m_lfoHzKnobs[static_cast<size_t>(l)]->setVisible(!sync); }
 	}
 
+	// Sync 4 Named Macro labels & Mod Matrix source combo labels
+	for (int k = 0; k < WaveForgeInstrument::kMacroCount; ++k)
+	{
+		const QString nm = m_inst->macroName(k);
+		if (auto* btn = m_macroNameBtns[static_cast<size_t>(k)])
+		{
+			btn->setText(nm.left(9));
+		}
+		if (auto* kn = m_macroKnobs[static_cast<size_t>(k)])
+		{
+			kn->setHintText(nm + QStringLiteral(":"), QString());
+		}
+	}
+
 	for (int m = 0; m < WaveForgeInstrument::kModSlots; ++m)
 	{
-		syncCombo(m_modSrcCombos[static_cast<size_t>(m)], m_inst->modSrcModel(m).value());
+		if (auto* cb = m_modSrcCombos[static_cast<size_t>(m)])
+		{
+			QSignalBlocker b(cb);
+			for (int k = 0; k < WaveForgeInstrument::kMacroCount; ++k)
+			{
+				const int itemIdx = 10 + k;
+				if (itemIdx < cb->count())
+				{
+					const QString nm = m_inst->macroName(k);
+					cb->setItemText(itemIdx,
+						nm.startsWith(QStringLiteral("MACRO "), Qt::CaseInsensitive)
+							? QStringLiteral("Mac %1").arg(k + 1)
+							: nm.left(7));
+				}
+			}
+			cb->setCurrentIndex(std::clamp(m_inst->modSrcModel(m).value(), 0, std::max(0, cb->count() - 1)));
+		}
 		syncCombo(m_modDstCombos[static_cast<size_t>(m)], m_inst->modDstModel(m).value());
 		const int pct = static_cast<int>(std::lround(m_inst->modAmtModel(m).value() * 100.0f));
 		if (auto* sl = m_modAmtSliders[static_cast<size_t>(m)])
@@ -1798,6 +2040,30 @@ void WaveForgeView::syncFromModels()
 		{
 			lbl->setText(QStringLiteral("%1%2").arg(pct > 0 ? "+" : "").arg(pct));
 		}
+	}
+
+	// Sync Voice Mode, Glide Always, PB Range, and Microtuning
+	syncCombo(m_voiceModeCombo, m_inst->voiceModeModel().value());
+	syncBtn(m_glideAlwaysBtn, m_inst->glideAlwaysModel().value());
+	syncComboData(m_pbRangeCombo, m_inst->pitchBendRangeModel().value());
+	syncCombo(m_tuningRootCombo, m_inst->tuningRootModel().value());
+	if (m_tuningCombo)
+	{
+		QSignalBlocker b(m_tuningCombo);
+		const QString customNm = m_inst->customScalaName();
+		const int customIdx = WaveForgeInstrument::kBuiltinTuningCount;
+		if (customIdx < m_tuningCombo->count())
+		{
+			m_tuningCombo->setItemText(customIdx, customNm.isEmpty() ? tr("Custom .scl") : customNm.left(14));
+		}
+		m_tuningCombo->setCurrentIndex(std::clamp(m_inst->tuningModeModel().value(), 0, m_tuningCombo->count() - 1));
+	}
+	if (m_loadSclBtn)
+	{
+		const QString desc = m_inst->customScalaDesc();
+		m_loadSclBtn->setToolTip(desc.isEmpty()
+			? tr("Load a Scala (.scl) microtuning scale file (embedded cleanly into .xpf/.olp)")
+			: tr("Loaded Scala: %1 (click to load another .scl)").arg(desc));
 	}
 
 	syncCombo(m_seqRateCombo, m_inst->wseqRateModel().value());

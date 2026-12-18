@@ -21,6 +21,7 @@
 #include <QDir>
 #include <QDomDocument>
 #include <QDomElement>
+#include <QFile>
 #include <QFileInfo>
 #include <QMutexLocker>
 
@@ -49,7 +50,7 @@ Plugin::Descriptor PLUGIN_EXPORT waveforge_plugin_descriptor = {
 	LMMS_STRINGIFY(PLUGIN_NAME),
 	"WaveForge",
 	QT_TRANSLATE_NOOP("PluginBrowser",
-		"Dual-Oscillator Wavetable Synth with 3 Curved Envs, 2 Per-Voice LFOs, Mod Matrix, 10 Warp Modes, ZDF/Formant/Comb Filters, 2D Morph Pad, Wave Sequencer, Harmonic Editor & Live Audio Forge"),
+		"Dual-Oscillator Wavetable Synth with 4 Named Macros, Mono/Legato/Glide, Scala Microtuning, 3 Curved Envs, 2 Per-Voice LFOs, Mod Matrix, 10 Warp Modes, ZDF/Formant/Comb Filters, 2D Morph Pad, Wave Sequencer, Harmonic Editor & Live Audio Forge"),
 	"OpenLoops Studio Contributors",
 	0x0100,
 	Plugin::Type::Instrument,
@@ -113,6 +114,21 @@ QStringList WaveForgeInstrument::factoryBankNames()
 		tr("FM Glass"),
 		tr("Acid Growl"),
 		tr("Chiptune Retro")
+	};
+}
+
+QStringList WaveForgeInstrument::tuningPresetNames()
+{
+	return {
+		tr("12-TET"),
+		tr("Just 5-Lim"),
+		tr("Pythag"),
+		tr("Meantone"),
+		tr("19-EDO"),
+		tr("24-EDO"),
+		tr("31-EDO"),
+		tr("Bohlen-P"),
+		tr("Custom .scl")
 	};
 }
 
@@ -217,6 +233,12 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	, m_env3Sustain(0.0f, 0.0f, 1.0f, 0.005f, this, tr("Env 3 Sustain"))
 	, m_env3Release(0.15f, 0.005f, 8.0f, 0.005f, this, tr("Env 3 Release"))
 	, m_env3Curve(0.35f, -1.0f, 1.0f, 0.01f, this, tr("Env 3 Curve"))
+	, m_voiceMode(0, 0, 2, this, tr("Voice Mode"))
+	, m_glideMs(0.0f, 0.0f, 1000.0f, 1.0f, this, tr("Glide Time"))
+	, m_glideAlways(false, this, tr("Glide Always"))
+	, m_pitchBendRange(2, 1, 24, this, tr("Pitch Bend Range"))
+	, m_tuningMode(0, 0, kBuiltinTuningCount, this, tr("Microtuning Scale"))
+	, m_tuningRoot(0, 0, 11, this, tr("Microtuning Root"))
 	, m_masterGain(0.0f, -24.0f, 12.0f, 0.1f, this, tr("Master Gain"))
 {
 	m_filterCutoff.setScaleLogarithmic(true);
@@ -229,6 +251,7 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	m_env3Attack.setScaleLogarithmic(true);
 	m_env3Decay.setScaleLogarithmic(true);
 	m_env3Release.setScaleLogarithmic(true);
+	m_glideMs.setScaleLogarithmic(true);
 
 	// Default harmonic editor profiles (warm saw for A, hollow odd-harmonic for B)
 	for (int h = 0; h < kHarmonics; ++h)
@@ -310,6 +333,13 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	m_env3Sustain.setObjectName(QStringLiteral("env3_sustain"));
 	m_env3Release.setObjectName(QStringLiteral("env3_release"));
 	m_env3Curve.setObjectName(QStringLiteral("env3_curve"));
+
+	m_voiceMode.setObjectName(QStringLiteral("voice_mode"));
+	m_glideMs.setObjectName(QStringLiteral("glide_ms"));
+	m_glideAlways.setObjectName(QStringLiteral("glide_always"));
+	m_pitchBendRange.setObjectName(QStringLiteral("pitch_bend_range"));
+	m_tuningMode.setObjectName(QStringLiteral("tuning_mode"));
+	m_tuningRoot.setObjectName(QStringLiteral("tuning_root"));
 	m_masterGain.setObjectName(QStringLiteral("master_gain"));
 
 	static constexpr float kDefaultWave[kSeqSteps] = {0.10f, 0.35f, 0.72f, 0.45f, 0.92f, 0.62f, 0.28f, 0.80f};
@@ -350,7 +380,7 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 
 	for (int m = 0; m < kModSlots; ++m)
 	{
-		m_modSrc[static_cast<size_t>(m)] = std::make_unique<IntModel>(0, 0, 9, this, tr("Mod %1 Source").arg(m + 1));
+		m_modSrc[static_cast<size_t>(m)] = std::make_unique<IntModel>(0, 0, 13, this, tr("Mod %1 Source").arg(m + 1));
 		m_modSrc[static_cast<size_t>(m)]->setObjectName(QStringLiteral("mod_src_%1").arg(m));
 
 		m_modDst[static_cast<size_t>(m)] = std::make_unique<IntModel>(0, 0, 17, this, tr("Mod %1 Dest").arg(m + 1));
@@ -360,11 +390,22 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 		m_modAmt[static_cast<size_t>(m)]->setObjectName(QStringLiteral("mod_amt_%1").arg(m));
 	}
 
+	for (int k = 0; k < kMacroCount; ++k)
+	{
+		m_macroNames[static_cast<size_t>(k)] = QStringLiteral("MACRO %1").arg(k + 1);
+		m_macros[static_cast<size_t>(k)] = std::make_unique<FloatModel>(
+			0.0f, 0.0f, 1.0f, 0.005f, this, tr("Macro %1").arg(k + 1));
+		m_macros[static_cast<size_t>(k)]->setObjectName(QStringLiteral("macro_%1").arg(k));
+	}
+
 	connect(&m_oscABank, &IntModel::dataChanged, this, [this]() { refreshBankPointer(0); });
 	connect(&m_oscBBank, &IntModel::dataChanged, this, [this]() { refreshBankPointer(1); });
+	connect(&m_tuningMode, &IntModel::dataChanged, this, [this]() { refreshTuningTable(); });
+	connect(&m_tuningRoot, &IntModel::dataChanged, this, [this]() { refreshTuningTable(); });
 
 	refreshBankPointer(0);
 	refreshBankPointer(1);
+	refreshTuningTable();
 
 	if (instrumentTrack && Engine::audioEngine())
 	{
@@ -431,6 +472,98 @@ IntModel& WaveForgeInstrument::modDstModel(int slot)
 FloatModel& WaveForgeInstrument::modAmtModel(int slot)
 {
 	return *m_modAmt[static_cast<size_t>(std::clamp(slot, 0, kModSlots - 1))];
+}
+
+FloatModel& WaveForgeInstrument::macroModel(int idx)
+{
+	return *m_macros[static_cast<size_t>(std::clamp(idx, 0, kMacroCount - 1))];
+}
+
+QString WaveForgeInstrument::macroName(int idx) const
+{
+	return m_macroNames[static_cast<size_t>(std::clamp(idx, 0, kMacroCount - 1))];
+}
+
+void WaveForgeInstrument::setMacroName(int idx, const QString& name)
+{
+	const int i = std::clamp(idx, 0, kMacroCount - 1);
+	const QString trimmed = name.trimmed().left(12);
+	m_macroNames[static_cast<size_t>(i)] = trimmed.isEmpty()
+		? QStringLiteral("MACRO %1").arg(i + 1)
+		: trimmed;
+	m_macros[static_cast<size_t>(i)]->setDisplayName(m_macroNames[static_cast<size_t>(i)]);
+	emit macroNamesChanged();
+}
+
+void WaveForgeInstrument::refreshTuningTable()
+{
+	auto tbl = std::make_shared<WaveForgeTuningTable>();
+	const int mode = std::clamp(m_tuningMode.value(), 0, kBuiltinTuningCount);
+	const int root = std::clamp(m_tuningRoot.value(), 0, 11);
+	if (mode == kBuiltinTuningCount && !m_customSclText.isEmpty())
+	{
+		std::string desc;
+		if (!WaveForgeTuningBuilder::parseScl(m_customSclText.toStdString(), root, *tbl, &desc))
+		{
+			WaveForgeTuningBuilder::fillEqualTemperament(*tbl);
+		}
+	}
+	else
+	{
+		WaveForgeTuningBuilder::buildBuiltin(mode, root, *tbl);
+	}
+	const WaveForgeTuningTable* rawPtr = tbl.get();
+	{
+		QMutexLocker lock(&m_retainMutex);
+		m_retainedTunings.push_back(tbl);
+	}
+	m_currentTuning = std::move(tbl);
+	m_activeTuning.store(rawPtr, std::memory_order_release);
+	emit tuningChanged();
+}
+
+bool WaveForgeInstrument::loadScalaText(const QString& sclText, const QString& label)
+{
+	if (sclText.trimmed().isEmpty()) { return false; }
+	auto tbl = std::make_shared<WaveForgeTuningTable>();
+	const int root = std::clamp(m_tuningRoot.value(), 0, 11);
+	std::string desc;
+	if (!WaveForgeTuningBuilder::parseScl(sclText.toStdString(), root, *tbl, &desc))
+	{
+		return false;
+	}
+	m_customSclText = sclText;
+	m_customSclDesc = QString::fromStdString(desc).trimmed();
+	m_customSclName = !label.trimmed().isEmpty()
+		? label.trimmed()
+		: (!m_customSclDesc.isEmpty() ? m_customSclDesc.left(24) : tr("Custom .scl"));
+
+	const WaveForgeTuningTable* rawPtr = tbl.get();
+	{
+		QMutexLocker lock(&m_retainMutex);
+		m_retainedTunings.push_back(tbl);
+	}
+	m_currentTuning = std::move(tbl);
+	m_activeTuning.store(rawPtr, std::memory_order_release);
+	if (m_tuningMode.value() != kBuiltinTuningCount)
+	{
+		m_tuningMode.setValue(kBuiltinTuningCount);
+	}
+	else
+	{
+		emit tuningChanged();
+	}
+	return true;
+}
+
+bool WaveForgeInstrument::loadScalaFile(const QString& filePath)
+{
+	if (filePath.isEmpty()) { return false; }
+	const QString absPath = PathUtil::toAbsolute(filePath);
+	QFile f(absPath);
+	if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) { return false; }
+	const QString text = QString::fromUtf8(f.readAll());
+	return loadScalaText(text, QFileInfo(absPath).completeBaseName());
 }
 
 void WaveForgeInstrument::refreshBankPointer(int oscSlot)
@@ -739,12 +872,32 @@ void WaveForgeInstrument::pushEvent(const NoteEvent& ev) noexcept
 	m_eventHead.store(next, std::memory_order_release);
 }
 
+float WaveForgeInstrument::resolveNoteFrequency(NotePlayHandle* n) const noexcept
+{
+	if (!n) { return 220.0f; }
+	float freq = n->unpitchedFrequency();
+	if (freq <= 1.0f || !std::isfinite(freq))
+	{
+		freq = n->frequency();
+	}
+	if (const auto* tbl = m_activeTuning.load(std::memory_order_acquire); tbl && tbl->enabled)
+	{
+		const int midiKey = std::clamp(n->key(), 0, 127);
+		const float etFreq = 440.0f * std::exp2(static_cast<float>(midiKey - 69) / 12.0f);
+		const float detuneRatio = (etFreq > 1.0f && freq > 1.0f) ? (freq / etFreq) : 1.0f;
+		freq = tbl->keyFreqHz[static_cast<size_t>(midiKey)] * detuneRatio;
+	}
+	return freq;
+}
+
 void WaveForgeInstrument::playNote(NotePlayHandle* n, SampleFrame*)
 {
 	if (!n || n->isMasterNote() || (n->hasParent() && n->isReleased()))
 	{
 		return;
 	}
+
+	const float noteFreq = resolveNoteFrequency(n);
 
 	if (!n->m_pluginData)
 	{
@@ -755,7 +908,7 @@ void WaveForgeInstrument::playNote(NotePlayHandle* n, SampleFrame*)
 
 		const float vel = std::clamp(static_cast<float>(n->getVolume()) / 100.0f, 0.02f, 1.0f);
 		const float pan = std::clamp(static_cast<float>(n->getPanning()) / 100.0f, -1.0f, 1.0f);
-		pushEvent(NoteEvent{EventType::NoteOn, tag, n->frequency(), vel, pan});
+		pushEvent(NoteEvent{EventType::NoteOn, tag, noteFreq, vel, pan});
 		return;
 	}
 
@@ -767,11 +920,11 @@ void WaveForgeInstrument::playNote(NotePlayHandle* n, SampleFrame*)
 		&& (!n->instrumentTrack() || !n->instrumentTrack()->isSustainPedalPressed()))
 	{
 		n->m_pluginData = reinterpret_cast<void*>(raw | kReleasedTagBit);
-		pushEvent(NoteEvent{EventType::NoteOff, tag, n->frequency(), 0.0f, 0.0f});
+		pushEvent(NoteEvent{EventType::NoteOff, tag, noteFreq, 0.0f, 0.0f});
 	}
 	else if (!alreadyReleased)
 	{
-		pushEvent(NoteEvent{EventType::Pitch, tag, n->frequency(), 0.0f, 0.0f});
+		pushEvent(NoteEvent{EventType::Pitch, tag, noteFreq, 0.0f, 0.0f});
 	}
 }
 
@@ -851,8 +1004,10 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 		}
 	}
 
-	// Sync Phase Random before draining NoteOn events so the very first note obeys Phase Random = 0%
+	// Sync Phase Random & Voice/Glide config before draining NoteOn events
 	m_dsp.setUnisonPhaseRandom(m_oscAPhaseRand.value(), m_oscBPhaseRand.value());
+	const auto voiceMode = static_cast<WaveForgeVoiceMode>(std::clamp(m_voiceMode.value(), 0, 2));
+	m_dsp.setVoiceConfig(voiceMode, m_glideMs.value(), m_glideAlways.value());
 
 	// Drain lock-free note events
 	size_t tail = m_eventTail.load(std::memory_order_relaxed);
@@ -969,17 +1124,27 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	for (int m = 0; m < kModSlots; ++m)
 	{
 		auto& slot = p.modMatrix[static_cast<size_t>(m)];
-		slot.source = static_cast<WaveForgeModSource>(std::clamp(m_modSrc[static_cast<size_t>(m)]->value(), 0, 9));
+		slot.source = static_cast<WaveForgeModSource>(std::clamp(m_modSrc[static_cast<size_t>(m)]->value(), 0, 13));
 		slot.dest = static_cast<WaveForgeModDest>(std::clamp(m_modDst[static_cast<size_t>(m)]->value(), 0, 17));
 		slot.amount = m_modAmt[static_cast<size_t>(m)]->value();
 	}
+
+	for (int k = 0; k < kMacroCount; ++k)
+	{
+		p.macros[static_cast<size_t>(k)] = m_macros[static_cast<size_t>(k)]->value();
+	}
+	p.voiceMode = voiceMode;
+	p.glideMs = m_glideMs.value();
+	p.glideAlways = m_glideAlways.value();
 
 	p.modWheel = m_midiModWheel.load(std::memory_order_relaxed);
 	p.aftertouch = m_midiAftertouch.load(std::memory_order_relaxed);
 	p.masterGainDb = m_masterGain.value();
 	if (instrumentTrack())
 	{
-		p.pitchBendSemis = instrumentTrack()->pitchModel()->value() * 0.01f;
+		const float maxCents = std::max(1.0f, instrumentTrack()->pitchModel()->maxValue());
+		const float normBend = std::clamp(instrumentTrack()->pitchModel()->value() / maxCents, -1.0f, 1.0f);
+		p.pitchBendSemis = normBend * static_cast<float>(std::clamp(m_pitchBendRange.value(), 1, 24));
 	}
 
 	m_dsp.render(workingBuffer, static_cast<int>(frames), sr, bpm, p);
@@ -1114,6 +1279,18 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 		m_modAmt[static_cast<size_t>(m)]->saveSettings(doc, el, QStringLiteral("mod_amt_%1").arg(m));
 	}
 
+	for (int k = 0; k < kMacroCount; ++k)
+	{
+		m_macros[static_cast<size_t>(k)]->saveSettings(doc, el, QStringLiteral("macro_%1").arg(k));
+		el.setAttribute(QStringLiteral("macro_name_%1").arg(k), m_macroNames[static_cast<size_t>(k)]);
+	}
+	m_voiceMode.saveSettings(doc, el, "voice_mode");
+	m_glideMs.saveSettings(doc, el, "glide_ms");
+	m_glideAlways.saveSettings(doc, el, "glide_always");
+	m_pitchBendRange.saveSettings(doc, el, "pitch_bend_range");
+	m_tuningMode.saveSettings(doc, el, "tuning_mode");
+	m_tuningRoot.saveSettings(doc, el, "tuning_root");
+
 	m_masterGain.saveSettings(doc, el, "master_gain");
 
 	if (!m_customPathA.isEmpty()) { el.setAttribute(QStringLiteral("custom_path_a"), m_customPathA); }
@@ -1121,6 +1298,11 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 	if (!m_transientPath.isEmpty()) { el.setAttribute(QStringLiteral("custom_transient_path"), m_transientPath); }
 	if (m_hasCustomHarmonicsA) { el.setAttribute(QStringLiteral("custom_harmonics_a"), encodeHarmonicsCsv(m_harmonicsA)); }
 	if (m_hasCustomHarmonicsB) { el.setAttribute(QStringLiteral("custom_harmonics_b"), encodeHarmonicsCsv(m_harmonicsB)); }
+	if (!m_customSclText.isEmpty())
+	{
+		el.setAttribute(QStringLiteral("custom_scl_text"), m_customSclText);
+		if (!m_customSclName.isEmpty()) { el.setAttribute(QStringLiteral("custom_scl_name"), m_customSclName); }
+	}
 }
 
 void WaveForgeInstrument::loadSettings(const QDomElement& el)
@@ -1231,6 +1413,34 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 		loadOpt(*m_modAmt[static_cast<size_t>(m)], QStringLiteral("mod_amt_%1").arg(m), 0.0f);
 	}
 
+	for (int k = 0; k < kMacroCount; ++k)
+	{
+		loadOpt(*m_macros[static_cast<size_t>(k)], QStringLiteral("macro_%1").arg(k), 0.0f);
+		const QString nm = el.attribute(QStringLiteral("macro_name_%1").arg(k)).trimmed().left(12);
+		m_macroNames[static_cast<size_t>(k)] = nm.isEmpty() ? QStringLiteral("MACRO %1").arg(k + 1) : nm;
+		m_macros[static_cast<size_t>(k)]->setDisplayName(m_macroNames[static_cast<size_t>(k)]);
+	}
+	emit macroNamesChanged();
+
+	loadOpt(m_voiceMode, QStringLiteral("voice_mode"), 0);
+	loadOpt(m_glideMs, QStringLiteral("glide_ms"), 0.0f);
+	loadOpt(m_glideAlways, QStringLiteral("glide_always"), false);
+	loadOpt(m_pitchBendRange, QStringLiteral("pitch_bend_range"), 2);
+	loadOpt(m_tuningRoot, QStringLiteral("tuning_root"), 0);
+
+	m_customSclText = el.attribute(QStringLiteral("custom_scl_text"));
+	m_customSclName = el.attribute(QStringLiteral("custom_scl_name"));
+	m_customSclDesc.clear();
+	loadOpt(m_tuningMode, QStringLiteral("tuning_mode"), 0);
+	if (!m_customSclText.isEmpty() && m_tuningMode.value() == kBuiltinTuningCount)
+	{
+		loadScalaText(m_customSclText, m_customSclName);
+	}
+	else
+	{
+		refreshTuningTable();
+	}
+
 	m_masterGain.loadSettings(el, "master_gain");
 
 	m_hasCustomHarmonicsA = false;
@@ -1260,6 +1470,11 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 
 void WaveForgeInstrument::loadFile(const QString& file)
 {
+	if (QFileInfo(file).suffix().compare(QStringLiteral("scl"), Qt::CaseInsensitive) == 0)
+	{
+		loadScalaFile(file);
+		return;
+	}
 	loadWavetableFile(0, file);
 }
 

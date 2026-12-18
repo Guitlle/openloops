@@ -359,15 +359,22 @@ bool runWaveForgeRt(
 	p.modMatrix[1] = {WaveForgeModSource::Env3, WaveForgeModDest::PitchAll, 0.25f};
 	p.modMatrix[2] = {WaveForgeModSource::Lfo2, WaveForgeModDest::UnisonDetune, 0.35f};
 	p.modMatrix[3] = {WaveForgeModSource::Velocity, WaveForgeModDest::MorphX, 0.30f};
+	p.modMatrix[4] = {WaveForgeModSource::Macro1, WaveForgeModDest::FilterDrive, 0.65f};
+	p.macros = {0.6f, 0.3f, 0.8f, 0.2f};
+	p.voiceMode = WaveForgeVoiceMode::Legato;
+	p.glideMs = 65.0f;
+	p.glideAlways = true;
 
 	dsp.setUnisonPhaseRandom(0.0f, 0.5f);
+	dsp.setVoiceConfig(WaveForgeVoiceMode::Legato, 65.0f, true);
 	dsp.noteOn(1, 220.0f, 0.9f, -0.2f);
 	dsp.noteOn(2, 277.18f, 0.85f, 0.2f);
 	dsp.noteOn(3, 329.63f, 0.8f, 0.0f);
 	for (int block = 0; block < kNumBlocks; ++block)
 	{
-		if (block == 6) { dsp.setVoiceFrequency(1, 246.94f); }
-		if (block == 10) { dsp.noteOff(1); dsp.noteOff(2); dsp.noteOff(3); }
+		if (block == 4) { dsp.noteOff(3); } // Last-note-priority legato return
+		if (block == 6) { dsp.setVoiceFrequency(2, 246.94f); p.pitchBendSemis = 2.0f; }
+		if (block == 10) { dsp.noteOff(1); dsp.noteOff(2); p.pitchBendSemis = 0.0f; }
 		p.filterMode = (block < 4) ? WaveForgeFilterMode::Lp24
 			: ((block < 8) ? WaveForgeFilterMode::Formant
 			: ((block < 12) ? WaveForgeFilterMode::CombPos : WaveForgeFilterMode::CombNeg));

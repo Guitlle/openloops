@@ -143,15 +143,17 @@ public:
 	WaveForgeView(WaveForgeInstrument* inst, QWidget* parent);
 	~WaveForgeView() override;
 
-	QSize sizeHint() const override { return QSize(840, 412); }
-	QSize minimumSizeHint() const override { return QSize(840, 412); }
+	QSize sizeHint() const override { return QSize(840, 478); }
+	QSize minimumSizeHint() const override { return QSize(840, 478); }
 
 private slots:
 	void syncFromModels();
 	void updateTelemetry();
 	void openWavFileDialog(int oscSlot);
 	void openTransientFileDialog();
+	void openScalaFileDialog();
 	void openBundledShapesMenu(int oscSlot, QWidget* anchor);
+	void renameMacro(int idx);
 
 private:
 	void modelChanged() override;
@@ -219,6 +221,16 @@ private:
 	QPushButton* m_harmOscABtn = nullptr;
 	QPushButton* m_harmOscBBtn = nullptr;
 	WaveForgeHarmonicEditorWidget* m_harmonicEditor = nullptr;
+
+	// Bottom Performance Bar: 4 Named Macros | Voice/Glide/PB | Microtuning (.scl)
+	std::array<Knob*, WaveForgeInstrument::kMacroCount> m_macroKnobs{};
+	std::array<QPushButton*, WaveForgeInstrument::kMacroCount> m_macroNameBtns{};
+	QComboBox* m_voiceModeCombo = nullptr;
+	QPushButton* m_glideAlwaysBtn = nullptr;
+	QComboBox* m_pbRangeCombo = nullptr;
+	QComboBox* m_tuningCombo = nullptr;
+	QComboBox* m_tuningRootCombo = nullptr;
+	QPushButton* m_loadSclBtn = nullptr;
 
 	QTimer m_timer;
 };

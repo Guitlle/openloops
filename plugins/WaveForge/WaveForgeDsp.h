@@ -22,13 +22,23 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <numbers>
+#include <string>
+#include <string_view>
 
 #include "LmmsCommonMacros.h"
 #include "SampleFrame.h"
 
 namespace lmms
 {
+
+enum class WaveForgeVoiceMode : int
+{
+	Poly = 0,
+	Mono = 1,
+	Legato = 2
+};
 
 enum class WaveForgeWarpMode : int
 {
@@ -93,7 +103,11 @@ enum class WaveForgeModSource : int
 	Velocity = 6,
 	Keytrack = 7,
 	ModWheel = 8,
-	Aftertouch = 9
+	Aftertouch = 9,
+	Macro1 = 10,
+	Macro2 = 11,
+	Macro3 = 12,
+	Macro4 = 13
 };
 
 enum class WaveForgeModDest : int
@@ -619,7 +633,227 @@ private:
 };
 
 // ============================================================================
-// Pure RT-safe Polyphonic Wavetable Synth DSP Engine
+// Off-RT Microtuning & Scala (.scl) Scale Table Builder (zero RT allocations)
+// ============================================================================
+struct WaveForgeTuningTable
+{
+	bool enabled = false;
+	std::array<float, 128> keyFreqHz{};
+};
+
+class WaveForgeTuningBuilder
+{
+public:
+	static constexpr int kBuiltinCount = 8; // 0=12-TET, 1=Just, 2=Pythag, 3=Meantone, 4=19-EDO, 5=24-EDO, 6=31-EDO, 7=Bohlen-Pierce
+
+	static void fillEqualTemperament(WaveForgeTuningTable& out) noexcept
+	{
+		out.enabled = false;
+		for (int k = 0; k < 128; ++k)
+		{
+			out.keyFreqHz[static_cast<size_t>(k)] = 440.0f * std::exp2(static_cast<float>(k - 69) / 12.0f);
+		}
+	}
+
+	static void buildFromCents(
+		const double* stepCents,
+		int stepCount,
+		int rootKey,
+		WaveForgeTuningTable& out) noexcept
+	{
+		if (!stepCents || stepCount <= 0 || stepCount > 128)
+		{
+			fillEqualTemperament(out);
+			return;
+		}
+		const double periodCents = stepCents[stepCount - 1];
+		if (!std::isfinite(periodCents) || periodCents <= 1.0)
+		{
+			fillEqualTemperament(out);
+			return;
+		}
+		const int root = std::clamp(rootKey, 0, 11);
+		const int rootMidi = 60 + root; // C4..B4 anchored to A4 = 440 Hz in 12-TET
+		const double rootFreq = 440.0 * std::exp2(static_cast<double>(rootMidi - 69) / 12.0);
+
+		out.enabled = true;
+		for (int k = 0; k < 128; ++k)
+		{
+			const int rel = k - rootMidi;
+			int oct = rel / stepCount;
+			int deg = rel % stepCount;
+			if (deg < 0)
+			{
+				deg += stepCount;
+				--oct;
+			}
+			const double degCents = (deg == 0) ? 0.0 : stepCents[deg - 1];
+			const double totalCents = static_cast<double>(oct) * periodCents + degCents;
+			const double f = rootFreq * std::exp2(totalCents / 1200.0);
+			out.keyFreqHz[static_cast<size_t>(k)] = static_cast<float>(std::clamp(f, 8.0, 22000.0));
+		}
+	}
+
+	static void buildBuiltin(int presetIdx, int rootKey, WaveForgeTuningTable& out) noexcept
+	{
+		auto buildEdo = [&](int edo) {
+			std::array<double, 128> c{};
+			for (int i = 0; i < edo; ++i)
+			{
+				c[static_cast<size_t>(i)] = 1200.0 * static_cast<double>(i + 1) / static_cast<double>(edo);
+			}
+			buildFromCents(c.data(), edo, rootKey, out);
+		};
+		auto ratioCents = [](double num, double den) -> double {
+			return 1200.0 * std::log2(num / den);
+		};
+
+		switch (presetIdx)
+		{
+			case 0: // 12-TET (standard equal temperament)
+				fillEqualTemperament(out);
+				break;
+			case 1: // 5-Limit Just Intonation (pure beatless chords)
+			{
+				const double c[12] = {
+					ratioCents(16, 15), ratioCents(9, 8), ratioCents(6, 5), ratioCents(5, 4),
+					ratioCents(4, 3), ratioCents(45, 32), ratioCents(3, 2), ratioCents(8, 5),
+					ratioCents(5, 3), ratioCents(9, 5), ratioCents(15, 8), 1200.0
+				};
+				buildFromCents(c, 12, rootKey, out);
+				break;
+			}
+			case 2: // Pythagorean (pure 3:2 fifths)
+			{
+				const double c[12] = {
+					ratioCents(256, 243), ratioCents(9, 8), ratioCents(32, 27), ratioCents(81, 64),
+					ratioCents(4, 3), ratioCents(729, 512), ratioCents(3, 2), ratioCents(128, 81),
+					ratioCents(27, 16), ratioCents(16, 9), ratioCents(243, 128), 1200.0
+				};
+				buildFromCents(c, 12, rootKey, out);
+				break;
+			}
+			case 3: // Quarter-Comma Meantone (pure 5:4 major thirds)
+			{
+				const double c[12] = {
+					76.049, 193.157, 310.265, 386.314, 503.422, 579.471,
+					696.578, 772.627, 889.735, 1006.843, 1082.892, 1200.0
+				};
+				buildFromCents(c, 12, rootKey, out);
+				break;
+			}
+			case 4: // 19-EDO
+				buildEdo(19);
+				break;
+			case 5: // 24-EDO (Quarter-Tone)
+				buildEdo(24);
+				break;
+			case 6: // 31-EDO (near-exact 5- and 7-limit harmonies)
+				buildEdo(31);
+				break;
+			case 7: // Bohlen-Pierce (13 equal steps per 3/1 tritave)
+			{
+				const double tritave = ratioCents(3.0, 1.0);
+				double c[13]{};
+				for (int i = 0; i < 13; ++i)
+				{
+					c[i] = tritave * static_cast<double>(i + 1) / 13.0;
+				}
+				buildFromCents(c, 13, rootKey, out);
+				break;
+			}
+			default:
+				fillEqualTemperament(out);
+				break;
+		}
+	}
+
+	static bool parseScl(
+		const std::string& sclText,
+		int rootKey,
+		WaveForgeTuningTable& out,
+		std::string* outDesc = nullptr)
+	{
+		auto trim = [](std::string_view sv) -> std::string_view {
+			while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r')) { sv.remove_prefix(1); }
+			while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r')) { sv.remove_suffix(1); }
+			return sv;
+		};
+
+		bool gotDesc = false;
+		bool gotCount = false;
+		int expectedCount = 0;
+		std::array<double, 128> cents{};
+		int parsedCount = 0;
+
+		size_t pos = 0;
+		while (pos <= sclText.size())
+		{
+			size_t nl = sclText.find('\n', pos);
+			if (nl == std::string::npos) { nl = sclText.size(); }
+			std::string_view line = trim(std::string_view(sclText).substr(pos, nl - pos));
+			pos = nl + 1;
+
+			if (!line.empty() && line.front() == '!') { continue; }
+			if (!gotDesc)
+			{
+				gotDesc = true;
+				if (outDesc) { *outDesc = std::string(line); }
+				continue;
+			}
+			if (line.empty()) { continue; }
+			if (!gotCount)
+			{
+				char* endPtr = nullptr;
+				std::string tok(line);
+				long n = std::strtol(tok.c_str(), &endPtr, 10);
+				if (endPtr == tok.c_str() || n < 1 || n > 128) { return false; }
+				expectedCount = static_cast<int>(n);
+				gotCount = true;
+				continue;
+			}
+			if (parsedCount >= expectedCount) { break; }
+
+			// Extract first whitespace-delimited pitch token
+			size_t sp = line.find_first_of(" \t");
+			std::string tok(sp == std::string_view::npos ? line : line.substr(0, sp));
+			double cVal = 0.0;
+			if (tok.find('.') != std::string::npos)
+			{
+				char* endPtr = nullptr;
+				cVal = std::strtod(tok.c_str(), &endPtr);
+				if (endPtr == tok.c_str() || !std::isfinite(cVal)) { return false; }
+			}
+			else if (const size_t slash = tok.find('/'); slash != std::string::npos)
+			{
+				char* e1 = nullptr;
+				char* e2 = nullptr;
+				const double num = std::strtod(tok.substr(0, slash).c_str(), &e1);
+				const double den = std::strtod(tok.substr(slash + 1).c_str(), &e2);
+				if (e1 == tok.c_str() || num <= 0.0 || den <= 0.0 || !std::isfinite(num) || !std::isfinite(den))
+				{
+					return false;
+				}
+				cVal = 1200.0 * std::log2(num / den);
+			}
+			else
+			{
+				char* endPtr = nullptr;
+				const double ratio = std::strtod(tok.c_str(), &endPtr);
+				if (endPtr == tok.c_str() || ratio <= 0.0 || !std::isfinite(ratio)) { return false; }
+				cVal = 1200.0 * std::log2(ratio);
+			}
+			cents[static_cast<size_t>(parsedCount++)] = cVal;
+		}
+
+		if (!gotCount || parsedCount != expectedCount || expectedCount <= 0) { return false; }
+		buildFromCents(cents.data(), parsedCount, rootKey, out);
+		return true;
+	}
+};
+
+// ============================================================================
+// Pure RT-safe Polyphonic / Mono / Legato Wavetable Synth DSP Engine
 // ============================================================================
 class WaveForgeDsp
 {
@@ -631,6 +865,7 @@ public:
 	static constexpr int kModMatrixSlots = 8;
 	static constexpr int kHarmonicCount = 32;
 	static constexpr int kCombMaxDelay = 2048;
+	static constexpr int kMacroCount = 4;
 
 	struct LfoParams
 	{
@@ -741,6 +976,14 @@ public:
 		// 8-Slot Per-Voice Modulation Matrix
 		std::array<ModSlot, kModMatrixSlots> modMatrix{};
 
+		// 4 Named Performance Macros (0..1)
+		std::array<float, kMacroCount> macros{0.0f, 0.0f, 0.0f, 0.0f};
+
+		// Voice Mode & Portamento Glide
+		WaveForgeVoiceMode voiceMode = WaveForgeVoiceMode::Poly;
+		float glideMs = 0.0f;       // 0..1000 ms
+		bool glideAlways = false;   // false = legato-only glide, true = always glide
+
 		// Expressive MIDI performance state
 		float modWheel = 0.0f;      // 0..1
 		float aftertouch = 0.0f;    // 0..1
@@ -759,6 +1002,14 @@ public:
 	void reset() noexcept LMMS_NONBLOCKING
 	{
 		for (auto& v : m_voices) { v = Voice{}; }
+		for (auto& h : m_heldStack) { h = HeldNote{}; }
+		m_heldCount = 0;
+		m_lastPlayedFreqHz = 0.0f;
+		m_voiceMode = WaveForgeVoiceMode::Poly;
+		m_glideMs = 0.0f;
+		m_glideAlways = false;
+		m_smoothMacros = {0.0f, 0.0f, 0.0f, 0.0f};
+		m_smoothPitchBend = 0.0f;
 		m_seqPhase = 0.0;
 		m_freeLfoPhase = {0.0f, 0.25f};
 		m_phaseRandA = 0.85f;
@@ -780,11 +1031,69 @@ public:
 		m_phaseRandB = std::clamp(std::isfinite(phaseRandB) ? phaseRandB : 0.85f, 0.0f, 1.0f);
 	}
 
+	void setVoiceConfig(WaveForgeVoiceMode mode, float glideMs, bool glideAlways) noexcept LMMS_NONBLOCKING
+	{
+		m_voiceMode = mode;
+		m_glideMs = std::clamp(std::isfinite(glideMs) ? glideMs : 0.0f, 0.0f, 1000.0f);
+		m_glideAlways = glideAlways;
+	}
+
 	void noteOn(uint32_t tag, float freqHz, float velocity, float pan) noexcept LMMS_NONBLOCKING
 	{
 		if (freqHz <= 1.0f || !std::isfinite(freqHz)) { return; }
 
-		// Find free slot or steal quietest/releasing voice
+		const float targetHz = std::clamp(freqHz, 12.0f, 18000.0f);
+		const float vel = std::clamp(std::isfinite(velocity) ? velocity : 0.8f, 0.01f, 1.0f);
+		const float pn = std::clamp(std::isfinite(pan) ? pan : 0.0f, -1.0f, 1.0f);
+		const bool hadHeldNotes = (m_heldCount > 0);
+		const float prevFreqHz = m_lastPlayedFreqHz;
+
+		// Push onto fixed-capacity last-note-priority stack
+		pushHeldNote(tag, targetHz, vel, pn);
+		m_lastPlayedFreqHz = targetHz;
+
+		if (m_voiceMode == WaveForgeVoiceMode::Mono || m_voiceMode == WaveForgeVoiceMode::Legato)
+		{
+			// Quiet any stray poly voices (slots 1..kMaxVoices-1)
+			for (int i = 1; i < kMaxVoices; ++i)
+			{
+				if (m_voices[static_cast<size_t>(i)].active)
+				{
+					m_voices[static_cast<size_t>(i)].active = false;
+				}
+			}
+
+			Voice& v = m_voices[0];
+			const bool voiceCurrentlyHeld = v.active && v.ampEnv.stage != EnvStage::Release && hadHeldNotes;
+			const bool shouldGlide = (m_glideMs > 0.5f)
+				&& (prevFreqHz > 1.0f)
+				&& (m_glideAlways || voiceCurrentlyHeld);
+
+			if (m_voiceMode == WaveForgeVoiceMode::Legato && voiceCurrentlyHeld)
+			{
+				// True Legato: keep oscillator phases & envelopes running; smoothly glide pitch
+				v.tag = tag;
+				v.velocity = vel;
+				v.pan = pn;
+				v.targetFreqHz = targetHz;
+				v.targetLog2Freq = std::log2(targetHz);
+				if (!shouldGlide)
+				{
+					v.baseFreqHz = targetHz;
+					v.currentLog2Freq = v.targetLog2Freq;
+				}
+				return;
+			}
+
+			// Fresh attack or Mono retrigger
+			const float startHz = shouldGlide
+				? (v.active ? v.baseFreqHz : prevFreqHz)
+				: targetHz;
+			initFreshVoice(v, 0, tag, startHz, targetHz, vel, pn);
+			return;
+		}
+
+		// Polyphonic voice allocation: find free slot or steal quietest/releasing voice
 		int slot = -1;
 		for (int i = 0; i < kMaxVoices; ++i)
 		{
@@ -810,44 +1119,52 @@ public:
 		}
 		if (slot < 0) { slot = 0; }
 
-		Voice& v = m_voices[static_cast<size_t>(slot)];
-		v = Voice{};
-		v.active = true;
-		v.tag = tag;
-		v.age = ++m_voiceAgeCounter;
-		v.baseFreqHz = std::clamp(freqHz, 12.0f, 18000.0f);
-		v.velocity = std::clamp(std::isfinite(velocity) ? velocity : 0.8f, 0.01f, 1.0f);
-		v.pan = std::clamp(std::isfinite(pan) ? pan : 0.0f, -1.0f, 1.0f);
-
-		v.ampEnv.trigger();
-		v.modEnv.trigger();
-		v.env3.trigger();
-
-		// Initialize per-voice LFOs (retrig starts at 0; free picks up running phase + tiny voice offset)
-		for (int l = 0; l < 2; ++l)
-		{
-			v.lfo[static_cast<size_t>(l)].phase = 0.0f;
-			v.lfo[static_cast<size_t>(l)].freeOffset = std::fmod(static_cast<float>(slot) * 0.073f, 1.0f);
-			v.lfo[static_cast<size_t>(l)].shVal = nextRand01() * 2.0f - 1.0f;
-			v.lfo[static_cast<size_t>(l)].lastFreeWrap = m_freeLfoPhase[static_cast<size_t>(l)];
-		}
-
-		// Initialize unison phases according to Phase Random (0% = punchy phase-locked bass)
-		for (int u = 0; u < kMaxUnison; ++u)
-		{
-			v.phaseA[static_cast<size_t>(u)] = (u == 0 && m_phaseRandA < 0.99f)
-				? 0.0f
-				: (nextRand01() * m_phaseRandA);
-			v.phaseB[static_cast<size_t>(u)] = (u == 0 && m_phaseRandB < 0.99f)
-				? 0.0f
-				: (nextRand01() * m_phaseRandB);
-		}
-		v.subPhase = 0.0f;
-		v.transientPos = 0.0;
+		const bool polyGlide = (m_glideMs > 0.5f) && (prevFreqHz > 1.0f) && (m_glideAlways || hadHeldNotes);
+		const float startHz = polyGlide ? prevFreqHz : targetHz;
+		initFreshVoice(m_voices[static_cast<size_t>(slot)], slot, tag, startHz, targetHz, vel, pn);
 	}
 
 	void noteOff(uint32_t tag) noexcept LMMS_NONBLOCKING
 	{
+		removeHeldNote(tag);
+
+		if (m_voiceMode == WaveForgeVoiceMode::Mono || m_voiceMode == WaveForgeVoiceMode::Legato)
+		{
+			Voice& v = m_voices[0];
+			if (!v.active) { return; }
+
+			if (m_heldCount > 0)
+			{
+				// Last-note priority: glide back to the most recent still-held key!
+				const HeldNote& top = m_heldStack[static_cast<size_t>(m_heldCount - 1)];
+				const bool shouldGlide = (m_glideMs > 0.5f);
+				v.tag = top.tag;
+				v.velocity = top.velocity;
+				v.pan = top.pan;
+				v.targetFreqHz = top.freqHz;
+				v.targetLog2Freq = std::log2(top.freqHz);
+				m_lastPlayedFreqHz = top.freqHz;
+				if (!shouldGlide)
+				{
+					v.baseFreqHz = top.freqHz;
+					v.currentLog2Freq = v.targetLog2Freq;
+				}
+				if (m_voiceMode == WaveForgeVoiceMode::Mono)
+				{
+					v.ampEnv.trigger();
+					v.modEnv.trigger();
+					v.env3.trigger();
+				}
+			}
+			else if (v.ampEnv.stage != EnvStage::Release)
+			{
+				v.ampEnv.release();
+				v.modEnv.release();
+				v.env3.release();
+			}
+			return;
+		}
+
 		for (auto& v : m_voices)
 		{
 			if (v.active && v.tag == tag && v.ampEnv.stage != EnvStage::Release)
@@ -862,17 +1179,32 @@ public:
 	void setVoiceFrequency(uint32_t tag, float freqHz) noexcept LMMS_NONBLOCKING
 	{
 		if (freqHz <= 1.0f || !std::isfinite(freqHz)) { return; }
+		const float clamped = std::clamp(freqHz, 12.0f, 18000.0f);
+		for (int i = 0; i < m_heldCount; ++i)
+		{
+			if (m_heldStack[static_cast<size_t>(i)].tag == tag)
+			{
+				m_heldStack[static_cast<size_t>(i)].freqHz = clamped;
+			}
+		}
 		for (auto& v : m_voices)
 		{
 			if (v.active && v.tag == tag)
 			{
-				v.baseFreqHz = std::clamp(freqHz, 12.0f, 18000.0f);
+				v.targetFreqHz = clamped;
+				v.targetLog2Freq = std::log2(clamped);
+				if (m_glideMs <= 0.5f)
+				{
+					v.baseFreqHz = clamped;
+					v.currentLog2Freq = v.targetLog2Freq;
+				}
 			}
 		}
 	}
 
 	void allNotesOff() noexcept LMMS_NONBLOCKING
 	{
+		m_heldCount = 0;
 		for (auto& v : m_voices)
 		{
 			if (v.active)
@@ -900,6 +1232,9 @@ public:
 
 		m_phaseRandA = std::clamp(std::isfinite(p.oscAPhaseRand) ? p.oscAPhaseRand : 0.85f, 0.0f, 1.0f);
 		m_phaseRandB = std::clamp(std::isfinite(p.oscBPhaseRand) ? p.oscBPhaseRand : 0.85f, 0.0f, 1.0f);
+		m_voiceMode = p.voiceMode;
+		m_glideMs = std::clamp(std::isfinite(p.glideMs) ? p.glideMs : 0.0f, 0.0f, 1000.0f);
+		m_glideAlways = p.glideAlways;
 
 		for (int i = 0; i < frames; ++i)
 		{
@@ -977,9 +1312,24 @@ public:
 
 		const float octSemiA = static_cast<float>(std::clamp(p.oscAOctave, -2, 2) * 12 + std::clamp(p.oscASemi, -12, 12));
 		const float octSemiB = static_cast<float>(std::clamp(p.oscBOctave, -2, 2) * 12 + std::clamp(p.oscBSemi, -12, 12));
-		const float pitchMulA = std::pow(2.0f, (octSemiA + p.pitchBendSemis) / 12.0f);
-		const float pitchMulB = std::pow(2.0f, (octSemiB + p.pitchBendSemis) / 12.0f);
+		const float basePitchMulA = std::exp2(octSemiA / 12.0f);
+		const float basePitchMulB = std::exp2(octSemiB / 12.0f);
 		const float subMul = (p.subOctave <= -2) ? 0.25f : 0.5f;
+
+		const float targetPitchBend = std::clamp(std::isfinite(p.pitchBendSemis) ? p.pitchBendSemis : 0.0f, -48.0f, 48.0f);
+		const float ctrlSmooth = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.006f * srF));
+		const float glideSec = m_glideMs * 0.001f;
+		const float glideCoeff = (glideSec > 0.0005f)
+			? (1.0f - std::exp(-1.0f / std::max(1.0f, (glideSec * 0.22f) * srF)))
+			: 1.0f;
+
+		std::array<float, kMacroCount> targetMacros{};
+		for (int k = 0; k < kMacroCount; ++k)
+		{
+			targetMacros[static_cast<size_t>(k)] = std::clamp(
+				std::isfinite(p.macros[static_cast<size_t>(k)]) ? p.macros[static_cast<size_t>(k)] : 0.0f,
+				0.0f, 1.0f);
+		}
 
 		const float baseCutHz = std::clamp(std::isfinite(p.filterCutoffHz) ? p.filterCutoffHz : 6500.0f, 20.0f, 20000.0f);
 		const float baseRes = std::clamp(std::isfinite(p.filterRes) ? p.filterRes : 0.2f, 0.0f, 0.97f);
@@ -1010,6 +1360,8 @@ public:
 		// Advance free-running LFOs & Wave Sequencer even when idle
 		if (activeCount == 0)
 		{
+			m_smoothMacros = targetMacros;
+			m_smoothPitchBend = targetPitchBend;
 			for (int l = 0; l < 2; ++l)
 			{
 				m_freeLfoPhase[static_cast<size_t>(l)] = std::fmod(
@@ -1034,6 +1386,19 @@ public:
 
 		for (int i = 0; i < frames; ++i)
 		{
+			// Smooth Macro knobs & Pitch Bend per sample (zero zipper noise)
+			for (int k = 0; k < kMacroCount; ++k)
+			{
+				m_smoothMacros[static_cast<size_t>(k)] +=
+					(targetMacros[static_cast<size_t>(k)] - m_smoothMacros[static_cast<size_t>(k)]) * ctrlSmooth;
+			}
+			m_smoothPitchBend += (targetPitchBend - m_smoothPitchBend) * ctrlSmooth;
+			const float bendMul = (std::abs(m_smoothPitchBend) > 1e-4f)
+				? std::exp2(m_smoothPitchBend / 12.0f)
+				: 1.0f;
+			const float pitchMulA = basePitchMulA * bendMul;
+			const float pitchMulB = basePitchMulB * bendMul;
+
 			// Advance global free-running LFO phases
 			for (int l = 0; l < 2; ++l)
 			{
@@ -1086,6 +1451,21 @@ public:
 			for (auto& v : m_voices)
 			{
 				if (!v.active) { continue; }
+
+				// Smooth exponential (log2) portamento pitch glide
+				if (std::abs(v.currentLog2Freq - v.targetLog2Freq) > 1e-5f)
+				{
+					if (glideCoeff >= 0.9999f)
+					{
+						v.currentLog2Freq = v.targetLog2Freq;
+						v.baseFreqHz = v.targetFreqHz;
+					}
+					else
+					{
+						v.currentLog2Freq += (v.targetLog2Freq - v.currentLog2Freq) * glideCoeff;
+						v.baseFreqHz = std::exp2(v.currentLog2Freq);
+					}
+				}
 
 				// Step 3 per-voice curved ADSR envelopes
 				stepEnv(v.ampEnv, ampC);
@@ -1158,6 +1538,10 @@ public:
 							case WaveForgeModSource::Keytrack:   srcVal = keyNorm; break;
 							case WaveForgeModSource::ModWheel:   srcVal = modWheelVal; break;
 							case WaveForgeModSource::Aftertouch: srcVal = aftertouchVal; break;
+							case WaveForgeModSource::Macro1:     srcVal = m_smoothMacros[0]; break;
+							case WaveForgeModSource::Macro2:     srcVal = m_smoothMacros[1]; break;
+							case WaveForgeModSource::Macro3:     srcVal = m_smoothMacros[2]; break;
+							case WaveForgeModSource::Macro4:     srcVal = m_smoothMacros[3]; break;
 						}
 						const float delta = srcVal * activeMods[m].amount;
 						switch (activeMods[m].dest)
@@ -1286,12 +1670,12 @@ public:
 					}
 				}
 
-				// Sub Oscillator (clean phase-locked sine)
+				// Sub Oscillator (clean phase-locked sine, tracks pitch bend too)
 				float subSample = 0.0f;
 				const float effSubLvl = std::clamp(p.subLevel + mSub, 0.0f, 1.5f);
 				if (effSubLvl > 0.001f)
 				{
-					const float subInc = v.baseFreqHz * subMul * seqPitchMul * voicePitchMul * invSr;
+					const float subInc = v.baseFreqHz * subMul * bendMul * seqPitchMul * voicePitchMul * invSr;
 					subSample = std::sin(v.subPhase * 2.0f * std::numbers::pi_v<float>) * effSubLvl * morph.subScale;
 					v.subPhase += subInc;
 					if (v.subPhase >= 1.0f) { v.subPhase -= std::floor(v.subPhase); }
@@ -1444,6 +1828,11 @@ public:
 	{
 		return m_scope[static_cast<size_t>(idx & (kScopeSize - 1))].load(std::memory_order_relaxed);
 	}
+	float voiceFrequency(int slot) const noexcept
+	{
+		if (slot < 0 || slot >= kMaxVoices) { return 0.0f; }
+		return m_voices[static_cast<size_t>(slot)].active ? m_voices[static_cast<size_t>(slot)].baseFreqHz : 0.0f;
+	}
 
 private:
 	enum class EnvStage : int { Attack = 0, Decay = 1, Release = 2 };
@@ -1522,12 +1911,23 @@ private:
 		}
 	};
 
+	struct HeldNote
+	{
+		uint32_t tag = 0;
+		float freqHz = 220.0f;
+		float velocity = 0.8f;
+		float pan = 0.0f;
+	};
+
 	struct Voice
 	{
 		bool active = false;
 		uint32_t tag = 0;
 		uint64_t age = 0;
 		float baseFreqHz = 220.0f;
+		float targetFreqHz = 220.0f;
+		float currentLog2Freq = 7.78136f;
+		float targetLog2Freq = 7.78136f;
 		float velocity = 0.8f;
 		float pan = 0.0f;
 
@@ -1965,6 +2365,78 @@ private:
 		}
 	}
 
+	void pushHeldNote(uint32_t tag, float freqHz, float velocity, float pan) noexcept LMMS_NONBLOCKING
+	{
+		// Remove existing entry for same tag if any
+		removeHeldNote(tag);
+		if (m_heldCount >= kMaxVoices)
+		{
+			for (int i = 1; i < kMaxVoices; ++i)
+			{
+				m_heldStack[static_cast<size_t>(i - 1)] = m_heldStack[static_cast<size_t>(i)];
+			}
+			m_heldCount = kMaxVoices - 1;
+		}
+		m_heldStack[static_cast<size_t>(m_heldCount++)] = HeldNote{tag, freqHz, velocity, pan};
+	}
+
+	void removeHeldNote(uint32_t tag) noexcept LMMS_NONBLOCKING
+	{
+		for (int i = 0; i < m_heldCount; ++i)
+		{
+			if (m_heldStack[static_cast<size_t>(i)].tag == tag)
+			{
+				for (int j = i + 1; j < m_heldCount; ++j)
+				{
+					m_heldStack[static_cast<size_t>(j - 1)] = m_heldStack[static_cast<size_t>(j)];
+				}
+				--m_heldCount;
+				return;
+			}
+		}
+	}
+
+	void initFreshVoice(
+		Voice& v, int slot, uint32_t tag, float startHz, float targetHz, float vel, float pan) noexcept LMMS_NONBLOCKING
+	{
+		v = Voice{};
+		v.active = true;
+		v.tag = tag;
+		v.age = ++m_voiceAgeCounter;
+		v.baseFreqHz = std::clamp(startHz, 12.0f, 18000.0f);
+		v.targetFreqHz = std::clamp(targetHz, 12.0f, 18000.0f);
+		v.currentLog2Freq = std::log2(v.baseFreqHz);
+		v.targetLog2Freq = std::log2(v.targetFreqHz);
+		v.velocity = vel;
+		v.pan = pan;
+
+		v.ampEnv.trigger();
+		v.modEnv.trigger();
+		v.env3.trigger();
+
+		// Initialize per-voice LFOs (retrig starts at 0; free picks up running phase + tiny voice offset)
+		for (int l = 0; l < 2; ++l)
+		{
+			v.lfo[static_cast<size_t>(l)].phase = 0.0f;
+			v.lfo[static_cast<size_t>(l)].freeOffset = std::fmod(static_cast<float>(slot) * 0.073f, 1.0f);
+			v.lfo[static_cast<size_t>(l)].shVal = nextRand01() * 2.0f - 1.0f;
+			v.lfo[static_cast<size_t>(l)].lastFreeWrap = m_freeLfoPhase[static_cast<size_t>(l)];
+		}
+
+		// Initialize unison phases according to Phase Random (0% = punchy phase-locked bass)
+		for (int u = 0; u < kMaxUnison; ++u)
+		{
+			v.phaseA[static_cast<size_t>(u)] = (u == 0 && m_phaseRandA < 0.99f)
+				? 0.0f
+				: (nextRand01() * m_phaseRandA);
+			v.phaseB[static_cast<size_t>(u)] = (u == 0 && m_phaseRandB < 0.99f)
+				? 0.0f
+				: (nextRand01() * m_phaseRandB);
+		}
+		v.subPhase = 0.0f;
+		v.transientPos = 0.0;
+	}
+
 	float nextRand01() noexcept LMMS_NONBLOCKING
 	{
 		uint32_t x = m_rng ? m_rng : 0x7A41C39Du;
@@ -1976,6 +2448,15 @@ private:
 	}
 
 	std::array<Voice, kMaxVoices> m_voices{};
+	std::array<HeldNote, kMaxVoices> m_heldStack{};
+	int m_heldCount = 0;
+	float m_lastPlayedFreqHz = 0.0f;
+	WaveForgeVoiceMode m_voiceMode = WaveForgeVoiceMode::Poly;
+	float m_glideMs = 0.0f;
+	bool m_glideAlways = false;
+	std::array<float, kMacroCount> m_smoothMacros{0.0f, 0.0f, 0.0f, 0.0f};
+	float m_smoothPitchBend = 0.0f;
+
 	WaveForgeTransientSample m_defaultTransient{};
 	double m_seqPhase = 0.0;
 	std::array<float, 2> m_freeLfoPhase{0.0f, 0.25f};

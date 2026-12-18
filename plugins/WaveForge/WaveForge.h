@@ -46,6 +46,8 @@ public:
 	static constexpr int kSeqSteps = WaveForgeDsp::kSeqMaxSteps;
 	static constexpr int kModSlots = WaveForgeDsp::kModMatrixSlots;
 	static constexpr int kHarmonics = WaveForgeDsp::kHarmonicCount;
+	static constexpr int kMacroCount = WaveForgeDsp::kMacroCount;
+	static constexpr int kBuiltinTuningCount = WaveForgeTuningBuilder::kBuiltinCount;
 
 	explicit WaveForgeInstrument(InstrumentTrack* instrumentTrack);
 	~WaveForgeInstrument() override;
@@ -62,13 +64,16 @@ public:
 	QString nodeName() const override { return QStringLiteral("waveforge"); }
 	gui::PluginView* instantiateView(QWidget* parent) override;
 
-	// Wavetable bank, Harmonic Additive Forge, Transient Loader & Audio-to-Wavetable Forge (GUI/main thread)
+	// Wavetable bank, Harmonic Additive Forge, Transient Loader, Audio Forge & Scala Microtuning (GUI/main thread)
 	static QStringList factoryBankNames();
 	static QStringList bundledShapePaths();
+	static QStringList tuningPresetNames();
 	Q_INVOKABLE void selectFactoryBank(int oscSlot, int bankIndex);
 	Q_INVOKABLE bool loadWavetableFile(int oscSlot, const QString& filePath);
 	Q_INVOKABLE bool loadTransientFile(const QString& filePath);
 	Q_INVOKABLE bool captureFromLiveInput(int oscSlot);
+	Q_INVOKABLE bool loadScalaFile(const QString& filePath);
+	Q_INVOKABLE bool loadScalaText(const QString& sclText, const QString& label = QString());
 	bool captureFromMonoBuffer(int oscSlot, const float* samples, size_t count, double sampleRate, const QString& label);
 	bool applyHarmonics(int oscSlot, const std::array<float, kHarmonics>& partials);
 	const std::array<float, kHarmonics>& harmonics(int oscSlot) const noexcept
@@ -78,12 +83,21 @@ public:
 	QString customLabel(int oscSlot) const { return (oscSlot == 0) ? m_customLabelA : m_customLabelB; }
 	QString customPath(int oscSlot) const { return (oscSlot == 0) ? m_customPathA : m_customPathB; }
 	QString transientLabel() const { return m_transientLabel; }
+	QString customScalaName() const { return m_customSclName; }
+	QString customScalaDesc() const { return m_customSclDesc; }
+
+	QString macroName(int idx) const;
+	void setMacroName(int idx, const QString& name);
 
 	const WaveForgeWavetableBank* activeBank(int oscSlot) const noexcept
 	{
 		return (oscSlot == 0)
 			? m_activeBankA.load(std::memory_order_acquire)
 			: m_activeBankB.load(std::memory_order_acquire);
+	}
+	const WaveForgeTuningTable* activeTuning() const noexcept
+	{
+		return m_activeTuning.load(std::memory_order_acquire);
 	}
 
 	// Smart Mutate (musical guardrails + instant revert)
@@ -181,11 +195,21 @@ public:
 	IntModel& modDstModel(int slot);
 	FloatModel& modAmtModel(int slot);
 
+	FloatModel& macroModel(int idx);
+	IntModel& voiceModeModel() { return m_voiceMode; }
+	FloatModel& glideMsModel() { return m_glideMs; }
+	BoolModel& glideAlwaysModel() { return m_glideAlways; }
+	IntModel& pitchBendRangeModel() { return m_pitchBendRange; }
+	IntModel& tuningModeModel() { return m_tuningMode; }
+	IntModel& tuningRootModel() { return m_tuningRoot; }
+
 	FloatModel& masterGainModel() { return m_masterGain; }
 
 signals:
 	void wavetableChanged(int oscSlot);
 	void patchMutated();
+	void macroNamesChanged();
+	void tuningChanged();
 
 private:
 	enum class EventType : uint8_t { NoteOn = 0, NoteOff = 1, Pitch = 2 };
@@ -207,6 +231,8 @@ private:
 	void applyCustomBank(int oscSlot, std::shared_ptr<WaveForgeWavetableBank> bank,
 		const QString& label, const QString& storedPath);
 	void refreshBankPointer(int oscSlot);
+	void refreshTuningTable();
+	float resolveNoteFrequency(NotePlayHandle* n) const noexcept;
 
 	// OSC A models
 	IntModel m_oscABank;
@@ -302,21 +328,36 @@ private:
 	std::array<std::unique_ptr<IntModel>, kModSlots> m_modDst;
 	std::array<std::unique_ptr<FloatModel>, kModSlots> m_modAmt;
 
+	// 4 Named Performance Macros, Voice Mode / Glide / PB Range, & Microtuning
+	std::array<std::unique_ptr<FloatModel>, kMacroCount> m_macros;
+	std::array<QString, kMacroCount> m_macroNames;
+	IntModel m_voiceMode;
+	FloatModel m_glideMs;
+	BoolModel m_glideAlways;
+	IntModel m_pitchBendRange;
+	IntModel m_tuningMode;
+	IntModel m_tuningRoot;
+
 	FloatModel m_masterGain;
 
-	// Lock-free wavetable & transient pointers + custom bank lifetime retention
+	// Lock-free wavetable, transient & microtuning pointers + lifetime retention
 	std::atomic<const WaveForgeWavetableBank*> m_activeBankA{nullptr};
 	std::atomic<const WaveForgeWavetableBank*> m_activeBankB{nullptr};
 	std::atomic<const WaveForgeTransientSample*> m_activeTransient{nullptr};
+	std::atomic<const WaveForgeTuningTable*> m_activeTuning{nullptr};
 	std::shared_ptr<WaveForgeWavetableBank> m_customBankA;
 	std::shared_ptr<WaveForgeWavetableBank> m_customBankB;
 	std::shared_ptr<WaveForgeTransientSample> m_customTransient;
+	std::shared_ptr<WaveForgeTuningTable> m_currentTuning;
 	QString m_customLabelA;
 	QString m_customLabelB;
 	QString m_customPathA;
 	QString m_customPathB;
 	QString m_transientLabel;
 	QString m_transientPath;
+	QString m_customSclText;
+	QString m_customSclName;
+	QString m_customSclDesc;
 	std::array<float, kHarmonics> m_harmonicsA{};
 	std::array<float, kHarmonics> m_harmonicsB{};
 	bool m_hasCustomHarmonicsA = false;
@@ -324,6 +365,7 @@ private:
 	QMutex m_retainMutex;
 	std::vector<std::shared_ptr<WaveForgeWavetableBank>> m_retainedBanks;
 	std::vector<std::shared_ptr<WaveForgeTransientSample>> m_retainedTransients;
+	std::vector<std::shared_ptr<WaveForgeTuningTable>> m_retainedTunings;
 
 	// Expressive MIDI CC1 / Aftertouch atomics (RT-safe)
 	std::atomic<float> m_midiModWheel{0.0f};

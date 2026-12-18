@@ -407,12 +407,140 @@ private slots:
 		}
 	}
 
+	void v21MacrosMonoLegatoGlideAndScalaMicrotuning()
+	{
+		constexpr double sr = 48000.0;
+		WaveForgeWavetableBank bankA{};
+		WaveForgeTableBuilder::buildFactoryBank(0, bankA);
+
+		// 1. Named Macros (Macro1..4) modulate filter cutoff smoothly
+		{
+			auto renderWithMacro = [&](float mVal) {
+				WaveForgeDsp dsp;
+				WaveForgeDsp::Params p;
+				p.bankA = &bankA;
+				p.oscAPos = 0.5f;
+				p.oscBLevel = 0.0f;
+				p.subLevel = 0.0f;
+				p.filterMode = WaveForgeFilterMode::Lp24;
+				p.filterCutoffHz = 220.0f;
+				p.filterEnvAmt = 0.0f;
+				p.modMatrix[0] = {WaveForgeModSource::Macro1, WaveForgeModDest::FilterCutoff, 0.9f};
+				p.macros[0] = mVal;
+				dsp.noteOn(1, 220.0f, 0.9f, 0.0f);
+				std::vector<SampleFrame> out(2048);
+				dsp.render(out.data(), 2048, sr, 120.0, p);
+				return out;
+			};
+			auto brightness = [](const std::vector<SampleFrame>& buf) {
+				double diffSq = 0.0, sigSq = 1e-12;
+				for (size_t i = 512; i < buf.size(); ++i)
+				{
+					const double d = buf[i][0] - buf[i - 1][0];
+					diffSq += d * d;
+					sigSq += static_cast<double>(buf[i][0]) * buf[i][0];
+				}
+				return std::sqrt(diffSq / sigSq);
+			};
+			const auto closed = renderWithMacro(0.0f);
+			const auto opened = renderWithMacro(1.0f);
+			QVERIFY2(brightness(opened) > brightness(closed) * 1.6,
+				qPrintable(QStringLiteral("Macro1->Cutoff modulation too weak: open=%1 closed=%2")
+					.arg(brightness(opened)).arg(brightness(closed))));
+		}
+
+		// 2. Mono/Legato mode, exponential Glide & last-note-priority trill return
+		{
+			WaveForgeDsp dsp;
+			dsp.setVoiceConfig(WaveForgeVoiceMode::Legato, 120.0f, false);
+			WaveForgeDsp::Params p;
+			p.bankA = &bankA;
+			p.voiceMode = WaveForgeVoiceMode::Legato;
+			p.glideMs = 120.0f;
+			p.glideAlways = false;
+			p.ampAttackSec = 0.005f;
+			p.ampSustain = 0.9f;
+			p.ampReleaseSec = 0.05f;
+
+			// Trigger A3 (220 Hz)
+			dsp.noteOn(10, 220.0f, 0.9f, 0.0f);
+			std::vector<SampleFrame> blk(512);
+			dsp.render(blk.data(), 512, sr, 120.0, p);
+			QCOMPARE(dsp.activeVoices(), 1);
+			QVERIFY(std::abs(dsp.voiceFrequency(0) - 220.0f) < 0.5f);
+
+			// Overlap A4 (440 Hz) in Legato: single voice glides smoothly midway through 120 ms
+			dsp.noteOn(11, 440.0f, 0.9f, 0.0f);
+			dsp.render(blk.data(), 512, sr, 120.0, p); // ~10.6 ms into 120 ms glide
+			QCOMPARE(dsp.activeVoices(), 1);
+			const float midHz = dsp.voiceFrequency(0);
+			QVERIFY2(midHz > 245.0f && midHz < 405.0f,
+				qPrintable(QStringLiteral("Expected smooth legato glide midway, got %1 Hz").arg(midHz)));
+
+			// Render further until settled near 440 Hz
+			for (int b = 0; b < 24; ++b) { dsp.render(blk.data(), 512, sr, 120.0, p); }
+			QVERIFY2(std::abs(dsp.voiceFrequency(0) - 440.0f) < 2.0f,
+				qPrintable(QStringLiteral("Legato glide did not settle at 440 Hz: %1").arg(dsp.voiceFrequency(0))));
+
+			// Release upper note while lower note (tag 10) is still held -> glides back to 220 Hz!
+			dsp.noteOff(11);
+			for (int b = 0; b < 24; ++b) { dsp.render(blk.data(), 512, sr, 120.0, p); }
+			QCOMPARE(dsp.activeVoices(), 1);
+			QVERIFY2(std::abs(dsp.voiceFrequency(0) - 220.0f) < 2.0f,
+				qPrintable(QStringLiteral("Last-note priority did not return to 220 Hz: %1").arg(dsp.voiceFrequency(0))));
+
+			// Release final note -> voice finishes cleanly
+			dsp.noteOff(10);
+			for (int b = 0; b < 12; ++b) { dsp.render(blk.data(), 512, sr, 120.0, p); }
+			QCOMPARE(dsp.activeVoices(), 0);
+		}
+
+		// 3. Built-in Microtuning (5-Limit Just Intonation) + Scala (.scl) Parser
+		{
+			WaveForgeTuningTable justTbl{};
+			WaveForgeTuningBuilder::buildBuiltin(1, 0, justTbl); // 5-Limit Just, Root C
+			QVERIFY(justTbl.enabled);
+			const float c4 = justTbl.keyFreqHz[60];
+			const float e4 = justTbl.keyFreqHz[64];
+			const float g4 = justTbl.keyFreqHz[67];
+			const float c5 = justTbl.keyFreqHz[72];
+			QVERIFY(std::abs(c4 - 261.6256f) < 0.05f);
+			QVERIFY(std::abs((e4 / c4) - (5.0f / 4.0f)) < 1e-4f);
+			QVERIFY(std::abs((g4 / c4) - (3.0f / 2.0f)) < 1e-4f);
+			QVERIFY(std::abs((c5 / c4) - 2.0f) < 1e-4f);
+
+			// Parse an authentic Scala .scl file mixing comments, ratios, and cents
+			const std::string scl =
+				"! test_just_pentatonic.scl\n"
+				"Pure 5-note Just Pentatonic\n"
+				" 5\n"
+				"!\n"
+				" 9/8\n"
+				" 386.313714\n"
+				" 3/2\n"
+				" 5/3\n"
+				" 2/1\n";
+			WaveForgeTuningTable sclTbl{};
+			std::string desc;
+			QVERIFY(WaveForgeTuningBuilder::parseScl(scl, 0, sclTbl, &desc));
+			QCOMPARE(QString::fromStdString(desc), QStringLiteral("Pure 5-note Just Pentatonic"));
+			QVERIFY(sclTbl.enabled);
+			// 5-note scale repeats every 5 MIDI keys: key 65 == 2 * key 60
+			QVERIFY(std::abs((sclTbl.keyFreqHz[65] / sclTbl.keyFreqHz[60]) - 2.0f) < 1e-4f);
+			QVERIFY(std::abs((sclTbl.keyFreqHz[62] / sclTbl.keyFreqHz[60]) - 1.25f) < 1e-3f);
+
+			// Malformed .scl fails gracefully
+			WaveForgeTuningTable badTbl{};
+			QVERIFY(!WaveForgeTuningBuilder::parseScl("bad scale\n0\n", 0, badTbl));
+		}
+	}
+
 	void factoryXpfPresetsLoadWaveForgeModulatorsMidiFxAndAudioFx()
 	{
-		// Verify discovery of all 41 curated WaveForge .xpf factory presets (01-24 + 25-36 Classics + 37-39 B3/Lingus + 40-41 Djesse)
+		// Verify discovery of all 42 curated WaveForge .xpf factory presets
 		const auto presets = InstrumentTrack::findPresetsForInstrument(QStringLiteral("waveforge"));
-		QVERIFY2(presets.size() >= 41,
-			qPrintable(QStringLiteral("Expected >= 41 WaveForge .xpf presets, found %1").arg(presets.size())));
+		QVERIFY2(presets.size() >= 42,
+			qPrintable(QStringLiteral("Expected >= 42 WaveForge .xpf presets, found %1").arg(presets.size())));
 
 		auto findPresetPath = [&](const QString& substr) -> QString {
 			for (const auto& pair : presets)
@@ -532,6 +660,14 @@ private slots:
 		const QDomElement b3El = saveWaveForgeXml();
 		QVERIFY2(!readXmlParam(b3El, QStringLiteral("custom_harmonics_a")).isEmpty(),
 			"Expected custom B3 drawbar harmonic partials on OSC A");
+		QCOMPARE(readXmlParam(b3El, QStringLiteral("macro_name_0")), QStringLiteral("DRAWBARS"));
+
+		const QString lingusPath = findPresetPath(QStringLiteral("Lingus Fusion Solo Lead"));
+		QVERIFY2(!lingusPath.isEmpty(), "Missing 39 Lingus Fusion Solo Lead.xpf");
+		QVERIFY(track->loadPresetFile(lingusPath, true));
+		const QDomElement linEl = saveWaveForgeXml();
+		QCOMPARE(readXmlParam(linEl, QStringLiteral("voice_mode")), QStringLiteral("2")); // Legato
+		QCOMPARE(readXmlParam(linEl, QStringLiteral("macro_name_0")), QStringLiteral("BITE"));
 
 		const QString djessePath = findPresetPath(QStringLiteral("Djesse 32-Band Vocal Harmonizer"));
 		QVERIFY2(!djessePath.isEmpty(), "Missing 40 Djesse 32-Band Vocal Harmonizer.xpf");
@@ -541,6 +677,23 @@ private slots:
 			QStringLiteral("vocoder"));
 		QCOMPARE(QString::fromUtf8(track->audioBusHandle()->effects()->effects()[1]->descriptor()->name),
 			QStringLiteral("reverbsc"));
+
+		const QString justChoirPath = findPresetPath(QStringLiteral("Djesse Pure Just Choir"));
+		QVERIFY2(!justChoirPath.isEmpty(), "Missing 42 Djesse Pure Just Choir.xpf");
+		QVERIFY(track->loadPresetFile(justChoirPath, true));
+		const QDomElement justEl = saveWaveForgeXml();
+		QCOMPARE(readXmlParam(justEl, QStringLiteral("tuning_mode")), QStringLiteral("1")); // 5-Limit Just
+
+		// Verify custom Scala .scl text loading & XML persistence via Q_INVOKABLE
+		bool loadedScl = false;
+		const QString customScl = QStringLiteral("! 7-EDO test\n7-EDO Test\n7\n171.428\n342.857\n514.286\n685.714\n857.143\n1028.571\n1200.0\n");
+		QVERIFY(QMetaObject::invokeMethod(track->instrument(), "loadScalaText",
+			Q_RETURN_ARG(bool, loadedScl), Q_ARG(QString, customScl), Q_ARG(QString, QStringLiteral("7-EDO"))));
+		QVERIFY(loadedScl);
+		const QDomElement sclEl = saveWaveForgeXml();
+		QCOMPARE(readXmlParam(sclEl, QStringLiteral("tuning_mode")), QStringLiteral("8"));
+		QCOMPARE(readXmlParam(sclEl, QStringLiteral("custom_scl_name")), QStringLiteral("7-EDO"));
+		QVERIFY(readXmlParam(sclEl, QStringLiteral("custom_scl_text")).contains(QStringLiteral("171.428")));
 
 		delete track;
 	}
