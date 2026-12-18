@@ -37,6 +37,7 @@
 #include "../../../plugins/StereoUtility/StereoUtilityDsp.h"
 #include "../../../plugins/TransientShaper/TransientShaperDsp.h"
 #include "../../../plugins/Tuner/TunerDsp.h"
+#include "VocoderDsp.h"
 
 using namespace lmms;
 
@@ -668,6 +669,191 @@ private slots:
 		const double listen7k = measureToneAmp(7000.0f);
 		QVERIFY2(listen7k > 0.40 && listen250 < 0.03,
 			qPrintable(QStringLiteral("Listen mode isolation failed: 7k=%1, 250=%2").arg(listen7k).arg(listen250)));
+	}
+
+	void vocoderBandsFormantFreezeSidechainAndInternalCarrier()
+	{
+		// 1. Instantiate plugin & verify zero latency + XML persistence
+		std::unique_ptr<Effect> fx(Effect::instantiate("vocoder", nullptr, nullptr));
+		QVERIFY(fx != nullptr);
+		QVERIFY(fx->isOkay());
+		QCOMPARE(fx->latencySamples(), f_cnt_t{0});
+
+		QDomDocument doc("vocoder-test");
+		QDomElement effectParent = doc.createElement("effect");
+		QDomElement el = fx->controls()->saveState(doc, effectParent);
+		QCOMPARE(el.tagName(), QStringLiteral("vocodercontrols"));
+		QVERIFY(el.hasAttribute("formant"));
+		QVERIFY(el.hasAttribute("band_eq_0"));
+		QVERIFY(el.hasAttribute("band_eq_31"));
+		fx->controls()->restoreState(el);
+
+		constexpr double sr = 48000.0;
+		constexpr int frames = 8192;
+
+		auto measureToneAmp = [&](const std::vector<SampleFrame>& buf, float hz) -> double {
+			double re = 0.0, im = 0.0;
+			const int start = 2048;
+			const int count = frames - start;
+			for (int i = start; i < frames; ++i)
+			{
+				const double ang = 2.0 * std::numbers::pi * static_cast<double>(hz) * i / sr;
+				const double s = buf[static_cast<size_t>(i)][0];
+				re += s * std::cos(ang);
+				im += s * std::sin(ang);
+			}
+			return 2.0 * std::hypot(re, im) / static_cast<double>(count);
+		};
+
+		// 2. Spectral Envelope Transfer: 500 Hz modulator passes 500 Hz carrier & rejects 4000 Hz carrier
+		VocoderDsp voc;
+		VocoderDsp::Params p;
+		p.numBands = 16;
+		p.routingMode = VocoderRoutingMode::SidechainToTrack;
+		p.formantShiftSemitones = 0.0f;
+		p.bandwidthQ = 2.0f;
+		p.attackMs = 4.0f;
+		p.releaseMs = 40.0f;
+		p.sibilanceAmount = 0.0f;
+		p.stereoSpread = 0.0f;
+		p.mix = 1.0f;
+
+		std::vector<SampleFrame> carrier(frames);
+		std::vector<SampleFrame> mod500(frames);
+		for (int i = 0; i < frames; ++i)
+		{
+			const float c = 0.45f * std::sin(2.0f * std::numbers::pi_v<float> * 500.0f * i / static_cast<float>(sr))
+				+ 0.45f * std::sin(2.0f * std::numbers::pi_v<float> * 4000.0f * i / static_cast<float>(sr));
+			const float m = 0.55f * std::sin(2.0f * std::numbers::pi_v<float> * 500.0f * i / static_cast<float>(sr));
+			carrier[static_cast<size_t>(i)] = SampleFrame{c, c};
+			mod500[static_cast<size_t>(i)] = SampleFrame{m, m};
+		}
+		voc.processBlock(carrier.data(), mod500.data(), frames, sr, p);
+		const double amp500 = measureToneAmp(carrier, 500.0f);
+		const double amp4k = measureToneAmp(carrier, 4000.0f);
+		QVERIFY2(amp500 > 0.10 && amp4k < amp500 * 0.25,
+			qPrintable(QStringLiteral("Spectral transfer failed: 500Hz=%1, 4kHz=%2").arg(amp500).arg(amp4k)));
+
+		// 3. Formant Shift (+12 st): 500 Hz modulator excites 1000 Hz carrier band strongly
+		voc.reset();
+		p.formantShiftSemitones = 12.0f;
+		for (int i = 0; i < frames; ++i)
+		{
+			const float c = 0.45f * std::sin(2.0f * std::numbers::pi_v<float> * 500.0f * i / static_cast<float>(sr))
+				+ 0.45f * std::sin(2.0f * std::numbers::pi_v<float> * 1000.0f * i / static_cast<float>(sr));
+			carrier[static_cast<size_t>(i)] = SampleFrame{c, c};
+		}
+		voc.processBlock(carrier.data(), mod500.data(), frames, sr, p);
+		const double shifted500 = measureToneAmp(carrier, 500.0f);
+		const double shifted1k = measureToneAmp(carrier, 1000.0f);
+		QVERIFY2(shifted1k > shifted500 * 2.0,
+			qPrintable(QStringLiteral("Formant shift +12 failed: 1kHz=%1 vs 500Hz=%2").arg(shifted1k).arg(shifted500)));
+
+		// 4. Spectral Freeze holds spectrum when modulator drops to complete silence
+		voc.reset();
+		p.formantShiftSemitones = 0.0f;
+		for (int i = 0; i < 4096; ++i)
+		{
+			const float c = 0.45f * std::sin(2.0f * std::numbers::pi_v<float> * 500.0f * i / static_cast<float>(sr));
+			carrier[static_cast<size_t>(i)] = SampleFrame{c, c};
+		}
+		voc.processBlock(carrier.data(), mod500.data(), 4096, sr, p);
+		p.freeze = true;
+		std::vector<SampleFrame> silence(2048, SampleFrame{0.0f, 0.0f});
+		std::vector<SampleFrame> carFreeze(2048);
+		for (int i = 0; i < 2048; ++i)
+		{
+			const float c = 0.45f * std::sin(2.0f * std::numbers::pi_v<float> * 500.0f * i / static_cast<float>(sr));
+			carFreeze[static_cast<size_t>(i)] = SampleFrame{c, c};
+		}
+		voc.processBlock(carFreeze.data(), silence.data(), 2048, sr, p);
+		float freezePeak = 0.0f;
+		for (const auto& f : carFreeze) { freezePeak = std::max(freezePeak, std::abs(f[0])); }
+		QVERIFY2(freezePeak > 0.08f, qPrintable(QStringLiteral("Freeze did not hold output: peak=%1").arg(freezePeak)));
+
+		// 5. Internal Carrier + YIN Pitch Tracking (220 Hz vocal input)
+		voc.reset();
+		p.freeze = false;
+		p.routingMode = VocoderRoutingMode::InternalCarrier;
+		p.pitchMode = VocoderPitchMode::AutoTrack;
+		p.carrierWave = VocoderCarrierWave::SuperSaw;
+		p.stereoSpread = 0.6f;
+		p.sibilanceAmount = 0.3f;
+		std::vector<SampleFrame> vocalBuf(frames);
+		for (int i = 0; i < frames; ++i)
+		{
+			const float v = 0.6f * std::sin(2.0f * std::numbers::pi_v<float> * 220.0f * i / static_cast<float>(sr));
+			vocalBuf[static_cast<size_t>(i)] = SampleFrame{v, v};
+		}
+		voc.processBlock(vocalBuf.data(), nullptr, frames, sr, p);
+		float intPeak = 0.0f;
+		for (const auto& f : vocalBuf)
+		{
+			QVERIFY(std::isfinite(f[0]) && std::isfinite(f[1]));
+			intPeak = std::max(intPeak, std::max(std::abs(f[0]), std::abs(f[1])));
+		}
+		QVERIFY2(intPeak > 0.03f, qPrintable(QStringLiteral("InternalCarrier produced silent output: peak=%1").arg(intPeak)));
+		QVERIFY2(voc.detectedPitchHz() > 190.0f && voc.detectedPitchHz() < 250.0f,
+			qPrintable(QStringLiteral("Expected YIN pitch ~220 Hz, got %1 Hz").arg(voc.detectedPitchHz())));
+
+		// 6. End-to-end 2-group AudioBuffer Aux 3/4 sidechain processing via Effect plugin
+		el.setAttribute("routing_mode", "1");
+		el.setAttribute("sibilance", "0");
+		fx->controls()->restoreState(el);
+
+		AudioBuffer ab(512, 4, 2, std::pmr::get_default_resource(), [](group_cnt_t, AudioBuffer::ChannelGroup&) -> ch_cnt_t { return 2; });
+		ab.allocateInterleavedBuffer();
+		float scPeak = 0.0f;
+		for (int blk = 0; blk < 4; ++blk)
+		{
+			auto mainInterleaved = ab.interleavedBuffer().asSampleFrames();
+			auto scGrp = ab.groupBuffers(1);
+			for (f_cnt_t f = 0; f < 512; ++f)
+			{
+				const float phase = 2.0f * std::numbers::pi_v<float> * 500.0f * static_cast<float>(blk * 512 + f) / static_cast<float>(sr);
+				const float c = 0.5f * std::sin(phase);
+				const float m = 0.55f * std::sin(phase);
+				mainInterleaved[f] = SampleFrame{c, c};
+				scGrp.buffer(0)[f] = m;
+				scGrp.buffer(1)[f] = m;
+			}
+			toPlanar(ab.interleavedBuffer(), ab.groupBuffers(0));
+			ab.updateAllSilenceFlags();
+			fx->processAudioBuffer(ab);
+
+			const auto mainOut = ab.groupBuffers(0);
+			for (f_cnt_t f = 0; f < 512; ++f)
+			{
+				const float l = mainOut.buffer(0)[f];
+				const float r = mainOut.buffer(1)[f];
+				QVERIFY(std::isfinite(l) && std::isfinite(r));
+				if (blk == 3)
+				{
+					scPeak = std::max(scPeak, std::max(std::abs(l), std::abs(r)));
+				}
+			}
+		}
+		QVERIFY2(scPeak > 0.05f, qPrintable(QStringLiteral("Aux 3/4 Effect sidechain produced near-silent output: %1").arg(scPeak)));
+
+		// 7. Stability sweep over 8/16/24/32 bands with painted EQ extremes & drive
+		std::array<float, VocoderDsp::kMaxBands> extEq{};
+		for (int b = 0; b < VocoderDsp::kMaxBands; ++b) { extEq[static_cast<size_t>(b)] = (b & 1) ? 12.0f : -24.0f; }
+		p.bandEqDb = extEq.data();
+		p.driveDb = 18.0f;
+		p.stereoSpread = 1.0f;
+		for (int nb : {8, 16, 24, 32})
+		{
+			voc.reset();
+			p.numBands = nb;
+			p.routingMode = VocoderRoutingMode::SidechainToTrack;
+			std::vector<SampleFrame> testCar(512, SampleFrame{0.7f, -0.7f});
+			std::vector<SampleFrame> testMod(512, SampleFrame{0.5f, 0.5f});
+			voc.processBlock(testCar.data(), testMod.data(), 512, sr, p);
+			for (const auto& f : testCar)
+			{
+				QVERIFY(std::isfinite(f[0]) && std::isfinite(f[1]));
+			}
+		}
 	}
 };
 

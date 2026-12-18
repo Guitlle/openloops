@@ -34,6 +34,7 @@
 #include "plugins/StereoUtility/StereoUtilityDsp.h"
 #include "plugins/TransientShaper/TransientShaperDsp.h"
 #include "plugins/Tuner/TunerDsp.h"
+#include "VocoderDsp.h"
 
 using namespace lmms;
 
@@ -265,6 +266,54 @@ bool runDrumRackRt(DrumRackDsp& dsp, const SampleFrame* padSample, int padFrames
 	return true;
 }
 
+bool runVocoderRt(VocoderDsp& dsp, SampleFrame* buf, SampleFrame* aux) noexcept LMMS_NONBLOCKING
+{
+	std::array<float, VocoderDsp::kMaxBands> eq{};
+	for (size_t i = 0; i < eq.size(); ++i)
+	{
+		eq[i] = (i % 2 == 0) ? 2.0f : -2.0f;
+	}
+
+	VocoderDsp::Params params;
+	params.numBands = 24;
+	params.routingMode = VocoderRoutingMode::SidechainToTrack;
+	params.formantShiftSemitones = 5.0f;
+	params.bandwidthQ = 1.8f;
+	params.attackMs = 6.0f;
+	params.releaseMs = 55.0f;
+	params.sibilanceAmount = 0.4f;
+	params.stereoSpread = 0.6f;
+	params.driveDb = 3.0f;
+	params.outputGainDb = 0.0f;
+	params.mix = 1.0f;
+	params.freeze = false;
+	params.bandEqDb = eq.data();
+
+	for (int block = 0; block < kNumBlocks; ++block)
+	{
+		fillTestSignal(buf, kBlockSize, block);
+		fillTestSignal(aux, kBlockSize, block + 3);
+		if (block >= 4 && block < 8)
+		{
+			params.routingMode = VocoderRoutingMode::InternalCarrier;
+			params.pitchMode = VocoderPitchMode::AutoTrack;
+			params.carrierWave = VocoderCarrierWave::SuperSaw;
+		}
+		else if (block >= 8 && block < 12)
+		{
+			params.freeze = true;
+		}
+		else
+		{
+			params.routingMode = VocoderRoutingMode::SidechainToTrack;
+			params.freeze = false;
+		}
+		dsp.processBlock(buf, aux, kBlockSize, kSampleRate, params);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
 } // namespace
 
 class RtsanDspTest : public QObject
@@ -357,6 +406,12 @@ private slots:
 				return true;
 			};
 			QVERIFY(runStretcher(stretcher, drumSample.data(), static_cast<f_cnt_t>(drumSample.size()), buf.data()));
+		}
+		{
+			VocoderDsp vocoder;
+			SampleFrame trackBuf[kBlockSize]{};
+			SampleFrame auxBuf[kBlockSize]{};
+			QVERIFY(runVocoderRt(vocoder, trackBuf, auxBuf));
 		}
 	}
 };

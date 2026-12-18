@@ -1,0 +1,11 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(vocoder
+	VocoderControls.cpp
+	VocoderEffect.cpp
+	VocoderView.cpp
+	MOCFILES
+	VocoderControls.h
+	VocoderView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

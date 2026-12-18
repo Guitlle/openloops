@@ -53,6 +53,7 @@ SET(LMMS_PLUGIN_LIST
 	StereoUtility
 	TransientShaper
 	Tuner
+	Vocoder
 	# I/O & Open Plugin Formats
 	ClapEffect
 	ClapInstrument
