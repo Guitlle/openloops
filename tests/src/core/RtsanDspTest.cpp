@@ -34,6 +34,7 @@
 #include "plugins/StereoUtility/StereoUtilityDsp.h"
 #include "plugins/TransientShaper/TransientShaperDsp.h"
 #include "plugins/Tuner/TunerDsp.h"
+#include "plugins/WaveForge/WaveForgeDsp.h"
 #include "VocoderDsp.h"
 
 using namespace lmms;
@@ -314,6 +315,49 @@ bool runVocoderRt(VocoderDsp& dsp, SampleFrame* buf, SampleFrame* aux) noexcept 
 	return true;
 }
 
+bool runWaveForgeRt(
+	WaveForgeDsp& dsp,
+	const WaveForgeWavetableBank& bankA,
+	const WaveForgeWavetableBank& bankB,
+	SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	WaveForgeDsp::Params p;
+	p.bankA = &bankA;
+	p.bankB = &bankB;
+	p.oscAPos = 0.4f;
+	p.oscBPos = 0.65f;
+	p.oscAWarpMode = WaveForgeWarpMode::FmBtoA;
+	p.oscAWarpAmt = 0.45f;
+	p.oscBWarpMode = WaveForgeWarpMode::Fold;
+	p.oscBWarpAmt = 0.35f;
+	p.oscAUnison = 5;
+	p.oscBUnison = 3;
+	p.morphX = 0.35f;
+	p.morphY = 0.65f;
+	p.morphMode = WaveForgeMorphMode::Vector4Corner;
+	p.wseqEnabled = true;
+	p.wseqSteps = 8;
+	p.wseqRateIdx = 5;
+	p.wseqGlide = 0.3f;
+	p.filterMode = WaveForgeFilterMode::Formant;
+	p.filterCutoffHz = 1800.0f;
+	p.filterRes = 0.45f;
+	p.filterDriveDb = 4.0f;
+
+	dsp.noteOn(1, 220.0f, 0.9f, -0.2f);
+	dsp.noteOn(2, 277.18f, 0.85f, 0.2f);
+	dsp.noteOn(3, 329.63f, 0.8f, 0.0f);
+	for (int block = 0; block < kNumBlocks; ++block)
+	{
+		if (block == 6) { dsp.setVoiceFrequency(1, 246.94f); }
+		if (block == 10) { dsp.noteOff(1); dsp.noteOff(2); dsp.noteOff(3); }
+		p.filterMode = (block < 8) ? WaveForgeFilterMode::Lp24 : WaveForgeFilterMode::Formant;
+		dsp.render(buf, kBlockSize, kSampleRate, 128.0, p);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
 } // namespace
 
 class RtsanDspTest : public QObject
@@ -412,6 +456,15 @@ private slots:
 			SampleFrame trackBuf[kBlockSize]{};
 			SampleFrame auxBuf[kBlockSize]{};
 			QVERIFY(runVocoderRt(vocoder, trackBuf, auxBuf));
+		}
+		{
+			auto bankA = std::make_unique<WaveForgeWavetableBank>();
+			auto bankB = std::make_unique<WaveForgeWavetableBank>();
+			WaveForgeTableBuilder::buildFactoryBank(2, *bankA);
+			WaveForgeTableBuilder::buildFactoryBank(4, *bankB);
+			WaveForgeDsp wf;
+			SampleFrame outBuf[kBlockSize]{};
+			QVERIFY(runWaveForgeRt(wf, *bankA, *bankB, outBuf));
 		}
 	}
 };

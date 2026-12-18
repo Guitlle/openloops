@@ -39,6 +39,7 @@ set(LMMS_TESTS
 	src/core/TrackFreezeTest.cpp
 	src/core/UiBatchATest.cpp
 	src/core/Vst3HostTest.cpp
+	src/core/WaveForgeTest.cpp
 	src/tracks/AutomationTrackTest.cpp
 )
 
@@ -108,6 +109,8 @@ add_dependencies(ClapHostTest openloops_test_clap)
 add_dependencies(ContentManagerTest openloops_test_clap openloops_test_vst3 openloops-vst3-scanner)
 add_dependencies(DrumRackTest drumrack)
 set_target_properties(DrumRackTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(WaveForgeTest waveforge reverbsc delay chorusflanger softclipper vocoder)
+set_target_properties(WaveForgeTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(GlobalUndoTest tripleoscillator)
 set_target_properties(GlobalUndoTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(GrooveGeneratorTest audiofileprocessor)

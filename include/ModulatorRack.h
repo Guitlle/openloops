@@ -107,6 +107,7 @@ struct LMMS_EXPORT ModulatorRoute
 {
 	uint32_t modId = 0;
 	jo_id_t savedTargetId = 0;
+	QString savedTargetParam;
 	QPointer<AutomatableModel> target;
 	float depth = 0.35f;            // bipolar -1.0..+1.0 (normalized fraction of target range)
 	QString targetLabel;

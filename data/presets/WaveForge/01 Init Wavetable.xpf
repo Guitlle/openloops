@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<!DOCTYPE lmms-project>
+<lmms-project creator="OpenLoops Studio" creatorversion="0.4.0" type="instrumenttracksettings" version="20">
+  <head/>
+  <instrumenttracksettings muted="0" type="0" name="Init Wavetable" solo="0">
+    <instrumenttrack pan="0" mixch="0" pitchrange="2" pitch="0" basenote="57" vol="85" usemasterpitch="1">
+      <instrument name="waveforge">
+        <waveforge osc_a_bank="0" osc_a_pos="0.45" osc_a_warp_mode="0" osc_a_warp="0.0" osc_a_oct="0" osc_a_semi="0" osc_a_unison="1" osc_a_detune="0.25" osc_a_spread="0.65" osc_a_level="0.90" osc_b_bank="1" osc_b_pos="0.30" osc_b_warp_mode="0" osc_b_warp="0.0" osc_b_oct="0" osc_b_semi="0" osc_b_unison="1" osc_b_detune="0.25" osc_b_spread="0.65" osc_b_level="0.25" sub_level="0.20" sub_oct="-1" noise_level="0.0" morph_x="0.50" morph_y="0.50" morph_mode="0" wseq_on="0" wseq_steps="8" wseq_rate="3" wseq_glide="0.25" wseq_target="0" wseq_wave_0="0.10" wseq_wave_1="0.35" wseq_wave_2="0.72" wseq_wave_3="0.45" wseq_wave_4="0.92" wseq_wave_5="0.62" wseq_wave_6="0.28" wseq_wave_7="0.80" wseq_pitch_0="0" wseq_pitch_1="0" wseq_pitch_2="0" wseq_pitch_3="0" wseq_pitch_4="0" wseq_pitch_5="0" wseq_pitch_6="0" wseq_pitch_7="0" filter_mode="1" filter_cutoff="9000" filter_res="0.22" filter_drive="0.0" filter_keytrack="0.35" filter_env_amt="0.30" amp_attack="0.008" amp_decay="0.35" amp_sustain="0.78" amp_release="0.28" mod_attack="0.005" mod_decay="0.45" mod_sustain="0.25" mod_release="0.30" mod_to_pos_a="0.0" master_gain="0.0"/>
+      </instrument>
+    </instrumenttrack>
+  </instrumenttracksettings>
+</lmms-project>

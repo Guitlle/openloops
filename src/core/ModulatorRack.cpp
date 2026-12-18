@@ -22,7 +22,10 @@
 
 #include "AudioEngine.h"
 #include "AutomatableModel.h"
+#include "Effect.h"
+#include "EffectChain.h"
 #include "Engine.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "Mixer.h"
 #include "ProjectJournal.h"
@@ -516,6 +519,10 @@ bool ModulatorRack::setRoute(uint32_t modId, AutomatableModel* target, float dep
 		return removeRoute(modId, target, recordUndoStep);
 	}
 
+	const QString paramKey = !target->objectName().trimmed().isEmpty()
+		? target->objectName().trimmed()
+		: target->displayName().trimmed();
+
 	UndoSnapshot before = recordUndoStep ? captureSnapshot() : UndoSnapshot{};
 	bool updated = false;
 	for (auto& r : m_routes)
@@ -525,6 +532,7 @@ bool ModulatorRack::setRoute(uint32_t modId, AutomatableModel* target, float dep
 			if (std::abs(r.depth - clamped) < 1e-4f) { return true; }
 			r.depth = clamped;
 			r.savedTargetId = target->id();
+			r.savedTargetParam = paramKey;
 			r.targetLabel = buildTargetLabel(target);
 			updated = true;
 			break;
@@ -536,6 +544,7 @@ bool ModulatorRack::setRoute(uint32_t modId, AutomatableModel* target, float dep
 		ModulatorRoute r;
 		r.modId = modId;
 		r.savedTargetId = target->id();
+		r.savedTargetParam = paramKey;
 		r.target = target;
 		r.depth = clamped;
 		r.targetLabel = buildTargetLabel(target);
@@ -1024,9 +1033,22 @@ void ModulatorRack::saveSettings(QDomDocument& doc, QDomElement& parent) const
 		{
 			if (r.modId != m.id) { continue; }
 			const jo_id_t rawId = r.target ? r.target->id() : r.savedTargetId;
-			if (rawId == 0) { continue; }
+			QString targetParam = r.savedTargetParam;
+			if (r.target)
+			{
+				const QString obj = r.target->objectName().trimmed();
+				targetParam = !obj.isEmpty() ? obj : r.target->displayName().trimmed();
+			}
+			if (rawId == 0 && targetParam.isEmpty()) { continue; }
 			QDomElement rel = doc.createElement(QStringLiteral("route"));
-			rel.setAttribute(QStringLiteral("target_id"), static_cast<int>(ProjectJournal::idToSave(rawId)));
+			if (rawId != 0)
+			{
+				rel.setAttribute(QStringLiteral("target_id"), static_cast<int>(ProjectJournal::idToSave(rawId)));
+			}
+			if (!targetParam.isEmpty())
+			{
+				rel.setAttribute(QStringLiteral("target_param"), targetParam);
+			}
 			rel.setAttribute(QStringLiteral("depth"), static_cast<double>(r.depth));
 			rel.setAttribute(QStringLiteral("label"), r.targetLabel);
 			el.appendChild(rel);
@@ -1099,12 +1121,15 @@ void ModulatorRack::loadSettings(const QDomElement& element)
 			rel = rel.nextSiblingElement(QStringLiteral("route")))
 		{
 			const jo_id_t savedTarget = static_cast<jo_id_t>(rel.attribute(QStringLiteral("target_id"), QStringLiteral("0")).toInt());
-			if (savedTarget == 0) { continue; }
+			const QString savedParam = rel.attribute(QStringLiteral("target_param")).trimmed();
+			const QString label = rel.attribute(QStringLiteral("label")).trimmed();
+			if (savedTarget == 0 && savedParam.isEmpty() && label.isEmpty()) { continue; }
 			ModulatorRoute r;
 			r.modId = cfg.id;
 			r.savedTargetId = savedTarget;
+			r.savedTargetParam = savedParam;
 			r.depth = std::clamp(rel.attribute(QStringLiteral("depth"), QStringLiteral("0.35")).toFloat(), -1.0f, 1.0f);
-			r.targetLabel = rel.attribute(QStringLiteral("label"));
+			r.targetLabel = label;
 			m_routes.push_back(std::move(r));
 		}
 	}
@@ -1118,11 +1143,47 @@ void ModulatorRack::loadSettings(const QDomElement& element)
 void ModulatorRack::resolveTargetIds()
 {
 	auto* journal = Engine::projectJournal();
-	if (!journal) { return; }
+	auto* track = qobject_cast<InstrumentTrack*>(parent());
+	auto findModelByKey = [&](const QString& key) -> AutomatableModel* {
+		if (key.isEmpty() || !track) { return nullptr; }
+		const QString lower = key.toLower();
+		auto searchSubtree = [&](QObject* rootObj) -> AutomatableModel* {
+			if (!rootObj) { return nullptr; }
+			const auto models = rootObj->findChildren<AutomatableModel*>();
+			for (AutomatableModel* m : models)
+			{
+				if (!m) { continue; }
+				if (!m->objectName().isEmpty() && m->objectName().toLower() == lower)
+				{
+					return m;
+				}
+			}
+			for (AutomatableModel* m : models)
+			{
+				if (!m) { continue; }
+				if (m->displayName().trimmed().toLower() == lower
+					|| buildTargetLabel(m).toLower() == lower)
+				{
+					return m;
+				}
+			}
+			return nullptr;
+		};
+		if (auto* inst = track->instrument())
+		{
+			if (auto* m = searchSubtree(inst)) { return m; }
+		}
+		if (auto* fxChain = track->audioBusHandle()->effects())
+		{
+			if (auto* m = searchSubtree(fxChain)) { return m; }
+		}
+		return searchSubtree(track);
+	};
+
 	bool anyResolved = false;
 	for (auto& r : m_routes)
 	{
-		if (!r.target && r.savedTargetId != 0)
+		if (!r.target && r.savedTargetId != 0 && journal)
 		{
 			// Mirror AutomationClip::resolveAllIDs(): freshly loaded XML models have raw saved IDs
 			// (without EO_ID_MSB), whereas existing in-memory models have EO_ID_MSB set.
@@ -1139,6 +1200,21 @@ void ModulatorRack::resolveTargetIds()
 			{
 				r.target = m;
 				if (r.targetLabel.isEmpty()) { r.targetLabel = buildTargetLabel(m); }
+				anyResolved = true;
+			}
+		}
+		if (!r.target)
+		{
+			AutomatableModel* byParam = findModelByKey(r.savedTargetParam);
+			if (!byParam && !r.targetLabel.isEmpty())
+			{
+				byParam = findModelByKey(r.targetLabel);
+			}
+			if (byParam)
+			{
+				r.target = byParam;
+				r.savedTargetId = byParam->id();
+				if (r.targetLabel.isEmpty()) { r.targetLabel = buildTargetLabel(byParam); }
 				anyResolved = true;
 			}
 		}

@@ -1322,6 +1322,7 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 	// Load the right value of m_midiCCEnable
 	m_midiCCEnable->loadSettings(thisElement, "enablecc");
 
+	m_modulatorRack.resolveTargetIds();
 	updatePitchRange();
 	unlock();
 }

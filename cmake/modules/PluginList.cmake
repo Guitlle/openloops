@@ -29,6 +29,7 @@ SET(LMMS_PLUGIN_LIST
 	Monstro
 	Sf2Player
 	SlicerT
+	WaveForge
 	# Effects & Meters
 	AutoFilter
 	ChorusFlanger

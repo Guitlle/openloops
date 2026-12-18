@@ -1,0 +1,268 @@
+/*
+ * WaveForge.h - Native OpenLoops Wavetable Synthesizer Instrument
+ *               Dual band-limited wavetable oscillators, 8 warp modes, stereo unison,
+ *               2D Morph Pad, 8-step Tempo-Synced Wave Sequencer, ZDF Multi-Mode/Formant Filter,
+ *               Smart Mutate, Bundled Shapes/WAV Import, and Live Mic Audio-to-Wavetable Forge.
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#ifndef OPENLOOPS_WAVEFORGE_H
+#define OPENLOOPS_WAVEFORGE_H
+
+#include <QMutex>
+#include <QString>
+#include <QStringList>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "AutomatableModel.h"
+#include "Instrument.h"
+#include "WaveForgeDsp.h"
+
+namespace lmms
+{
+
+namespace gui
+{
+class WaveForgeView;
+}
+
+class WaveForgeInstrument : public Instrument
+{
+	Q_OBJECT
+public:
+	static constexpr int kFactoryBankCount = WaveForgeTableBuilder::kFactoryBankCount;
+	static constexpr int kSeqSteps = WaveForgeDsp::kSeqMaxSteps;
+
+	explicit WaveForgeInstrument(InstrumentTrack* instrumentTrack);
+	~WaveForgeInstrument() override;
+
+	void play(SampleFrame* workingBuffer) override;
+	void playNote(NotePlayHandle* n, SampleFrame* workingBuffer) override;
+	void deleteNotePluginData(NotePlayHandle* n) override;
+
+	void saveSettings(QDomDocument& doc, QDomElement& element) override;
+	void loadSettings(const QDomElement& element) override;
+	void loadFile(const QString& file) override;
+
+	QString nodeName() const override { return QStringLiteral("waveforge"); }
+	gui::PluginView* instantiateView(QWidget* parent) override;
+
+	// Wavetable bank & Audio-to-Wavetable Forge (GUI/main thread)
+	static QStringList factoryBankNames();
+	static QStringList bundledShapePaths();
+	Q_INVOKABLE void selectFactoryBank(int oscSlot, int bankIndex);
+	Q_INVOKABLE bool loadWavetableFile(int oscSlot, const QString& filePath);
+	Q_INVOKABLE bool captureFromLiveInput(int oscSlot);
+	bool captureFromMonoBuffer(int oscSlot, const float* samples, size_t count, double sampleRate, const QString& label);
+	QString customLabel(int oscSlot) const { return (oscSlot == 0) ? m_customLabelA : m_customLabelB; }
+	QString customPath(int oscSlot) const { return (oscSlot == 0) ? m_customPathA : m_customPathB; }
+
+	const WaveForgeWavetableBank* activeBank(int oscSlot) const noexcept
+	{
+		return (oscSlot == 0)
+			? m_activeBankA.load(std::memory_order_acquire)
+			: m_activeBankB.load(std::memory_order_acquire);
+	}
+
+	// Smart Mutate (musical guardrails + instant revert)
+	Q_INVOKABLE void smartMutate(float amount01, uint32_t seedOverride = 0);
+	Q_INVOKABLE bool canRevertMutation() const { return !m_preMutateXml.isEmpty(); }
+	Q_INVOKABLE bool revertMutation();
+
+	// Direct DSP access for telemetry & tests
+	const WaveForgeDsp& dsp() const noexcept { return m_dsp; }
+	WaveForgeDsp& dsp() noexcept { return m_dsp; }
+
+	// Parameter model accessors (all automatable & ModulatorRack-targetable)
+	IntModel& oscABankModel() { return m_oscABank; }
+	FloatModel& oscAPosModel() { return m_oscAPos; }
+	IntModel& oscAWarpModeModel() { return m_oscAWarpMode; }
+	FloatModel& oscAWarpAmtModel() { return m_oscAWarpAmt; }
+	FloatModel& oscAOctaveModel() { return m_oscAOctave; }
+	FloatModel& oscASemiModel() { return m_oscASemi; }
+	FloatModel& oscAUnisonModel() { return m_oscAUnison; }
+	FloatModel& oscADetuneModel() { return m_oscADetune; }
+	FloatModel& oscASpreadModel() { return m_oscASpread; }
+	FloatModel& oscALevelModel() { return m_oscALevel; }
+
+	IntModel& oscBBankModel() { return m_oscBBank; }
+	FloatModel& oscBPosModel() { return m_oscBPos; }
+	IntModel& oscBWarpModeModel() { return m_oscBWarpMode; }
+	FloatModel& oscBWarpAmtModel() { return m_oscBWarpAmt; }
+	FloatModel& oscBOctaveModel() { return m_oscBOctave; }
+	FloatModel& oscBSemiModel() { return m_oscBSemi; }
+	FloatModel& oscBUnisonModel() { return m_oscBUnison; }
+	FloatModel& oscBDetuneModel() { return m_oscBDetune; }
+	FloatModel& oscBSpreadModel() { return m_oscBSpread; }
+	FloatModel& oscBLevelModel() { return m_oscBLevel; }
+
+	FloatModel& subLevelModel() { return m_subLevel; }
+	IntModel& subOctaveModel() { return m_subOctave; }
+	FloatModel& noiseLevelModel() { return m_noiseLevel; }
+
+	FloatModel& morphXModel() { return m_morphX; }
+	FloatModel& morphYModel() { return m_morphY; }
+	IntModel& morphModeModel() { return m_morphMode; }
+
+	BoolModel& wseqEnabledModel() { return m_wseqEnabled; }
+	IntModel& wseqStepsModel() { return m_wseqSteps; }
+	IntModel& wseqRateModel() { return m_wseqRate; }
+	FloatModel& wseqGlideModel() { return m_wseqGlide; }
+	IntModel& wseqTargetModel() { return m_wseqTarget; }
+	FloatModel& wseqWaveModel(int step);
+	FloatModel& wseqPitchModel(int step);
+
+	IntModel& filterModeModel() { return m_filterMode; }
+	FloatModel& filterCutoffModel() { return m_filterCutoff; }
+	FloatModel& filterResModel() { return m_filterRes; }
+	FloatModel& filterDriveModel() { return m_filterDrive; }
+	FloatModel& filterKeytrackModel() { return m_filterKeytrack; }
+	FloatModel& filterEnvAmtModel() { return m_filterEnvAmt; }
+
+	FloatModel& ampAttackModel() { return m_ampAttack; }
+	FloatModel& ampDecayModel() { return m_ampDecay; }
+	FloatModel& ampSustainModel() { return m_ampSustain; }
+	FloatModel& ampReleaseModel() { return m_ampRelease; }
+
+	FloatModel& modAttackModel() { return m_modAttack; }
+	FloatModel& modDecayModel() { return m_modDecay; }
+	FloatModel& modSustainModel() { return m_modSustain; }
+	FloatModel& modReleaseModel() { return m_modRelease; }
+	FloatModel& modToPosAModel() { return m_modToPosA; }
+
+	FloatModel& masterGainModel() { return m_masterGain; }
+
+signals:
+	void wavetableChanged(int oscSlot);
+	void patchMutated();
+
+private:
+	enum class EventType : uint8_t { NoteOn = 0, NoteOff = 1, Pitch = 2 };
+	struct NoteEvent
+	{
+		EventType type = EventType::NoteOn;
+		uint32_t tag = 0;
+		float freqHz = 220.0f;
+		float velocity = 0.8f;
+		float pan = 0.0f;
+	};
+
+	static constexpr size_t kQueueCap = 128;
+	static constexpr size_t kQueueMask = kQueueCap - 1;
+	static constexpr size_t kMicRingSize = 16384;
+
+	static const std::array<WaveForgeWavetableBank, kFactoryBankCount>& factoryBanks();
+	void pushEvent(const NoteEvent& ev) noexcept;
+	void applyCustomBank(int oscSlot, std::shared_ptr<WaveForgeWavetableBank> bank,
+		const QString& label, const QString& storedPath);
+	void refreshBankPointer(int oscSlot);
+
+	// OSC A models
+	IntModel m_oscABank;
+	FloatModel m_oscAPos;
+	IntModel m_oscAWarpMode;
+	FloatModel m_oscAWarpAmt;
+	FloatModel m_oscAOctave;
+	FloatModel m_oscASemi;
+	FloatModel m_oscAUnison;
+	FloatModel m_oscADetune;
+	FloatModel m_oscASpread;
+	FloatModel m_oscALevel;
+
+	// OSC B models
+	IntModel m_oscBBank;
+	FloatModel m_oscBPos;
+	IntModel m_oscBWarpMode;
+	FloatModel m_oscBWarpAmt;
+	FloatModel m_oscBOctave;
+	FloatModel m_oscBSemi;
+	FloatModel m_oscBUnison;
+	FloatModel m_oscBDetune;
+	FloatModel m_oscBSpread;
+	FloatModel m_oscBLevel;
+
+	// Sub & Noise
+	FloatModel m_subLevel;
+	IntModel m_subOctave;
+	FloatModel m_noiseLevel;
+
+	// 2D Morph Pad
+	FloatModel m_morphX;
+	FloatModel m_morphY;
+	IntModel m_morphMode;
+
+	// Wave Sequencer
+	BoolModel m_wseqEnabled;
+	IntModel m_wseqSteps;
+	IntModel m_wseqRate;
+	FloatModel m_wseqGlide;
+	IntModel m_wseqTarget;
+	std::array<std::unique_ptr<FloatModel>, kSeqSteps> m_wseqWave;
+	std::array<std::unique_ptr<FloatModel>, kSeqSteps> m_wseqPitch;
+
+	// ZDF Filter
+	IntModel m_filterMode;
+	FloatModel m_filterCutoff;
+	FloatModel m_filterRes;
+	FloatModel m_filterDrive;
+	FloatModel m_filterKeytrack;
+	FloatModel m_filterEnvAmt;
+
+	// Envelopes
+	FloatModel m_ampAttack;
+	FloatModel m_ampDecay;
+	FloatModel m_ampSustain;
+	FloatModel m_ampRelease;
+
+	FloatModel m_modAttack;
+	FloatModel m_modDecay;
+	FloatModel m_modSustain;
+	FloatModel m_modRelease;
+	FloatModel m_modToPosA;
+
+	FloatModel m_masterGain;
+
+	// Lock-free wavetable pointers + custom bank lifetime retention
+	std::atomic<const WaveForgeWavetableBank*> m_activeBankA{nullptr};
+	std::atomic<const WaveForgeWavetableBank*> m_activeBankB{nullptr};
+	std::shared_ptr<WaveForgeWavetableBank> m_customBankA;
+	std::shared_ptr<WaveForgeWavetableBank> m_customBankB;
+	QString m_customLabelA;
+	QString m_customLabelB;
+	QString m_customPathA;
+	QString m_customPathB;
+	QMutex m_retainMutex;
+	std::vector<std::shared_ptr<WaveForgeWavetableBank>> m_retainedBanks;
+
+	// Lock-free note event queue
+	std::array<NoteEvent, kQueueCap> m_eventQueue{};
+	std::atomic<size_t> m_eventHead{0};
+	std::atomic<size_t> m_eventTail{0};
+	std::atomic<uint32_t> m_nextVoiceTag{1};
+
+	// Live mic capture ring buffer
+	std::array<float, kMicRingSize> m_micRing{};
+	std::atomic<size_t> m_micWrite{0};
+
+	// Mutation RNG & Undo snapshot
+	uint32_t m_mutateRng = 0x3C6EF372u;
+	QString m_preMutateXml;
+
+	WaveForgeDsp m_dsp;
+};
+
+} // namespace lmms
+
+#endif // OPENLOOPS_WAVEFORGE_H

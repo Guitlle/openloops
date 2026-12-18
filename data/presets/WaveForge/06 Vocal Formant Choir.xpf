@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<!DOCTYPE lmms-project>
+<lmms-project creator="OpenLoops Studio" creatorversion="0.4.0" type="instrumenttracksettings" version="20">
+  <head/>
+  <instrumenttracksettings muted="0" type="0" name="Vocal Formant Choir" solo="0">
+    <instrumenttrack pan="0" mixch="0" pitchrange="2" pitch="0" basenote="57" vol="85" usemasterpitch="1">
+      <instrument name="waveforge">
+        <waveforge osc_a_bank="2" osc_a_pos="0.45" osc_a_warp_mode="5" osc_a_warp="0.25" osc_a_oct="0" osc_a_semi="0" osc_a_unison="5" osc_a_detune="0.30" osc_a_spread="0.90" osc_a_level="0.90" osc_b_bank="2" osc_b_pos="0.70" osc_b_warp_mode="0" osc_b_warp="0.0" osc_b_oct="1" osc_b_semi="0" osc_b_unison="3" osc_b_detune="0.26" osc_b_spread="0.65" osc_b_level="0.45" sub_level="0.20" sub_oct="-1" noise_level="0.0" morph_x="0.48" morph_y="0.52" morph_mode="1" wseq_on="0" wseq_steps="8" wseq_rate="3" wseq_glide="0.25" wseq_target="0" wseq_wave_0="0.10" wseq_wave_1="0.35" wseq_wave_2="0.72" wseq_wave_3="0.45" wseq_wave_4="0.92" wseq_wave_5="0.62" wseq_wave_6="0.28" wseq_wave_7="0.80" wseq_pitch_0="0" wseq_pitch_1="0" wseq_pitch_2="0" wseq_pitch_3="0" wseq_pitch_4="0" wseq_pitch_5="0" wseq_pitch_6="0" wseq_pitch_7="0" filter_mode="6" filter_cutoff="1450" filter_res="0.55" filter_drive="0.0" filter_keytrack="0.35" filter_env_amt="0.22" amp_attack="0.32" amp_decay="0.60" amp_sustain="0.88" amp_release="1.15" mod_attack="0.005" mod_decay="0.45" mod_sustain="0.25" mod_release="0.30" mod_to_pos_a="0.0" master_gain="0.0"/>
+      </instrument>
+      <modulators>
+        <modulator id="1" type="lfo" enabled="1" name="Vowel Sweep" sync="1" rate="6" hz="0.35" phase="0" smooth="0.15" bipolar="1" retrigger="0" waveform="0">
+          <route target_param="morph_x" depth="0.45" label="WaveForge: Morph X"/>
+          <route target_param="filter_cutoff" depth="0.18" label="WaveForge: Filter Cutoff"/>
+        </modulator>
+      </modulators>
+      <fxchain numofeffects="1" enabled="1">
+        <effect name="reverbsc" on="1" wet="0.45" autoquit="1">
+          <ReverbSCControls mode="1" input_gain="0" size="0.86" color="7800" output_gain="0" pre_delay="20" low_cut="160" width="1.0" ducking="0.0"/>
+          <key/>
+        </effect>
+      </fxchain>
+    </instrumenttrack>
+  </instrumenttracksettings>
+</lmms-project>

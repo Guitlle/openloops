@@ -1,0 +1,10 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(waveforge
+	WaveForge.cpp
+	WaveForgeView.cpp
+	MOCFILES
+	WaveForge.h
+	WaveForgeView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)
