@@ -25,8 +25,11 @@
 #include "SlicerTView.h"
 
 #include <QDropEvent>
+#include <QLabel>
 #include <QPainter>
 #include <QPushButton>
+
+#include <cmath>
 
 #include "Clipboard.h"
 #include "ComboBox.h"
@@ -46,6 +49,22 @@ namespace lmms {
 
 namespace gui {
 
+namespace {
+
+QString formatTimeSec(double seconds, bool showHundredths)
+{
+	seconds = std::max(0.0, seconds);
+	const int totalMinutes = static_cast<int>(seconds / 60.0);
+	const double remSec = seconds - totalMinutes * 60.0;
+	if (showHundredths)
+	{
+		return QString("%1:%2").arg(totalMinutes).arg(remSec, 5, 'f', 2, QChar('0'));
+	}
+	return QString("%1:%2").arg(totalMinutes).arg(remSec, 4, 'f', 1, QChar('0'));
+}
+
+} // namespace
+
 SlicerTView::SlicerTView(SlicerT* instrument, QWidget* parent)
 	: InstrumentView(instrument, parent)
 	, m_slicerTParent(instrument)
@@ -61,6 +80,53 @@ SlicerTView::SlicerTView(SlicerT* instrument, QWidget* parent)
 
 	m_wf = new SlicerTWaveform(248, 128, instrument, this);
 	m_wf->move(0, s_topBarHeight);
+
+	const QString zoomBtnStyle = QStringLiteral(
+		"QPushButton {"
+		"  background-color: #211c2c;"
+		"  color: #e4d8ff;"
+		"  border: 1px solid #523b7a;"
+		"  border-radius: 3px;"
+		"  font-weight: bold;"
+		"  font-size: 11px;"
+		"  padding: 0px;"
+		"}"
+		"QPushButton:hover {"
+		"  background-color: #34284a;"
+		"  border-color: #9f7cdf;"
+		"  color: #ffffff;"
+		"}"
+		"QPushButton:pressed {"
+		"  background-color: #5b2fa0;"
+		"  border-color: #c5a8ff;"
+		"}");
+
+	m_zoomOutButton = new QPushButton(QStringLiteral("-"), this);
+	m_zoomOutButton->setFixedSize(24, 24);
+	m_zoomOutButton->setStyleSheet(zoomBtnStyle);
+	m_zoomOutButton->setToolTip(tr("Zoom out horizontally (-)"));
+	connect(m_zoomOutButton, &QPushButton::clicked, m_wf, &SlicerTWaveform::zoomOut);
+
+	m_zoomInButton = new QPushButton(QStringLiteral("+"), this);
+	m_zoomInButton->setFixedSize(24, 24);
+	m_zoomInButton->setStyleSheet(zoomBtnStyle);
+	m_zoomInButton->setToolTip(tr("Zoom in horizontally (+)"));
+	connect(m_zoomInButton, &QPushButton::clicked, m_wf, &SlicerTWaveform::zoomIn);
+
+	m_zoomFitButton = new QPushButton(tr("Fit"), this);
+	m_zoomFitButton->setFixedSize(34, 24);
+	m_zoomFitButton->setStyleSheet(zoomBtnStyle);
+	m_zoomFitButton->setToolTip(tr("Reset zoom to full sample (0 or double-click minimap)"));
+	connect(m_zoomFitButton, &QPushButton::clicked, m_wf, &SlicerTWaveform::resetZoom);
+
+	m_viewInfoLabel = new QLabel(this);
+	m_viewInfoLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+	m_viewInfoLabel->setStyleSheet(QStringLiteral(
+		"QLabel { color: #c8b8e8; background: transparent; font-size: 10px; }"));
+	m_viewInfoLabel->setToolTip(tr("Visible time range, zoom level, and slice count"));
+
+	connect(m_wf, &SlicerTWaveform::viewportChanged, this, &SlicerTView::updateViewInfo);
+	connect(m_slicerTParent, &SlicerT::dataChanged, this, &SlicerTView::updateViewInfo);
 
 	m_snapSetting = new ComboBox(this, tr("Slice snap"));
 	m_snapSetting->setGeometry(185, 200, 55, ComboBox::DEFAULT_HEIGHT);
@@ -95,7 +161,7 @@ SlicerTView::SlicerTView(SlicerT* instrument, QWidget* parent)
 	m_midiExportButton = new QPushButton(this);
 	m_midiExportButton->setIcon(PLUGIN_NAME::getIconPixmap("copy_midi"));
 	m_midiExportButton->setToolTip(tr("Copy midi pattern to clipboard"));
-	connect(m_midiExportButton, &PixmapButton::clicked, this, &SlicerTView::exportMidi);
+	connect(m_midiExportButton, &QPushButton::clicked, this, &SlicerTView::exportMidi);
 
 	m_folderButton = new PixmapButton(this);
 	m_folderButton->setActiveGraphic(PLUGIN_NAME::getIconPixmap("folder_icon"));
@@ -106,9 +172,38 @@ SlicerTView::SlicerTView(SlicerT* instrument, QWidget* parent)
 	m_resetButton = new QPushButton(this);
 	m_resetButton->setIcon(PLUGIN_NAME::getIconPixmap("reset_slices"));
 	m_resetButton->setToolTip(tr("Reset slices"));
-	connect(m_resetButton, &PixmapButton::clicked, m_slicerTParent, &SlicerT::updateSlices);
+	connect(m_resetButton, &QPushButton::clicked, m_slicerTParent, &SlicerT::updateSlices);
 
+	updateViewInfo();
 	update();
+}
+
+void SlicerTView::updateViewInfo()
+{
+	const double totalSec = m_slicerTParent->sampleDurationSeconds();
+	if (totalSec <= 0.0)
+	{
+		m_viewInfoLabel->setText(tr("Scroll: Zoom  ·  Drag: Pan"));
+		return;
+	}
+
+	const double startSec = m_wf->viewStart() * totalSec;
+	const double endSec = m_wf->viewEnd() * totalSec;
+	const bool showHundredths = (endSec - startSec) < 2.0;
+
+	const double zoom = m_wf->zoomFactor();
+	const QString zoomStr = (zoom >= 10.0)
+		? QString("%1×").arg(static_cast<int>(std::round(zoom)))
+		: QString("%1×").arg(zoom, 0, 'f', 1);
+
+	const auto slices = m_slicerTParent->sliceCount();
+	m_viewInfoLabel->setText(
+		QString("%1–%2  ·  %3  ·  %4 %5")
+			.arg(formatTimeSec(startSec, showHundredths))
+			.arg(formatTimeSec(endSec, showHundredths))
+			.arg(zoomStr)
+			.arg(slices)
+			.arg(slices == 1 ? tr("slice") : tr("slices")));
 }
 
 Knob* SlicerTView::createStyledKnob()
@@ -276,12 +371,26 @@ void SlicerTView::paintEvent(QPaintEvent* pe)
 	QString sampleName = m_slicerTParent->getSampleName();
 	if (sampleName == "") { sampleName = "No sample loaded"; }
 
-	brush.drawText(5, boxTopY - s_sampleBoxHeight, width(), s_sampleBoxHeight, Qt::AlignLeft, sampleName);
+	brush.drawText(5, boxTopY - s_sampleBoxHeight, width() - 32, s_sampleBoxHeight, Qt::AlignLeft, sampleName);
 }
 
-void SlicerTView::resizeEvent(QResizeEvent* re)
+void SlicerTView::resizeEvent(QResizeEvent* /*re*/)
 {
 	m_y1 = height() - s_bottomBoxOffset;
+
+	// Top bar zoom controls (right-aligned, clear of logo at x = 10..152)
+	const int btnY = (s_topBarHeight - m_zoomFitButton->height()) / 2;
+	const int fitX = width() - 10 - m_zoomFitButton->width();
+	const int inX = fitX - 4 - m_zoomInButton->width();
+	const int outX = inX - 4 - m_zoomOutButton->width();
+
+	m_zoomFitButton->move(fitX, btnY);
+	m_zoomInButton->move(inX, btnY);
+	m_zoomOutButton->move(outX, btnY);
+
+	const int logoRight = 10 + m_fullLogo.width() + 10;
+	const int infoWidth = std::max(0, outX - 10 - logoRight);
+	m_viewInfoLabel->setGeometry(logoRight, btnY, infoWidth, m_zoomFitButton->height());
 
 	// Left box
 	m_noteThresholdKnob->move(s_x1 - 25, m_y1);

@@ -28,6 +28,7 @@
 
 #include "InstrumentView.h"
 
+class QLabel;
 class QPushButton;
 
 namespace lmms {
@@ -50,9 +51,12 @@ public slots:
 	void exportMidi();
 	void openFiles();
 	void clearSlices();
+	void updateViewInfo();
 
 public:
 	SlicerTView(SlicerT* instrument, QWidget* parent);
+
+	SlicerTWaveform* waveform() const { return m_wf; }
 
 	static constexpr int s_textBoxHeight = 20;
 	static constexpr int s_textBoxWidth = 50;
@@ -93,6 +97,11 @@ private:
 
 	QPushButton* m_resetButton;
 	QPushButton* m_midiExportButton;
+
+	QPushButton* m_zoomOutButton;
+	QPushButton* m_zoomInButton;
+	QPushButton* m_zoomFitButton;
+	QLabel* m_viewInfoLabel;
 
 	SlicerTWaveform* m_wf;
 

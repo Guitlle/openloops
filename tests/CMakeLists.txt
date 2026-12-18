@@ -33,6 +33,7 @@ set(LMMS_TESTS
 	src/core/ProjectVersionTest.cpp
 	src/core/RelativePathsTest.cpp
 	src/core/RpcServerTest.cpp
+	src/core/SlicerTTest.cpp
 	src/core/SoftClipperTest.cpp
 	src/core/SongEditorOpsTest.cpp
 	src/core/StockFxUpgradesTest.cpp
@@ -146,6 +147,8 @@ target_link_libraries(SoftClipperTest PRIVATE hiir)
 set_target_properties(SoftClipperTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(StockFxUpgradesTest delay reverbsc compressor)
 set_target_properties(StockFxUpgradesTest PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(SlicerTTest slicert)
+set_target_properties(SlicerTTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(TrackFreezeTest openloops_test_clap clapinstrument)
 set_target_properties(TrackFreezeTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(UiBatchATest drumrack loficolor)

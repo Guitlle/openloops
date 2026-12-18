@@ -25,9 +25,15 @@
 #include "SlicerTWaveform.h"
 
 #include <QBitmap>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QWheelEvent>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
 
 #include "DeprecationHelper.h"
 #include "SampleThumbnailRenderer.h"
@@ -41,53 +47,60 @@ namespace lmms {
 namespace gui {
 
 // waveform colors
-static QColor s_emptyColor = QColor(0, 0, 0, 0);
-static QColor s_waveformColor = QColor(123, 49, 212); // color of outer waveform
-static QColor s_waveformSeekerBgColor = QColor(0, 0, 0, 255);
-static QColor s_waveformEditorBgColor = QColor(15, 15, 15, 255);
-static QColor s_waveformMaskColor = QColor(151, 65, 255);	// update this if s_waveformColor changes
-static QColor s_waveformInnerColor = QColor(183, 124, 255); // color of inner waveform
+static const QColor s_emptyColor = QColor(0, 0, 0, 0);
+static const QColor s_waveformColor = QColor(123, 49, 212); // color of outer waveform
+static const QColor s_waveformSeekerBgColor = QColor(0, 0, 0, 255);
+static const QColor s_waveformEditorBgColor = QColor(15, 15, 15, 255);
+static const QColor s_waveformMaskColor = QColor(151, 65, 255);	// update this if s_waveformColor changes
+static const QColor s_waveformInnerColor = QColor(183, 124, 255); // color of inner waveform
 
 // now playing colors
-static QColor s_playColor = QColor(255, 255, 255, 200);			// now playing line
-static QColor s_playHighlightColor = QColor(255, 255, 255, 70); // now playing note marker
+static const QColor s_playColor = QColor(255, 255, 255, 200);			// now playing line
+static const QColor s_playHighlightColor = QColor(255, 255, 255, 70); // now playing note marker
 
 // slice markers
-static QColor s_sliceColor = QColor(218, 193, 255);			 // color of slice marker
-static QColor s_sliceShadowColor = QColor(136, 120, 158);	 // color of dark side of slice marker
-static QColor s_sliceHighlightColor = QColor(255, 255, 255); // color of highlighted slice marker
+static const QColor s_sliceColor = QColor(218, 193, 255);			 // color of slice marker
+static const QColor s_sliceSeekerColor = QColor(218, 193, 255, 130); // softer slice ticks on minimap
+static const QColor s_sliceShadowColor = QColor(136, 120, 158);	 // color of dark side of slice marker
+static const QColor s_sliceHighlightColor = QColor(255, 255, 255); // color of highlighted slice marker
+static const QColor s_sliceBadgeColor = QColor(218, 193, 255, 185); // slice index badge text
 
 // seeker rect colors
-static QColor s_seekerColor = QColor(178, 115, 255);			   // outline of seeker
-static QColor s_seekerHighlightColor = QColor(178, 115, 255, 100); // inside of seeker
-static QColor s_seekerShadowColor = QColor(0, 0, 0, 120);		   // color used for darkening outside seeker
+static const QColor s_seekerColor = QColor(178, 115, 255);			   // outline of seeker
+static const QColor s_seekerHighlightColor = QColor(178, 115, 255, 100); // inside of seeker
+static const QColor s_seekerShadowColor = QColor(0, 0, 0, 105);		   // color used for darkening outside seeker
+static const QColor s_seekerGripColor = QColor(230, 200, 255, 210);	   // edge resize grips
 
 // decor colors
-static QColor s_editorBounding = QColor(53, 22, 90); // color of the editor bounding box
-static QColor s_gradientEnd = QColor(29, 16, 47);	 // end color of the seeker gradient
+static const QColor s_editorBounding = QColor(53, 22, 90); // color of the editor bounding box
+static const QColor s_gradientEnd = QColor(29, 16, 47);	 // end color of the seeker gradient
 
 SlicerTWaveform::SlicerTWaveform(int totalWidth, int totalHeight, SlicerT* instrument, QWidget* parent)
 	: QWidget(parent)
-	, m_width(totalWidth)
-	, m_height(totalHeight)
+	, m_width(std::max(1, totalWidth))
+	, m_height(std::max(1, totalHeight))
 	, m_seekerHeight(40)
-	, m_seekerWidth(totalWidth - s_seekerHorMargin * 2)
-	, m_editorHeight(totalHeight - m_seekerHeight - s_middleMargin - s_seekerVerMargin)
-	, m_editorWidth(totalWidth)
+	, m_seekerWidth(std::max(1, m_width - s_seekerHorMargin * 2))
+	, m_editorHeight(std::max(s_arrowHeight + 1, m_height - m_seekerHeight - s_middleMargin - s_seekerVerMargin))
+	, m_editorWidth(m_width)
 	, m_sliceArrow(PLUGIN_NAME::getIconPixmap("slice_indicator_arrow"))
 	, m_seeker(QPixmap(m_seekerWidth, m_seekerHeight))
 	, m_seekerWaveform(QPixmap(m_seekerWidth, m_seekerHeight))
 	, m_editorWaveform(QPixmap(m_editorWidth, m_editorHeight - s_arrowHeight))
-	, m_sliceEditor(QPixmap(totalWidth, m_editorHeight))
+	, m_sliceEditor(QPixmap(m_width, m_editorHeight))
 	, m_emptySampleIcon(embed::getIconPixmap("sample_track"))
 	, m_slicerTParent(instrument)
 {
 	setMouseTracking(true);
+	setFocusPolicy(Qt::ClickFocus);
+	setToolTip(tr("Scroll: Horizontal zoom | Shift+Scroll or Drag: Pan | Ctrl+Scroll: Vertical zoom | "
+				  "Double-Click: Add slice (editor) or Fit (minimap) | Right-Click: Delete slice"));
 
 	m_seekerWaveform.fill(s_waveformSeekerBgColor);
 	m_editorWaveform.fill(s_waveformEditorBgColor);
 
 	connect(instrument, &SlicerT::isPlaying, this, &SlicerTWaveform::isPlaying);
+	connect(instrument, &SlicerT::sampleLoaded, this, &SlicerTWaveform::onSampleLoaded);
 	connect(instrument, &SlicerT::dataChanged, this, &SlicerTWaveform::updateUI);
 
 	m_emptySampleIcon = m_emptySampleIcon.createMaskFromColor(QColor(255, 255, 255), Qt::MaskMode::MaskOutColor);
@@ -96,14 +109,131 @@ SlicerTWaveform::SlicerTWaveform(int totalWidth, int totalHeight, SlicerT* instr
 	updateUI();
 }
 
-void SlicerTWaveform::resizeEvent(QResizeEvent* event)
+double SlicerTWaveform::minVisibleSpan() const
 {
-	m_width = width();
-	m_height = height();
-	m_seekerWidth = m_width - s_seekerHorMargin * 2;
-	/* m_seekerHeight = m_height * 0.33f; */
+	const auto sampleSize = static_cast<double>(m_slicerTParent->m_originalSample.sampleSize());
+	if (sampleSize <= 1.0) { return 1.0; }
+	// Keep at least 1 sample per pixel (min 512 samples) so SampleThumbnailRenderer always fills the full width cleanly
+	const double minSamples = std::max(512.0, static_cast<double>(std::max(1, m_editorWidth)));
+	if (sampleSize <= minSamples) { return 1.0; }
+	return std::clamp(minSamples / sampleSize, 1e-5, 1.0);
+}
+
+double SlicerTWaveform::zoomFactor() const
+{
+	const double span = std::max(1e-6, m_seekerEnd - m_seekerStart);
+	return 1.0 / span;
+}
+
+void SlicerTWaveform::seekerVisualRangePx(double& startPx, double& endPx) const
+{
+	const double w = static_cast<double>(std::max(1, m_seekerWidth));
+	const double rawStart = m_seekerStart * w;
+	const double rawEnd = m_seekerEnd * w;
+	const double rawWidth = rawEnd - rawStart;
+	if (rawWidth >= s_minSeekerVisualWidthPx)
+	{
+		startPx = rawStart;
+		endPx = rawEnd;
+	}
+	else
+	{
+		const double center = 0.5 * (rawStart + rawEnd);
+		startPx = std::clamp(center - 0.5 * s_minSeekerVisualWidthPx, 0.0, std::max(0.0, w - s_minSeekerVisualWidthPx));
+		endPx = std::min(w, startPx + s_minSeekerVisualWidthPx);
+	}
+}
+
+void SlicerTWaveform::setViewport(double start, double end, bool redrawWaveform)
+{
+	const double minSpan = minVisibleSpan();
+	const double span = std::clamp(end - start, minSpan, 1.0);
+	start = std::clamp(start, 0.0, 1.0 - span);
+	end = start + span;
+
+	if (std::abs(start - m_seekerStart) < 1e-9 && std::abs(end - m_seekerEnd) < 1e-9) { return; }
+
+	m_seekerStart = start;
+	m_seekerEnd = end;
+
+	if (redrawWaveform) { drawEditorWaveform(); }
+	drawSeeker();
+	drawEditor();
+	update();
+	emit viewportChanged();
+}
+
+void SlicerTWaveform::onSampleLoaded()
+{
+	m_seekerStart = 0.0;
+	m_seekerEnd = 1.0;
+	m_zoomLevel = 1.0f;
+	m_noteCurrent = -1.0f;
+	m_noteStart = 0.0f;
+	m_noteEnd = 0.0f;
+	m_closestObject = UIObjects::Nothing;
+	m_closestSlice = -1;
+	emit viewportChanged();
+}
+
+void SlicerTWaveform::zoomBy(double factor, double anchorNorm)
+{
+	if (m_slicerTParent->m_originalSample.sampleSize() <= 1) { return; }
+	anchorNorm = std::clamp(anchorNorm, 0.0, 1.0);
+	const double oldSpan = m_seekerEnd - m_seekerStart;
+	const double anchorPos = m_seekerStart + anchorNorm * oldSpan;
+	const double newSpan = std::clamp(oldSpan * factor, minVisibleSpan(), 1.0);
+	const double newStart = std::clamp(anchorPos - anchorNorm * newSpan, 0.0, 1.0 - newSpan);
+	setViewport(newStart, newStart + newSpan, true);
+}
+
+void SlicerTWaveform::panByFraction(double deltaFrac)
+{
+	if (m_slicerTParent->m_originalSample.sampleSize() <= 1) { return; }
+	const double span = m_seekerEnd - m_seekerStart;
+	if (span >= 1.0 - 1e-9) { return; }
+	const double newStart = std::clamp(m_seekerStart + deltaFrac * span, 0.0, 1.0 - span);
+	setViewport(newStart, newStart + span, true);
+}
+
+void SlicerTWaveform::zoomIn()
+{
+	zoomBy(1.0 / 1.6, 0.5);
+}
+
+void SlicerTWaveform::zoomOut()
+{
+	zoomBy(1.6, 0.5);
+}
+
+void SlicerTWaveform::resetZoom()
+{
+	m_seekerStart = 0.0;
+	m_seekerEnd = 1.0;
+	m_zoomLevel = 1.0f;
+	drawEditorWaveform();
+	drawSeeker();
+	drawEditor();
+	update();
+	emit viewportChanged();
+}
+
+void SlicerTWaveform::resizeEvent(QResizeEvent* /*event*/)
+{
+	m_width = std::max(1, width());
+	m_height = std::max(1, height());
+	m_seekerWidth = std::max(1, m_width - s_seekerHorMargin * 2);
 	m_editorWidth = m_width;
-	m_editorHeight = m_height - m_seekerHeight - s_middleMargin - s_seekerVerMargin;
+	m_editorHeight = std::max(s_arrowHeight + 1, m_height - m_seekerHeight - s_middleMargin - s_seekerVerMargin);
+
+	// Ensure viewport span stays valid if window grew wider while at maximum zoom
+	const double minSpan = minVisibleSpan();
+	if (m_seekerEnd - m_seekerStart < minSpan)
+	{
+		const double center = 0.5 * (m_seekerStart + m_seekerEnd);
+		m_seekerStart = std::clamp(center - 0.5 * minSpan, 0.0, 1.0 - minSpan);
+		m_seekerEnd = m_seekerStart + minSpan;
+	}
 
 	m_seeker = QPixmap(m_seekerWidth, m_seekerHeight);
 	m_seekerWaveform = QPixmap(m_seekerWidth, m_seekerHeight);
@@ -111,6 +241,7 @@ void SlicerTWaveform::resizeEvent(QResizeEvent* event)
 	m_sliceEditor = QPixmap(m_width, m_editorHeight);
 	updateUI();
 }
+
 void SlicerTWaveform::drawSeekerWaveform()
 {
 	m_seekerWaveform.fill(s_emptyColor);
@@ -121,6 +252,7 @@ void SlicerTWaveform::drawSeekerWaveform()
 	const auto& sample = m_slicerTParent->m_originalSample;
 	const auto param = SampleThumbnailRenderer::VisualizationParameters{
 		.cache = m_slicerTParent->m_sampleThumbnailCache.get(),
+		.rect = QRectF(0, 0, m_seekerWidth, m_seekerHeight),
 		.sampleStart = normalizePosition(sample.startFrame(), sample.sampleSize()),
 		.sampleEnd = normalizePosition(sample.endFrame(), sample.sampleSize()),
 		.amplification = sample.amplification(),
@@ -142,32 +274,56 @@ void SlicerTWaveform::drawSeeker()
 	QPainter brush(&m_seeker);
 	brush.drawPixmap(0, 0, m_seekerWaveform);
 
-	brush.setPen(s_sliceColor);
+	brush.setPen(s_sliceSeekerColor);
 	for (float sliceValue : m_slicerTParent->m_slicePoints)
 	{
-		float xPos = sliceValue * m_seekerWidth;
+		const int xPos = static_cast<int>(std::round(static_cast<double>(sliceValue) * m_seekerWidth));
 		brush.drawLine(xPos, 0, xPos, m_seekerHeight);
 	}
 
-	float seekerStartPosX = m_seekerStart * m_seekerWidth;
-	float seekerEndPosX = m_seekerEnd * m_seekerWidth;
-	float seekerMiddleWidth = (m_seekerEnd - m_seekerStart) * m_seekerWidth;
+	double visStartPx = 0.0;
+	double visEndPx = static_cast<double>(m_seekerWidth);
+	seekerVisualRangePx(visStartPx, visEndPx);
+	const double visWidthPx = std::max(1.0, visEndPx - visStartPx);
 
-	float noteCurrentPosX = m_noteCurrent * m_seekerWidth;
-	float noteStartPosX = m_noteStart * m_seekerWidth;
-	float noteEndPosX = (m_noteEnd - m_noteStart) * m_seekerWidth;
+	if (m_noteCurrent >= 0.0f)
+	{
+		const double noteCurrentPosX = static_cast<double>(m_noteCurrent) * m_seekerWidth;
+		const double noteStartPosX = static_cast<double>(m_noteStart) * m_seekerWidth;
+		const double noteWidthX = std::max(0.0, static_cast<double>(m_noteEnd - m_noteStart) * m_seekerWidth);
 
-	brush.setPen(s_playColor);
-	brush.drawLine(noteCurrentPosX, 0, noteCurrentPosX, m_seekerHeight);
-	brush.fillRect(noteStartPosX, 0, noteEndPosX, m_seekerHeight, s_playHighlightColor);
+		brush.setPen(s_playColor);
+		brush.drawLine(QPointF(noteCurrentPosX, 0), QPointF(noteCurrentPosX, m_seekerHeight));
+		brush.fillRect(QRectF(noteStartPosX, 0, noteWidthX, m_seekerHeight), s_playHighlightColor);
+	}
 
-	brush.fillRect(seekerStartPosX, 0, seekerMiddleWidth - 1, m_seekerHeight, s_seekerHighlightColor);
+	// Darken regions outside viewport pill
+	if (visStartPx > 0.5)
+	{
+		brush.fillRect(QRectF(0.0, 0.0, visStartPx, m_seekerHeight), s_seekerShadowColor);
+	}
+	if (visEndPx < m_seekerWidth - 0.5)
+	{
+		brush.fillRect(QRectF(visEndPx, 0.0, m_seekerWidth - visEndPx, m_seekerHeight), s_seekerShadowColor);
+	}
 
-	brush.fillRect(0, 0, seekerStartPosX, m_seekerHeight, s_seekerShadowColor);
-	brush.fillRect(seekerEndPosX - 1, 0, m_seekerWidth, m_seekerHeight, s_seekerShadowColor);
+	// Highlight visible viewport pill
+	brush.fillRect(QRectF(visStartPx, 0.0, std::max(1.0, visWidthPx - 1.0), m_seekerHeight), s_seekerHighlightColor);
 
 	brush.setPen(QPen(s_seekerColor, 1));
-	brush.drawRoundedRect(seekerStartPosX, 0, seekerMiddleWidth - 1, m_seekerHeight - 1, 2, 2);
+	brush.drawRoundedRect(QRectF(visStartPx + 0.5, 0.5, std::max(1.0, visWidthPx - 1.0), m_seekerHeight - 1.0), 2, 2);
+
+	// Draw subtle edge grips when handles are wide enough to grab
+	if (visWidthPx >= s_minSeekerHandleSpanPx)
+	{
+		brush.setPen(QPen(s_seekerGripColor, 2));
+		const int gripTop = m_seekerHeight / 2 - 6;
+		const int gripBot = m_seekerHeight / 2 + 6;
+		brush.drawLine(static_cast<int>(std::round(visStartPx)) + 2, gripTop,
+			static_cast<int>(std::round(visStartPx)) + 2, gripBot);
+		brush.drawLine(static_cast<int>(std::round(visEndPx)) - 2, gripTop,
+			static_cast<int>(std::round(visEndPx)) - 2, gripBot);
+	}
 }
 
 void SlicerTWaveform::drawEditorWaveform()
@@ -176,18 +332,20 @@ void SlicerTWaveform::drawEditorWaveform()
 	if (m_slicerTParent->m_originalSample.sampleSize() <= 1) { return; }
 
 	QPainter brush(&m_editorWaveform);
-	size_t startFrame = m_seekerStart * m_slicerTParent->m_originalSample.sampleSize();
-	size_t endFrame = m_seekerEnd * m_slicerTParent->m_originalSample.sampleSize();
+	const double sampleStart = std::clamp(m_seekerStart, 0.0, 1.0);
+	const double sampleEnd = std::clamp(m_seekerEnd, sampleStart, 1.0);
 
 	brush.setPen(s_waveformColor);
-	long zoomOffset = (m_editorHeight - m_zoomLevel * m_editorHeight) / 2;
+	const int waveformHeight = std::max(1, m_editorWaveform.height());
+	const int scaledHeight = std::max(1, static_cast<int>(std::round(m_zoomLevel * waveformHeight)));
+	const int zoomOffset = (waveformHeight - scaledHeight) / 2;
 
 	const auto& sample = m_slicerTParent->m_originalSample;
 	const auto param = SampleThumbnailRenderer::VisualizationParameters{
 		.cache = m_slicerTParent->m_sampleThumbnailCache.get(),
-		.rect = QRect(0, zoomOffset, m_editorWidth, static_cast<long>(m_zoomLevel * m_editorHeight)),
-		.sampleStart = normalizePosition(startFrame, sample.sampleSize()),
-		.sampleEnd = normalizePosition(endFrame, sample.sampleSize()),
+		.rect = QRect(0, zoomOffset, m_editorWidth, scaledHeight),
+		.sampleStart = sampleStart,
+		.sampleEnd = sampleEnd,
 		.amplification = sample.amplification(),
 		.reversed = sample.reversed(),
 	};
@@ -209,56 +367,80 @@ void SlicerTWaveform::drawEditor()
 	if (m_slicerTParent->m_originalSample.sampleSize() <= 1)
 	{
 		brush.setPen(s_playHighlightColor);
-		brush.setFont(QFont(brush.font().family(), 9.0f, -1, false));
+		brush.setFont(QFont(brush.font().family(), 9, -1, false));
 		brush.drawText(
 			m_editorWidth / 2 - 100, m_editorHeight / 2 - 110, 200, 200, Qt::AlignCenter, tr("Click to load sample"));
-		int iconOffsetX = m_emptySampleIcon.width() / 2.0f;
-		int iconOffsetY = m_emptySampleIcon.height() / 2.0f - 13;
-		brush.drawPixmap(m_editorWidth / 2.0f - iconOffsetX, m_editorHeight / 2.0f - iconOffsetY, m_emptySampleIcon);
+		const int iconOffsetX = m_emptySampleIcon.width() / 2;
+		const int iconOffsetY = m_emptySampleIcon.height() / 2 - 13;
+		brush.drawPixmap(m_editorWidth / 2 - iconOffsetX, m_editorHeight / 2 - iconOffsetY, m_emptySampleIcon);
 		return;
 	}
 
-	float startFrame = m_seekerStart;
-	float endFrame = m_seekerEnd;
-	float numFramesToDraw = endFrame - startFrame;
-
-	// playback state
-	float noteCurrentPos = (m_noteCurrent - m_seekerStart) / (m_seekerEnd - m_seekerStart) * m_editorWidth;
-	float noteStartPos = (m_noteStart - m_seekerStart) / (m_seekerEnd - m_seekerStart) * m_editorWidth;
-	float noteLength = (m_noteEnd - m_noteStart) / (m_seekerEnd - m_seekerStart) * m_editorWidth;
+	const double startNorm = m_seekerStart;
+	const double endNorm = m_seekerEnd;
+	const double spanNorm = std::max(1e-9, endNorm - startNorm);
 
 	brush.setPen(s_playHighlightColor);
-	int middleY = m_editorHeight / 2 + s_arrowHeight;
+	const int middleY = s_arrowHeight + m_editorWaveform.height() / 2;
 	brush.drawLine(0, middleY, m_editorWidth, middleY);
 
 	brush.drawPixmap(0, s_arrowHeight, m_editorWaveform);
 
 	brush.fillRect(0, 0, m_editorWidth, s_arrowHeight, s_waveformSeekerBgColor);
 
-	brush.setPen(s_playColor);
-	brush.drawLine(noteCurrentPos, s_arrowHeight, noteCurrentPos, m_editorHeight);
-	brush.fillRect(noteStartPos, s_arrowHeight, noteLength, m_editorHeight, s_playHighlightColor);
-
-	brush.setPen(QPen(s_sliceColor, 2));
-
-	for (auto i = std::size_t{0}; i < m_slicerTParent->m_slicePoints.size(); i++)
+	if (m_noteCurrent >= 0.0f)
 	{
-		float xPos = (m_slicerTParent->m_slicePoints.at(i) - startFrame) / numFramesToDraw * m_editorWidth;
+		const double noteCurrentPos = (static_cast<double>(m_noteCurrent) - startNorm) / spanNorm * m_editorWidth;
+		const double noteStartPos = (static_cast<double>(m_noteStart) - startNorm) / spanNorm * m_editorWidth;
+		const double noteLength = static_cast<double>(m_noteEnd - m_noteStart) / spanNorm * m_editorWidth;
 
+		if (noteStartPos + noteLength >= 0.0 && noteStartPos <= m_editorWidth)
+		{
+			brush.fillRect(QRectF(noteStartPos, s_arrowHeight, noteLength, m_editorHeight - s_arrowHeight),
+				s_playHighlightColor);
+		}
+		if (noteCurrentPos >= 0.0 && noteCurrentPos <= m_editorWidth)
+		{
+			brush.setPen(s_playColor);
+			brush.drawLine(QPointF(noteCurrentPos, s_arrowHeight), QPointF(noteCurrentPos, m_editorHeight));
+		}
+	}
+
+	QFont badgeFont(brush.font().family(), 7);
+	brush.setFont(badgeFont);
+
+	const auto& slices = m_slicerTParent->m_slicePoints;
+	for (auto i = std::size_t{0}; i < slices.size(); i++)
+	{
+		const double xPos = (static_cast<double>(slices[i]) - startNorm) / spanNorm * m_editorWidth;
+		if (xPos < -16.0 || xPos > m_editorWidth + 16.0) { continue; }
+
+		const int xInt = static_cast<int>(std::round(xPos));
 		if (i == static_cast<std::size_t>(m_closestSlice))
 		{
 			brush.setPen(QPen(s_sliceHighlightColor, 2));
-			brush.drawLine(xPos, 0, xPos, m_editorHeight);
-			brush.drawPixmap(xPos - m_sliceArrow.width() / 2.0f, 0, m_sliceArrow);
-			continue;
+			brush.drawLine(xInt, 0, xInt, m_editorHeight);
+			brush.drawPixmap(xInt - m_sliceArrow.width() / 2, 0, m_sliceArrow);
 		}
 		else
 		{
 			brush.setPen(QPen(s_sliceShadowColor, 1));
-			brush.drawLine(xPos - 1, 0, xPos - 1, m_editorHeight);
+			brush.drawLine(xInt - 1, 0, xInt - 1, m_editorHeight);
 			brush.setPen(QPen(s_sliceColor, 1));
-			brush.drawLine(xPos, 0, xPos, m_editorHeight);
-			brush.drawPixmap(xPos - m_sliceArrow.width() / 2.0f, 0, m_sliceArrow);
+			brush.drawLine(xInt, 0, xInt, m_editorHeight);
+			brush.drawPixmap(xInt - m_sliceArrow.width() / 2, 0, m_sliceArrow);
+		}
+
+		// Draw crisp slice index number when adjacent slices have enough breathing room
+		if (i + 1 < slices.size() && xInt >= -2 && xInt < m_editorWidth - 18)
+		{
+			const double nextX = (static_cast<double>(slices[i + 1]) - startNorm) / spanNorm * m_editorWidth;
+			if (nextX - xPos >= 26.0)
+			{
+				brush.setPen(s_sliceBadgeColor);
+				brush.drawText(xInt + 4, s_arrowHeight + 1, 28, 12, Qt::AlignLeft | Qt::AlignVCenter,
+					QString::number(i + 1));
+			}
 		}
 	}
 
@@ -288,51 +470,69 @@ void SlicerTWaveform::updateUI()
 	drawSeeker();
 	drawEditor();
 	update();
+	emit viewportChanged();
 }
 
-// updates the closest object and changes the cursor respectivly
+// updates the closest object and changes the cursor respectively
 void SlicerTWaveform::updateClosest(QMouseEvent* me)
 {
 	const auto pos = position(me);
 
-	float normalizedClickSeeker = static_cast<float>(pos.x() - s_seekerHorMargin) / m_seekerWidth;
-	float normalizedClickEditor = static_cast<float>(pos.x()) / m_editorWidth;
-
 	m_closestObject = UIObjects::Nothing;
 	m_closestSlice = -1;
 
-	if (pos.y() < m_seekerHeight)
+	if (m_slicerTParent->m_originalSample.sampleSize() <= 1)
 	{
-		if (std::abs(normalizedClickSeeker - m_seekerStart) < s_distanceForClick)
+		updateCursor();
+		return;
+	}
+
+	if (pos.y() <= seekerBottomY() + s_middleMargin / 2)
+	{
+		const double clickPx = static_cast<double>(pos.x() - s_seekerHorMargin);
+		double visStartPx = 0.0;
+		double visEndPx = static_cast<double>(m_seekerWidth);
+		seekerVisualRangePx(visStartPx, visEndPx);
+		const double visWidthPx = visEndPx - visStartPx;
+
+		if (visWidthPx >= s_minSeekerHandleSpanPx && std::abs(clickPx - visStartPx) <= s_seekerHandleHitPx)
 		{
 			m_closestObject = UIObjects::SeekerStart;
 		}
-		else if (std::abs(normalizedClickSeeker - m_seekerEnd) < s_distanceForClick)
+		else if (visWidthPx >= s_minSeekerHandleSpanPx && std::abs(clickPx - visEndPx) <= s_seekerHandleHitPx)
 		{
 			m_closestObject = UIObjects::SeekerEnd;
 		}
-		else if (normalizedClickSeeker > m_seekerStart && normalizedClickSeeker < m_seekerEnd)
+		else if (clickPx >= visStartPx - 2.0 && clickPx <= visEndPx + 2.0)
 		{
 			m_closestObject = UIObjects::SeekerMiddle;
 		}
 	}
 	else
 	{
-		m_closestSlice = -1;
-		float startFrame = m_seekerStart;
-		float endFrame = m_seekerEnd;
-		for (auto i = std::size_t{0}; i < m_slicerTParent->m_slicePoints.size(); i++)
-		{
-			float sliceIndex = m_slicerTParent->m_slicePoints.at(i);
-			float xPos = (sliceIndex - startFrame) / (endFrame - startFrame);
+		const double startNorm = m_seekerStart;
+		const double spanNorm = std::max(1e-9, m_seekerEnd - m_seekerStart);
+		double bestDistPx = static_cast<double>(s_sliceHitPx) + 0.5;
 
-			if (std::abs(xPos - normalizedClickEditor) < s_distanceForClick)
+		const auto& slices = m_slicerTParent->m_slicePoints;
+		for (auto i = std::size_t{0}; i < slices.size(); i++)
+		{
+			const double xPos = (static_cast<double>(slices[i]) - startNorm) / spanNorm * m_editorWidth;
+			const double distPx = std::abs(xPos - static_cast<double>(pos.x()));
+			if (distPx < bestDistPx)
 			{
+				bestDistPx = distPx;
 				m_closestObject = UIObjects::SlicePoint;
-				m_closestSlice = i;
+				m_closestSlice = static_cast<int>(i);
 			}
 		}
+
+		if (m_closestObject == UIObjects::Nothing && (m_seekerEnd - m_seekerStart) < 1.0 - 1e-6)
+		{
+			m_closestObject = UIObjects::EditorPan;
+		}
 	}
+
 	updateCursor();
 	drawSeeker();
 	drawEditor();
@@ -346,38 +546,76 @@ void SlicerTWaveform::updateCursor()
 	{
 		setCursor(Qt::SizeHorCursor);
 	}
-	else if (m_closestObject == UIObjects::SeekerMiddle && m_seekerEnd - m_seekerStart != 1.0f)
+	else if (m_middlePanning || (m_isDragging && (m_closestObject == UIObjects::SeekerMiddle || m_closestObject == UIObjects::EditorPan)))
 	{
-		setCursor(Qt::SizeAllCursor);
+		setCursor(Qt::ClosedHandCursor);
 	}
-	else { setCursor(Qt::ArrowCursor); }
+	else if ((m_closestObject == UIObjects::SeekerMiddle && (m_seekerEnd - m_seekerStart) < 1.0 - 1e-6)
+		|| m_closestObject == UIObjects::EditorPan)
+	{
+		setCursor(Qt::OpenHandCursor);
+	}
+	else
+	{
+		setCursor(Qt::ArrowCursor);
+	}
 }
 
-// handles deletion, reset and middles seeker
 void SlicerTWaveform::mousePressEvent(QMouseEvent* me)
 {
 	const auto pos = position(me);
+	m_pressPos = positionF(me);
 
 	switch (me->button())
 	{
 	case Qt::MouseButton::MiddleButton:
-		m_seekerStart = 0;
-		m_seekerEnd = 1;
-		m_zoomLevel = 1;
-		drawEditorWaveform();
-		break;
+		m_middlePanning = true;
+		m_middleMoved = false;
+		m_dragInitialStart = m_seekerStart;
+		m_dragInitialEnd = m_seekerEnd;
+		updateCursor();
+		return;
+
 	case Qt::MouseButton::LeftButton:
-		if (m_slicerTParent->m_originalSample.sampleSize() <= 1) { static_cast<SlicerTView*>(parent())->openFiles(); }
-		// update seeker middle for correct movement
-		m_seekerMiddle = static_cast<float>(pos.x() - s_seekerHorMargin) / m_seekerWidth;
-		break;
+		if (m_slicerTParent->m_originalSample.sampleSize() <= 1)
+		{
+			static_cast<SlicerTView*>(parent())->openFiles();
+			return;
+		}
+		updateClosest(me);
+
+		// Clicking outside the minimap viewport pill jumps & centers the viewport there for immediate scrubbing
+		if (pos.y() <= seekerBottomY() + s_middleMargin / 2 && m_closestObject == UIObjects::Nothing)
+		{
+			const double clickNorm = std::clamp(
+				static_cast<double>(pos.x() - s_seekerHorMargin) / std::max(1, m_seekerWidth), 0.0, 1.0);
+			const double span = m_seekerEnd - m_seekerStart;
+			const double newStart = std::clamp(clickNorm - 0.5 * span, 0.0, 1.0 - span);
+			setViewport(newStart, newStart + span, true);
+			m_closestObject = UIObjects::SeekerMiddle;
+		}
+
+		m_dragStartNorm = std::clamp(
+			static_cast<double>(pos.x() - s_seekerHorMargin) / std::max(1, m_seekerWidth), 0.0, 1.0);
+		m_dragInitialStart = m_seekerStart;
+		m_dragInitialEnd = m_seekerEnd;
+		m_isDragging = true;
+		updateCursor();
+		return;
+
 	case Qt::MouseButton::RightButton:
-		if (m_slicerTParent->m_slicePoints.size() > 2 && m_closestObject == UIObjects::SlicePoint)
+		updateClosest(me);
+		if (m_slicerTParent->m_slicePoints.size() > 2 && m_closestObject == UIObjects::SlicePoint
+			&& m_closestSlice >= 0 && static_cast<std::size_t>(m_closestSlice) < m_slicerTParent->m_slicePoints.size())
 		{
 			m_slicerTParent->m_slicePoints.erase(m_slicerTParent->m_slicePoints.begin() + m_closestSlice);
+			updateClosest(me);
+			emit viewportChanged();
 		}
+		return;
+
+	default:
 		break;
-	default:;
 	}
 	updateClosest(me);
 }
@@ -385,7 +623,19 @@ void SlicerTWaveform::mousePressEvent(QMouseEvent* me)
 // sort slices after moving and remove draggable object
 void SlicerTWaveform::mouseReleaseEvent(QMouseEvent* me)
 {
-	std::sort(m_slicerTParent->m_slicePoints.begin(), m_slicerTParent->m_slicePoints.end());
+	if (me->button() == Qt::MouseButton::MiddleButton && m_middlePanning)
+	{
+		m_middlePanning = false;
+		if (!m_middleMoved) { resetZoom(); }
+		updateClosest(me);
+		return;
+	}
+
+	m_isDragging = false;
+	if (m_closestObject == UIObjects::SlicePoint)
+	{
+		std::sort(m_slicerTParent->m_slicePoints.begin(), m_slicerTParent->m_slicePoints.end());
+	}
 	updateClosest(me);
 }
 
@@ -396,54 +646,87 @@ void SlicerTWaveform::mouseMoveEvent(QMouseEvent* me)
 	// if no button pressed, update closest and cursor
 	if (me->buttons() == Qt::MouseButton::NoButton)
 	{
+		m_isDragging = false;
+		m_middlePanning = false;
 		updateClosest(me);
 		return;
 	}
 
-	const auto pos = position(me);
+	const auto posF = positionF(me);
 
-	float normalizedClickSeeker = static_cast<float>(pos.x() - s_seekerHorMargin) / m_seekerWidth;
-	float normalizedClickEditor = static_cast<float>(pos.x()) / m_editorWidth;
+	if (m_middlePanning)
+	{
+		const double deltaPx = posF.x() - m_pressPos.x();
+		if (std::abs(deltaPx) > 3.0) { m_middleMoved = true; }
+		const double span = m_dragInitialEnd - m_dragInitialStart;
+		if (span < 1.0 - 1e-9)
+		{
+			const double deltaNorm = -(deltaPx / std::max(1, m_editorWidth)) * span;
+			const double newStart = std::clamp(m_dragInitialStart + deltaNorm, 0.0, 1.0 - span);
+			setViewport(newStart, newStart + span, true);
+		}
+		return;
+	}
 
-	float distStart = m_seekerStart - m_seekerMiddle;
-	float distEnd = m_seekerEnd - m_seekerMiddle;
-	float startFrame = m_seekerStart;
-	float endFrame = m_seekerEnd;
+	const double normalizedClickSeeker = std::clamp(
+		(posF.x() - s_seekerHorMargin) / std::max(1, m_seekerWidth), 0.0, 1.0);
+	const double normalizedClickEditor = posF.x() / std::max(1, m_editorWidth);
 
 	switch (m_closestObject)
 	{
 	case UIObjects::SeekerStart:
-		m_seekerStart = std::clamp(normalizedClickSeeker, 0.0f, m_seekerEnd - s_minSeekerDistance);
-		drawEditorWaveform();
-		break;
+	{
+		const double newStart = std::clamp(normalizedClickSeeker, 0.0, m_seekerEnd - minVisibleSpan());
+		setViewport(newStart, m_seekerEnd, true);
+		return;
+	}
 
 	case UIObjects::SeekerEnd:
-		m_seekerEnd = std::clamp(normalizedClickSeeker, m_seekerStart + s_minSeekerDistance, 1.0f);
-		drawEditorWaveform();
-		break;
+	{
+		const double newEnd = std::clamp(normalizedClickSeeker, m_seekerStart + minVisibleSpan(), 1.0);
+		setViewport(m_seekerStart, newEnd, true);
+		return;
+	}
 
 	case UIObjects::SeekerMiddle:
-		m_seekerMiddle = normalizedClickSeeker;
+	{
+		const double delta = normalizedClickSeeker - m_dragStartNorm;
+		const double span = m_dragInitialEnd - m_dragInitialStart;
+		const double newStart = std::clamp(m_dragInitialStart + delta, 0.0, 1.0 - span);
+		setViewport(newStart, newStart + span, true);
+		return;
+	}
 
-		if (m_seekerMiddle + distStart >= 0 && m_seekerMiddle + distEnd <= 1)
+	case UIObjects::EditorPan:
+	{
+		const double deltaPx = posF.x() - m_pressPos.x();
+		const double span = m_dragInitialEnd - m_dragInitialStart;
+		if (span < 1.0 - 1e-9)
 		{
-			m_seekerStart = m_seekerMiddle + distStart;
-			m_seekerEnd = m_seekerMiddle + distEnd;
+			const double deltaNorm = -(deltaPx / std::max(1, m_editorWidth)) * span;
+			const double newStart = std::clamp(m_dragInitialStart + deltaNorm, 0.0, 1.0 - span);
+			setViewport(newStart, newStart + span, true);
 		}
-		drawEditorWaveform();
-		break;
+		return;
+	}
 
 	case UIObjects::SlicePoint:
-		if (m_closestSlice == -1) { break; }
-		m_slicerTParent->m_slicePoints.at(m_closestSlice)
-			= startFrame + normalizedClickEditor * (endFrame - startFrame);
-		m_slicerTParent->m_slicePoints.at(m_closestSlice)
-			= std::clamp(m_slicerTParent->m_slicePoints.at(m_closestSlice), 0.0f, 1.0f);
+		if (m_closestSlice < 0
+			|| static_cast<std::size_t>(m_closestSlice) >= m_slicerTParent->m_slicePoints.size())
+		{
+			break;
+		}
+		{
+			const double slicePos = m_seekerStart + normalizedClickEditor * (m_seekerEnd - m_seekerStart);
+			m_slicerTParent->m_slicePoints[m_closestSlice] = static_cast<float>(std::clamp(slicePos, 0.0, 1.0));
+		}
 		break;
+
 	case UIObjects::Nothing:
 		break;
 	}
-	// dont update closest, and update seeker waveform
+
+	// Don't update closest or seeker waveform while dragging a slice marker
 	drawSeeker();
 	drawEditor();
 	update();
@@ -451,28 +734,127 @@ void SlicerTWaveform::mouseMoveEvent(QMouseEvent* me)
 
 void SlicerTWaveform::mouseDoubleClickEvent(QMouseEvent* me)
 {
+	if (me->button() != Qt::MouseButton::LeftButton) { return; }
+	if (m_slicerTParent->m_originalSample.sampleSize() <= 1) { return; }
+
 	const auto pos = position(me);
 
-	if (me->button() != Qt::MouseButton::LeftButton || pos.y() < m_seekerHeight) { return; }
+	// Double-click minimap resets zoom to full sample
+	if (pos.y() <= seekerBottomY() + s_middleMargin / 2)
+	{
+		resetZoom();
+		return;
+	}
 
-	float normalizedClickEditor = static_cast<float>(pos.x()) / m_editorWidth;
-	float startFrame = m_seekerStart;
-	float endFrame = m_seekerEnd;
-	float slicePosition = startFrame + normalizedClickEditor * (endFrame - startFrame);
+	const double normalizedClickEditor = std::clamp(static_cast<double>(pos.x()) / std::max(1, m_editorWidth), 0.0, 1.0);
+	const double slicePosition = m_seekerStart + normalizedClickEditor * (m_seekerEnd - m_seekerStart);
 
-	m_slicerTParent->m_slicePoints.insert(m_slicerTParent->m_slicePoints.begin(), slicePosition);
+	m_slicerTParent->m_slicePoints.push_back(static_cast<float>(std::clamp(slicePosition, 0.0, 1.0)));
 	std::sort(m_slicerTParent->m_slicePoints.begin(), m_slicerTParent->m_slicePoints.end());
+
+	drawSeeker();
+	drawEditor();
+	update();
+	emit viewportChanged();
 }
 
 void SlicerTWaveform::wheelEvent(QWheelEvent* we)
 {
-	m_zoomLevel += we->angleDelta().y() / 360.0f * s_zoomSensitivity;
-	m_zoomLevel = std::max(0.0f, m_zoomLevel);
+	if (m_slicerTParent->m_originalSample.sampleSize() <= 1)
+	{
+		we->ignore();
+		return;
+	}
 
-	updateUI();
+	const QPoint angle = we->angleDelta();
+	const auto mods = we->modifiers();
+
+	// Ctrl or Alt + Wheel: vertical waveform amplitude zoom
+	if (mods.testFlag(Qt::ControlModifier) || mods.testFlag(Qt::AltModifier))
+	{
+		const double steps = static_cast<double>(angle.y()) / 120.0;
+		if (std::abs(steps) > 1e-6)
+		{
+			m_zoomLevel = std::clamp(
+				static_cast<float>(m_zoomLevel * std::pow(1.18, steps)), 0.25f, 8.0f);
+			drawEditorWaveform();
+			drawEditor();
+			update();
+		}
+		we->accept();
+		return;
+	}
+
+	// Shift + Wheel or horizontal touchpad scroll: pan horizontally
+	if (mods.testFlag(Qt::ShiftModifier) || (angle.x() != 0 && angle.y() == 0))
+	{
+		const double rawDelta = (angle.x() != 0) ? -static_cast<double>(angle.x()) : -static_cast<double>(angle.y());
+		const double steps = rawDelta / 120.0;
+		panByFraction(steps * 0.14);
+		we->accept();
+		return;
+	}
+
+	// Plain Wheel: horizontal zoom centered on mouse cursor
+	const double steps = static_cast<double>(angle.y()) / 120.0;
+	if (std::abs(steps) > 1e-6)
+	{
+		const QPointF pos = we->position();
+		double anchorNorm = 0.5;
+		if (pos.y() <= seekerBottomY() + s_middleMargin / 2)
+		{
+			const double clickNorm = std::clamp(
+				(pos.x() - s_seekerHorMargin) / std::max(1, m_seekerWidth), 0.0, 1.0);
+			const double span = m_seekerEnd - m_seekerStart;
+			if (clickNorm >= m_seekerStart && clickNorm <= m_seekerEnd && span > 1e-9)
+			{
+				anchorNorm = (clickNorm - m_seekerStart) / span;
+			}
+		}
+		else
+		{
+			anchorNorm = std::clamp(pos.x() / std::max(1, m_editorWidth), 0.0, 1.0);
+		}
+
+		// Scroll up (positive steps) zooms in (shrinks span), scroll down zooms out
+		const double factor = std::pow(1.25, -steps);
+		zoomBy(factor, anchorNorm);
+	}
+	we->accept();
 }
 
-void SlicerTWaveform::paintEvent(QPaintEvent* pe)
+void SlicerTWaveform::keyPressEvent(QKeyEvent* ke)
+{
+	switch (ke->key())
+	{
+	case Qt::Key_Plus:
+	case Qt::Key_Equal:
+		zoomIn();
+		ke->accept();
+		return;
+	case Qt::Key_Minus:
+	case Qt::Key_Underscore:
+		zoomOut();
+		ke->accept();
+		return;
+	case Qt::Key_0:
+		resetZoom();
+		ke->accept();
+		return;
+	case Qt::Key_Left:
+		panByFraction(-0.15);
+		ke->accept();
+		return;
+	case Qt::Key_Right:
+		panByFraction(0.15);
+		ke->accept();
+		return;
+	default:
+		QWidget::keyPressEvent(ke);
+	}
+}
+
+void SlicerTWaveform::paintEvent(QPaintEvent* /*pe*/)
 {
 	QPainter p(this);
 
@@ -495,7 +877,7 @@ void SlicerTWaveform::paintEvent(QPaintEvent* pe)
 
 	// editor
 	p.setPen(QColor(s_waveformColor));
-	p.drawPixmap(0, m_seekerHeight + s_middleMargin + s_seekerVerMargin, m_sliceEditor);
+	p.drawPixmap(0, editorTopY(), m_sliceEditor);
 }
 } // namespace gui
 } // namespace lmms

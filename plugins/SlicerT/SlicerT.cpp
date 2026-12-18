@@ -119,15 +119,18 @@ void SlicerT::playNote(NotePlayHandle* handle, SampleFrame* workingBuffer)
 		&& m_originalSample.play(workingBuffer + offset, playbackState, frames, Sample::Loop::Off, speedRatio))
 	{
 		// exponential fade out, applyRelease() not used since it extends the note length
-		int fadeOutFrames = m_fadeOutFrames.value() / 1000.0f * Engine::audioEngine()->outputSampleRate();
-		for (auto i = std::size_t{0}; i < frames; i++)
+		const int fadeOutFrames = static_cast<int>(m_fadeOutFrames.value() / 1000.0f * Engine::audioEngine()->outputSampleRate());
+		if (fadeOutFrames > 0)
 		{
-			float fadeValue = static_cast<float>(framesLeft * speedRatio - static_cast<int>(i)) / fadeOutFrames;
-			fadeValue = std::clamp(fadeValue, 0.0f, 1.0f);
-			fadeValue = cosinusInterpolate(0, 1, fadeValue);
+			for (f_cnt_t i = 0; i < frames; i++)
+			{
+				float fadeValue = static_cast<float>(framesLeft * speedRatio - i) / fadeOutFrames;
+				fadeValue = std::clamp(fadeValue, 0.0f, 1.0f);
+				fadeValue = cosinusInterpolate(0, 1, fadeValue);
 
-			workingBuffer[i + offset][0] *= fadeValue;
-			workingBuffer[i + offset][1] *= fadeValue;
+				workingBuffer[i + offset][0] *= fadeValue;
+				workingBuffer[i + offset][1] *= fadeValue;
+			}
 		}
 
 		const auto currentNote = static_cast<float>(playbackState->frameIndex()) / m_originalSample.sampleSize();
@@ -139,6 +142,7 @@ void SlicerT::playNote(NotePlayHandle* handle, SampleFrame* workingBuffer)
 void SlicerT::deleteNotePluginData(NotePlayHandle* handle)
 {
 	delete static_cast<Sample::PlaybackState*>(handle->m_pluginData);
+	handle->m_pluginData = nullptr;
 	emit isPlaying(-1, 0, 0);
 }
 
@@ -156,13 +160,14 @@ void SlicerT::findSlices()
 	int sampleRate = m_originalSample.sampleRate();
 	int minDist = sampleRate * minBeatLength;
 
-	float maxMag = -1;
+	float maxMag = 0.0f;
 	std::vector<float> singleChannel(m_originalSample.sampleSize(), 0);
 	for (auto i = std::size_t{0}; i < m_originalSample.sampleSize(); i++)
 	{
 		singleChannel[i] = (m_originalSample.data()[i][0] + m_originalSample.data()[i][1]) / 2;
-		maxMag = std::max(maxMag, singleChannel[i]);
+		maxMag = std::max(maxMag, std::abs(singleChannel[i]));
 	}
+	if (maxMag <= 1e-7f) { maxMag = 1.0f; }
 
 	// normalize and find 0 crossings
 	std::vector<int> zeroCrossings;
@@ -181,7 +186,7 @@ void SlicerT::findSlices()
 	std::vector<float> fftIn(windowSize, 0);
 	std::array<fftwf_complex, windowSize> fftOut;
 
-	fftwf_plan fftPlan = fftwf_plan_dft_r2c_1d(windowSize, fftIn.data(), fftOut.data(), FFTW_MEASURE);
+	fftwf_plan fftPlan = fftwf_plan_dft_r2c_1d(windowSize, fftIn.data(), fftOut.data(), FFTW_ESTIMATE);
 
 	int lastPoint = -minDist - 1; // to always store 0 first
 	float spectralFlux = 0;
@@ -211,13 +216,16 @@ void SlicerT::findSlices()
 		{
 			m_slicePoints.push_back(i);
 			lastPoint = i;
-			if (m_slicePoints.size() > 128) { break; } // no more keys on the keyboard
+			if (m_slicePoints.size() >= 128) { break; } // no more keys on the keyboard
 		}
 
 		prevFlux = spectralFlux;
 		spectralFlux = 1E-10f; // again for no divison by zero
 	}
 
+	fftwf_destroy_plan(fftPlan);
+
+	if (m_slicePoints.empty()) { m_slicePoints.push_back(0.0f); }
 	m_slicePoints.push_back(m_originalSample.sampleSize());
 
 	for (float& sliceValue : m_slicePoints)
@@ -230,8 +238,8 @@ void SlicerT::findSlices()
 	float beatsPerMin = m_originalBPM.value() / 60.0f;
 	float samplesPerBeat = m_originalSample.sampleRate() / beatsPerMin * 4.0f;
 	int noteSnap = m_sliceSnap.value();
-	int sliceLock = samplesPerBeat / std::exp2(noteSnap + 1);
-	if (noteSnap == 0) { sliceLock = 1; }
+	int sliceLock = static_cast<int>(samplesPerBeat / std::exp2(noteSnap + 1));
+	if (noteSnap == 0 || sliceLock < 1) { sliceLock = 1; }
 	for (float& sliceValue : m_slicePoints)
 	{
 		sliceValue += sliceLock / 2.f;
@@ -245,8 +253,15 @@ void SlicerT::findSlices()
 		sliceIndex /= m_originalSample.sampleSize();
 	}
 
-	m_slicePoints[0] = 0;
-	m_slicePoints[m_slicePoints.size() - 1] = 1;
+	if (m_slicePoints.size() < 2)
+	{
+		m_slicePoints = {0.0f, 1.0f};
+	}
+	else
+	{
+		m_slicePoints.front() = 0.0f;
+		m_slicePoints.back() = 1.0f;
+	}
 
 	emit dataChanged();
 }
@@ -277,9 +292,18 @@ void SlicerT::findBPM()
 	m_originalBPM.setInitValue(bpmEstimate);
 }
 
+double SlicerT::sampleDurationSeconds() const
+{
+	const auto sampleSize = m_originalSample.sampleSize();
+	const auto sampleRate = m_originalSample.sampleRate();
+	if (sampleSize <= 1 || sampleRate <= 0) { return 0.0; }
+	return static_cast<double>(sampleSize) / static_cast<double>(sampleRate);
+}
+
 std::vector<Note> SlicerT::getMidi()
 {
 	std::vector<Note> outputNotes;
+	if (m_slicePoints.size() < 2) { return outputNotes; }
 
 	float speedRatio = static_cast<float>(m_originalBPM.value()) / Engine::getSong()->getTempo();
 	float outFrames = m_originalSample.sampleSize() * speedRatio;
@@ -320,10 +344,11 @@ void SlicerT::updateFile(QString file)
 	m_originalSample = Sample{std::move(buffer)};
 	m_sampleThumbnailCache = std::move(thumbnailCache);
 
+	emit sampleLoaded();
+
 	findBPM();
 	findSlices();
-
-	emit dataChanged();
+	if (m_originalSample.sampleSize() <= 1) { emit dataChanged(); }
 }
 
 void SlicerT::loadFile(const QString& file)
@@ -406,6 +431,7 @@ void SlicerT::loadSettings(const QDomElement& element)
 	m_originalBPM.loadSettings(element, "origBPM");
 	m_enableSync.loadSettings(element, "syncEnable");
 
+	emit sampleLoaded();
 	emit dataChanged();
 }
 

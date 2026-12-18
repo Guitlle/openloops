@@ -46,6 +46,7 @@ public slots:
 
 signals:
 	void isPlaying(float current, float start, float end);
+	void sampleLoaded();
 
 public:
 	SlicerT(InstrumentTrack* instrumentTrack);
@@ -60,7 +61,9 @@ public:
 	void findSlices();
 	void findBPM();
 
-	QString getSampleName() { return m_originalSample.sampleFile(); }
+	QString getSampleName() const { return m_originalSample.sampleFile(); }
+	Q_INVOKABLE double sampleDurationSeconds() const;
+	Q_INVOKABLE int sliceCount() const { return static_cast<int>(m_slicePoints.size() > 1 ? m_slicePoints.size() - 1 : 0); }
 
 	QString nodeName() const override;
 	gui::PluginView* instantiateView(QWidget* parent) override;

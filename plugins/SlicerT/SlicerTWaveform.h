@@ -38,12 +38,24 @@ class SlicerTWaveform : public QWidget
 {
 	Q_OBJECT
 
+signals:
+	void viewportChanged();
+
 public slots:
 	void updateUI();
 	void isPlaying(float current, float start, float end);
+	void zoomIn();
+	void zoomOut();
+	void resetZoom();
 
 public:
 	SlicerTWaveform(int totalWidth, int totalHeight, SlicerT* instrument, QWidget* parent);
+
+	Q_INVOKABLE void zoomBy(double factor, double anchorNorm = 0.5);
+	Q_INVOKABLE void panByFraction(double deltaFrac);
+	Q_INVOKABLE double viewStart() const { return m_seekerStart; }
+	Q_INVOKABLE double viewEnd() const { return m_seekerEnd; }
+	Q_INVOKABLE double zoomFactor() const;
 
 	// predefined sizes
 	static constexpr int s_seekerHorMargin = 5;
@@ -52,9 +64,10 @@ public:
 	static constexpr int s_arrowHeight = 5;
 
 	// interaction behavior values
-	static constexpr float s_distanceForClick = 0.02f;
-	static constexpr float s_minSeekerDistance = 0.13f;
-	static constexpr float s_zoomSensitivity = 0.5f;
+	static constexpr int s_sliceHitPx = 8;
+	static constexpr int s_seekerHandleHitPx = 5;
+	static constexpr double s_minSeekerVisualWidthPx = 8.0;
+	static constexpr double s_minSeekerHandleSpanPx = 18.0;
 	static constexpr int s_minMilisPassed = 10;
 
 	enum class UIObjects
@@ -64,6 +77,7 @@ public:
 		SeekerEnd,
 		SeekerMiddle,
 		SlicePoint,
+		EditorPan,
 	};
 
 protected:
@@ -72,6 +86,7 @@ protected:
 	void mouseMoveEvent(QMouseEvent* me) override;
 	void mouseDoubleClickEvent(QMouseEvent* me) override;
 	void wheelEvent(QWheelEvent* we) override;
+	void keyPressEvent(QKeyEvent* ke) override;
 
 	void paintEvent(QPaintEvent* pe) override;
 	void resizeEvent(QResizeEvent* event) override;
@@ -80,21 +95,28 @@ private:
 	int m_width;
 	int m_height;
 
-	int m_seekerHeight; // used to calcualte all vertical sizes
+	int m_seekerHeight; // used to calculate all vertical sizes
 	int m_seekerWidth;
 	int m_editorHeight;
 	int m_editorWidth;
 
-	UIObjects m_closestObject;
+	UIObjects m_closestObject = UIObjects::Nothing;
 	int m_closestSlice = -1;
 
-	float m_seekerStart = 0;
-	float m_seekerEnd = 1;
-	float m_seekerMiddle = 0.5f;
+	double m_seekerStart = 0.0;
+	double m_seekerEnd = 1.0;
 
-	float m_noteCurrent;
-	float m_noteStart;
-	float m_noteEnd;
+	double m_dragStartNorm = 0.0;
+	double m_dragInitialStart = 0.0;
+	double m_dragInitialEnd = 1.0;
+	QPointF m_pressPos;
+	bool m_isDragging = false;
+	bool m_middlePanning = false;
+	bool m_middleMoved = false;
+
+	float m_noteCurrent = -1.0f;
+	float m_noteStart = 0.0f;
+	float m_noteEnd = 0.0f;
 
 	float m_zoomLevel = 1.0f;
 
@@ -108,6 +130,14 @@ private:
 	SlicerT* m_slicerTParent;
 
 	QElapsedTimer m_updateTimer;
+
+	int seekerBottomY() const { return s_seekerVerMargin + m_seekerHeight; }
+	int editorTopY() const { return s_seekerVerMargin + m_seekerHeight + s_middleMargin; }
+	double minVisibleSpan() const;
+	void seekerVisualRangePx(double& startPx, double& endPx) const;
+	void setViewport(double start, double end, bool redrawWaveform = true);
+	void onSampleLoaded();
+
 	void drawSeekerWaveform();
 	void drawSeeker();
 	void drawEditorWaveform();
