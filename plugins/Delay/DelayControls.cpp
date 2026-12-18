@@ -86,7 +86,7 @@ void DelayControls::applyPreset(int index)
 		{ TempoSyncKnobModel::SyncMode::EighthNote,    0.250f, 0.42f, 0.000f, true,  220.0f, 4800.0f, 0.20f, 0.32f }, // Ping-Pong 1/8
 		{ TempoSyncKnobModel::SyncMode::None,          0.375f, 0.46f, 0.000f, true,  260.0f, 4200.0f, 0.35f, 0.34f }, // Dotted 1/8 Lead
 		{ TempoSyncKnobModel::SyncMode::None,          0.095f, 0.12f, 0.000f, false, 200.0f, 5500.0f, 0.00f, 0.28f }, // Slapback
-		{ TempoSyncKnobModel::SyncMode::QuarterNote,   0.500f, 0.62f, 0.004f, true,  300.0f, 2600.0f, 0.30f, 0.38f }, // Dub Tape Echo
+		{ TempoSyncKnobModel::SyncMode::QuarterNote,   0.500f, 0.62f, 0.002f, true,  300.0f, 2600.0f, 0.30f, 0.38f }, // Dub Tape Echo
 		{ TempoSyncKnobModel::SyncMode::SixteenthNote, 0.125f, 0.48f, 0.000f, true,  320.0f, 6500.0f, 0.40f, 0.30f }, // Psy 1/16 Stereo
 		{ TempoSyncKnobModel::SyncMode::EighthNote,    0.250f, 0.45f, 0.000f, true,  260.0f, 4500.0f, 0.00f, 1.00f }, // Send Bus (100% Wet)
 	};
@@ -101,6 +101,8 @@ void DelayControls::applyPreset(int index)
 		m_delayTimeModel.setValue(p.delaySec);
 	}
 	m_feedbackModel.setValue(p.feedback);
+	m_lfoTimeModel.setSyncMode(TempoSyncKnobModel::SyncMode::None);
+	m_lfoTimeModel.setValue(2.8f); // ~0.36 Hz gentle tape wow period
 	m_lfoAmountModel.setValue(p.lfoAmt);
 	m_outGainModel.setValue(0.0f);
 	m_pingPongModel.setValue(p.pingPong);

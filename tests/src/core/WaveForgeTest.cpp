@@ -28,6 +28,7 @@
 #include "ConfigManager.h"
 #include "Effect.h"
 #include "EffectChain.h"
+#include "EffectControls.h"
 #include "Engine.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
@@ -565,6 +566,19 @@ private slots:
 				QVERIFY2(r.target != nullptr,
 					qPrintable(QStringLiteral("Preset '%1': modulator route '%2' failed to bind!")
 						.arg(pair.first, r.savedTargetParam)));
+			}
+			for (Effect* fx : track->audioBusHandle()->effects()->effects())
+			{
+				if (fx && QString::fromUtf8(fx->descriptor()->name) == QStringLiteral("delay") && fx->controls())
+				{
+					QDomDocument d("delay-check");
+					QDomElement parent = d.createElement("fx");
+					const QDomElement el = fx->controls()->saveState(d, parent);
+					const float lfoAmtSec = el.attribute(QStringLiteral("LfoAmount")).toFloat();
+					QVERIFY2(lfoAmtSec <= 0.005f,
+						qPrintable(QStringLiteral("Preset '%1' has excessive Delay LfoAmount=%2 s (causes dissonant pitch slides)")
+							.arg(pair.first).arg(lfoAmtSec)));
+				}
 			}
 		}
 

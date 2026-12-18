@@ -12,7 +12,7 @@
           <key />
         </effect>
         <effect name="delay" on="1" wet="0.30" autoquit="1">
-          <Delay DelayTimeSamples="0.375" FeebackAmount="0.36" LfoFrequency="0.4" LfoAmount="0.04" PingPong="1" HpFreq="280" LpFreq="5800" />
+          <Delay DelayTimeSamples="0.375" FeebackAmount="0.36" LfoFrequency="2.5" LfoAmount="0" PingPong="1" HpFreq="280" LpFreq="5800" />
           <key />
         </effect>
       </fxchain>
