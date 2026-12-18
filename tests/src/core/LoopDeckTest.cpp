@@ -44,6 +44,9 @@
 #include "MidiClip.h"
 #include "Mixer.h"
 #include "OpenLoopsRpcServer.h"
+#include "PatternClip.h"
+#include "PatternStore.h"
+#include "PatternTrack.h"
 #include "PhaseRingWidget.h"
 #include "PluginFactory.h"
 #include "PolarLayerGridWidget.h"
@@ -2453,6 +2456,100 @@ private slots:
 		deck->clearAll();
 		song->removeTrack(inst);
 		delete inst;
+	}
+
+	void testPatternLoopLayersPlaybackStatesExportAndXml()
+	{
+		AudioEngine* ae = Engine::audioEngine();
+		Song* song = Engine::getSong();
+		PatternStore* ps = Engine::patternStore();
+		LoopDeckEngine* deck = ae ? ae->loopDeck() : nullptr;
+		QVERIFY(ae && song && ps && deck);
+
+		auto* dev = ae->audioDev();
+		if (dev) { dev->stopProcessing(); }
+		deck->clearAll();
+		deck->setDeckOpen(true);
+		song->setTempo(120);
+
+		// Create a PatternTrack in Song + an InstrumentTrack in PatternStore with a note at tick 0
+		auto* patTrack = dynamic_cast<PatternTrack*>(Track::create(Track::Type::Pattern, song));
+		QVERIFY(patTrack != nullptr);
+		patTrack->setName(QStringLiteral("Drums A"));
+		const int patIdx = patTrack->patternIndex();
+
+		auto* patInst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		QVERIFY(patInst != nullptr);
+		if (auto* mc = dynamic_cast<MidiClip*>(patInst->getClip(patIdx)))
+		{
+			mc->addNote(Note(TimePos(12), TimePos(0), 60, 100), false);
+		}
+
+		// 1) Create LoopKind::Pattern and add live-linked Pattern layer
+		const uint32_t loopId = deck->addLoop(LoopKind::Pattern, QStringLiteral("Groove"), 4.0, 0, nullptr);
+		QVERIFY(loopId != 0);
+		const uint32_t layerId = deck->addPatternLayer(loopId, patTrack);
+		QVERIFY(layerId != 0);
+
+		std::vector<PatternLoopLayer> pLayers;
+		QVERIFY(deck->getPatternLayers(loopId, pLayers));
+		QCOMPARE(static_cast<int>(pLayers.size()), 1);
+		QCOMPARE(pLayers[0].patternTrack.data(), patTrack);
+
+		// 2) Live RT playback ticks PatternStore without crashing and pulses telPeak
+		const sample_rate_t sr = ae->outputSampleRate() > 0 ? ae->outputSampleRate() : 44100;
+		const f_cnt_t block = ae->framesPerPeriod() > 0 ? ae->framesPerPeriod() : 256;
+		deck->playAllLoops();
+		for (int i = 0; i < 8; ++i)
+		{
+			deck->processMidiBlockRT(block, 120.0, sr);
+		}
+		QCOMPARE(deck->telemetry(loopId).state, LoopTransportState::Playing);
+
+		// 3) States snapshot & recall preserve Pattern layer mute state
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+		const uint32_t stA = deck->captureState(QStringLiteral("WithDrums"));
+		QVERIFY(stA != 0);
+		QVERIFY(deck->setLayerMuted(loopId, layerId, true));
+		const uint32_t stB = deck->captureState(QStringLiteral("NoDrums"));
+		QVERIFY(stB != 0);
+		QVERIFY(deck->recallState(stA));
+		QVERIFY(deck->getPatternLayers(loopId, pLayers));
+		QCOMPARE(pLayers[0].muted, false);
+		QVERIFY(deck->recallState(stB));
+		QVERIFY(deck->getPatternLayers(loopId, pLayers));
+		QCOMPARE(pLayers[0].muted, true);
+		QVERIFY(deck->recallState(stA));
+
+		// 4) Export / Unpack to Song creates a standard PatternClip on patTrack (no duplicate tracks!)
+		const size_t clipsBefore = patTrack->getClips().size();
+		const LoopExportResult exp = deck->exportLoopToSong(loopId, TimePos(0), false, 2);
+		QVERIFY2(exp.ok, qPrintable(exp.message));
+		QCOMPARE(exp.clipsCreated, 1);
+		QCOMPARE(patTrack->getClips().size(), clipsBefore + 1);
+
+		// 5) XML round-trip preserves <patternlayer> and re-binds QPointer<PatternTrack>
+		QDomDocument doc(QStringLiteral("test"));
+		QDomElement root = doc.createElement(QStringLiteral("project"));
+		deck->saveSettings(doc, root);
+		deck->loadSettings(root.firstChildElement(QStringLiteral("loopdeck")));
+		const auto reloadedIds = deck->loopIds();
+		QCOMPARE(static_cast<int>(reloadedIds.size()), 1);
+		std::vector<PatternLoopLayer> reloadedLayers;
+		QVERIFY(deck->getPatternLayers(reloadedIds[0], reloadedLayers));
+		QCOMPARE(static_cast<int>(reloadedLayers.size()), 1);
+		QCOMPARE(reloadedLayers[0].patternTrack.data(), patTrack);
+
+		// 6) Deleting patTrack cleanly nulls QPointer<PatternTrack> without crashing RT playback
+		delete patTrack;
+		deck->playAllLoops();
+		deck->processMidiBlockRT(block, 120.0, sr);
+		QVERIFY(deck->getPatternLayers(reloadedIds[0], reloadedLayers));
+		QVERIFY(reloadedLayers[0].patternTrack.isNull());
+
+		if (dev) { dev->startProcessing(); }
+		deck->clearAll();
+		delete patInst;
 	}
 };
 

@@ -87,6 +87,7 @@ private:
 	QWidget* createLoopCard(uint32_t loopId);
 	QWidget* createLayerPill(uint32_t loopId, const AudioLoopLayer& layer);
 	QWidget* createMidiLayerPill(uint32_t loopId, const MidiLoopLayer& layer);
+	QWidget* createPatternLayerPill(uint32_t loopId, const PatternLoopLayer& layer);
 	void populateMoveToLoopMenu(QMenu* parentMenu, uint32_t srcLoopId, uint32_t layerId, LoopKind kind);
 	void showCardContextMenu(uint32_t loopId, const QPoint& globalPos);
 	void showStateContextMenu(uint32_t stateId, const QPoint& globalPos);

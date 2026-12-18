@@ -35,7 +35,9 @@
 #include "Mixer.h"
 #include "Note.h"
 #include "PathUtil.h"
+#include "PatternClip.h"
 #include "PatternStore.h"
+#include "PatternTrack.h"
 #include "ProjectJournal.h"
 #include "SampleClip.h"
 #include "SampleTrack.h"
@@ -274,7 +276,7 @@ void LoopDeckEngine::playAllLoops()
 		for (auto& s : m_slots)
 		{
 			if (!s) { continue; }
-			const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty();
+			const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty() || !s->patternLayers.empty();
 			if (!hasLayers) { continue; }
 			if (s->state == LoopTransportState::Stopped || s->state == LoopTransportState::Muted)
 			{
@@ -304,7 +306,7 @@ void LoopDeckEngine::stopAllLoops()
 		for (auto& s : m_slots)
 		{
 			if (!s) { continue; }
-			const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty();
+			const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty() || !s->patternLayers.empty();
 			const LoopTransportState targetState = hasLayers ? LoopTransportState::Stopped : LoopTransportState::Empty;
 			if (s->state != targetState || s->pending != LoopPendingAction::None)
 			{
@@ -454,7 +456,9 @@ uint32_t LoopDeckEngine::addLoop(
 		slot->cfg.name = name.isEmpty()
 			? (kind == LoopKind::Audio
 				? QStringLiteral("Audio %1").arg(m_slots.size() + 1)
-				: QStringLiteral("MIDI %1").arg(m_slots.size() + 1))
+				: (kind == LoopKind::Pattern
+					? QStringLiteral("Pattern %1").arg(m_slots.size() + 1)
+					: QStringLiteral("MIDI %1").arg(m_slots.size() + 1)))
 			: name;
 		slot->cfg.lengthBeats = std::clamp(lengthBeats, kMinLoopBeats, kMaxLoopBeats);
 		slot->cfg.stepsPerCycle = std::clamp(static_cast<int>(std::lround(slot->cfg.lengthBeats * 4.0)), 2, 64);
@@ -670,6 +674,78 @@ bool LoopDeckEngine::getMidiLayers(uint32_t loopId, std::vector<MidiLoopLayer>& 
 	return true;
 }
 
+bool LoopDeckEngine::getPatternLayers(uint32_t loopId, std::vector<PatternLoopLayer>& outLayers) const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	const LoopSlot* s = findSlotLocked(loopId);
+	if (!s) { return false; }
+	outLayers = s->patternLayers;
+	return true;
+}
+
+std::vector<PatternTrack*> LoopDeckEngine::availablePatternTracks()
+{
+	std::vector<PatternTrack*> out;
+	if (Song* song = Engine::getSong())
+	{
+		for (Track* t : song->tracks())
+		{
+			if (auto* pt = dynamic_cast<PatternTrack*>(t))
+			{
+				out.push_back(pt);
+			}
+		}
+	}
+	return out;
+}
+
+uint32_t LoopDeckEngine::addPatternLayer(uint32_t loopId, PatternTrack* patternTrack, const QString& layerName)
+{
+	if (!patternTrack) { return 0; }
+	uint32_t layerId = 0;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		LoopSlot* s = findSlotLocked(loopId);
+		if (!s || s->cfg.kind != LoopKind::Pattern || s->patternLayers.size() >= kMaxLayersPerLoop)
+		{
+			return 0;
+		}
+		const int patIdx = patternTrack->patternIndex();
+		const bool wasEmpty = s->patternLayers.empty();
+		if (wasEmpty)
+		{
+			if (PatternStore* ps = Engine::patternStore())
+			{
+				const bar_t patBars = std::max<bar_t>(1, ps->lengthOfPattern(patIdx));
+				const double patBeats = static_cast<double>(patBars) * static_cast<double>(beatsPerBar());
+				s->cfg.lengthBeats = std::clamp(patBeats, kMinLoopBeats, kMaxLoopBeats);
+				s->cfg.stepsPerCycle = std::clamp(static_cast<int>(std::lround(s->cfg.lengthBeats * 4.0)), 2, 64);
+				s->telLengthBeats.store(s->cfg.lengthBeats, std::memory_order_relaxed);
+			}
+		}
+
+		layerId = m_nextLayerId++;
+		PatternLoopLayer layer;
+		layer.id = layerId;
+		layer.name = layerName.isEmpty() ? patternTrack->name() : layerName;
+		layer.patternName = patternTrack->name();
+		layer.patternIndex = patIdx;
+		layer.patternTrack = patternTrack;
+		s->patternLayers.push_back(std::move(layer));
+		s->telLayerCount.store(static_cast<int>(s->patternLayers.size()), std::memory_order_relaxed);
+
+		if (s->state == LoopTransportState::Empty || s->state == LoopTransportState::Stopped)
+		{
+			s->state = LoopTransportState::Playing;
+			syncSlotPhaseToMasterLocked(*s, m_masterBeat.load(std::memory_order_relaxed));
+			s->telState.store(static_cast<int>(LoopTransportState::Playing), std::memory_order_relaxed);
+		}
+		refreshActiveFlagLocked();
+	}
+	emit deckChanged();
+	return layerId;
+}
+
 LoopSlotTelemetry LoopDeckEngine::telemetry(uint32_t loopId) const noexcept
 {
 	LoopSlotTelemetry t;
@@ -751,7 +827,7 @@ bool LoopDeckEngine::triggerPrimaryAction(uint32_t loopId)
 		const double lenBeats = std::max(kMinLoopBeats, s->cfg.lengthBeats);
 		const bool isFirstFreeLoop = (clockMode() == LoopClockMode::FreeFirstLoopSetsBpm)
 			&& std::none_of(m_slots.begin(), m_slots.end(), [](const auto& other) {
-				return other && (!other->audioLayers.empty() || !other->midiLayers.empty());
+				return other && (!other->audioLayers.empty() || !other->midiLayers.empty() || !other->patternLayers.empty());
 			});
 
 		auto ensureRecBuffer = [&]() {
@@ -780,6 +856,11 @@ bool LoopDeckEngine::triggerPrimaryAction(uint32_t loopId)
 		{
 			case LoopTransportState::Empty:
 			{
+				if (s->cfg.kind == LoopKind::Pattern)
+				{
+					emit statusMessage(tr("Add a Pattern layer to '%1' first").arg(s->cfg.name));
+					return false;
+				}
 				if (capMode == LoopCaptureMode::RetroPrevCycle)
 				{
 					doImmediateRetroCommit = true;
@@ -848,6 +929,22 @@ bool LoopDeckEngine::triggerPrimaryAction(uint32_t loopId)
 			}
 			case LoopTransportState::Playing:
 			{
+				if (s->cfg.kind == LoopKind::Pattern)
+				{
+					// Clicking a Playing Pattern ring toggles Mute (quantized or immediate)
+					if (quantizeMode() == LoopQuantizeMode::Free)
+					{
+						s->pending = LoopPendingAction::Mute;
+						s->pendingTriggerBeat = nowBeat;
+						applyPendingActionRT(*s, nowBeat, bpm, sr);
+					}
+					else
+					{
+						s->pending = LoopPendingAction::Mute;
+						s->pendingTriggerBeat = nextQuantizeBoundaryLocked(*s, nowBeat);
+					}
+					break;
+				}
 				const double slotOffset = wrapPositive(s->cfg.phaseOffsetBeats, lenBeats);
 				const double audiblePhase = wrapPositive(s->phaseBeats + slotOffset, lenBeats);
 				if (capMode == LoopCaptureMode::RetroPrevCycle)
@@ -1013,7 +1110,7 @@ bool LoopDeckEngine::stopLoop(uint32_t loopId)
 		const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
 		silencePlayingMidiNotesRT(*s);
 		closeOpenPrintSegmentLocked(*s, nowBeat);
-		const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty();
+		const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty() || !s->patternLayers.empty();
 		s->state = hasLayers ? LoopTransportState::Stopped : LoopTransportState::Empty;
 		s->pending = LoopPendingAction::None;
 		s->pendingTriggerBeat = -1.0;
@@ -1042,6 +1139,7 @@ bool LoopDeckEngine::clearLoop(uint32_t loopId)
 		closeOpenPrintSegmentLocked(*s, nowBeat);
 		s->audioLayers.clear();
 		s->midiLayers.clear();
+		s->patternLayers.clear();
 		s->state = LoopTransportState::Empty;
 		s->pending = LoopPendingAction::None;
 		s->pendingTriggerBeat = -1.0;
@@ -1077,7 +1175,14 @@ bool LoopDeckEngine::undoLastLayer(uint32_t loopId)
 			s->midiLayers.pop_back();
 			changed = true;
 		}
-		const size_t cnt = (s->cfg.kind == LoopKind::Audio) ? s->audioLayers.size() : s->midiLayers.size();
+		else if (s->cfg.kind == LoopKind::Pattern && !s->patternLayers.empty())
+		{
+			s->patternLayers.pop_back();
+			changed = true;
+		}
+		const size_t cnt = (s->cfg.kind == LoopKind::Audio)
+			? s->audioLayers.size()
+			: ((s->cfg.kind == LoopKind::Pattern) ? s->patternLayers.size() : s->midiLayers.size());
 		s->telLayerCount.store(static_cast<int>(cnt), std::memory_order_relaxed);
 		if (cnt == 0)
 		{
@@ -1104,6 +1209,10 @@ bool LoopDeckEngine::setLayerMuted(uint32_t loopId, uint32_t layerId, bool muted
 			if (l.id == layerId) { l.muted = muted; found = true; break; }
 		}
 		for (auto& l : s->midiLayers)
+		{
+			if (l.id == layerId) { l.muted = muted; found = true; break; }
+		}
+		for (auto& l : s->patternLayers)
 		{
 			if (l.id == layerId) { l.muted = muted; found = true; break; }
 		}
@@ -1195,7 +1304,16 @@ bool LoopDeckEngine::removeLayer(uint32_t loopId, uint32_t layerId)
 			s->midiLayers.erase(mIt, s->midiLayers.end());
 			removed = true;
 		}
-		const size_t cnt = (s->cfg.kind == LoopKind::Audio) ? s->audioLayers.size() : s->midiLayers.size();
+		auto pIt = std::remove_if(s->patternLayers.begin(), s->patternLayers.end(),
+			[layerId](const PatternLoopLayer& l) { return l.id == layerId; });
+		if (pIt != s->patternLayers.end())
+		{
+			s->patternLayers.erase(pIt, s->patternLayers.end());
+			removed = true;
+		}
+		const size_t cnt = (s->cfg.kind == LoopKind::Audio)
+			? s->audioLayers.size()
+			: ((s->cfg.kind == LoopKind::Pattern) ? s->patternLayers.size() : s->midiLayers.size());
 		s->telLayerCount.store(static_cast<int>(cnt), std::memory_order_relaxed);
 		if (cnt == 0)
 		{
@@ -1455,6 +1573,18 @@ bool LoopDeckEngine::setLayerPhaseOffset(uint32_t loopId, uint32_t layerId, doub
 				}
 			}
 		}
+		if (!found)
+		{
+			for (auto& pl : s->patternLayers)
+			{
+				if (pl.id == layerId)
+				{
+					pl.phaseOffsetBeats = wrapped;
+					found = true;
+					break;
+				}
+			}
+		}
 	}
 	if (found) { emit loopStateChanged(loopId); }
 	return found;
@@ -1484,6 +1614,18 @@ bool LoopDeckEngine::nudgeLayerPhase(uint32_t loopId, uint32_t layerId, double d
 				if (ml.id == layerId)
 				{
 					ml.phaseOffsetBeats = wrapPositive(ml.phaseOffsetBeats + deltaBeats, lenBeats);
+					found = true;
+					break;
+				}
+			}
+		}
+		if (!found)
+		{
+			for (auto& pl : s->patternLayers)
+			{
+				if (pl.id == layerId)
+				{
+					pl.phaseOffsetBeats = wrapPositive(pl.phaseOffsetBeats + deltaBeats, lenBeats);
 					found = true;
 					break;
 				}
@@ -2179,7 +2321,7 @@ uint32_t LoopDeckEngine::extractFlowToNewLoop(
 	const bool isFirstDeckLoop = [&]() {
 		std::lock_guard<std::mutex> lock(m_mutex);
 		return std::none_of(m_slots.begin(), m_slots.end(), [](const auto& other) {
-			return other && (!other->audioLayers.empty() || !other->midiLayers.empty());
+			return other && (!other->audioLayers.empty() || !other->midiLayers.empty() || !other->patternLayers.empty());
 		});
 	}();
 
@@ -3106,6 +3248,7 @@ LoopExportResult LoopDeckEngine::exportLoopToSongInternal(
 	LoopSlotConfig cfg;
 	std::vector<AudioLoopLayer> audioLayers;
 	std::vector<MidiLoopLayer> midiLayers;
+	std::vector<PatternLoopLayer> patternLayers;
 	std::vector<SampleFrame> flattened;
 	sample_rate_t sr = 48000;
 	{
@@ -3119,6 +3262,7 @@ LoopExportResult LoopDeckEngine::exportLoopToSongInternal(
 		cfg = s->cfg;
 		audioLayers = s->audioLayers;
 		midiLayers = s->midiLayers;
+		patternLayers = s->patternLayers;
 		if (stateOverride)
 		{
 			for (auto& ml : midiLayers)
@@ -3126,6 +3270,13 @@ LoopExportResult LoopDeckEngine::exportLoopToSongInternal(
 				for (const auto& ls : stateOverride->layers)
 				{
 					if (ls.layerId == ml.id) { ml.muted = ls.muted; break; }
+				}
+			}
+			for (auto& pl : patternLayers)
+			{
+				for (const auto& ls : stateOverride->layers)
+				{
+					if (ls.layerId == pl.id) { pl.muted = ls.muted; break; }
 				}
 			}
 		}
@@ -3205,6 +3356,26 @@ LoopExportResult LoopDeckEngine::exportLoopToSongInternal(
 					++res.clipsCreated;
 				}
 			}
+		}
+	}
+	else if (cfg.kind == LoopKind::Pattern)
+	{
+		const tick_t totalTicks = std::max<tick_t>(12, loopTicks * reps);
+		for (const auto& layer : patternLayers)
+		{
+			if (layer.muted) { continue; }
+			PatternTrack* pt = layer.patternTrack.data();
+			if (!pt) { continue; }
+			if (auto* clip = dynamic_cast<PatternClip*>(pt->createClip(startPos)))
+			{
+				clip->changeLength(TimePos(totalTicks));
+				++res.clipsCreated;
+			}
+		}
+		if (res.clipsCreated == 0)
+		{
+			res.message = tr("Loop '%1' has no active Pattern layers to export.").arg(cfg.name);
+			return res;
 		}
 	}
 	else
@@ -3549,7 +3720,7 @@ void LoopDeckEngine::applyPendingActionRT(LoopSlot& slot, double nowBeat, double
 			break;
 		case LoopPendingAction::Stop:
 			silencePlayingMidiNotesRT(slot);
-			slot.state = (!slot.audioLayers.empty() || !slot.midiLayers.empty())
+			slot.state = (!slot.audioLayers.empty() || !slot.midiLayers.empty() || !slot.patternLayers.empty())
 				? LoopTransportState::Stopped
 				: LoopTransportState::Empty;
 			slot.phaseBeats = 0.0;
@@ -3773,12 +3944,68 @@ void LoopDeckEngine::processMidiBlockRT(f_cnt_t frames, double bpm, sample_rate_
 					}
 				}
 			}
+			else if (s.cfg.kind == LoopKind::Pattern
+				&& !timelineSuppressLiveMidi
+				&& (s.state == LoopTransportState::Playing || s.state == LoopTransportState::Overdubbing))
+			{
+				PatternStore* ps = Engine::patternStore();
+				if (ps && !s.patternLayers.empty())
+				{
+					const double p0 = s.prevPhaseBeats;
+					const double p1 = wrapped ? lenBeats : nextPhase;
+					const int tpb = DefaultTicksPerBar / std::max(1, beatsPerBar());
+					const f_cnt_t framesPerTick = std::max<f_cnt_t>(
+						1,
+						static_cast<f_cnt_t>(std::llround(static_cast<double>(frames) / std::max(1e-6, deltaBeats * static_cast<double>(tpb)))));
+
+					auto triggerPatternWindow = [&](double wStart, double wEnd, double windowBaseBeats) {
+						for (const auto& layer : s.patternLayers)
+						{
+							if (layer.muted) { continue; }
+							PatternTrack* pt = layer.patternTrack.data();
+							if (!pt) { continue; }
+							const int patIdx = pt->patternIndex();
+							const bar_t patBars = std::max<bar_t>(1, ps->lengthOfPattern(patIdx));
+							const int64_t patLenTicks = static_cast<int64_t>(patBars) * DefaultTicksPerBar;
+							if (patLenTicks <= 0) { continue; }
+
+							const double totalSlip = s.cfg.phaseOffsetBeats + layer.phaseOffsetBeats;
+							const double s0 = wStart + totalSlip;
+							const double s1 = wEnd + totalSlip;
+							const int64_t firstTick = static_cast<int64_t>(std::ceil(s0 * static_cast<double>(tpb) - 1e-9));
+							const int64_t lastTick = static_cast<int64_t>(std::floor(s1 * static_cast<double>(tpb) - 1e-9));
+
+							for (int64_t tk = firstTick; tk <= lastTick; ++tk)
+							{
+								const tick_t patTick = static_cast<tick_t>(((tk % patLenTicks) + patLenTicks) % patLenTicks);
+								const double beatInBlock = windowBaseBeats
+									+ (static_cast<double>(tk) / static_cast<double>(tpb) - s0);
+								const f_cnt_t sampleOff = std::clamp<f_cnt_t>(
+									static_cast<f_cnt_t>(std::llround((beatInBlock / std::max(1e-6, deltaBeats)) * static_cast<double>(frames))),
+									0,
+									std::max<f_cnt_t>(0, frames - 1));
+								if (ps->play(TimePos(patTick), framesPerTick, sampleOff, patIdx))
+								{
+									s.telPeak.store(std::max(s.telPeak.load(std::memory_order_relaxed), 0.75f),
+										std::memory_order_relaxed);
+								}
+							}
+						}
+					};
+
+					triggerPatternWindow(p0, p1, 0.0);
+					if (wrapped && nextPhase > 0.0)
+					{
+						triggerPatternWindow(0.0, nextPhase, p1 - p0);
+					}
+				}
+			}
 
 			s.phaseBeats = nextPhase;
 		}
 
 		// Update lock-free UI telemetry (audio loops with layers publish phase from processAudioBlockRT to avoid dual-writer jitter)
-		if (s.cfg.kind == LoopKind::Midi || s.audioLayers.empty())
+		if (s.cfg.kind != LoopKind::Audio || s.audioLayers.empty())
 		{
 			s.telPhase.store(static_cast<float>(std::clamp(s.phaseBeats / lenBeats, 0.0, 1.0)), std::memory_order_relaxed);
 		}
@@ -3789,8 +4016,8 @@ void LoopDeckEngine::processMidiBlockRT(f_cnt_t frames, double bpm, sample_rate_
 			: 0.0f;
 		s.telBeatsUntilPending.store(until, std::memory_order_relaxed);
 		s.telLengthBeats.store(lenBeats, std::memory_order_relaxed);
-		// Gentle peak decay for MIDI loops
-		if (s.cfg.kind == LoopKind::Midi)
+		// Gentle peak decay for MIDI & Pattern loops
+		if (s.cfg.kind != LoopKind::Audio)
 		{
 			s.telPeak.store(s.telPeak.load(std::memory_order_relaxed) * 0.90f, std::memory_order_relaxed);
 		}
@@ -4752,6 +4979,20 @@ void LoopDeckEngine::saveSettings(QDomDocument& doc, QDomElement& parent) const
 			le.appendChild(me);
 		}
 
+		for (const auto& pl : s->patternLayers)
+		{
+			QDomElement pe = doc.createElement(QStringLiteral("patternlayer"));
+			pe.setAttribute(QStringLiteral("id"), static_cast<qulonglong>(pl.id));
+			pe.setAttribute(QStringLiteral("name"), pl.name);
+			pe.setAttribute(QStringLiteral("patternname"),
+				pl.patternTrack ? pl.patternTrack->name() : pl.patternName);
+			pe.setAttribute(QStringLiteral("patternindex"),
+				pl.patternTrack ? pl.patternTrack->patternIndex() : pl.patternIndex);
+			pe.setAttribute(QStringLiteral("muted"), pl.muted ? 1 : 0);
+			pe.setAttribute(QStringLiteral("phaseoffset"), pl.phaseOffsetBeats);
+			le.appendChild(pe);
+		}
+
 		root.appendChild(le);
 	}
 
@@ -4935,6 +5176,50 @@ void LoopDeckEngine::loadSettings(const QDomElement& elem)
 			}
 		}
 
+		for (QDomElement pe = le.firstChildElement(QStringLiteral("patternlayer")); !pe.isNull();
+			pe = pe.nextSiblingElement(QStringLiteral("patternlayer")))
+		{
+			const uint32_t oldLayerId = static_cast<uint32_t>(pe.attribute(QStringLiteral("id"), QStringLiteral("0")).toULongLong());
+			const QString pName = pe.attribute(QStringLiteral("patternname"));
+			const int pIdx = pe.attribute(QStringLiteral("patternindex"), QStringLiteral("0")).toInt();
+			PatternTrack* foundPt = nullptr;
+			for (PatternTrack* pt : availablePatternTracks())
+			{
+				if (pt && !pName.isEmpty() && pt->name() == pName)
+				{
+					foundPt = pt;
+					break;
+				}
+			}
+			if (!foundPt)
+			{
+				foundPt = PatternTrack::findPatternTrack(pIdx);
+			}
+
+			uint32_t layerId = 0;
+			{
+				std::lock_guard<std::mutex> lock(m_mutex);
+				if (LoopSlot* s = findSlotLocked(lid); s && s->cfg.kind == LoopKind::Pattern)
+				{
+					layerId = m_nextLayerId++;
+					PatternLoopLayer pl;
+					pl.id = layerId;
+					pl.name = pe.attribute(QStringLiteral("name"), pName);
+					pl.patternName = pName;
+					pl.patternIndex = pIdx;
+					pl.patternTrack = foundPt;
+					pl.muted = pe.attribute(QStringLiteral("muted"), QStringLiteral("0")).toInt() != 0;
+					pl.phaseOffsetBeats = pe.attribute(QStringLiteral("phaseoffset"), QStringLiteral("0")).toDouble();
+					s->patternLayers.push_back(std::move(pl));
+					s->telLayerCount.store(static_cast<int>(s->patternLayers.size()), std::memory_order_relaxed);
+				}
+			}
+			if (layerId != 0 && oldLayerId != 0)
+			{
+				layerIdMap[oldLayerId] = layerId;
+			}
+		}
+
 		// Start restored loops cleanly stopped (ready to launch)
 		stopLoop(lid);
 	}
@@ -5033,6 +5318,28 @@ void LoopDeckEngine::resolveInstrumentTargets()
 				s->cfg.instrumentTrack = tr;
 				if (tr) { resolved.push_back(tr); }
 			}
+			else if (s && s->cfg.kind == LoopKind::Pattern)
+			{
+				const auto allPats = availablePatternTracks();
+				for (auto& pl : s->patternLayers)
+				{
+					if (!pl.patternTrack)
+					{
+						for (PatternTrack* pt : allPats)
+						{
+							if (pt && !pl.patternName.isEmpty() && pt->name() == pl.patternName)
+							{
+								pl.patternTrack = pt;
+								break;
+							}
+						}
+						if (!pl.patternTrack)
+						{
+							pl.patternTrack = PatternTrack::findPatternTrack(pl.patternIndex);
+						}
+					}
+				}
+			}
 		}
 	}
 	for (InstrumentTrack* tr : resolved)
@@ -5086,6 +5393,10 @@ LoopDeckState LoopDeckEngine::buildStateSnapshotLocked(uint32_t id, const QStrin
 		{
 			entry.layers.push_back({ml.id, ml.muted, 1.0f});
 		}
+		for (const auto& pl : s->patternLayers)
+		{
+			entry.layers.push_back({pl.id, pl.muted, 1.0f});
+		}
 		st.loops.push_back(std::move(entry));
 	}
 	return st;
@@ -5121,9 +5432,17 @@ void LoopDeckEngine::applyStateLocked(const LoopDeckState& st, double nowBeat) n
 					break;
 				}
 			}
+			for (auto& pl : s->patternLayers)
+			{
+				if (pl.id == ls.layerId)
+				{
+					pl.muted = ls.muted;
+					break;
+				}
+			}
 		}
 
-		const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty();
+		const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty() || !s->patternLayers.empty();
 		if (!hasLayers) { continue; }
 
 		if (entry.stopped)
@@ -5177,7 +5496,7 @@ double LoopDeckEngine::nextGlobalQuantizeBoundaryLocked(double nowBeat) const no
 		double maxCycle = static_cast<double>(beatsPerBar());
 		for (const auto& s : m_slots)
 		{
-			if (s && (!s->audioLayers.empty() || !s->midiLayers.empty()))
+			if (s && (!s->audioLayers.empty() || !s->midiLayers.empty() || !s->patternLayers.empty()))
 			{
 				maxCycle = std::max(maxCycle, s->cfg.lengthBeats);
 			}
@@ -5436,7 +5755,7 @@ int LoopDeckEngine::recommendedBarsForState(uint32_t stateId) const
 				if (!entry.active || entry.stopped) { continue; }
 				const LoopSlot* s = findSlotLocked(entry.loopId);
 				if (!s) { continue; }
-				if (!s->audioLayers.empty() || !s->midiLayers.empty())
+				if (!s->audioLayers.empty() || !s->midiLayers.empty() || !s->patternLayers.empty())
 				{
 					maxBeats = std::max(maxBeats, s->cfg.lengthBeats);
 				}
@@ -5839,7 +6158,72 @@ void LoopDeckEngine::processTimelineMidiBlockRT(f_cnt_t frames, double /*bpm*/, 
 			{
 				if (!entry.active || entry.stopped) { continue; }
 				LoopSlot* s = findSlotLocked(entry.loopId);
-				if (!s || s->cfg.kind != LoopKind::Midi || s->midiLayers.empty()) { continue; }
+				if (!s) { continue; }
+				if (s->cfg.kind == LoopKind::Pattern && !s->patternLayers.empty())
+				{
+					PatternStore* ps = Engine::patternStore();
+					if (!ps) { continue; }
+					const double lenBeats = std::max(kMinLoopBeats, s->cfg.lengthBeats);
+					const double spd = std::clamp(static_cast<double>(entry.speedRatio), 0.25, 4.0);
+					const double b0 = slice.startBeat * spd;
+					const double b1 = slice.endBeat * spd;
+					const double deltaScaled = b1 - b0;
+					if (deltaScaled <= 1e-9) { continue; }
+
+					const double p0 = wrapPositive(b0, lenBeats);
+					const double p1Raw = p0 + deltaScaled;
+					const bool wrapped = (p1Raw >= lenBeats);
+					const double p1 = wrapped ? lenBeats : p1Raw;
+					const double p2 = wrapped ? wrapPositive(p1Raw, lenBeats) : 0.0;
+					const int tpb = DefaultTicksPerBar / std::max(1, beatsPerBar());
+					const f_cnt_t framesPerTick = std::max<f_cnt_t>(
+						1,
+						static_cast<f_cnt_t>(std::llround(static_cast<double>(slice.frameCount) / std::max(1e-6, deltaScaled * static_cast<double>(tpb)))));
+
+					auto triggerTlPattern = [&](double wStart, double wEnd, double windowBaseOffsetBeats) {
+						for (const auto& layer : s->patternLayers)
+						{
+							bool muted = layer.muted;
+							for (const auto& ls : entry.layers)
+							{
+								if (ls.layerId == layer.id) { muted = ls.muted; break; }
+							}
+							if (muted) { continue; }
+							PatternTrack* pt = layer.patternTrack.data();
+							if (!pt) { continue; }
+							const int patIdx = pt->patternIndex();
+							const bar_t patBars = std::max<bar_t>(1, ps->lengthOfPattern(patIdx));
+							const int64_t patLenTicks = static_cast<int64_t>(patBars) * DefaultTicksPerBar;
+							if (patLenTicks <= 0) { continue; }
+
+							const double totalSlip = s->cfg.phaseOffsetBeats + layer.phaseOffsetBeats;
+							const double s0 = wStart + totalSlip;
+							const double s1 = wEnd + totalSlip;
+							const int64_t firstTick = static_cast<int64_t>(std::ceil(s0 * static_cast<double>(tpb) - 1e-9));
+							const int64_t lastTick = static_cast<int64_t>(std::floor(s1 * static_cast<double>(tpb) - 1e-9));
+							for (int64_t tk = firstTick; tk <= lastTick; ++tk)
+							{
+								const tick_t patTick = static_cast<tick_t>(((tk % patLenTicks) + patLenTicks) % patLenTicks);
+								const double scaledOff = windowBaseOffsetBeats
+									+ (static_cast<double>(tk) / static_cast<double>(tpb) - s0);
+								const double frac = std::clamp(scaledOff / std::max(1e-9, deltaScaled), 0.0, 1.0);
+								const f_cnt_t sampleOff = std::clamp<f_cnt_t>(
+									slice.frameStart + static_cast<f_cnt_t>(std::llround(frac * static_cast<double>(slice.frameCount))),
+									0,
+									std::max<f_cnt_t>(0, frames - 1));
+								ps->play(TimePos(patTick), framesPerTick, sampleOff, patIdx);
+							}
+						}
+					};
+
+					triggerTlPattern(p0, p1, 0.0);
+					if (wrapped && p2 > 0.0)
+					{
+						triggerTlPattern(0.0, p2, p1 - p0);
+					}
+					continue;
+				}
+				if (s->cfg.kind != LoopKind::Midi || s->midiLayers.empty()) { continue; }
 				InstrumentTrack* tr = s->cfg.instrumentTrack.data();
 				if (!tr) { continue; }
 

@@ -50,6 +50,7 @@
 #include "MainWindow.h"
 #include "Mixer.h"
 #include "PatternStore.h"
+#include "PatternTrack.h"
 #include "PhaseRingWidget.h"
 #include "PolarLayerGridWidget.h"
 #include "SampleTrack.h"
@@ -357,6 +358,28 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 		if (!m_engine) { return; }
 		const uint32_t id = m_engine->addLoop(LoopKind::Midi, QString(), 2.0 * m_engine->beatsPerBar(), 0, nullptr);
 		if (id != 0) { selectLoop(id); }
+	});
+	addMenu->addAction(tr("Pattern Loop (Pattern Editor)"), this, [this]() {
+		if (!m_engine) { return; }
+		const uint32_t id = m_engine->addLoop(LoopKind::Pattern, QString(), 1.0 * m_engine->beatsPerBar(), 0, nullptr);
+		if (id != 0)
+		{
+			PatternTrack* defaultPt = nullptr;
+			if (PatternStore* ps = Engine::patternStore())
+			{
+				defaultPt = PatternTrack::findPatternTrack(ps->currentPattern());
+			}
+			if (!defaultPt)
+			{
+				const auto pats = LoopDeckEngine::availablePatternTracks();
+				if (!pats.empty()) { defaultPt = pats.front(); }
+			}
+			if (defaultPt)
+			{
+				m_engine->addPatternLayer(id, defaultPt);
+			}
+			selectLoop(id);
+		}
 	});
 	m_addLoopBtn->setMenu(addMenu);
 	topRow->addWidget(m_addLoopBtn);
@@ -1318,7 +1341,9 @@ QWidget* LoopDeckView::createLoopCard(uint32_t loopId)
 	card->setFixedWidth(m_stageMode ? 244 : 214);
 	card->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
 
-	const QString accent = (cfg.kind == LoopKind::Audio) ? QStringLiteral("#10B981") : QStringLiteral("#8B5CF6");
+	const QString accent = (cfg.kind == LoopKind::Audio)
+		? QStringLiteral("#10B981")
+		: ((cfg.kind == LoopKind::Pattern) ? QStringLiteral("#F59E0B") : QStringLiteral("#8B5CF6"));
 	const QString borderCol = isSelected ? QStringLiteral("#38BDF8") : QStringLiteral("#293448");
 	card->setStyleSheet(QStringLiteral(
 		"QFrame#loopCard { background: #181E2B; border: 1px solid %1; border-top: 3px solid %2; border-radius: 6px; }")
@@ -1390,6 +1415,28 @@ QWidget* LoopDeckView::createLoopCard(uint32_t loopId)
 					c.mixerChannel = targetCb->itemData(idx).toInt();
 					m_engine->updateLoopConfig(loopId, c);
 				}
+			});
+		}
+		else if (cfg.kind == LoopKind::Pattern)
+		{
+			targetCb->addItem(tr("+ Add Pattern Layer..."), -1);
+			const auto pats = LoopDeckEngine::availablePatternTracks();
+			for (PatternTrack* pt : pats)
+			{
+				if (pt)
+				{
+					targetCb->addItem(pt->name(), pt->patternIndex());
+				}
+			}
+			targetCb->setCurrentIndex(0);
+			connect(targetCb, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, loopId, targetCb](int idx) {
+				if (!m_engine || idx <= 0) { return; }
+				const int patIdx = targetCb->itemData(idx).toInt();
+				if (PatternTrack* pt = PatternTrack::findPatternTrack(patIdx))
+				{
+					m_engine->addPatternLayer(loopId, pt);
+				}
+				targetCb->setCurrentIndex(0);
 			});
 		}
 		else
@@ -1489,6 +1536,22 @@ QWidget* LoopDeckView::createLoopCard(uint32_t loopId)
 				vbox->addLayout(layersBox);
 			}
 		}
+		else if (cfg.kind == LoopKind::Pattern)
+		{
+			std::vector<PatternLoopLayer> layers;
+			m_engine->getPatternLayers(loopId, layers);
+			if (!layers.empty())
+			{
+				auto* layersBox = new QVBoxLayout();
+				layersBox->setContentsMargins(0, 0, 0, 0);
+				layersBox->setSpacing(3);
+				for (const auto& layer : layers)
+				{
+					layersBox->addWidget(createPatternLayerPill(loopId, layer));
+				}
+				vbox->addLayout(layersBox);
+			}
+		}
 		else
 		{
 			std::vector<MidiLoopLayer> layers;
@@ -1537,18 +1600,46 @@ QWidget* LoopDeckView::createLoopCard(uint32_t loopId)
 
 	if (!m_stageMode)
 	{
-		auto* commitBtn = new QPushButton(tr("Commit"), card);
-		commitBtn->setFixedHeight(22);
-		commitBtn->setToolTip(tr("Retrospective capture: commit the last 2 / 4 / 8 / 16 bars into this loop"));
-		auto* commitMenu = new QMenu(commitBtn);
-		for (double bars : {1.0, 2.0, 4.0, 8.0, 16.0})
+		if (cfg.kind == LoopKind::Pattern)
 		{
-			commitMenu->addAction(tr("Commit last %1 bar(s)").arg(bars), this, [this, loopId, bars]() {
-				if (m_engine) { m_engine->commitRetrospective(loopId, bars); }
-			});
+			auto* addPatBtn = new QPushButton(tr("+ Pat"), card);
+			addPatBtn->setFixedHeight(22);
+			addPatBtn->setToolTip(tr("Stack another live-linked Pattern from Pattern Editor into this loop"));
+			auto* patMenu = new QMenu(addPatBtn);
+			const auto pats = LoopDeckEngine::availablePatternTracks();
+			for (PatternTrack* pt : pats)
+			{
+				if (pt)
+				{
+					patMenu->addAction(pt->name(), this, [this, loopId, patIdx = pt->patternIndex()]() {
+						if (m_engine)
+						{
+							if (PatternTrack* found = PatternTrack::findPatternTrack(patIdx))
+							{
+								m_engine->addPatternLayer(loopId, found);
+							}
+						}
+					});
+				}
+			}
+			addPatBtn->setMenu(patMenu);
+			foot->addWidget(addPatBtn, 1);
 		}
-		commitBtn->setMenu(commitMenu);
-		foot->addWidget(commitBtn, 1);
+		else
+		{
+			auto* commitBtn = new QPushButton(tr("Commit"), card);
+			commitBtn->setFixedHeight(22);
+			commitBtn->setToolTip(tr("Retrospective capture: commit the last 2 / 4 / 8 / 16 bars into this loop"));
+			auto* commitMenu = new QMenu(commitBtn);
+			for (double bars : {1.0, 2.0, 4.0, 8.0, 16.0})
+			{
+				commitMenu->addAction(tr("Commit last %1 bar(s)").arg(bars), this, [this, loopId, bars]() {
+					if (m_engine) { m_engine->commitRetrospective(loopId, bars); }
+				});
+			}
+			commitBtn->setMenu(commitMenu);
+			foot->addWidget(commitBtn, 1);
+		}
 	}
 	vbox->addLayout(foot);
 
@@ -1743,6 +1834,67 @@ QWidget* LoopDeckView::createMidiLayerPill(uint32_t loopId, const MidiLoopLayer&
 		if (m_engine) { m_engine->exportLayerToSong(loopId, layerId, TimePos(0)); }
 	});
 	lMenu->addAction(tr("Delete Layer"), this, [this, loopId, layerId]() {
+		if (m_engine) { m_engine->removeLayer(loopId, layerId); }
+	});
+	menuBtn->setMenu(lMenu);
+
+	row->addWidget(muteDot);
+	row->addWidget(nameLbl, 1);
+	row->addWidget(menuBtn);
+	return pill;
+}
+
+QWidget* LoopDeckView::createPatternLayerPill(uint32_t loopId, const PatternLoopLayer& layer)
+{
+	auto* pill = new QFrame(m_cardsContainer);
+	pill->setObjectName(QStringLiteral("loopLayerPill"));
+	pill->setStyleSheet(QStringLiteral(
+		"QFrame#loopLayerPill { background: %1; border: 1px solid #3A3220; border-radius: 4px; }")
+		.arg(layer.muted ? QStringLiteral("#121620") : QStringLiteral("#262015")));
+
+	auto* row = new QHBoxLayout(pill);
+	row->setContentsMargins(5, 2, 4, 2);
+	row->setSpacing(4);
+
+	const uint32_t layerId = layer.id;
+	auto* muteDot = new QPushButton(layer.muted ? QStringLiteral("○") : QStringLiteral("●"), pill);
+	muteDot->setFixedSize(16, 16);
+	muteDot->setStyleSheet(QStringLiteral(
+		"QPushButton { background: transparent; border: none; color: %1; padding: 0; font-size: 10px; }")
+		.arg(layer.muted ? QStringLiteral("#475569") : QStringLiteral("#F59E0B")));
+	connect(muteDot, &QPushButton::clicked, this, [this, loopId, layerId, nextMute = !layer.muted]() {
+		if (m_engine) { m_engine->setLayerMuted(loopId, layerId, nextMute); }
+	});
+
+	const QString displayName = layer.patternTrack
+		? layer.patternTrack->name()
+		: tr("%1 (deleted)").arg(layer.name.isEmpty() ? layer.patternName : layer.name);
+	auto* nameLbl = new QLabel(displayName, pill);
+	nameLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+	nameLbl->setStyleSheet(QStringLiteral("color: %1; font-size: 10px; font-weight: 600;")
+		.arg((layer.muted || !layer.patternTrack) ? QStringLiteral("#64748B") : QStringLiteral("#FEF3C7")));
+
+	auto* menuBtn = new QPushButton(QStringLiteral("⋯"), pill);
+	menuBtn->setFixedSize(16, 16);
+	menuBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: transparent; border: none; color: #94A3B8; padding: 0; font-weight: 700; }"
+		"QPushButton:hover { color: #FFFFFF; }"
+		"QPushButton::menu-indicator { image: none; width: 0px; }"));
+	auto* lMenu = new QMenu(menuBtn);
+	lMenu->addAction(tr("Slip Layer Earlier (-1 Step)"), this, [this, loopId, layerId]() {
+		if (m_engine) { m_engine->nudgeLayerPhase(loopId, layerId, 0.25); }
+	});
+	lMenu->addAction(tr("Slip Layer Later (+1 Step)"), this, [this, loopId, layerId]() {
+		if (m_engine) { m_engine->nudgeLayerPhase(loopId, layerId, -0.25); }
+	});
+	lMenu->addAction(tr("Reset Layer Phase (0)"), this, [this, loopId, layerId]() {
+		if (m_engine) { m_engine->setLayerPhaseOffset(loopId, layerId, 0.0); }
+	});
+	lMenu->addSeparator();
+	lMenu->addAction(tr("Export Pattern Loop to Song Editor"), this, [this, loopId]() {
+		if (m_engine) { m_engine->exportLoopToSong(loopId, TimePos(0), false, 1); }
+	});
+	lMenu->addAction(tr("Remove Pattern Layer"), this, [this, loopId, layerId]() {
 		if (m_engine) { m_engine->removeLayer(loopId, layerId); }
 	});
 	menuBtn->setMenu(lMenu);

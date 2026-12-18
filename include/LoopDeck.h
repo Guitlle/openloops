@@ -40,13 +40,15 @@ namespace lmms
 {
 
 class InstrumentTrack;
+class PatternTrack;
 class SampleTrack;
 class Track;
 
 enum class LoopKind : int
 {
 	Audio = 0,
-	Midi = 1
+	Midi = 1,
+	Pattern = 2
 };
 
 enum class LoopTransportState : int
@@ -186,6 +188,17 @@ struct MidiLoopLayer
 	uint32_t id = 0;
 	QString name;
 	std::vector<MidiLoopNote> notes;
+	bool muted = false;
+	double phaseOffsetBeats = 0.0; // Non-destructive circular slip/rotate
+};
+
+struct PatternLoopLayer
+{
+	uint32_t id = 0;
+	QString name;
+	QString patternName;
+	int patternIndex = 0;
+	QPointer<PatternTrack> patternTrack;
 	bool muted = false;
 	double phaseOffsetBeats = 0.0; // Non-destructive circular slip/rotate
 };
@@ -356,6 +369,9 @@ public:
 	bool updateLoopConfig(uint32_t loopId, const LoopSlotConfig& cfg);
 	bool getAudioLayers(uint32_t loopId, std::vector<AudioLoopLayer>& outLayers) const;
 	bool getMidiLayers(uint32_t loopId, std::vector<MidiLoopLayer>& outLayers) const;
+	bool getPatternLayers(uint32_t loopId, std::vector<PatternLoopLayer>& outLayers) const;
+	uint32_t addPatternLayer(uint32_t loopId, PatternTrack* patternTrack, const QString& layerName = QString());
+	static std::vector<PatternTrack*> availablePatternTracks();
 	LoopSlotTelemetry telemetry(uint32_t loopId) const noexcept;
 
 	// ---- Primary looper actions (pedal / UI / RPC) ----
@@ -643,6 +659,7 @@ private:
 
 		std::vector<AudioLoopLayer> audioLayers;
 		std::vector<MidiLoopLayer> midiLayers;
+		std::vector<PatternLoopLayer> patternLayers;
 
 		// Active RT recording state (pre-allocated off-RT when armed/recording)
 		std::vector<SampleFrame> recAudioBuf;
