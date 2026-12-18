@@ -698,7 +698,9 @@ private:
 	void tickPedalGesturesInternal(int64_t nowMs, bool wallClockOnly);
 
 	mutable std::mutex m_mutex;
+	mutable std::mutex m_telMapMutex; // Protects m_telSlotMap so telemetry() never contends with RT m_mutex
 	std::vector<std::unique_ptr<LoopSlot>> m_slots;
+	std::vector<std::pair<uint32_t, const LoopSlot*>> m_telSlotMap;
 	uint32_t m_nextLoopId = 1;
 	uint32_t m_nextLayerId = 1;
 

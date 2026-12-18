@@ -130,7 +130,6 @@ private:
 	QLabel* m_flowStatusBadge = nullptr;
 	InputMonitorPill* m_inputPill = nullptr;
 	QComboBox* m_inputDeviceCombo = nullptr;
-	QComboBox* m_flowSpanCombo = nullptr;
 	QComboBox* m_flowSnapCombo = nullptr;
 	QComboBox* m_flowKindCombo = nullptr;
 	QPushButton* m_flowFreezeBtn = nullptr;
@@ -168,6 +167,7 @@ private:
 	QHBoxLayout* m_cardsLayout = nullptr;
 	QHash<uint32_t, QPointer<PhaseRingWidget>> m_ringWidgets;
 	QHash<uint32_t, QPointer<QComboBox>> m_routingCombos;
+	std::vector<LoopDeckState> m_cachedStates;
 	QString m_lastMixerSignature;
 
 	// Collapsible Concentric Polar Layer Grid drawer (interactive per-layer phase sync)

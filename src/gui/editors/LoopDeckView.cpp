@@ -14,6 +14,8 @@
 
 #include "LoopDeckView.h"
 
+#include <QAbstractSpinBox>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFrame>
@@ -21,6 +23,7 @@
 #include <QHideEvent>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -390,22 +393,6 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	connect(m_inputDeviceCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &LoopDeckView::onInputDeviceChanged);
 	flowHdr->addWidget(m_inputDeviceCombo);
 
-	m_flowSpanCombo = new QComboBox(m_flowBarFrame);
-	m_flowSpanCombo->addItem(tr("8 Bars"), 8.0);
-	m_flowSpanCombo->addItem(tr("16 Bars"), 16.0);
-	m_flowSpanCombo->addItem(tr("32 Bars"), 32.0);
-	m_flowSpanCombo->addItem(tr("64 Bars"), 64.0);
-	m_flowSpanCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-	m_flowSpanCombo->setMinimumContentsLength(6);
-	m_flowSpanCombo->setToolTip(tr("Visible Flow Ribbon history length (wheel-zoom & Alt-drag pan when frozen)"));
-	connect(m_flowSpanCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
-		if (m_flowRibbon)
-		{
-			m_flowRibbon->setWindowBars(m_flowSpanCombo->itemData(idx).toDouble());
-		}
-	});
-	flowHdr->addWidget(m_flowSpanCombo);
-
 	m_flowSnapCombo = new QComboBox(m_flowBarFrame);
 	m_flowSnapCombo->addItem(tr("Snap: Bar"), static_cast<int>(FlowSnapMode::Bar));
 	m_flowSnapCombo->addItem(tr("Snap: Beat"), static_cast<int>(FlowSnapMode::Beat));
@@ -658,7 +645,51 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	stOuter->addWidget(m_tapeStopBtn);
 	root->addWidget(m_statesBar);
 
-	// Keyboard shortcuts: F11 toggles Stage Mode; Esc cancels MIDI Learn or exits Stage Mode
+	// Keyboard shortcuts:
+	// - Space: Play / Stop loops in the current state (or preview selection when Flow Ribbon has focus)
+	// - R: Record / overdub / commit retrospective layer on the selected (or first) loop
+	// - F11: Toggle Stage Mode; Esc: Cancel MIDI Learn or exit Stage Mode
+	auto isTextInputFocused = []() {
+		QWidget* fw = QApplication::focusWidget();
+		return fw && (qobject_cast<QLineEdit*>(fw) != nullptr || qobject_cast<QAbstractSpinBox*>(fw) != nullptr);
+	};
+
+	auto* playStopSc = new QShortcut(QKeySequence(Qt::Key_Space), this);
+	playStopSc->setContext(Qt::WidgetWithChildrenShortcut);
+	connect(playStopSc, &QShortcut::activated, this, [this, isTextInputFocused]() {
+		if (!m_engine || isTextInputFocused()) { return; }
+		if (m_flowRibbon && m_flowRibbon->hasFocus() && m_flowRibbon->hasSelection())
+		{
+			onFlowPreviewToggled(!m_engine->isFlowPreviewPlaying());
+			return;
+		}
+		if (m_engine->isRunning())
+		{
+			m_engine->stopAllLoops();
+		}
+		else
+		{
+			m_engine->playAllLoops();
+		}
+		updateMetronomeUi();
+	});
+
+	auto* recSc = new QShortcut(QKeySequence(Qt::Key_R), this);
+	recSc->setContext(Qt::WidgetWithChildrenShortcut);
+	connect(recSc, &QShortcut::activated, this, [this, isTextInputFocused]() {
+		if (!m_engine || isTextInputFocused()) { return; }
+		uint32_t targetId = m_selectedLoopId;
+		if (targetId == 0)
+		{
+			const auto ids = m_engine->loopIds();
+			if (!ids.empty()) { targetId = ids.front(); }
+		}
+		if (targetId != 0)
+		{
+			m_engine->triggerPrimaryAction(targetId);
+		}
+	});
+
 	auto* stageSc = new QShortcut(QKeySequence(Qt::Key_F11), this);
 	stageSc->setContext(Qt::WidgetWithChildrenShortcut);
 	connect(stageSc, &QShortcut::activated, this, [this]() { setStageMode(!m_stageMode); });
@@ -1775,6 +1806,7 @@ void LoopDeckView::rebuildStatesStrip()
 		const uint32_t queuedId = m_engine->queuedStateId();
 		activeDirty = (activeId != 0) && m_engine->isActiveStateDirty();
 		const auto stList = m_engine->states();
+		m_cachedStates = stList;
 
 		for (const auto& st : stList)
 		{
@@ -2350,7 +2382,7 @@ void LoopDeckView::onFlowFreezeToggled(bool frozen)
 	if (!m_flowRibbon || !m_engine) { return; }
 	if (frozen)
 	{
-		const double bars = m_flowSpanCombo ? m_flowSpanCombo->currentData().toDouble() : 8.0;
+		const double bars = m_flowRibbon ? m_flowRibbon->windowBars() : 64.0;
 		const FlowSnapshot snap = m_engine->captureFlowSnapshot(bars);
 		m_flowRibbon->setFrozenSnapshot(snap);
 	}
@@ -2577,7 +2609,7 @@ void LoopDeckView::pollTelemetry()
 			const uint32_t qId = m_engine->queuedStateId();
 			QString actName;
 			QString qName;
-			for (const auto& st : m_engine->states())
+			for (const auto& st : m_cachedStates)
 			{
 				if (st.id == actId) { actName = st.name; }
 				if (st.id == qId) { qName = st.name; }

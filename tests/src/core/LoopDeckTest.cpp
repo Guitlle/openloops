@@ -2208,6 +2208,7 @@ private slots:
 		QVERIFY2(dstActivatedInState, "Expected migrated State entry for previously empty destination loop to become active");
 
 		if (dev) { dev->startProcessing(); }
+		deck->setCaptureMode(LoopCaptureMode::Live);
 		deck->clearAll();
 		song->removeTrack(extractedTrack);
 		delete extractedTrack;
@@ -2355,6 +2356,100 @@ private slots:
 		QCOMPARE(deck->captureMode(), LoopCaptureMode::RetroPrevCycle);
 
 		if (dev) { dev->startProcessing(); }
+		deck->setCaptureMode(LoopCaptureMode::Live);
+		deck->clearAll();
+		song->removeTrack(inst);
+		delete inst;
+	}
+
+	void testFirstFlowExtractionAnchorsBarOneAndRetroTMinus1AlignsWithPhaseOffset()
+	{
+		AudioEngine* ae = Engine::audioEngine();
+		Song* song = Engine::getSong();
+		LoopDeckEngine* deck = ae ? ae->loopDeck() : nullptr;
+		QVERIFY(ae && song && deck);
+
+		auto* dev = ae->audioDev();
+		if (dev) { dev->stopProcessing(); }
+		deck->clearAll();
+		deck->setDeckOpen(true);
+		deck->setClockMode(LoopClockMode::LockedToSong);
+		song->setTempo(120);
+
+		auto* inst = new InstrumentTrack(song);
+		song->addTrack(inst);
+
+		const sample_rate_t sr = ae->outputSampleRate() > 0 ? ae->outputSampleRate() : 44100;
+		const f_cnt_t block = ae->framesPerPeriod() > 0 ? ae->framesPerPeriod() : 256;
+
+		auto advanceBeats = [&](double targetDelta) {
+			const double startB = deck->masterBeat();
+			while (deck->masterBeat() - startB < targetDelta)
+			{
+				deck->processMidiBlockRT(block, 120.0, sr);
+			}
+		};
+
+		// 1) First loop extracted from Flow at non-zero bar offset (e.g. starts at beat 12 of an 8-beat loop)
+		//    must anchor Bar 1 at 12 o'clock (phaseOffsetBeats == 0.0).
+		FlowSnapshot snap;
+		snap.windowStartBeat = 0.0;
+		snap.windowEndBeat = 32.0;
+		snap.bpm = 120.0;
+		snap.sampleRate = sr;
+		snap.beatsPerBar = 4;
+		FlowMidiNote fn;
+		fn.startBeat = 12.5;
+		fn.endBeat = 13.0;
+		fn.key = 64;
+		fn.velocity = 100;
+		fn.track = inst;
+		snap.midiNotes.push_back(fn);
+
+		const uint32_t firstId = deck->extractFlowToNewLoop(snap, 12.0, 20.0, 1, QStringLiteral("FirstFlow"), true);
+		QVERIFY(firstId != 0);
+		LoopSlotConfig firstCfg;
+		QVERIFY(deck->getLoopConfig(firstId, firstCfg));
+		QVERIFY2(std::abs(firstCfg.phaseOffsetBeats) < 1e-4,
+			qPrintable(QStringLiteral("First extracted loop must have phaseOffsetBeats == 0, got %1")
+				.arg(firstCfg.phaseOffsetBeats)));
+
+		// 2) T-1 (RetroPrevCycle) on a loop with a non-zero phaseOffsetBeats (slipped by 2 beats on a 4-beat loop)
+		//    must capture the exact audible previous musical cycle [cycleStart - 4, cycleStart), not raw master phase.
+		deck->clearAll();
+		const uint32_t lid = deck->addLoop(LoopKind::Midi, QStringLiteral("Slipped"), 4.0, 0, inst);
+		QVERIFY(lid != 0);
+		QVERIFY(deck->addMidiLayerDirect(lid, {MidiLoopNote{0.0, 0.25, 60, 100}}, QStringLiteral("Base")) != 0);
+		QVERIFY(deck->setLoopPhaseOffset(lid, 2.0)); // Audible Bar 1 occurs at phaseBeats == 2.0 (beats 2, 6, 10...)
+		deck->syncLoopPhase(lid);
+
+		// Advance to beat 2.0 (audible Cycle 1 starts at beat 2.0, ends at beat 6.0)
+		advanceBeats(2.0);
+		// Play key 69 at beat 3.0 (1.0 beat into audible Cycle 1!)
+		advanceBeats(1.0);
+		deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOn, 0, 69, 100, nullptr, MidiEvent::Source::External));
+		advanceBeats(0.25);
+		deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOff, 0, 69, 0, nullptr, MidiEvent::Source::External));
+		// Advance past audible Cycle 1 end (beat 6.0) into audible Cycle 2 (~beat 7.0)
+		advanceBeats(3.75);
+
+		deck->setCaptureMode(LoopCaptureMode::RetroPrevCycle);
+		QVERIFY(deck->triggerPrimaryAction(lid));
+		std::vector<MidiLoopLayer> layers;
+		QVERIFY(deck->getMidiLayers(lid, layers));
+		QCOMPARE(static_cast<int>(layers.size()), 2);
+		QCOMPARE(static_cast<int>(layers[1].notes.size()), 1);
+		QCOMPARE(layers[1].notes[0].key, 69);
+		QVERIFY2(layers[1].notes[0].startBeat >= 0.8 && layers[1].notes[0].startBeat <= 1.25,
+			qPrintable(QStringLiteral("Expected slipped T-1 note near audible beat 1.0, got %1")
+				.arg(layers[1].notes[0].startBeat)));
+
+		// 3) FlowRibbonWidget defaults to 64 bars
+		gui::FlowRibbonWidget ribbon;
+		QCOMPARE(ribbon.windowBars(), 64.0);
+
+		if (dev) { dev->startProcessing(); }
+		deck->setCaptureMode(LoopCaptureMode::Live);
 		deck->clearAll();
 		song->removeTrack(inst);
 		delete inst;

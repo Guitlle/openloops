@@ -286,8 +286,22 @@ void PhaseRingWidget::paintEvent(QPaintEvent*)
 	{
 		p.setPen(QColor(148, 163, 184));
 		const QRectF subBox(center.x() - outerR * 0.78, center.y() + 4.0, outerR * 1.56, subPx * 1.5);
-		p.drawText(subBox, Qt::AlignCenter,
-			tr("%1L").arg(m_tel.layerCount));
+		const int totalBars = std::max(1, static_cast<int>(std::lround(m_tel.lengthBeats / 4.0)));
+		if (showArc && totalBars > 1)
+		{
+			const float audibleFrac = std::fmod(m_tel.phase + m_tel.phaseOffsetFrac, 1.0f);
+			const int curBar = std::clamp(
+				static_cast<int>(std::floor((audibleFrac < 0.0f ? audibleFrac + 1.0f : audibleFrac) * totalBars)) + 1,
+				1,
+				totalBars);
+			p.drawText(subBox, Qt::AlignCenter,
+				tr("B%1/%2 · %3L").arg(curBar).arg(totalBars).arg(m_tel.layerCount));
+		}
+		else
+		{
+			p.drawText(subBox, Qt::AlignCenter,
+				tr("%1L").arg(m_tel.layerCount));
+		}
 	}
 }
 

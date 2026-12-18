@@ -120,8 +120,8 @@ private:
 	void recomputeFrozenViewPeaks();
 	void rebuildPackedTags();
 
-	double m_windowBars = 8.0;
-	double m_windowEndBeat = 32.0;
+	double m_windowBars = 64.0;
+	double m_windowEndBeat = 256.0;
 	int m_beatsPerBar = 4;
 	FlowSnapMode m_snapMode = FlowSnapMode::Bar;
 
@@ -137,7 +137,7 @@ private:
 	bool m_frozen = false;
 	FlowSnapshot m_frozenSnapshot;
 	double m_viewStartBeat = 0.0;
-	double m_viewEndBeat = 32.0;
+	double m_viewEndBeat = 256.0;
 
 	bool m_previewActive = false;
 	float m_previewPhase = 0.0f;
