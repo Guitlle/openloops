@@ -403,6 +403,11 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	connect(&m_tuningMode, &IntModel::dataChanged, this, [this]() { refreshTuningTable(); });
 	connect(&m_tuningRoot, &IntModel::dataChanged, this, [this]() { refreshTuningTable(); });
 
+	for (size_t i = 0; i < kQueueCap; ++i)
+	{
+		m_eventQueue[i].seq.store(i, std::memory_order_relaxed);
+	}
+
 	refreshBankPointer(0);
 	refreshBankPointer(1);
 	refreshTuningTable();
@@ -495,6 +500,22 @@ void WaveForgeInstrument::setMacroName(int idx, const QString& name)
 	emit macroNamesChanged();
 }
 
+void WaveForgeInstrument::reclaimRetiredResources()
+{
+	const uint64_t curEpoch = m_rtRenderEpoch.load(std::memory_order_acquire);
+	QMutexLocker lock(&m_retainMutex);
+	auto prune = [curEpoch](auto& vec)
+	{
+		vec.erase(
+			std::remove_if(vec.begin(), vec.end(),
+				[curEpoch](const auto& item) { return curEpoch >= item.retireAfterEpoch; }),
+			vec.end());
+	};
+	prune(m_retiredBanks);
+	prune(m_retiredTransients);
+	prune(m_retiredTunings);
+}
+
 void WaveForgeInstrument::refreshTuningTable()
 {
 	auto tbl = std::make_shared<WaveForgeTuningTable>();
@@ -513,12 +534,16 @@ void WaveForgeInstrument::refreshTuningTable()
 		WaveForgeTuningBuilder::buildBuiltin(mode, root, *tbl);
 	}
 	const WaveForgeTuningTable* rawPtr = tbl.get();
-	{
-		QMutexLocker lock(&m_retainMutex);
-		m_retainedTunings.push_back(tbl);
-	}
+	auto oldTbl = std::move(m_currentTuning);
 	m_currentTuning = std::move(tbl);
 	m_activeTuning.store(rawPtr, std::memory_order_release);
+	if (oldTbl)
+	{
+		const uint64_t safeEpoch = m_rtRenderEpoch.load(std::memory_order_acquire) + 2u;
+		QMutexLocker lock(&m_retainMutex);
+		m_retiredTunings.push_back(RetiredItem<WaveForgeTuningTable>{std::move(oldTbl), safeEpoch});
+	}
+	reclaimRetiredResources();
 	emit tuningChanged();
 }
 
@@ -539,12 +564,16 @@ bool WaveForgeInstrument::loadScalaText(const QString& sclText, const QString& l
 		: (!m_customSclDesc.isEmpty() ? m_customSclDesc.left(24) : tr("Custom .scl"));
 
 	const WaveForgeTuningTable* rawPtr = tbl.get();
-	{
-		QMutexLocker lock(&m_retainMutex);
-		m_retainedTunings.push_back(tbl);
-	}
+	auto oldTbl = std::move(m_currentTuning);
 	m_currentTuning = std::move(tbl);
 	m_activeTuning.store(rawPtr, std::memory_order_release);
+	if (oldTbl)
+	{
+		const uint64_t safeEpoch = m_rtRenderEpoch.load(std::memory_order_acquire) + 2u;
+		QMutexLocker lock(&m_retainMutex);
+		m_retiredTunings.push_back(RetiredItem<WaveForgeTuningTable>{std::move(oldTbl), safeEpoch});
+	}
+	reclaimRetiredResources();
 	if (m_tuningMode.value() != kBuiltinTuningCount)
 	{
 		m_tuningMode.setValue(kBuiltinTuningCount);
@@ -588,17 +617,32 @@ void WaveForgeInstrument::refreshBankPointer(int oscSlot)
 void WaveForgeInstrument::selectFactoryBank(int oscSlot, int bankIndex)
 {
 	const int clamped = std::clamp(bankIndex, 0, kFactoryBankCount - 1);
+	std::shared_ptr<WaveForgeWavetableBank> oldBank;
 	if (oscSlot == 0)
 	{
 		m_hasCustomHarmonicsA = false;
+		m_customPathA.clear();
+		m_customLabelA.clear();
 		m_oscABank.setValue(clamped);
+		refreshBankPointer(0);
+		oldBank = std::move(m_customBankA);
 	}
 	else
 	{
 		m_hasCustomHarmonicsB = false;
+		m_customPathB.clear();
+		m_customLabelB.clear();
 		m_oscBBank.setValue(clamped);
+		refreshBankPointer(1);
+		oldBank = std::move(m_customBankB);
 	}
-	refreshBankPointer(oscSlot);
+	if (oldBank)
+	{
+		const uint64_t safeEpoch = m_rtRenderEpoch.load(std::memory_order_acquire) + 2u;
+		QMutexLocker lock(&m_retainMutex);
+		m_retiredBanks.push_back(RetiredItem<WaveForgeWavetableBank>{std::move(oldBank), safeEpoch});
+	}
+	reclaimRetiredResources();
 }
 
 void WaveForgeInstrument::applyCustomBank(
@@ -606,12 +650,10 @@ void WaveForgeInstrument::applyCustomBank(
 {
 	if (!bank) { return; }
 	const WaveForgeWavetableBank* rawPtr = bank.get();
-	{
-		QMutexLocker lock(&m_retainMutex);
-		m_retainedBanks.push_back(bank);
-	}
+	std::shared_ptr<WaveForgeWavetableBank> oldBank;
 	if (oscSlot == 0)
 	{
+		oldBank = std::move(m_customBankA);
 		m_customBankA = std::move(bank);
 		m_customLabelA = label;
 		m_customPathA = storedPath;
@@ -620,12 +662,20 @@ void WaveForgeInstrument::applyCustomBank(
 	}
 	else
 	{
+		oldBank = std::move(m_customBankB);
 		m_customBankB = std::move(bank);
 		m_customLabelB = label;
 		m_customPathB = storedPath;
 		m_activeBankB.store(rawPtr, std::memory_order_release);
 		m_oscBBank.setValue(kFactoryBankCount);
 	}
+	if (oldBank)
+	{
+		const uint64_t safeEpoch = m_rtRenderEpoch.load(std::memory_order_acquire) + 2u;
+		QMutexLocker lock(&m_retainMutex);
+		m_retiredBanks.push_back(RetiredItem<WaveForgeWavetableBank>{std::move(oldBank), safeEpoch});
+	}
+	reclaimRetiredResources();
 	emit wavetableChanged(oscSlot);
 }
 
@@ -690,14 +740,18 @@ bool WaveForgeInstrument::loadTransientFile(const QString& filePath)
 	sample->sampleRate = (decoded->sampleRate() > 0) ? static_cast<double>(decoded->sampleRate()) : 44100.0;
 
 	const WaveForgeTransientSample* rawPtr = sample.get();
-	{
-		QMutexLocker lock(&m_retainMutex);
-		m_retainedTransients.push_back(sample);
-	}
+	auto oldTransient = std::move(m_customTransient);
 	m_customTransient = std::move(sample);
 	m_transientLabel = QFileInfo(absPath).completeBaseName();
 	m_transientPath = PathUtil::toShortestRelative(filePath);
 	m_activeTransient.store(rawPtr, std::memory_order_release);
+	if (oldTransient)
+	{
+		const uint64_t safeEpoch = m_rtRenderEpoch.load(std::memory_order_acquire) + 2u;
+		QMutexLocker lock(&m_retainMutex);
+		m_retiredTransients.push_back(RetiredItem<WaveForgeTransientSample>{std::move(oldTransient), safeEpoch});
+	}
+	reclaimRetiredResources();
 	m_noiseMode.setValue(static_cast<int>(WaveForgeNoiseMode::Transient));
 	return true;
 }
@@ -862,14 +916,31 @@ bool WaveForgeInstrument::revertMutation()
 
 void WaveForgeInstrument::pushEvent(const NoteEvent& ev) noexcept
 {
-	const size_t head = m_eventHead.load(std::memory_order_relaxed);
-	const size_t next = (head + 1) & kQueueMask;
-	if (next == m_eventTail.load(std::memory_order_acquire))
+	// Wait-free bounded MPSC (Vyukov ring): safe across parallel AudioEngineWorkerThreads & MIDI thread
+	size_t pos = m_eventWritePos.load(std::memory_order_relaxed);
+	for (;;)
 	{
-		return; // Queue full; drop cleanly without blocking
+		auto& slot = m_eventQueue[pos & kQueueMask];
+		const size_t seq = slot.seq.load(std::memory_order_acquire);
+		const ptrdiff_t diff = static_cast<ptrdiff_t>(seq) - static_cast<ptrdiff_t>(pos);
+		if (diff == 0)
+		{
+			if (m_eventWritePos.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed))
+			{
+				slot.ev = ev;
+				slot.seq.store(pos + 1, std::memory_order_release);
+				return;
+			}
+		}
+		else if (diff < 0)
+		{
+			return; // Queue full; drop cleanly without blocking RT thread
+		}
+		else
+		{
+			pos = m_eventWritePos.load(std::memory_order_relaxed);
+		}
 	}
-	m_eventQueue[head] = ev;
-	m_eventHead.store(next, std::memory_order_release);
 }
 
 float WaveForgeInstrument::resolveNoteFrequency(NotePlayHandle* n) const noexcept
@@ -898,17 +969,37 @@ void WaveForgeInstrument::playNote(NotePlayHandle* n, SampleFrame*)
 	}
 
 	const float noteFreq = resolveNoteFrequency(n);
+	auto packPluginData = [](uint32_t tag, bool released, float freq) noexcept -> void* {
+		uintptr_t bits = static_cast<uintptr_t>(tag & 0x7FFFFFFFu) | (released ? kReleasedTagBit : uintptr_t{0});
+		if constexpr (sizeof(uintptr_t) >= 8)
+		{
+			bits |= (static_cast<uintptr_t>(std::bit_cast<uint32_t>(freq)) << 32);
+		}
+		return reinterpret_cast<void*>(bits);
+	};
 
 	if (!n->m_pluginData)
 	{
 		uint32_t tag = m_nextVoiceTag.fetch_add(1, std::memory_order_relaxed) & 0x7FFFFFFFu;
 		if (tag == 0) { tag = m_nextVoiceTag.fetch_add(1, std::memory_order_relaxed) & 0x7FFFFFFFu; }
 		if (tag == 0) { tag = 1; }
-		n->m_pluginData = reinterpret_cast<void*>(static_cast<uintptr_t>(tag));
+
+		const bool releasedOnFirstCall = n->isReleased()
+			&& (!n->instrumentTrack() || !n->instrumentTrack()->isSustainPedalPressed());
+		n->m_pluginData = packPluginData(tag, releasedOnFirstCall, noteFreq);
 
 		const float vel = std::clamp(static_cast<float>(n->getVolume()) / 100.0f, 0.02f, 1.0f);
 		const float pan = std::clamp(static_cast<float>(n->getPanning()) / 100.0f, -1.0f, 1.0f);
-		pushEvent(NoteEvent{EventType::NoteOn, tag, noteFreq, vel, pan});
+		const f_cnt_t onOffset = std::max<f_cnt_t>(0, n->offset());
+		pushEvent(NoteEvent{EventType::NoteOn, tag, noteFreq, vel, pan, onOffset});
+
+		if (releasedOnFirstCall)
+		{
+			// Ultra-short live tap (NoteOn + NoteOff within same audio buffer): trigger NoteOn,
+			// then release at framesBeforeRelease (at least 1 sample after onset so attack fires).
+			const f_cnt_t offOffset = std::max<f_cnt_t>(onOffset + 1, n->framesBeforeRelease());
+			pushEvent(NoteEvent{EventType::NoteOff, tag, noteFreq, 0.0f, 0.0f, offOffset});
+		}
 		return;
 	}
 
@@ -919,12 +1010,23 @@ void WaveForgeInstrument::playNote(NotePlayHandle* n, SampleFrame*)
 	if (n->isReleased() && !alreadyReleased
 		&& (!n->instrumentTrack() || !n->instrumentTrack()->isSustainPedalPressed()))
 	{
-		n->m_pluginData = reinterpret_cast<void*>(raw | kReleasedTagBit);
-		pushEvent(NoteEvent{EventType::NoteOff, tag, noteFreq, 0.0f, 0.0f});
+		n->m_pluginData = packPluginData(tag, true, noteFreq);
+		const f_cnt_t offOffset = std::max<f_cnt_t>(0, n->framesBeforeRelease());
+		pushEvent(NoteEvent{EventType::NoteOff, tag, noteFreq, 0.0f, 0.0f, offOffset});
 	}
 	else if (!alreadyReleased)
 	{
-		pushEvent(NoteEvent{EventType::Pitch, tag, noteFreq, 0.0f, 0.0f});
+		bool freqChanged = true;
+		if constexpr (sizeof(uintptr_t) >= 8)
+		{
+			const float lastFreq = std::bit_cast<float>(static_cast<uint32_t>(raw >> 32));
+			freqChanged = (std::abs(noteFreq - lastFreq) > 1e-3f);
+		}
+		if (freqChanged)
+		{
+			n->m_pluginData = packPluginData(tag, false, noteFreq);
+			pushEvent(NoteEvent{EventType::Pitch, tag, noteFreq, 0.0f, 0.0f, 0});
+		}
 	}
 }
 
@@ -936,13 +1038,14 @@ void WaveForgeInstrument::deleteNotePluginData(NotePlayHandle* n)
 	const bool alreadyReleased = (raw & kReleasedTagBit) != 0;
 	if (!alreadyReleased && tag != 0)
 	{
-		pushEvent(NoteEvent{EventType::NoteOff, tag, 0.0f, 0.0f, 0.0f});
+		pushEvent(NoteEvent{EventType::NoteOff, tag, 0.0f, 0.0f, 0.0f, 0});
 	}
 	n->m_pluginData = nullptr;
 }
 
-bool WaveForgeInstrument::handleMidiEvent(const MidiEvent& event, const TimePos&, f_cnt_t)
+bool WaveForgeInstrument::handleMidiEvent(const MidiEvent& event, const TimePos&, f_cnt_t offset)
 {
+	const f_cnt_t safeOffset = std::max<f_cnt_t>(0, offset);
 	switch (event.type())
 	{
 		case MidiControlChange:
@@ -954,10 +1057,20 @@ bool WaveForgeInstrument::handleMidiEvent(const MidiEvent& event, const TimePos&
 				m_midiModWheel.store(v, std::memory_order_relaxed);
 				return true;
 			}
+			if (cc == 120) // All Sound Off (Panic — immediate de-click silence)
+			{
+				pushEvent(NoteEvent{EventType::AllSoundOff, 0u, 0.0f, 0.0f, 0.0f, safeOffset});
+				return true;
+			}
 			if (cc == 121) // Reset All Controllers
 			{
 				m_midiModWheel.store(0.0f, std::memory_order_relaxed);
 				m_midiAftertouch.store(0.0f, std::memory_order_relaxed);
+				return true;
+			}
+			if (cc == 123) // All Notes Off
+			{
+				pushEvent(NoteEvent{EventType::AllNotesOff, 0u, 0.0f, 0.0f, 0.0f, safeOffset});
 				return true;
 			}
 			return true;
@@ -1009,27 +1122,71 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	const auto voiceMode = static_cast<WaveForgeVoiceMode>(std::clamp(m_voiceMode.value(), 0, 2));
 	m_dsp.setVoiceConfig(voiceMode, m_glideMs.value(), m_glideAlways.value());
 
-	// Drain lock-free note events
-	size_t tail = m_eventTail.load(std::memory_order_relaxed);
-	const size_t head = m_eventHead.load(std::memory_order_acquire);
-	while (tail != head)
+	// Drain wait-free Vyukov MPSC event queue into a stack-allocated batch
+	constexpr size_t kMaxBatch = 256;
+	std::array<NoteEvent, kMaxBatch> batch{};
+	size_t count = 0;
 	{
-		const NoteEvent& ev = m_eventQueue[tail];
-		switch (ev.type)
+		size_t pos = m_eventReadPos.load(std::memory_order_relaxed);
+		while (count < kMaxBatch)
 		{
-			case EventType::NoteOn:
-				m_dsp.noteOn(ev.tag, ev.freqHz, ev.velocity, ev.pan);
+			auto& slot = m_eventQueue[pos & kQueueMask];
+			const size_t seq = slot.seq.load(std::memory_order_acquire);
+			if (static_cast<ptrdiff_t>(seq) - static_cast<ptrdiff_t>(pos + 1) != 0)
+			{
 				break;
-			case EventType::NoteOff:
-				m_dsp.noteOff(ev.tag);
-				break;
-			case EventType::Pitch:
-				m_dsp.setVoiceFrequency(ev.tag, ev.freqHz);
-				break;
+			}
+			NoteEvent ev = slot.ev;
+			ev.frameOffset = std::clamp<f_cnt_t>(ev.frameOffset, 0, std::max<f_cnt_t>(0, frames - 1));
+			batch[count++] = ev;
+			slot.seq.store(pos + kQueueCap, std::memory_order_release);
+			++pos;
 		}
-		tail = (tail + 1) & kQueueMask;
+		m_eventReadPos.store(pos, std::memory_order_relaxed);
 	}
-	m_eventTail.store(tail, std::memory_order_release);
+
+	// Fast zero-CPU idle path when no voices are ringing and no events arrived this period
+	if (count == 0 && m_dsp.activeVoices() == 0)
+	{
+		WaveForgeDsp::Params idleP;
+		idleP.oscAPos = m_oscAPos.value();
+		idleP.oscBPos = m_oscBPos.value();
+		idleP.morphX = m_morphX.value();
+		idleP.morphY = m_morphY.value();
+		idleP.morphMode = static_cast<WaveForgeMorphMode>(std::clamp(m_morphMode.value(), 0, 2));
+		idleP.wseqEnabled = m_wseqEnabled.value();
+		idleP.wseqSteps = m_wseqSteps.value();
+		idleP.wseqRateIdx = m_wseqRate.value();
+		idleP.filterMode = static_cast<WaveForgeFilterMode>(std::clamp(m_filterMode.value(), 0, 8));
+		idleP.filterCutoffHz = m_filterCutoff.value();
+		idleP.filterRes = m_filterRes.value();
+		idleP.masterGainDb = m_masterGain.value();
+		idleP.modWheel = m_midiModWheel.load(std::memory_order_relaxed);
+		idleP.aftertouch = m_midiAftertouch.load(std::memory_order_relaxed);
+		for (int k = 0; k < kMacroCount; ++k) { idleP.macros[static_cast<size_t>(k)] = m_macros[static_cast<size_t>(k)]->value(); }
+		for (int l = 0; l < 2; ++l)
+		{
+			idleP.lfo[static_cast<size_t>(l)].sync = m_lfoSync[static_cast<size_t>(l)]->value();
+			idleP.lfo[static_cast<size_t>(l)].rateHz = m_lfoRateHz[static_cast<size_t>(l)]->value();
+			idleP.lfo[static_cast<size_t>(l)].rateSyncIdx = m_lfoRateSync[static_cast<size_t>(l)]->value();
+		}
+		m_dsp.render(workingBuffer, static_cast<int>(frames), sr, bpm, idleP);
+		m_rtRenderEpoch.fetch_add(1u, std::memory_order_release);
+		return;
+	}
+
+	// Stable insertion sort by sample offset (O(N) when already sorted, zero allocation)
+	for (size_t i = 1; i < count; ++i)
+	{
+		const NoteEvent key = batch[i];
+		size_t j = i;
+		while (j > 0 && batch[j - 1].frameOffset > key.frameOffset)
+		{
+			batch[j] = batch[j - 1];
+			--j;
+		}
+		batch[j] = key;
+	}
 
 	WaveForgeDsp::Params p;
 	p.bankA = m_activeBankA.load(std::memory_order_acquire);
@@ -1147,7 +1304,49 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 		p.pitchBendSemis = normBend * static_cast<float>(std::clamp(m_pitchBendRange.value(), 1, 24));
 	}
 
-	m_dsp.render(workingBuffer, static_cast<int>(frames), sr, bpm, p);
+	auto dispatchEvent = [&](const NoteEvent& ev) noexcept {
+		switch (ev.type)
+		{
+			case EventType::NoteOn:
+				m_dsp.noteOn(ev.tag, ev.freqHz, ev.velocity, ev.pan);
+				break;
+			case EventType::NoteOff:
+				m_dsp.noteOff(ev.tag);
+				break;
+			case EventType::Pitch:
+				m_dsp.setVoiceFrequency(ev.tag, ev.freqHz);
+				break;
+			case EventType::AllNotesOff:
+				m_dsp.allNotesOff();
+				break;
+			case EventType::AllSoundOff:
+				m_dsp.allSoundOff();
+				break;
+		}
+	};
+
+	// Sample-accurate sub-block rendering so live MIDI notes, taps, and chords land on exact frames
+	f_cnt_t cursor = 0;
+	size_t evIdx = 0;
+	while (evIdx < count)
+	{
+		const f_cnt_t targetOffset = batch[evIdx].frameOffset;
+		if (targetOffset > cursor)
+		{
+			m_dsp.render(workingBuffer + cursor, static_cast<int>(targetOffset - cursor), sr, bpm, p);
+			cursor = targetOffset;
+		}
+		while (evIdx < count && batch[evIdx].frameOffset <= cursor)
+		{
+			dispatchEvent(batch[evIdx++]);
+		}
+	}
+	if (cursor < frames)
+	{
+		m_dsp.render(workingBuffer + cursor, static_cast<int>(frames - cursor), sr, bpm, p);
+	}
+
+	m_rtRenderEpoch.fetch_add(1u, std::memory_order_release);
 }
 
 static QString encodeHarmonicsCsv(const std::array<float, WaveForgeInstrument::kHarmonics>& h)
@@ -1445,21 +1644,25 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 
 	m_hasCustomHarmonicsA = false;
 	m_hasCustomHarmonicsB = false;
+	m_customPathA.clear();
+	m_customPathB.clear();
+	m_customLabelA.clear();
+	m_customLabelB.clear();
 	const QString harmA = el.attribute(QStringLiteral("custom_harmonics_a"));
 	const QString customA = el.attribute(QStringLiteral("custom_path_a"));
 	std::array<float, kHarmonics> parsedH{};
 	if (decodeHarmonicsCsv(harmA, parsedH)) { applyHarmonics(0, parsedH); }
-	else if (!customA.isEmpty()) { loadWavetableFile(0, customA); }
+	else if (!customA.isEmpty() && loadWavetableFile(0, customA)) {}
 	else { refreshBankPointer(0); }
 
 	const QString harmB = el.attribute(QStringLiteral("custom_harmonics_b"));
 	const QString customB = el.attribute(QStringLiteral("custom_path_b"));
 	if (decodeHarmonicsCsv(harmB, parsedH)) { applyHarmonics(1, parsedH); }
-	else if (!customB.isEmpty()) { loadWavetableFile(1, customB); }
+	else if (!customB.isEmpty() && loadWavetableFile(1, customB)) {}
 	else { refreshBankPointer(1); }
 
 	const QString transPath = el.attribute(QStringLiteral("custom_transient_path"));
-	if (!transPath.isEmpty()) { loadTransientFile(transPath); }
+	if (!transPath.isEmpty() && loadTransientFile(transPath)) {}
 	else
 	{
 		m_transientPath.clear();

@@ -66,6 +66,10 @@ public:
 	QSize sizeHint() const override { return QSize(486, 332); }
 	QSize minimumSizeHint() const override { return QSize(486, 332); }
 
+protected:
+	void showEvent(QShowEvent* event) override;
+	void hideEvent(QHideEvent* event) override;
+
 private slots:
 	void syncFromModels();
 
@@ -85,6 +89,12 @@ private:
 
 	DelayTapVisualizer* m_visualizer = nullptr;
 	QTimer m_timer;
+	float m_lastVizMsL = -1.0f;
+	float m_lastVizMsR = -1.0f;
+	float m_lastVizDuck = -1.0f;
+	float m_lastVizFb = -1.0f;
+	float m_lastVizWet = -1.0f;
+	int m_lastVizRouting = -1;
 };
 
 } // namespace gui

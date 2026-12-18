@@ -43,6 +43,7 @@ protected:
 	void mousePressEvent(QMouseEvent* event) override;
 	void mouseMoveEvent(QMouseEvent* event) override;
 	void mouseReleaseEvent(QMouseEvent* event) override;
+	void leaveEvent(QEvent* event) override;
 
 private:
 	void paintEqAt(const QPointF& pos, bool resetToZero);
@@ -89,6 +90,9 @@ private:
 
 	QTimer m_timer;
 	int m_lastPillStyle = -1;
+	int m_lastSibPct = -1;
+	QString m_lastPillText;
+	bool m_spectrumIdle = false;
 };
 
 } // namespace gui

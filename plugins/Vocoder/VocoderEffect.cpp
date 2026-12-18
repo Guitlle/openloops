@@ -53,6 +53,14 @@ VocoderEffect::VocoderEffect(Model* parent, const Descriptor::SubPluginFeatures:
 			Engine::audioEngine() ? static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()) : size_t{256}),
 		SampleFrame{0.0f, 0.0f})
 {
+	// Start awake so Live Mic & Sidechain modes react immediately before main-track audio plays;
+	// VocoderDsp has an O(frames) silent fast-path so idle CPU cost is negligible.
+	wakeUp();
+}
+
+void VocoderEffect::onEnabledChanged()
+{
+	m_pendingReset.store(true, std::memory_order_release);
 }
 
 Effect::ProcessStatus VocoderEffect::processAudioBufferImpl(AudioBuffer& inOut)
@@ -113,6 +121,11 @@ Effect::ProcessStatus VocoderEffect::processWithAux(
 	SampleFrame* trackBuf, const SampleFrame* auxBuf, const f_cnt_t frames)
 {
 	if (!trackBuf || frames <= 0) { return ProcessStatus::ContinueIfNotQuiet; }
+
+	if (m_pendingReset.exchange(false, std::memory_order_acq_rel))
+	{
+		m_dsp.reset();
+	}
 
 	const double sr = Engine::audioEngine()
 		? static_cast<double>(Engine::audioEngine()->outputSampleRate())

@@ -670,11 +670,25 @@ WaveForgeHarmonicEditorWidget::WaveForgeHarmonicEditorWidget(WaveForgeInstrument
 	setFixedHeight(96);
 	setCursor(Qt::PointingHandCursor);
 	setToolTip(tr("Left-drag to paint Harmonics 1–32 · Right-drag to erase · Forges live mipmapped wavetable"));
+	m_applyTimer.setSingleShot(true);
+	m_applyTimer.setInterval(35);
+	connect(&m_applyTimer, &QTimer::timeout, this, &WaveForgeHarmonicEditorWidget::flushPendingHarmonics);
 	syncFromInstrument();
+}
+
+void WaveForgeHarmonicEditorWidget::flushPendingHarmonics()
+{
+	m_applyTimer.stop();
+	if (m_dirty && m_inst)
+	{
+		m_dirty = false;
+		m_inst->applyHarmonics(m_targetOsc, m_bars);
+	}
 }
 
 void WaveForgeHarmonicEditorWidget::setTargetOsc(int oscSlot)
 {
+	flushPendingHarmonics();
 	m_targetOsc = (oscSlot == 0) ? 0 : 1;
 	syncFromInstrument();
 	update();
@@ -691,6 +705,8 @@ void WaveForgeHarmonicEditorWidget::syncFromInstrument()
 
 void WaveForgeHarmonicEditorWidget::applyPreset(int presetIdx)
 {
+	m_applyTimer.stop();
+	m_dirty = false;
 	m_bars.fill(0.0f);
 	switch (presetIdx)
 	{
@@ -749,7 +765,8 @@ void WaveForgeHarmonicEditorWidget::paintPartialAt(const QPointF& pt, bool right
 	float sum = 0.0f;
 	for (float b : m_bars) { sum += b; }
 	if (sum < 0.01f) { m_bars[0] = 0.1f; }
-	m_inst->applyHarmonics(m_targetOsc, m_bars);
+	m_dirty = true;
+	if (!m_applyTimer.isActive()) { m_applyTimer.start(); }
 	update();
 }
 
@@ -782,6 +799,7 @@ void WaveForgeHarmonicEditorWidget::mouseReleaseEvent(QMouseEvent* event)
 	if (event->button() == Qt::LeftButton || event->button() == Qt::RightButton)
 	{
 		m_dragging = false;
+		flushPendingHarmonics();
 	}
 	QWidget::mouseReleaseEvent(event);
 }
@@ -2085,14 +2103,44 @@ void WaveForgeView::syncFromModels()
 void WaveForgeView::updateTelemetry()
 {
 	if (!m_inst) { return; }
-	if (m_waterfallA) { m_waterfallA->update(); }
-	if (m_waterfallB) { m_waterfallB->update(); }
-	if (m_morphPad) { m_morphPad->update(); }
-	if (m_seqWidget) { m_seqWidget->update(); }
+	m_inst->reclaimRetiredResources();
+	if (!isVisible()) { return; }
+
+	const float posA = m_inst->dsp().livePosA();
+	if (m_waterfallA && std::abs(posA - m_lastPosA) > 1e-3f)
+	{
+		m_lastPosA = posA;
+		m_waterfallA->update();
+	}
+
+	const float posB = m_inst->dsp().livePosB();
+	if (m_waterfallB && std::abs(posB - m_lastPosB) > 1e-3f)
+	{
+		m_lastPosB = posB;
+		m_waterfallB->update();
+	}
+
+	const float mx = m_inst->morphXModel().value();
+	const float my = m_inst->morphYModel().value();
+	if (m_morphPad && (std::abs(mx - m_lastMorphX) > 1e-3f || std::abs(my - m_lastMorphY) > 1e-3f))
+	{
+		m_lastMorphX = mx;
+		m_lastMorphY = my;
+		m_morphPad->update();
+	}
+
+	const int seqStep = m_inst->dsp().activeSeqStep();
+	if (m_seqWidget && m_seqWidget->isVisible() && seqStep != m_lastSeqStep)
+	{
+		m_lastSeqStep = seqStep;
+		m_seqWidget->update();
+	}
 
 	const int voices = m_inst->dsp().activeVoices();
 	const float peak = m_inst->dsp().outputPeak();
 	const int styleId = (voices > 0) ? 1 : 0;
+	const float db = (peak > 1e-4f) ? (20.0f * std::log10(peak)) : -60.0f;
+	const int peakTenths = (voices > 0) ? static_cast<int>(std::lround(db * 10.0f)) : -600;
 
 	if (m_statusPill)
 	{
@@ -2107,10 +2155,14 @@ void WaveForgeView::updateTelemetry()
 					"background: #0f172a; color: #94a3b8; border: 1px solid #334155; border-radius: 9px; "
 					"padding: 1px 8px; font-size: 10px; font-family: monospace;"));
 		}
-		const float db = (peak > 1e-4f) ? (20.0f * std::log10(peak)) : -60.0f;
-		m_statusPill->setText(voices > 0
-			? QStringLiteral("VOICES: %1 · %2 dB").arg(voices).arg(QString::number(db, 'f', 1))
-			: QStringLiteral("VOICES: 0"));
+		if (voices != m_lastVoices || peakTenths != m_lastPeakTenths)
+		{
+			m_lastVoices = voices;
+			m_lastPeakTenths = peakTenths;
+			m_statusPill->setText(voices > 0
+				? QStringLiteral("VOICES: %1 · %2 dB").arg(voices).arg(QString::number(peakTenths * 0.1f, 'f', 1))
+				: QStringLiteral("VOICES: 0"));
+		}
 	}
 }
 

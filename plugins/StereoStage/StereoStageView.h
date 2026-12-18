@@ -15,6 +15,7 @@
 #define OPENLOOPS_STEREO_STAGE_VIEW_H
 
 #include <array>
+#include <QPointer>
 #include <QTimer>
 
 #include "EffectControlDialog.h"
@@ -43,14 +44,18 @@ class StereoStageView : public EffectControlDialog
 	Q_OBJECT
 public:
 	explicit StereoStageView(StereoStageControls* controls);
-	~StereoStageView() override = default;
+	~StereoStageView() override;
+
+protected:
+	void showEvent(QShowEvent* event) override;
+	void hideEvent(QHideEvent* event) override;
 
 private slots:
 	void syncControlsToUi();
 	void updateTelemetry();
 
 private:
-	StereoStageControls* m_controls = nullptr;
+	QPointer<StereoStageControls> m_controls;
 
 	QComboBox* m_presetCombo = nullptr;
 	std::array<QPushButton*, 4> m_listenBtns{};
@@ -74,6 +79,8 @@ private:
 	std::array<Knob*, StereoStageDsp::kNumBands> m_bandPanKnobs{};
 
 	QTimer m_timer;
+	int m_lastModeIdx = -1;
+	bool m_telemetryIdle = false;
 };
 
 } // namespace gui

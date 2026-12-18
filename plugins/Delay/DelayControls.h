@@ -58,8 +58,8 @@ public:
 	std::atomic<float> m_liveMsL{250.0f};
 	std::atomic<float> m_liveMsR{250.0f};
 	std::atomic<float> m_liveDuckGain{1.0f};
-	float m_outPeakL = 0.0f;
-	float m_outPeakR = 0.0f;
+	std::atomic<float> m_outPeakL{0.0f};
+	std::atomic<float> m_outPeakR{0.0f};
 
 signals:
 	void controlsReloaded();
@@ -95,9 +95,9 @@ private:
 	BoolModel m_syncEnabledModel;    // true=BPM sync division, false=Free ms
 	IntModel m_syncDivLModel;        // 0..12 (1/1 .. 1/32 incl. Dotted & Triplets)
 	IntModel m_syncDivRModel;        // 0..12
-	FloatModel m_delayTimeMsLModel;  // 1..2000 ms (synced with m_delayTimeModel)
+	FloatModel m_delayTimeMsLModel;  // 1..5000 ms (synced with m_delayTimeModel)
 	FloatModel m_delayTimeRModel;    // 0.001..5.0 s
-	FloatModel m_delayTimeMsRModel;  // 1..2000 ms (synced with m_delayTimeRModel)
+	FloatModel m_delayTimeMsRModel;  // 1..5000 ms (synced with m_delayTimeRModel)
 	FloatModel m_modDepthModel;      // 0..100% (0..2.5 ms musical stereo modulation)
 	FloatModel m_modRateModel;       // 0.1..4.0 Hz
 	FloatModel m_driveModel;         // 0..100%

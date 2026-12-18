@@ -19,6 +19,7 @@
 #include <QtTest>
 
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <vector>
@@ -261,6 +262,22 @@ private slots:
 				}
 				QVERIFY2(peakAroundTap > 0.4,
 					qPrintable(QStringLiteral("Synced 1/8D tap missing in charMode=%1 (peak=%2)").arg(charMode).arg(peakAroundTap)));
+
+				// NaN/Inf immunity & Tape/BBD DC stability
+				std::vector<SampleFrame> bNan(4096, SampleFrame{0.0f, 0.0f});
+				bNan[0] = SampleFrame{std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()};
+				bNan[1] = SampleFrame{0.9f, -0.9f};
+				processStereo(td.get(), bNan);
+				double dcSum = 0.0;
+				for (size_t i = 0; i < bNan.size(); ++i)
+				{
+					QVERIFY2(std::isfinite(bNan[i][0]) && std::isfinite(bNan[i][1]),
+						"Delay output became non-finite after NaN/Inf input or Tape/BBD feedback");
+					dcSum += static_cast<double>(bNan[i][0]);
+				}
+				const double meanDc = std::abs(dcSum / static_cast<double>(bNan.size()));
+				QVERIFY2(meanDc < 0.02,
+					qPrintable(QStringLiteral("Delay charMode %1 accumulated excessive DC offset: %2").arg(charMode).arg(meanDc)));
 			}
 		}
 

@@ -74,9 +74,9 @@ public:
 
 	void setLengths(float lengthL, float lengthR) noexcept LMMS_NONBLOCKING
 	{
-		const float maxLen = static_cast<float>(std::max(2, m_maxLength - 3));
-		m_targetLenL = std::clamp(std::isfinite(lengthL) ? lengthL : 0.0f, 1.0f, maxLen);
-		m_targetLenR = std::clamp(std::isfinite(lengthR) ? lengthR : 0.0f, 1.0f, maxLen);
+		const float maxLen = static_cast<float>(std::max(2, m_maxLength - 4));
+		m_targetLenL = std::clamp(std::isfinite(lengthL) ? lengthL : 1.0f, 1.0f, maxLen);
+		m_targetLenR = std::clamp(std::isfinite(lengthR) ? lengthR : 1.0f, 1.0f, maxLen);
 		if (!m_lengthsInitialized)
 		{
 			m_smoothLenL = m_targetLenL;
@@ -87,7 +87,8 @@ public:
 
 	void setFeedback(float feedback) noexcept LMMS_NONBLOCKING
 	{
-		m_feedback = std::clamp(std::isfinite(feedback) ? feedback : 0.0f, 0.0f, 0.96f);
+		m_targetFeedback = std::clamp(std::isfinite(feedback) ? feedback : 0.0f, 0.0f, 0.96f);
+		if (!m_paramsInitialized) { m_smoothFeedback = m_targetFeedback; }
 	}
 
 	void setRoutingMode(DelayRoutingMode mode) noexcept LMMS_NONBLOCKING
@@ -102,17 +103,27 @@ public:
 
 	void setCharMode(DelayCharMode mode) noexcept LMMS_NONBLOCKING
 	{
-		m_charMode = mode;
+		if (m_charMode != mode)
+		{
+			m_charMode = mode;
+			updateCharCache();
+		}
 	}
 
 	void setDrive(float drive01) noexcept LMMS_NONBLOCKING
 	{
-		m_drive = std::clamp(std::isfinite(drive01) ? drive01 : 0.0f, 0.0f, 1.0f);
+		const float clamped = std::clamp(std::isfinite(drive01) ? drive01 : 0.0f, 0.0f, 1.0f);
+		if (std::abs(clamped - m_drive) > 1e-4f)
+		{
+			m_drive = clamped;
+			updateCharCache();
+		}
 	}
 
 	void setWidth(float width01) noexcept LMMS_NONBLOCKING
 	{
-		m_width = std::clamp(std::isfinite(width01) ? width01 : 1.0f, 0.0f, 1.0f);
+		m_targetWidth = std::clamp(std::isfinite(width01) ? width01 : 1.0f, 0.0f, 1.0f);
+		if (!m_paramsInitialized) { m_smoothWidth = m_targetWidth; }
 	}
 
 	void setModulation(float depthSamplesL, float depthSamplesR) noexcept LMMS_NONBLOCKING
@@ -127,7 +138,27 @@ public:
 	void setSampleRate(int sampleRate);
 	void reset() noexcept LMMS_NONBLOCKING;
 
+	float maxTimeSec() const noexcept LMMS_NONBLOCKING { return m_maxTime; }
+	float maxDelaySamples() const noexcept LMMS_NONBLOCKING
+	{
+		return static_cast<float>(std::max(2, m_maxLength - 4));
+	}
+
 private:
+	static inline float fastTanh(float x) noexcept LMMS_NONBLOCKING
+	{
+		if (x >= 3.0f) { return 1.0f; }
+		if (x <= -3.0f) { return -1.0f; }
+		const float x2 = x * x;
+		return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+	}
+
+	static inline float flushDenormal(float x) noexcept LMMS_NONBLOCKING
+	{
+		return (std::abs(x) < 1e-18f) ? 0.0f : x;
+	}
+
+	void updateCharCache() noexcept LMMS_NONBLOCKING;
 	float readInterpolated(int ch, float delaySamples) const noexcept LMMS_NONBLOCKING;
 	float applyCharacter(float x) const noexcept LMMS_NONBLOCKING;
 
@@ -138,30 +169,39 @@ private:
 	float m_smoothLenL = 0.0f;
 	float m_smoothLenR = 0.0f;
 	float m_lenSmoothCoeff = 0.002f;
+	float m_paramSmoothCoeff = 0.004f;
 	bool m_lengthsInitialized = false;
+	bool m_paramsInitialized = false;
 
 	float m_modOffsetL = 0.0f;
 	float m_modOffsetR = 0.0f;
 	int m_writeIndex = 0;
-	float m_feedback = 0.0f;
-	float m_maxTime = 6.0f;
+	float m_targetFeedback = 0.0f;
+	float m_smoothFeedback = 0.0f;
+	float m_maxTime = 8.0f;
 	float m_sampleRate = 44100.0f;
 	DelayRoutingMode m_routing = DelayRoutingMode::Stereo;
 	DelayCharMode m_charMode = DelayCharMode::Digital;
 	float m_drive = 0.0f;
-	float m_width = 1.0f;
+	float m_charGain = 1.0f;
+	float m_invCharNorm = 1.0f;
+	float m_targetWidth = 1.0f;
+	float m_smoothWidth = 1.0f;
 
-	// 1-pole feedback HP/LP damping + BBD warmth filters (stereo)
+	// 1-pole feedback HP/LP damping + Tape DC blocker + BBD warmth filters (stereo)
 	float m_hpHz = 20.0f;
 	float m_lpHz = 20000.0f;
 	float m_hpAlpha = 0.0f;
 	float m_lpAlpha = 1.0f;
 	float m_tapeLpAlpha = 0.5f;
 	float m_bbdLpAlpha = 0.3f;
+	float m_dcAlpha = 0.998f;
 	float m_hpState[2]{0.0f, 0.0f};
 	float m_hpPrevIn[2]{0.0f, 0.0f};
 	float m_lpState[2]{0.0f, 0.0f};
 	float m_charLpState[2]{0.0f, 0.0f};
+	float m_dcState[2]{0.0f, 0.0f};
+	float m_dcPrevIn[2]{0.0f, 0.0f};
 };
 
 } // namespace lmms

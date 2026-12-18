@@ -112,125 +112,101 @@ QStringList StereoStageControls::presetNames()
 
 void StereoStageControls::applyPreset(int index)
 {
-	// Reset common defaults first
-	m_stereoizerMode.setValue(0);
-	m_stereoizerAmount.setValue(0.0f);
-	m_stereoizerTone.setValue(50.0f);
-	m_xover1.setValue(140.0f);
-	m_xover2.setValue(1200.0f);
-	m_xover3.setValue(6000.0f);
-	m_bandWidth0.setValue(100.0f);
-	m_bandWidth1.setValue(100.0f);
-	m_bandWidth2.setValue(100.0f);
-	m_bandWidth3.setValue(100.0f);
-	m_bandPan0.setValue(0.0f);
-	m_bandPan1.setValue(0.0f);
-	m_bandPan2.setValue(0.0f);
-	m_bandPan3.setValue(0.0f);
-	m_bandSolo0.setValue(false);
-	m_bandSolo1.setValue(false);
-	m_bandSolo2.setValue(false);
-	m_bandSolo3.setValue(false);
-	m_stageX.setValue(0.0f);
-	m_stageDepth.setValue(0.0f);
-	m_outputGain.setValue(0.0f);
-	m_listenMode.setValue(0);
+	struct PresetValues
+	{
+		int mode = 0;
+		float amount = 0.0f;
+		float tone = 50.0f;
+		float x1 = 140.0f;
+		float x2 = 1200.0f;
+		float x3 = 6000.0f;
+		float w0 = 100.0f, w1 = 100.0f, w2 = 100.0f, w3 = 100.0f;
+		float p0 = 0.0f, p1 = 0.0f, p2 = 0.0f, p3 = 0.0f;
+		float stageX = 0.0f;
+		float stageDepth = 0.0f;
+		float outGain = 0.0f;
+		int listen = 0;
+	};
 
+	PresetValues v{};
 	switch (index)
 	{
 	case 0: // Default (Transparent)
 		break;
 	case 1: // Mastering Polish
-		m_xover1.setValue(130.0f);
-		m_xover2.setValue(1100.0f);
-		m_xover3.setValue(5800.0f);
-		m_bandWidth0.setValue(0.0f);
-		m_bandWidth1.setValue(94.0f);
-		m_bandWidth2.setValue(112.0f);
-		m_bandWidth3.setValue(132.0f);
+		v.x1 = 130.0f; v.x2 = 1100.0f; v.x3 = 5800.0f;
+		v.w0 = 0.0f; v.w1 = 94.0f; v.w2 = 112.0f; v.w3 = 132.0f;
 		break;
 	case 2: // Wide Modern Master
-		m_stereoizerMode.setValue(static_cast<int>(StereoizerMode::Spectral));
-		m_stereoizerAmount.setValue(22.0f);
-		m_stereoizerTone.setValue(45.0f);
-		m_xover1.setValue(140.0f);
-		m_xover2.setValue(1250.0f);
-		m_xover3.setValue(6200.0f);
-		m_bandWidth0.setValue(0.0f);
-		m_bandWidth1.setValue(90.0f);
-		m_bandWidth2.setValue(125.0f);
-		m_bandWidth3.setValue(152.0f);
+		v.mode = static_cast<int>(StereoizerMode::Spectral);
+		v.amount = 22.0f; v.tone = 45.0f;
+		v.x1 = 140.0f; v.x2 = 1250.0f; v.x3 = 6200.0f;
+		v.w0 = 0.0f; v.w1 = 90.0f; v.w2 = 125.0f; v.w3 = 152.0f;
 		break;
 	case 3: // Mono Synth -> Super-Wide (100% mono-compatible)
-		m_stereoizerMode.setValue(static_cast<int>(StereoizerMode::Spectral));
-		m_stereoizerAmount.setValue(80.0f);
-		m_stereoizerTone.setValue(62.0f);
-		m_xover1.setValue(150.0f);
-		m_bandWidth0.setValue(0.0f);
-		m_bandWidth1.setValue(110.0f);
-		m_bandWidth2.setValue(130.0f);
-		m_bandWidth3.setValue(145.0f);
+		v.mode = static_cast<int>(StereoizerMode::Spectral);
+		v.amount = 80.0f; v.tone = 62.0f;
+		v.x1 = 150.0f;
+		v.w0 = 0.0f; v.w1 = 110.0f; v.w2 = 130.0f; v.w3 = 145.0f;
 		break;
 	case 4: // Vocal MicroShift Studio
-		m_stereoizerMode.setValue(static_cast<int>(StereoizerMode::MicroPitch));
-		m_stereoizerAmount.setValue(42.0f);
-		m_stereoizerTone.setValue(42.0f);
-		m_xover1.setValue(180.0f);
-		m_xover2.setValue(1500.0f);
-		m_xover3.setValue(6500.0f);
-		m_bandWidth0.setValue(0.0f);
-		m_bandWidth1.setValue(78.0f);
-		m_bandWidth2.setValue(120.0f);
-		m_bandWidth3.setValue(142.0f);
+		v.mode = static_cast<int>(StereoizerMode::MicroPitch);
+		v.amount = 42.0f; v.tone = 42.0f;
+		v.x1 = 180.0f; v.x2 = 1500.0f; v.x3 = 6500.0f;
+		v.w0 = 0.0f; v.w1 = 78.0f; v.w2 = 120.0f; v.w3 = 142.0f;
 		break;
 	case 5: // Guitar Double-Tracker
-		m_stereoizerMode.setValue(static_cast<int>(StereoizerMode::MicroPitch));
-		m_stereoizerAmount.setValue(64.0f);
-		m_stereoizerTone.setValue(68.0f);
-		m_xover1.setValue(160.0f);
-		m_bandWidth0.setValue(25.0f);
-		m_bandWidth1.setValue(118.0f);
-		m_bandWidth2.setValue(138.0f);
-		m_bandWidth3.setValue(125.0f);
+		v.mode = static_cast<int>(StereoizerMode::MicroPitch);
+		v.amount = 64.0f; v.tone = 68.0f;
+		v.x1 = 160.0f;
+		v.w0 = 25.0f; v.w1 = 118.0f; v.w2 = 138.0f; v.w3 = 125.0f;
 		break;
 	case 6: // Drum Bus Punchy Wide
-		m_stereoizerMode.setValue(static_cast<int>(StereoizerMode::Sustain));
-		m_stereoizerAmount.setValue(58.0f);
-		m_stereoizerTone.setValue(72.0f);
-		m_xover1.setValue(135.0f);
-		m_xover2.setValue(1100.0f);
-		m_xover3.setValue(5500.0f);
-		m_bandWidth0.setValue(0.0f);
-		m_bandWidth1.setValue(85.0f);
-		m_bandWidth2.setValue(122.0f);
-		m_bandWidth3.setValue(145.0f);
+		v.mode = static_cast<int>(StereoizerMode::Sustain);
+		v.amount = 58.0f; v.tone = 72.0f;
+		v.x1 = 135.0f; v.x2 = 1100.0f; v.x3 = 5500.0f;
+		v.w0 = 0.0f; v.w1 = 85.0f; v.w2 = 122.0f; v.w3 = 145.0f;
 		break;
 	case 7: // Binaural Stage Left
-		m_stageX.setValue(-56.0f);
-		m_stageDepth.setValue(34.0f);
-		m_bandWidth0.setValue(65.0f);
+		v.stageX = -56.0f; v.stageDepth = 34.0f;
+		v.w0 = 65.0f;
 		break;
 	case 8: // Deep Acoustic Room
-		m_stereoizerMode.setValue(static_cast<int>(StereoizerMode::Sustain));
-		m_stereoizerAmount.setValue(32.0f);
-		m_stereoizerTone.setValue(50.0f);
-		m_stageX.setValue(0.0f);
-		m_stageDepth.setValue(76.0f);
-		m_bandWidth0.setValue(40.0f);
-		m_bandWidth3.setValue(128.0f);
+		v.mode = static_cast<int>(StereoizerMode::Sustain);
+		v.amount = 32.0f; v.tone = 50.0f;
+		v.stageX = 0.0f; v.stageDepth = 76.0f;
+		v.w0 = 40.0f; v.w3 = 128.0f;
 		break;
 	case 9: // Club Sub-Safe Imager
-		m_xover1.setValue(185.0f);
-		m_xover2.setValue(1300.0f);
-		m_xover3.setValue(6400.0f);
-		m_bandWidth0.setValue(0.0f);
-		m_bandWidth1.setValue(78.0f);
-		m_bandWidth2.setValue(112.0f);
-		m_bandWidth3.setValue(130.0f);
+		v.x1 = 185.0f; v.x2 = 1300.0f; v.x3 = 6400.0f;
+		v.w0 = 0.0f; v.w1 = 78.0f; v.w2 = 112.0f; v.w3 = 130.0f;
 		break;
 	default:
 		break;
 	}
+
+	m_stereoizerMode.setValue(v.mode);
+	m_stereoizerAmount.setValue(v.amount);
+	m_stereoizerTone.setValue(v.tone);
+	m_xover1.setValue(v.x1);
+	m_xover2.setValue(v.x2);
+	m_xover3.setValue(v.x3);
+	m_bandWidth0.setValue(v.w0);
+	m_bandWidth1.setValue(v.w1);
+	m_bandWidth2.setValue(v.w2);
+	m_bandWidth3.setValue(v.w3);
+	m_bandPan0.setValue(v.p0);
+	m_bandPan1.setValue(v.p1);
+	m_bandPan2.setValue(v.p2);
+	m_bandPan3.setValue(v.p3);
+	m_bandSolo0.setValue(false);
+	m_bandSolo1.setValue(false);
+	m_bandSolo2.setValue(false);
+	m_bandSolo3.setValue(false);
+	m_stageX.setValue(v.stageX);
+	m_stageDepth.setValue(v.stageDepth);
+	m_outputGain.setValue(v.outGain);
+	m_listenMode.setValue(v.listen);
 }
 
 void StereoStageControls::saveSettings(QDomDocument& doc, QDomElement& parent)

@@ -152,21 +152,25 @@ void VocoderSpectrumWidget::mousePressEvent(QMouseEvent* event)
 
 void VocoderSpectrumWidget::mouseMoveEvent(QMouseEvent* event)
 {
+	const int prevHover = m_hoverBand;
 	if (m_controls)
 	{
 		const int bands = m_controls->bandCount();
 		m_hoverBand = bandAtX(event->position().x(), bands);
-		if (auto* fx = m_controls->effect())
+		if (m_hoverBand != prevHover || m_draggingLeft || m_draggingRight)
 		{
-			const float fc = fx->dsp().bandCenterHz(m_hoverBand);
-			const float eq = m_controls->activeBandEqDb(m_hoverBand);
-			QToolTip::showText(event->globalPosition().toPoint(),
-				tr("Band %1 (%2): %3%4 dB")
-					.arg(m_hoverBand + 1)
-					.arg(hzToLabel(fc))
-					.arg(eq > 0.05f ? QStringLiteral("+") : QString())
-					.arg(eq, 0, 'f', 1),
-				this);
+			if (auto* fx = m_controls->effect())
+			{
+				const float fc = fx->dsp().bandCenterHz(m_hoverBand);
+				const float eq = m_controls->activeBandEqDb(m_hoverBand);
+				QToolTip::showText(event->globalPosition().toPoint(),
+					tr("Band %1 (%2): %3%4 dB")
+						.arg(m_hoverBand + 1)
+						.arg(hzToLabel(fc))
+						.arg(eq > 0.05f ? QStringLiteral("+") : QString())
+						.arg(eq, 0, 'f', 1),
+					this);
+			}
 		}
 	}
 	if (m_draggingLeft)
@@ -181,7 +185,10 @@ void VocoderSpectrumWidget::mouseMoveEvent(QMouseEvent* event)
 		event->accept();
 		return;
 	}
-	update();
+	if (m_hoverBand != prevHover)
+	{
+		update();
+	}
 }
 
 void VocoderSpectrumWidget::mouseReleaseEvent(QMouseEvent* event)
@@ -189,6 +196,16 @@ void VocoderSpectrumWidget::mouseReleaseEvent(QMouseEvent* event)
 	if (event->button() == Qt::LeftButton) { m_draggingLeft = false; m_lastBand = -1; }
 	if (event->button() == Qt::RightButton) { m_draggingRight = false; m_lastBand = -1; }
 	QWidget::mouseReleaseEvent(event);
+}
+
+void VocoderSpectrumWidget::leaveEvent(QEvent* event)
+{
+	if (m_hoverBand != -1)
+	{
+		m_hoverBand = -1;
+		update();
+	}
+	QWidget::leaveEvent(event);
 }
 
 void VocoderSpectrumWidget::paintEvent(QPaintEvent*)
@@ -655,18 +672,37 @@ void VocoderView::syncFromModels()
 
 void VocoderView::updateTelemetry()
 {
-	if (!m_controls) { return; }
-	if (m_spectrum) { m_spectrum->update(); }
+	if (!m_controls || !isVisible()) { return; }
 
 	auto* fx = m_controls->effect();
 	if (!fx) { return; }
 	const VocoderDsp& dsp = fx->dsp();
 
+	const int bands = dsp.activeBands();
+	bool hasMeterActivity = m_controls->freezeModel().value();
+	if (!hasMeterActivity)
+	{
+		for (int b = 0; b < bands; ++b)
+		{
+			if (dsp.modBandLevel(b) > 0.004f || dsp.outBandLevel(b) > 0.004f)
+			{
+				hasMeterActivity = true;
+				break;
+			}
+		}
+	}
+	if (m_spectrum && (hasMeterActivity || !m_spectrumIdle))
+	{
+		m_spectrum->update();
+		m_spectrumIdle = !hasMeterActivity;
+	}
+
 	const float modPeak = dsp.modInputPeak();
 	const float pitchHz = dsp.detectedPitchHz();
 	const int sibPct = static_cast<int>(std::lround(dsp.sibilanceActivity() * 100.0f));
-	if (m_sibMeterLabel)
+	if (m_sibMeterLabel && sibPct != m_lastSibPct)
 	{
+		m_lastSibPct = sibPct;
 		m_sibMeterLabel->setText(QStringLiteral("SIB: %1%").arg(sibPct));
 	}
 
@@ -722,7 +758,11 @@ void VocoderView::updateTelemetry()
 					break;
 			}
 		}
-		m_statusPill->setText(text);
+		if (text != m_lastPillText)
+		{
+			m_lastPillText = text;
+			m_statusPill->setText(text);
+		}
 	}
 }
 

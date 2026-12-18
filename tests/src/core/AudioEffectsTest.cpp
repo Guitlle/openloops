@@ -1243,6 +1243,80 @@ private slots:
 			}
 		}
 	}
+
+	void liveHardening192kHzVocoderAndStereoStage()
+	{
+		// 1. Vocoder decimated YIN pitch tracking @ 192 kHz down to 110 Hz (A2)
+		{
+			constexpr double sr = 192000.0;
+			VocoderDsp voc;
+			VocoderDsp::Params p{};
+			p.routingMode = VocoderRoutingMode::InternalCarrier;
+			p.pitchMode = VocoderPitchMode::AutoTrack;
+			p.scaleType = 0; // Chromatic
+			p.numBands = 16;
+			p.mix = 1.0f;
+
+			// Feed 0.25 s of 110 Hz sine @ 192 kHz (48000 samples)
+			std::vector<SampleFrame> buf(1024);
+			for (int blk = 0; blk < 48; ++blk)
+			{
+				for (int i = 0; i < 1024; ++i)
+				{
+					const double t = static_cast<double>(blk * 1024 + i) / sr;
+					const float s = 0.5f * std::sin(2.0 * std::numbers::pi * 110.0 * t);
+					buf[static_cast<size_t>(i)] = SampleFrame{s, s};
+				}
+				voc.processBlock(buf.data(), nullptr, 1024, sr, p);
+				for (const auto& f : buf) { QVERIFY(std::isfinite(f[0]) && std::isfinite(f[1])); }
+			}
+			const float trackedHz = voc.detectedPitchHz();
+			QVERIFY2(trackedHz >= 102.0f && trackedHz <= 118.0f,
+				qPrintable(QStringLiteral("Vocoder 192 kHz YIN failed on 110 Hz: got %1 Hz").arg(trackedHz)));
+
+			// Silent fast-path clears output & decays meters cleanly
+			std::fill(buf.begin(), buf.end(), SampleFrame{0.0f, 0.0f});
+			for (int blk = 0; blk < 120; ++blk)
+			{
+				voc.processBlock(buf.data(), nullptr, 1024, sr, p);
+			}
+			QVERIFY2(voc.modInputPeak() < 1e-4f, "Vocoder silent idle peak did not clear");
+		}
+
+		// 2. StereoStage @ 192 kHz: MicroPitch + Stage Depth 24.7 ms ER (~4742 samples > old 4096 buf!)
+		{
+			constexpr double sr = 192000.0;
+			StereoStageDsp dsp;
+			StereoStageDsp::Params p{};
+			p.stereoizerMode = StereoizerMode::MicroPitch;
+			p.stereoizerAmount = 70.0f;
+			p.stageX = -75.0f;
+			p.stageDepth = 90.0f;
+
+			// Impulse at sample 1000; 24.7 ms ER arrives at ~5742 samples!
+			std::vector<SampleFrame> buf(8192, SampleFrame{0.0f, 0.0f});
+			buf[1000] = SampleFrame{1.0f, 1.0f};
+			dsp.processBlock(buf.data(), static_cast<int>(buf.size()), sr, p);
+
+			double lateErEnergy = 0.0;
+			for (size_t i = 5200; i < 6200; ++i)
+			{
+				QVERIFY(std::isfinite(buf[i][0]) && std::isfinite(buf[i][1]));
+				lateErEnergy += static_cast<double>(buf[i][0]) * buf[i][0]
+					+ static_cast<double>(buf[i][1]) * buf[i][1];
+			}
+			QVERIFY2(lateErEnergy > 1e-4,
+				qPrintable(QStringLiteral("StereoStage 192 kHz late ER tap missing/wrapped: energy=%1").arg(lateErEnergy)));
+
+			std::array<float, 128> scL{};
+			std::array<float, 128> scR{};
+			dsp.copyScopeSamples(scL.data(), scR.data(), 128);
+			for (int i = 0; i < 128; ++i)
+			{
+				QVERIFY(std::isfinite(scL[static_cast<size_t>(i)]) && std::isfinite(scR[static_cast<size_t>(i)]));
+			}
+		}
+	}
 };
 
 QTEST_GUILESS_MAIN(AudioEffectsTest)

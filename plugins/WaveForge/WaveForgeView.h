@@ -128,11 +128,14 @@ protected:
 
 private:
 	void paintPartialAt(const QPointF& pt, bool rightClick);
+	void flushPendingHarmonics();
 
 	QPointer<WaveForgeInstrument> m_inst;
 	int m_targetOsc = 0;
 	bool m_dragging = false;
 	bool m_erasing = false;
+	bool m_dirty = false;
+	QTimer m_applyTimer;
 	std::array<float, WaveForgeInstrument::kHarmonics> m_bars{};
 };
 
@@ -163,6 +166,13 @@ private:
 	// Header widgets
 	QLabel* m_statusPill = nullptr;
 	int m_lastPillStyle = -1;
+	int m_lastVoices = -1;
+	int m_lastPeakTenths = -9999;
+	float m_lastPosA = -1.0f;
+	float m_lastPosB = -1.0f;
+	float m_lastMorphX = -1.0f;
+	float m_lastMorphY = -1.0f;
+	int m_lastSeqStep = -1;
 	QComboBox* m_mutateAmtCombo = nullptr;
 	QPushButton* m_revertBtn = nullptr;
 

@@ -17,6 +17,7 @@
 #include <cmath>
 
 #include <QDomElement>
+#include <QSignalBlocker>
 
 #include "VocoderEffect.h"
 #include "VocoderView.h"
@@ -112,7 +113,11 @@ const FloatModel& VocoderControls::bandEqModel(int band) const
 
 void VocoderControls::setBandEqFlat()
 {
-	for (auto& m : m_bandEqDb) { m->setValue(0.0f); }
+	for (auto& m : m_bandEqDb)
+	{
+		QSignalBlocker b(m.get());
+		m->setValue(0.0f);
+	}
 	emit parametersChanged();
 }
 
@@ -125,6 +130,7 @@ void VocoderControls::setBandEqVocalClarity()
 		float db = 0.0f;
 		db -= 3.5f * std::exp(-std::pow((norm - 0.18f) / 0.12f, 2.0f));
 		db += 5.5f * std::exp(-std::pow((norm - 0.72f) / 0.18f, 2.0f));
+		QSignalBlocker blk(m_bandEqDb[static_cast<size_t>(b)].get());
 		m_bandEqDb[static_cast<size_t>(b)]->setValue(std::clamp(db, -24.0f, 12.0f));
 	}
 	emit parametersChanged();
@@ -136,6 +142,7 @@ void VocoderControls::setBandEqBrightTilt()
 	{
 		const float norm = static_cast<float>(b) / static_cast<float>(VocoderDsp::kMaxBands - 1);
 		const float db = (norm - 0.5f) * 10.0f;
+		QSignalBlocker blk(m_bandEqDb[static_cast<size_t>(b)].get());
 		m_bandEqDb[static_cast<size_t>(b)]->setValue(std::clamp(db, -24.0f, 12.0f));
 	}
 	emit parametersChanged();
@@ -147,6 +154,7 @@ void VocoderControls::setBandEqSmile()
 	{
 		const float norm = static_cast<float>(b) / static_cast<float>(VocoderDsp::kMaxBands - 1);
 		const float db = 5.0f * std::cos(norm * 6.2831853f) - 1.0f;
+		QSignalBlocker blk(m_bandEqDb[static_cast<size_t>(b)].get());
 		m_bandEqDb[static_cast<size_t>(b)]->setValue(std::clamp(db, -24.0f, 12.0f));
 	}
 	emit parametersChanged();
@@ -154,6 +162,7 @@ void VocoderControls::setBandEqSmile()
 
 void VocoderControls::applyPreset(int presetIndex)
 {
+	QSignalBlocker selfBlk(this);
 	switch (presetIndex)
 	{
 		case 0: // Classic Robot (16-Band)
@@ -280,6 +289,7 @@ void VocoderControls::applyPreset(int presetIndex)
 		default:
 			break;
 	}
+	selfBlk.unblock();
 	emit parametersChanged();
 }
 
@@ -312,6 +322,7 @@ void VocoderControls::saveSettings(QDomDocument& doc, QDomElement& parent)
 
 void VocoderControls::loadSettings(const QDomElement& parent)
 {
+	QSignalBlocker selfBlk(this);
 	m_routingMode.loadSettings(parent, "routing_mode");
 	m_bandCountIdx.loadSettings(parent, "band_count_idx");
 	m_freeze.loadSettings(parent, "freeze");
@@ -335,6 +346,7 @@ void VocoderControls::loadSettings(const QDomElement& parent)
 	{
 		m_bandEqDb[static_cast<size_t>(b)]->loadSettings(parent, QStringLiteral("band_eq_%1").arg(b));
 	}
+	selfBlk.unblock();
 	emit parametersChanged();
 }
 

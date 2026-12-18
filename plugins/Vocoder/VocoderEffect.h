@@ -15,6 +15,7 @@
 #define OPENLOOPS_VOCODER_EFFECT_H
 
 #include <array>
+#include <atomic>
 #include <vector>
 
 #include "Effect.h"
@@ -37,6 +38,9 @@ public:
 	VocoderControls& vocoderControls() { return m_controls; }
 	const VocoderDsp& dsp() const noexcept { return m_dsp; }
 
+protected:
+	void onEnabledChanged() override;
+
 private:
 	ProcessStatus processWithAux(SampleFrame* trackBuf, const SampleFrame* auxBuf, f_cnt_t frames);
 
@@ -44,6 +48,7 @@ private:
 	VocoderDsp m_dsp;
 	std::vector<SampleFrame> m_auxBuffer;
 	std::array<float, VocoderDsp::kMaxBands> m_bandEqScratch{};
+	std::atomic<bool> m_pendingReset{false};
 };
 
 } // namespace lmms

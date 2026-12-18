@@ -99,9 +99,9 @@ DelayControls::DelayControls(DelayEffect* effect)
 	, m_syncEnabledModel(true, this, tr("Tempo Sync"))
 	, m_syncDivLModel(6, 0, StereoDelay::kSyncDivisionCount - 1, this, tr("Sync Div L"))
 	, m_syncDivRModel(7, 0, StereoDelay::kSyncDivisionCount - 1, this, tr("Sync Div R"))
-	, m_delayTimeMsLModel(250.0f, 1.0f, 2000.0f, 1.0f, this, tr("Delay Time L"))
+	, m_delayTimeMsLModel(250.0f, 1.0f, 5000.0f, 1.0f, this, tr("Delay Time L"))
 	, m_delayTimeRModel(0.375f, 0.001f, 5.0f, 0.001f, this, tr("Delay Time R (s)"))
-	, m_delayTimeMsRModel(375.0f, 1.0f, 2000.0f, 1.0f, this, tr("Delay Time R"))
+	, m_delayTimeMsRModel(375.0f, 1.0f, 5000.0f, 1.0f, this, tr("Delay Time R"))
 	, m_modDepthModel(0.0f, 0.0f, 100.0f, 1.0f, this, tr("Modulation Depth"))
 	, m_modRateModel(0.45f, 0.10f, 4.0f, 0.05f, this, tr("Modulation Rate"))
 	, m_driveModel(0.0f, 0.0f, 100.0f, 1.0f, this, tr("Drive"))
@@ -143,7 +143,7 @@ void DelayControls::onTimeSecLChanged()
 {
 	if (m_syncingModels) { return; }
 	m_syncingModels = true;
-	m_delayTimeMsLModel.setValue(std::clamp(m_delayTimeModel.value() * 1000.0f, 1.0f, 2000.0f));
+	m_delayTimeMsLModel.setValue(std::clamp(m_delayTimeModel.value() * 1000.0f, 1.0f, 5000.0f));
 	m_syncingModels = false;
 }
 
@@ -160,7 +160,7 @@ void DelayControls::onTimeSecRChanged()
 {
 	if (m_syncingModels) { return; }
 	m_syncingModels = true;
-	m_delayTimeMsRModel.setValue(std::clamp(m_delayTimeRModel.value() * 1000.0f, 1.0f, 2000.0f));
+	m_delayTimeMsRModel.setValue(std::clamp(m_delayTimeRModel.value() * 1000.0f, 1.0f, 5000.0f));
 	m_syncingModels = false;
 }
 
@@ -347,8 +347,20 @@ void DelayControls::loadSettings(const QDomElement& _this)
 	if (hasAttr(QStringLiteral("SyncDivR"))) { m_syncDivRModel.loadSettings(_this, "SyncDivR"); }
 	else { m_syncDivRModel.setValue(m_syncDivLModel.value()); }
 
+	if (hasAttr(QStringLiteral("DelayTimeMsL"))) { m_delayTimeMsLModel.loadSettings(_this, "DelayTimeMsL"); }
+	if (hasAttr(QStringLiteral("DelayTimeMsR"))) { m_delayTimeMsRModel.loadSettings(_this, "DelayTimeMsR"); }
+
+	if (hasAttr(QStringLiteral("DelayTimeSamples")))
+	{
+		m_delayTimeModel.loadSettings(_this, "DelayTimeSamples");
+	}
 	if (hasAttr(QStringLiteral("DelayTimeR"))) { m_delayTimeRModel.loadSettings(_this, "DelayTimeR"); }
 	else { m_delayTimeRModel.setValue(m_delayTimeModel.value()); }
+
+	m_syncingModels = true;
+	m_delayTimeMsLModel.setInitValue(std::clamp(m_delayTimeModel.value() * 1000.0f, 1.0f, 5000.0f));
+	m_delayTimeMsRModel.setInitValue(std::clamp(m_delayTimeRModel.value() * 1000.0f, 1.0f, 5000.0f));
+	m_syncingModels = false;
 
 	if (hasAttr(QStringLiteral("ModDepth")))
 	{
@@ -378,21 +390,13 @@ void DelayControls::loadSettings(const QDomElement& _this)
 	if (hasAttr(QStringLiteral("Width"))) { m_widthModel.loadSettings(_this, "Width"); }
 	else { m_widthModel.setValue(100.0f); }
 
-	// Snap delay lengths cleanly after loading settings so initial impulse response is sample-accurate
+	// Snap delay lengths cleanly after loading settings (thread-safe atomic flag consumed on RT thread)
 	if (m_effect) { m_effect->resetDelayState(); }
 	emit controlsReloaded();
 }
 
 void DelayControls::saveSettings(QDomDocument& doc, QDomElement& _this)
 {
-	// Keep legacy models consistent with modern controls on save
-	m_syncingModels = true;
-	m_pingPongModel.setValue(m_routingModeModel.value() == static_cast<int>(DelayRoutingMode::PingPong));
-	m_delayTimeModel.setSyncMode(TempoSyncKnobModel::SyncMode::None);
-	m_lfoAmountModel.setValue((m_modDepthModel.value() * 0.01f) * 0.0025f);
-	m_lfoTimeModel.setValue(1.0f / std::max(0.2f, m_modRateModel.value()));
-	m_syncingModels = false;
-
 	m_delayTimeModel.saveSettings(doc, _this, "DelayTimeSamples");
 	m_feedbackModel.saveSettings(doc, _this, "FeebackAmount");
 	m_lfoTimeModel.saveSettings(doc, _this, "LfoFrequency");
@@ -409,6 +413,8 @@ void DelayControls::saveSettings(QDomDocument& doc, QDomElement& _this)
 	m_syncDivLModel.saveSettings(doc, _this, "SyncDivL");
 	m_syncDivRModel.saveSettings(doc, _this, "SyncDivR");
 	m_delayTimeRModel.saveSettings(doc, _this, "DelayTimeR");
+	m_delayTimeMsLModel.saveSettings(doc, _this, "DelayTimeMsL");
+	m_delayTimeMsRModel.saveSettings(doc, _this, "DelayTimeMsR");
 	m_modDepthModel.saveSettings(doc, _this, "ModDepth");
 	m_modRateModel.saveSettings(doc, _this, "ModRateHz");
 	m_driveModel.saveSettings(doc, _this, "Drive");

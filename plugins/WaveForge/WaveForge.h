@@ -56,6 +56,7 @@ public:
 	void playNote(NotePlayHandle* n, SampleFrame* workingBuffer) override;
 	void deleteNotePluginData(NotePlayHandle* n) override;
 	bool handleMidiEvent(const MidiEvent& event, const TimePos& time = TimePos(), f_cnt_t offset = 0) override;
+	float desiredReleaseTimeMs() const override { return std::max(10.0f, m_ampRelease.value() * 1000.0f); }
 
 	void saveSettings(QDomDocument& doc, QDomElement& element) override;
 	void loadSettings(const QDomElement& element) override;
@@ -74,6 +75,7 @@ public:
 	Q_INVOKABLE bool captureFromLiveInput(int oscSlot);
 	Q_INVOKABLE bool loadScalaFile(const QString& filePath);
 	Q_INVOKABLE bool loadScalaText(const QString& sclText, const QString& label = QString());
+	Q_INVOKABLE void reclaimRetiredResources();
 	bool captureFromMonoBuffer(int oscSlot, const float* samples, size_t count, double sampleRate, const QString& label);
 	bool applyHarmonics(int oscSlot, const std::array<float, kHarmonics>& partials);
 	const std::array<float, kHarmonics>& harmonics(int oscSlot) const noexcept
@@ -212,7 +214,7 @@ signals:
 	void tuningChanged();
 
 private:
-	enum class EventType : uint8_t { NoteOn = 0, NoteOff = 1, Pitch = 2 };
+	enum class EventType : uint8_t { NoteOn = 0, NoteOff = 1, Pitch = 2, AllNotesOff = 3, AllSoundOff = 4 };
 	struct NoteEvent
 	{
 		EventType type = EventType::NoteOn;
@@ -220,9 +222,23 @@ private:
 		float freqHz = 220.0f;
 		float velocity = 0.8f;
 		float pan = 0.0f;
+		f_cnt_t frameOffset = 0;
 	};
 
-	static constexpr size_t kQueueCap = 128;
+	struct EventSlot
+	{
+		std::atomic<size_t> seq{0};
+		NoteEvent ev{};
+	};
+
+	template<typename T>
+	struct RetiredItem
+	{
+		std::shared_ptr<T> ptr;
+		uint64_t retireAfterEpoch = 0;
+	};
+
+	static constexpr size_t kQueueCap = 512;
 	static constexpr size_t kQueueMask = kQueueCap - 1;
 	static constexpr size_t kMicRingSize = 16384;
 
@@ -363,18 +379,19 @@ private:
 	bool m_hasCustomHarmonicsA = false;
 	bool m_hasCustomHarmonicsB = false;
 	QMutex m_retainMutex;
-	std::vector<std::shared_ptr<WaveForgeWavetableBank>> m_retainedBanks;
-	std::vector<std::shared_ptr<WaveForgeTransientSample>> m_retainedTransients;
-	std::vector<std::shared_ptr<WaveForgeTuningTable>> m_retainedTunings;
+	std::vector<RetiredItem<WaveForgeWavetableBank>> m_retiredBanks;
+	std::vector<RetiredItem<WaveForgeTransientSample>> m_retiredTransients;
+	std::vector<RetiredItem<WaveForgeTuningTable>> m_retiredTunings;
+	std::atomic<uint64_t> m_rtRenderEpoch{0};
 
 	// Expressive MIDI CC1 / Aftertouch atomics (RT-safe)
 	std::atomic<float> m_midiModWheel{0.0f};
 	std::atomic<float> m_midiAftertouch{0.0f};
 
-	// Lock-free note event queue
-	std::array<NoteEvent, kQueueCap> m_eventQueue{};
-	std::atomic<size_t> m_eventHead{0};
-	std::atomic<size_t> m_eventTail{0};
+	// Wait-free bounded MPSC note event queue (safe across parallel worker threads + MIDI thread)
+	std::array<EventSlot, kQueueCap> m_eventQueue{};
+	std::atomic<size_t> m_eventWritePos{0};
+	std::atomic<size_t> m_eventReadPos{0};
 	std::atomic<uint32_t> m_nextVoiceTag{1};
 
 	// Live mic capture ring buffer

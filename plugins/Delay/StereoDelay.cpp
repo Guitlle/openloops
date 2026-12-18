@@ -36,12 +36,34 @@ void StereoDelay::reset() noexcept
 	}
 	m_writeIndex = 0;
 	m_lengthsInitialized = false;
+	m_paramsInitialized = false;
 	m_modOffsetL = 0.0f;
 	m_modOffsetR = 0.0f;
 	m_hpState[0] = m_hpState[1] = 0.0f;
 	m_hpPrevIn[0] = m_hpPrevIn[1] = 0.0f;
 	m_lpState[0] = m_lpState[1] = 0.0f;
 	m_charLpState[0] = m_charLpState[1] = 0.0f;
+	m_dcState[0] = m_dcState[1] = 0.0f;
+	m_dcPrevIn[0] = m_dcPrevIn[1] = 0.0f;
+	updateCharCache();
+}
+
+void StereoDelay::updateCharCache() noexcept
+{
+	if (m_charMode == DelayCharMode::Digital)
+	{
+		m_charGain = 1.0f + m_drive * 2.5f;
+	}
+	else if (m_charMode == DelayCharMode::Tape)
+	{
+		m_charGain = 1.15f + m_drive * 3.2f;
+	}
+	else
+	{
+		m_charGain = 1.35f + m_drive * 3.8f;
+	}
+	const float denom = fastTanh(m_charGain);
+	m_invCharNorm = (denom > 1e-4f) ? (1.0f / denom) : 1.0f;
 }
 
 void StereoDelay::setFilterFrequencies(float hpHz, float lpHz) noexcept
@@ -81,18 +103,29 @@ void StereoDelay::setFilterFrequencies(float hpHz, float lpHz) noexcept
 
 float StereoDelay::readInterpolated(int ch, float delaySamples) const noexcept
 {
-	const float clampedLen = std::clamp(delaySamples, 1.0f, static_cast<float>(m_maxLength - 3));
+	const float clampedLen = std::clamp(delaySamples, 1.0f, static_cast<float>(m_maxLength - 4));
 	const int lenInt = static_cast<int>(clampedLen);
-	const float frac = clampedLen - static_cast<float>(lenInt);
+	const float t = clampedLen - static_cast<float>(lenInt);
 
+	// 4-point Catmull-Rom / Hermite cubic interpolation (preserves HF sparkle under LFO modulation)
 	int idx0 = m_writeIndex - lenInt;
 	if (idx0 < 0) { idx0 += m_maxLength; }
+	int idxM1 = idx0 + 1;
+	if (idxM1 >= m_maxLength) { idxM1 -= m_maxLength; }
 	int idx1 = idx0 - 1;
 	if (idx1 < 0) { idx1 += m_maxLength; }
+	int idx2 = idx1 - 1;
+	if (idx2 < 0) { idx2 += m_maxLength; }
 
-	const float s0 = m_buffer[static_cast<size_t>(idx0)][ch];
-	const float s1 = m_buffer[static_cast<size_t>(idx1)][ch];
-	return s0 + frac * (s1 - s0);
+	const float xm1 = m_buffer[static_cast<size_t>(idxM1)][ch];
+	const float x0 = m_buffer[static_cast<size_t>(idx0)][ch];
+	const float x1 = m_buffer[static_cast<size_t>(idx1)][ch];
+	const float x2 = m_buffer[static_cast<size_t>(idx2)][ch];
+
+	const float c1 = 0.5f * (x1 - xm1);
+	const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
+	const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+	return ((c3 * t + c2) * t + c1) * t + x0;
 }
 
 float StereoDelay::applyCharacter(float x) const noexcept
@@ -101,40 +134,48 @@ float StereoDelay::applyCharacter(float x) const noexcept
 	{
 		if (m_drive > 0.01f)
 		{
-			const float g = 1.0f + m_drive * 2.5f;
-			return std::tanh(x * g) / std::tanh(g);
+			return fastTanh(x * m_charGain) * m_invCharNorm;
 		}
 		// Transparent digital safety limiter only above 0.98
-		return (std::abs(x) > 0.98f) ? (0.98f * std::tanh(x / 0.98f)) : x;
+		return (std::abs(x) > 0.98f) ? (0.98f * fastTanh(x * (1.0f / 0.98f))) : x;
 	}
 	if (m_charMode == DelayCharMode::Tape)
 	{
-		// Warm asymmetric tape head saturation
-		const float g = 1.15f + m_drive * 3.2f;
-		const float d = x * g;
-		const float sat = (d >= 0.0f) ? std::tanh(d * 1.08f) : std::tanh(d * 0.92f);
-		return sat / std::tanh(g);
+		// Warm asymmetric tape head saturation (precomputed invCharNorm, zero std::tanh/div)
+		const float d = x * m_charGain;
+		const float sat = (d >= 0.0f) ? fastTanh(d * 1.08f) : fastTanh(d * 0.92f);
+		return sat * m_invCharNorm;
 	}
 	// Analog BBD: soft companded bucket-brigade warmth
-	const float g = 1.35f + m_drive * 3.8f;
-	const float sat = std::tanh(x * g) / std::tanh(g);
-	return sat * 0.96f;
+	return fastTanh(x * m_charGain) * m_invCharNorm * 0.96f;
 }
 
 void StereoDelay::tick(SampleFrame& frame) noexcept
 {
-	if (m_maxLength < 4) { return; }
+	if (m_maxLength < 6) { return; }
 
-	m_writeIndex = (m_writeIndex + 1) % m_maxLength;
+	// Sanitize inputs before touching ring buffer so NaN/Inf can never poison feedback loop
+	const float inL = std::isfinite(frame[0]) ? std::clamp(frame[0], -16.0f, 16.0f) : 0.0f;
+	const float inR = std::isfinite(frame[1]) ? std::clamp(frame[1], -16.0f, 16.0f) : 0.0f;
 
-	// Smooth delay-time changes (tape-like glide without clicks)
+	if (++m_writeIndex >= m_maxLength) { m_writeIndex = 0; }
+
+	if (!m_paramsInitialized)
+	{
+		m_smoothFeedback = m_targetFeedback;
+		m_smoothWidth = m_targetWidth;
+		m_paramsInitialized = true;
+	}
+
+	// Smooth delay-time, feedback, and stereo width changes (click-free glides)
 	m_smoothLenL += (m_targetLenL - m_smoothLenL) * m_lenSmoothCoeff;
 	m_smoothLenR += (m_targetLenR - m_smoothLenR) * m_lenSmoothCoeff;
+	m_smoothFeedback += (m_targetFeedback - m_smoothFeedback) * m_paramSmoothCoeff;
+	m_smoothWidth += (m_targetWidth - m_smoothWidth) * m_paramSmoothCoeff;
 
+	// Always read R from m_smoothLenR (which smoothly tracks m_targetLenL when not DualLR)
 	const float effLenL = m_smoothLenL + m_modOffsetL;
-	const float effLenR = (m_routing == DelayRoutingMode::DualLR)
-		? (m_smoothLenR + m_modOffsetR)
-		: (m_smoothLenL + m_modOffsetR);
+	const float effLenR = m_smoothLenR + m_modOffsetR;
 
 	const float rawL = readInterpolated(0, effLenL);
 	const float rawR = readInterpolated(1, effLenR);
@@ -148,17 +189,15 @@ void StereoDelay::tick(SampleFrame& frame) noexcept
 		const float yR = m_hpAlpha * (m_hpState[1] + fbR - m_hpPrevIn[1]);
 		m_hpPrevIn[0] = fbL;
 		m_hpPrevIn[1] = fbR;
-		m_hpState[0] = (std::abs(yL) > 1e-18f) ? yL : 0.0f;
-		m_hpState[1] = (std::abs(yR) > 1e-18f) ? yR : 0.0f;
+		m_hpState[0] = flushDenormal(yL);
+		m_hpState[1] = flushDenormal(yR);
 		fbL = m_hpState[0];
 		fbR = m_hpState[1];
 	}
 	if (m_lpAlpha < 1.0f)
 	{
-		m_lpState[0] += m_lpAlpha * (fbL - m_lpState[0]);
-		m_lpState[1] += m_lpAlpha * (fbR - m_lpState[1]);
-		if (std::abs(m_lpState[0]) < 1e-18f) { m_lpState[0] = 0.0f; }
-		if (std::abs(m_lpState[1]) < 1e-18f) { m_lpState[1] = 0.0f; }
+		m_lpState[0] = flushDenormal(m_lpState[0] + m_lpAlpha * (fbL - m_lpState[0]));
+		m_lpState[1] = flushDenormal(m_lpState[1] + m_lpAlpha * (fbR - m_lpState[1]));
 		fbL = m_lpState[0];
 		fbR = m_lpState[1];
 	}
@@ -167,10 +206,8 @@ void StereoDelay::tick(SampleFrame& frame) noexcept
 	if (m_charMode != DelayCharMode::Digital)
 	{
 		const float charAlpha = (m_charMode == DelayCharMode::Tape) ? m_tapeLpAlpha : m_bbdLpAlpha;
-		m_charLpState[0] += charAlpha * (fbL - m_charLpState[0]);
-		m_charLpState[1] += charAlpha * (fbR - m_charLpState[1]);
-		if (std::abs(m_charLpState[0]) < 1e-18f) { m_charLpState[0] = 0.0f; }
-		if (std::abs(m_charLpState[1]) < 1e-18f) { m_charLpState[1] = 0.0f; }
+		m_charLpState[0] = flushDenormal(m_charLpState[0] + charAlpha * (fbL - m_charLpState[0]));
+		m_charLpState[1] = flushDenormal(m_charLpState[1] + charAlpha * (fbR - m_charLpState[1]));
 		fbL = m_charLpState[0];
 		fbR = m_charLpState[1];
 	}
@@ -178,26 +215,43 @@ void StereoDelay::tick(SampleFrame& frame) noexcept
 	fbL = applyCharacter(fbL);
 	fbR = applyCharacter(fbR);
 
+	// Gentle 12 Hz DC blocker in Tape mode prevents asymmetric saturation DC buildup
+	if (m_charMode == DelayCharMode::Tape)
+	{
+		const float dcL = m_dcAlpha * (m_dcState[0] + fbL - m_dcPrevIn[0]);
+		const float dcR = m_dcAlpha * (m_dcState[1] + fbR - m_dcPrevIn[1]);
+		m_dcPrevIn[0] = fbL;
+		m_dcPrevIn[1] = fbR;
+		m_dcState[0] = flushDenormal(dcL);
+		m_dcState[1] = flushDenormal(dcR);
+		fbL = m_dcState[0];
+		fbR = m_dcState[1];
+	}
+
+	float writeL = 0.0f;
+	float writeR = 0.0f;
 	if (m_routing == DelayRoutingMode::PingPong)
 	{
 		// Classic mono-fed Ping-Pong: Tap 1 -> L, Tap 2 -> R, Tap 3 -> L
-		const float monoIn = 0.5f * (frame[0] + frame[1]);
-		m_buffer[static_cast<size_t>(m_writeIndex)][0] = monoIn + (fbR * m_feedback);
-		m_buffer[static_cast<size_t>(m_writeIndex)][1] = fbL * m_feedback;
+		const float monoIn = 0.5f * (inL + inR);
+		writeL = monoIn + (fbR * m_smoothFeedback);
+		writeR = fbL * m_smoothFeedback;
 	}
 	else
 	{
-		m_buffer[static_cast<size_t>(m_writeIndex)][0] = frame[0] + (fbL * m_feedback);
-		m_buffer[static_cast<size_t>(m_writeIndex)][1] = frame[1] + (fbR * m_feedback);
+		writeL = inL + (fbL * m_smoothFeedback);
+		writeR = inR + (fbR * m_smoothFeedback);
 	}
+	m_buffer[static_cast<size_t>(m_writeIndex)][0] = std::isfinite(writeL) ? flushDenormal(writeL) : 0.0f;
+	m_buffer[static_cast<size_t>(m_writeIndex)][1] = std::isfinite(writeR) ? flushDenormal(writeR) : 0.0f;
 
 	// Apply stereo width on wet repeats (Mid/Side blend)
 	float outL = rawL;
 	float outR = rawR;
-	if (m_width < 0.999f)
+	if (m_smoothWidth < 0.999f)
 	{
 		const float mid = 0.5f * (rawL + rawR);
-		const float side = 0.5f * (rawL - rawR) * m_width;
+		const float side = 0.5f * (rawL - rawR) * m_smoothWidth;
 		outL = mid + side;
 		outR = mid - side;
 	}
@@ -209,12 +263,14 @@ void StereoDelay::tick(SampleFrame& frame) noexcept
 void StereoDelay::setSampleRate(int sampleRate)
 {
 	m_sampleRate = static_cast<float>(std::max(8000, sampleRate));
-	const int bufferSize = std::max(64, static_cast<int>(m_sampleRate * m_maxTime));
+	const int bufferSize = std::max(64, static_cast<int>(m_sampleRate * m_maxTime) + 8);
 	m_maxLength = bufferSize;
 	m_buffer.assign(static_cast<size_t>(bufferSize), SampleFrame{0.0f, 0.0f});
 	m_lenSmoothCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.025f * m_sampleRate)); // 25 ms smooth glide
+	m_paramSmoothCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.005f * m_sampleRate)); // 5 ms param smooth
 	m_tapeLpAlpha = std::clamp(1.0f - std::exp(-2.0f * std::numbers::pi_v<float> * 6800.0f / m_sampleRate), 0.01f, 1.0f);
 	m_bbdLpAlpha = std::clamp(1.0f - std::exp(-2.0f * std::numbers::pi_v<float> * 3800.0f / m_sampleRate), 0.01f, 1.0f);
+	m_dcAlpha = std::exp(-2.0f * std::numbers::pi_v<float> * 12.0f / m_sampleRate);
 	reset();
 
 	// Recompute filter coefficients for the new sample rate

@@ -589,15 +589,15 @@ private:
 		{
 			return plot.left() + plot.width() * ((xIdx + 1) * 0.25);
 		}
-		float hz = 140.0f;
-		if (xIdx == 0) { hz = m_controls->xover1Model().value(); }
-		else if (xIdx == 1) { hz = m_controls->xover2Model().value(); }
-		else { hz = m_controls->xover3Model().value(); }
+		const double f1 = freqToNormX(m_controls->xover1Model().value());
+		const double f2 = freqToNormX(m_controls->xover2Model().value());
+		const double f3 = freqToNormX(m_controls->xover3Model().value());
 
-		// Clamp visual positions so every band always stays wide enough to click/read cleanly
-		const double minFrac = (xIdx == 0) ? 0.21 : ((xIdx == 1) ? 0.45 : 0.68);
-		const double maxFrac = (xIdx == 0) ? 0.31 : ((xIdx == 1) ? 0.58 : 0.77);
-		const double frac = std::clamp(freqToNormX(hz), minFrac, maxFrac);
+		// Dynamic minimum spacing (14% per band) so labels stay readable while X2 (1.2k) & X3 (6k) track 1:1
+		const double frac0 = std::clamp(f1, 0.14, 0.38);
+		const double frac1 = std::clamp(f2, std::max(frac0 + 0.14, 0.40), 0.72);
+		const double frac2 = std::clamp(f3, std::max(frac1 + 0.14, 0.69), 0.88);
+		const double frac = (xIdx == 0) ? frac0 : ((xIdx == 1) ? frac1 : frac2);
 		return plot.left() + frac * plot.width();
 	}
 
@@ -648,7 +648,7 @@ private:
 		update();
 	}
 
-	StereoStageControls* m_controls = nullptr;
+	QPointer<StereoStageControls> m_controls;
 	DragMode m_dragMode = DragMode::None;
 	int m_dragIndex = -1;
 	std::array<float, StereoStageDsp::kNumBands> m_bandCorr{};
@@ -818,7 +818,7 @@ private:
 		update();
 	}
 
-	StereoStageControls* m_controls = nullptr;
+	QPointer<StereoStageControls> m_controls;
 	bool m_dragging = false;
 };
 
@@ -841,10 +841,14 @@ StereoStageView::StereoStageView(StereoStageControls* controls)
 		"#StereoStageRoot QComboBox { background: #0f141e; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; padding: 2px 8px; font-size: 11px; }"
 		"#StereoStageRoot QComboBox::drop-down { border: none; width: 18px; }"
 		"#StereoStageRoot QComboBox QAbstractItemView { background: #141923; color: #e2e8f0; selection-background-color: #0284c7; }"
-		"#StereoStageRoot QPushButton.segBtn { background: #0f141e; color: #94a3b8; border: 1px solid #334155; border-radius: 4px; padding: 3px 7px; font-size: 9px; font-weight: bold; }"
-		"#StereoStageRoot QPushButton.segBtn:hover { border-color: #38bdf8; color: #e2e8f0; }"
-		"#StereoStageRoot QPushButton.segBtn:checked { background: #0284c7; color: #f8fafc; border-color: #38bdf8; }"
-		"#StereoStageRoot QPushButton.listenWarn:checked { background: #d97706; color: #0f172a; border-color: #fbbf24; }"));
+		"#StereoStageRoot QPushButton[segRole=\"std\"], #StereoStageRoot QPushButton[segRole=\"warn\"] "
+		"{ background: #0f141e; color: #94a3b8; border: 1px solid #334155; border-radius: 4px; padding: 3px 7px; font-size: 9px; font-weight: bold; }"
+		"#StereoStageRoot QPushButton[segRole=\"std\"]:hover, #StereoStageRoot QPushButton[segRole=\"warn\"]:hover "
+		"{ border-color: #38bdf8; color: #e2e8f0; }"
+		"#StereoStageRoot QPushButton[segRole=\"std\"]:checked "
+		"{ background: #0284c7; color: #f8fafc; border-color: #38bdf8; }"
+		"#StereoStageRoot QPushButton[segRole=\"warn\"]:checked "
+		"{ background: #d97706; color: #0f172a; border-color: #fbbf24; }"));
 
 	auto* root = new QVBoxLayout(this);
 	root->setContentsMargins(10, 8, 10, 10);
@@ -886,7 +890,7 @@ StereoStageView::StereoStageView(StereoStageControls* controls)
 	{
 		auto* btn = new QPushButton(QString::fromLatin1(kListenLabels[i]), this);
 		btn->setCheckable(true);
-		btn->setProperty("class", i == 0 ? QStringLiteral("segBtn") : QStringLiteral("segBtn listenWarn"));
+		btn->setProperty("segRole", i == 0 ? QStringLiteral("std") : QStringLiteral("warn"));
 		btn->setFixedHeight(22);
 		connect(btn, &QPushButton::clicked, this, [this, i]() {
 			if (m_controls)
@@ -989,7 +993,7 @@ StereoStageView::StereoStageView(StereoStageControls* controls)
 	{
 		auto* btn = new QPushButton(QString::fromLatin1(kModeLabels[i]), stereoCard);
 		btn->setCheckable(true);
-		btn->setProperty("class", QStringLiteral("segBtn"));
+		btn->setProperty("segRole", QStringLiteral("std"));
 		btn->setFixedHeight(22);
 		connect(btn, &QPushButton::clicked, this, [this, i]() {
 			if (m_controls)
@@ -1098,7 +1102,25 @@ StereoStageView::StereoStageView(StereoStageControls* controls)
 
 	m_timer.setInterval(33);
 	connect(&m_timer, &QTimer::timeout, this, &StereoStageView::updateTelemetry);
-	m_timer.start();
+}
+
+StereoStageView::~StereoStageView()
+{
+	m_timer.stop();
+}
+
+void StereoStageView::showEvent(QShowEvent* event)
+{
+	EffectControlDialog::showEvent(event);
+	m_telemetryIdle = false;
+	updateTelemetry();
+	if (!m_timer.isActive()) { m_timer.start(); }
+}
+
+void StereoStageView::hideEvent(QHideEvent* event)
+{
+	m_timer.stop();
+	EffectControlDialog::hideEvent(event);
 }
 
 void StereoStageView::syncControlsToUi()
@@ -1119,29 +1141,33 @@ void StereoStageView::syncControlsToUi()
 		m_stereoModeBtns[i]->setChecked(i == modeIdx);
 	}
 
-	switch (static_cast<StereoizerMode>(modeIdx))
+	if (modeIdx != m_lastModeIdx)
 	{
-	case StereoizerMode::Spectral:
-		m_modeBadge->setText(tr("100% MONO-SAFE"));
-		m_modeBadge->setStyleSheet(QStringLiteral("background: #064e3b; color: #34d399; border: 1px solid #10b981; border-radius: 3px; padding: 1px 6px; font-size: 8px; font-weight: bold;"));
-		m_toneSubLabel->setText(tr("BAND Q"));
-		break;
-	case StereoizerMode::MicroPitch:
-		m_modeBadge->setText(tr("DUAL MICRO-PITCH"));
-		m_modeBadge->setStyleSheet(QStringLiteral("background: #3b0764; color: #c084fc; border: 1px solid #a855f7; border-radius: 3px; padding: 1px 6px; font-size: 8px; font-weight: bold;"));
-		m_toneSubLabel->setText(tr("DETUNE CENTS"));
-		break;
-	case StereoizerMode::Sustain:
-		m_modeBadge->setText(tr("TRANSIENT-SAFE"));
-		m_modeBadge->setStyleSheet(QStringLiteral("background: #0c4a6e; color: #38bdf8; border: 1px solid #0284c7; border-radius: 3px; padding: 1px 6px; font-size: 8px; font-weight: bold;"));
-		m_toneSubLabel->setText(tr("PUNCH GUARD"));
-		break;
-	case StereoizerMode::Off:
-	default:
-		m_modeBadge->setText(tr("BYPASS"));
-		m_modeBadge->setStyleSheet(QStringLiteral("background: #0f141e; color: #94a3b8; border: 1px solid #334155; border-radius: 3px; padding: 1px 6px; font-size: 8px; font-weight: bold;"));
-		m_toneSubLabel->setText(tr("CHARACTER"));
-		break;
+		m_lastModeIdx = modeIdx;
+		switch (static_cast<StereoizerMode>(modeIdx))
+		{
+		case StereoizerMode::Spectral:
+			m_modeBadge->setText(tr("100% MONO-SAFE"));
+			m_modeBadge->setStyleSheet(QStringLiteral("background: #064e3b; color: #34d399; border: 1px solid #10b981; border-radius: 3px; padding: 1px 6px; font-size: 8px; font-weight: bold;"));
+			m_toneSubLabel->setText(tr("BAND Q"));
+			break;
+		case StereoizerMode::MicroPitch:
+			m_modeBadge->setText(tr("DUAL MICRO-PITCH"));
+			m_modeBadge->setStyleSheet(QStringLiteral("background: #3b0764; color: #c084fc; border: 1px solid #a855f7; border-radius: 3px; padding: 1px 6px; font-size: 8px; font-weight: bold;"));
+			m_toneSubLabel->setText(tr("DETUNE CENTS"));
+			break;
+		case StereoizerMode::Sustain:
+			m_modeBadge->setText(tr("TRANSIENT-SAFE"));
+			m_modeBadge->setStyleSheet(QStringLiteral("background: #0c4a6e; color: #38bdf8; border: 1px solid #0284c7; border-radius: 3px; padding: 1px 6px; font-size: 8px; font-weight: bold;"));
+			m_toneSubLabel->setText(tr("PUNCH GUARD"));
+			break;
+		case StereoizerMode::Off:
+		default:
+			m_modeBadge->setText(tr("BYPASS"));
+			m_modeBadge->setStyleSheet(QStringLiteral("background: #0f141e; color: #94a3b8; border: 1px solid #334155; border-radius: 3px; padding: 1px 6px; font-size: 8px; font-weight: bold;"));
+			m_toneSubLabel->setText(tr("CHARACTER"));
+			break;
+		}
 	}
 
 	if (m_imager) { m_imager->update(); }
@@ -1152,6 +1178,22 @@ void StereoStageView::updateTelemetry()
 {
 	if (!m_controls || !m_controls->effect()) { return; }
 	const auto& dsp = m_controls->effect()->dsp();
+	const float peak = std::max(dsp.peakLeft(), dsp.peakRight());
+	bool hasActivity = (peak > 1e-4f);
+	if (!hasActivity)
+	{
+		for (int b = 0; b < StereoStageDsp::kNumBands; ++b)
+		{
+			if (dsp.bandRms(b) > 1e-4f)
+			{
+				hasActivity = true;
+				break;
+			}
+		}
+	}
+	if (!hasActivity && m_telemetryIdle) { return; }
+	m_telemetryIdle = !hasActivity;
+
 	if (m_vectorscope) { m_vectorscope->updateFromDsp(dsp); }
 	if (m_corrBar) { m_corrBar->setCorrelation(dsp.correlation()); }
 	if (m_imager) { m_imager->updateTelemetry(dsp); }

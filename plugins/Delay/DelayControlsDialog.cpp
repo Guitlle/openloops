@@ -144,8 +144,8 @@ void DelayTapVisualizer::paintEvent(QPaintEvent*)
 	float msR = m_controls->m_delayTimeMsRModel.value();
 	if (syncOn)
 	{
-		msL = StereoDelay::syncDivisionBeats(m_controls->m_syncDivLModel.value()) * secPerBeat * 1000.0f;
-		msR = StereoDelay::syncDivisionBeats(m_controls->m_syncDivRModel.value()) * secPerBeat * 1000.0f;
+		msL = std::min(8000.0f, StereoDelay::syncDivisionBeats(m_controls->m_syncDivLModel.value()) * secPerBeat * 1000.0f);
+		msR = std::min(8000.0f, StereoDelay::syncDivisionBeats(m_controls->m_syncDivRModel.value()) * secPerBeat * 1000.0f);
 	}
 	if (routing != DelayRoutingMode::DualLR) { msR = msL; }
 
@@ -306,9 +306,14 @@ DelayControlsDialog::DelayControlsDialog(DelayControls* controls)
 	m_presetCombo->setToolTip(tr("Load a ready-to-play traditional studio delay preset"));
 	connect(m_presetCombo, qOverload<int>(&QComboBox::activated), this, [this](int idx) {
 		if (!m_controls) { return; }
-		m_controls->m_presetModel.setValue(idx);
-		m_controls->applyPreset(idx);
-		syncFromModels();
+		if (m_controls->m_presetModel.value() != idx)
+		{
+			m_controls->m_presetModel.setValue(idx);
+		}
+		else
+		{
+			m_controls->applyPreset(idx);
+		}
 	});
 	hdrRow->addWidget(m_presetCombo, 1);
 
@@ -346,7 +351,6 @@ DelayControlsDialog::DelayControlsDialog(DelayControls* controls)
 		m_routingBtns[static_cast<size_t>(r)] = b;
 		connect(b, &QPushButton::clicked, this, [this, r]() {
 			if (m_controls) { m_controls->m_routingModeModel.setValue(r); }
-			syncFromModels();
 		});
 		modeRow->addWidget(b);
 	}
@@ -359,7 +363,6 @@ DelayControlsDialog::DelayControlsDialog(DelayControls* controls)
 	m_syncBtn->setToolTip(tr("Lock delay times to project tempo (supports straight, dotted & triplet divisions)"));
 	connect(m_syncBtn, &QPushButton::toggled, this, [this](bool on) {
 		if (m_controls) { m_controls->m_syncEnabledModel.setValue(on); }
-		syncFromModels();
 	});
 	modeRow->addWidget(m_syncBtn);
 	timeLay->addLayout(modeRow);
@@ -457,18 +460,52 @@ DelayControlsDialog::DelayControlsDialog(DelayControls* controls)
 	root->addWidget(toneCard);
 
 	connect(controls, &DelayControls::controlsReloaded, this, &DelayControlsDialog::syncFromModels);
+	connect(&controls->m_routingModeModel, &Model::dataChanged, this, &DelayControlsDialog::syncFromModels);
+	connect(&controls->m_charModeModel, &Model::dataChanged, this, &DelayControlsDialog::syncFromModels);
+	connect(&controls->m_syncEnabledModel, &Model::dataChanged, this, &DelayControlsDialog::syncFromModels);
+	connect(&controls->m_syncDivLModel, &Model::dataChanged, this, &DelayControlsDialog::syncFromModels);
+	connect(&controls->m_syncDivRModel, &Model::dataChanged, this, &DelayControlsDialog::syncFromModels);
 	syncFromModels();
 
 	m_timer.setInterval(50);
 	connect(&m_timer, &QTimer::timeout, this, [this]() {
-		if (m_visualizer) { m_visualizer->update(); }
+		if (!m_controls || !m_visualizer || !isVisible()) { return; }
+		const float msL = m_controls->m_liveMsL.load(std::memory_order_relaxed);
+		const float msR = m_controls->m_liveMsR.load(std::memory_order_relaxed);
+		const float duck = m_controls->m_liveDuckGain.load(std::memory_order_relaxed);
+		const float fb = m_controls->m_feedbackModel.value();
+		const float wet = m_controls->delayEffect() ? m_controls->delayEffect()->wetLevel() : 0.32f;
+		const int routing = m_controls->m_routingModeModel.value();
+		if (std::abs(msL - m_lastVizMsL) > 0.2f || std::abs(msR - m_lastVizMsR) > 0.2f
+			|| std::abs(duck - m_lastVizDuck) > 0.005f || std::abs(fb - m_lastVizFb) > 0.002f
+			|| std::abs(wet - m_lastVizWet) > 0.002f || routing != m_lastVizRouting)
+		{
+			m_lastVizMsL = msL;
+			m_lastVizMsR = msR;
+			m_lastVizDuck = duck;
+			m_lastVizFb = fb;
+			m_lastVizWet = wet;
+			m_lastVizRouting = routing;
+			m_visualizer->update();
+		}
 	});
-	m_timer.start();
 }
 
 DelayControlsDialog::~DelayControlsDialog()
 {
 	m_timer.stop();
+}
+
+void DelayControlsDialog::showEvent(QShowEvent* event)
+{
+	EffectControlDialog::showEvent(event);
+	if (!m_timer.isActive()) { m_timer.start(); }
+}
+
+void DelayControlsDialog::hideEvent(QHideEvent* event)
+{
+	m_timer.stop();
+	EffectControlDialog::hideEvent(event);
 }
 
 void DelayControlsDialog::syncFromModels()

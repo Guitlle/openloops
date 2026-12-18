@@ -15,6 +15,7 @@
 #ifndef DELAYEFFECT_H
 #define DELAYEFFECT_H
 
+#include <atomic>
 #include <memory>
 
 #include "DelayControls.h"
@@ -37,12 +38,29 @@ public:
 	void changeSampleRate();
 	void resetDelayState();
 
+protected:
+	void onEnabledChanged() override;
+
 private:
 	DelayControls m_delayControls;
 	std::unique_ptr<StereoDelay> m_delay;
-	float m_outGain = 1.0f;
+	std::atomic<bool> m_pendingReset{false};
+
+	float m_cachedSr = 0.0f;
+	float m_duckAttCoeff = 0.995f;
+	float m_duckRelCoeff = 0.9998f;
+	float m_paramSmoothCoeff = 0.004f;
+	bool m_smoothInit = false;
+	float m_smoothOutGain = 1.0f;
+	float m_smoothModDepth = 0.0f;
 	float m_duckEnv = 0.0f;
-	float m_lfoPhase = 0.0f;
+
+	// Quadrature phasor LFO (zero sin/cos per sample)
+	float m_lfoCos = 1.0f;
+	float m_lfoSin = 0.0f;
+
+	// Active tail countdown for lossless auto-quit + idle CPU savings
+	int m_tailSamplesRemaining = 0;
 };
 
 } // namespace lmms

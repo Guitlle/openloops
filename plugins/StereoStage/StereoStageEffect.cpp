@@ -44,7 +44,17 @@ Plugin::Descriptor PLUGIN_EXPORT stereostage_plugin_descriptor = {
 StereoStageEffect::StereoStageEffect(Model* parent, const Descriptor::SubPluginFeatures::Key* key)
 	: Effect(&stereostage_plugin_descriptor, parent, key)
 	, m_controls(this)
+	, m_dryScratch(
+		std::max<size_t>(
+			static_cast<size_t>(MAXIMUM_BUFFER_SIZE),
+			Engine::audioEngine() ? static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()) : size_t{256}),
+		SampleFrame{0.0f, 0.0f})
 {
+}
+
+void StereoStageEffect::onEnabledChanged()
+{
+	m_pendingReset.store(true, std::memory_order_release);
 }
 
 Effect::ProcessStatus StereoStageEffect::processImpl(SampleFrame* buf, const f_cnt_t frames)
@@ -52,6 +62,12 @@ Effect::ProcessStatus StereoStageEffect::processImpl(SampleFrame* buf, const f_c
 	if (!buf || frames <= 0)
 	{
 		return ProcessStatus::ContinueIfNotQuiet;
+	}
+
+	if (m_pendingReset.exchange(false, std::memory_order_acq_rel))
+	{
+		m_dsp.reset();
+		m_tailSamplesRemaining = 0;
 	}
 
 	const double sr = Engine::audioEngine()
@@ -80,8 +96,53 @@ Effect::ProcessStatus StereoStageEffect::processImpl(SampleFrame* buf, const f_c
 	p.outputGainDb = m_controls.outputGainModel().value();
 	p.listenMode = static_cast<StereoStageListenMode>(std::clamp(m_controls.listenModeModel().value(), 0, 3));
 
+	float inPeak = 0.0f;
+	for (f_cnt_t i = 0; i < frames; ++i)
+	{
+		const float l = buf[i][0];
+		const float r = buf[i][1];
+		if (std::isfinite(l)) { inPeak = std::max(inPeak, std::abs(l)); }
+		if (std::isfinite(r)) { inPeak = std::max(inPeak, std::abs(r)); }
+	}
+
+	const float w = wetLevel();
+	const float d = dryLevel();
+	const bool blendDry = (w < 0.999f) && (static_cast<size_t>(frames) <= m_dryScratch.size());
+	if (blendDry)
+	{
+		std::copy_n(buf, static_cast<size_t>(frames), m_dryScratch.data());
+	}
+
 	m_dsp.processBlock(buf, static_cast<int>(frames), sr, p);
-	return ProcessStatus::ContinueIfNotQuiet;
+
+	if (blendDry)
+	{
+		for (f_cnt_t i = 0; i < frames; ++i)
+		{
+			buf[i][0] = m_dryScratch[static_cast<size_t>(i)][0] * d + buf[i][0] * w;
+			buf[i][1] = m_dryScratch[static_cast<size_t>(i)][1] * d + buf[i][1] * w;
+		}
+	}
+
+	const float outPeak = std::max(m_dsp.peakLeft(), m_dsp.peakRight());
+	const bool hasDelayTail = (p.stereoizerMode == StereoizerMode::MicroPitch && p.stereoizerAmount > 0.1f)
+		|| p.stageDepth > 0.1f || std::abs(p.stageX) > 0.1f;
+	const int tailHorizon = static_cast<int>(std::ceil((hasDelayTail ? 0.050 : 0.015) * sr));
+	if (inPeak > 1e-6f || outPeak > 1e-5f)
+	{
+		m_tailSamplesRemaining = std::max(m_tailSamplesRemaining, tailHorizon);
+		return ProcessStatus::Continue;
+	}
+
+	m_tailSamplesRemaining -= static_cast<int>(frames);
+	if (m_tailSamplesRemaining > 0)
+	{
+		return ProcessStatus::Continue;
+	}
+
+	m_tailSamplesRemaining = 0;
+	m_dsp.reset();
+	return ProcessStatus::Sleep;
 }
 
 extern "C"

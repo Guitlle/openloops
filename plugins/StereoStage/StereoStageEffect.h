@@ -14,6 +14,9 @@
 #ifndef OPENLOOPS_STEREO_STAGE_EFFECT_H
 #define OPENLOOPS_STEREO_STAGE_EFFECT_H
 
+#include <atomic>
+#include <vector>
+
 #include "Effect.h"
 #include "StereoStageControls.h"
 #include "StereoStageDsp.h"
@@ -33,9 +36,15 @@ public:
 	StereoStageControls& stageControls() { return m_controls; }
 	const StereoStageDsp& dsp() const noexcept { return m_dsp; }
 
+protected:
+	void onEnabledChanged() override;
+
 private:
 	StereoStageControls m_controls;
 	StereoStageDsp m_dsp;
+	std::vector<SampleFrame> m_dryScratch;
+	std::atomic<bool> m_pendingReset{false};
+	int m_tailSamplesRemaining = 0;
 };
 
 } // namespace lmms

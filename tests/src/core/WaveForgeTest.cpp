@@ -709,7 +709,120 @@ private slots:
 		QCOMPARE(readXmlParam(sclEl, QStringLiteral("custom_scl_name")), QStringLiteral("7-EDO"));
 		QVERIFY(readXmlParam(sclEl, QStringLiteral("custom_scl_text")).contains(QStringLiteral("171.428")));
 
+		// Verify desiredReleaseTimeMs() honors amp release for short live taps & selectFactoryBank clears custom WAV path
+		QVERIFY2(track->instrument()->desiredReleaseTimeMs() >= 10.0f,
+			"WaveForgeInstrument must override desiredReleaseTimeMs() so short live taps aren't cut off");
+		if (QFileInfo::exists(moogPath))
+		{
+			bool loadedShape = false;
+			QVERIFY(QMetaObject::invokeMethod(track->instrument(), "loadWavetableFile",
+				Q_RETURN_ARG(bool, loadedShape), Q_ARG(int, 0), Q_ARG(QString, moogPath)));
+			QVERIFY(loadedShape);
+			QVERIFY(!readXmlParam(saveWaveForgeXml(), QStringLiteral("custom_path_a")).isEmpty());
+			QVERIFY(QMetaObject::invokeMethod(track->instrument(), "selectFactoryBank",
+				Q_ARG(int, 0), Q_ARG(int, 0)));
+			QVERIFY2(readXmlParam(saveWaveForgeXml(), QStringLiteral("custom_path_a")).isEmpty(),
+				"selectFactoryBank() must clear stale custom_path_a path");
+		}
+
 		delete track;
+	}
+
+	void liveUsageHardeningAnd192kHz()
+	{
+		WaveForgeWavetableBank bankA{};
+		WaveForgeTableBuilder::buildFactoryBank(0, bankA);
+
+		// 1. Mono mode: releasing a non-top held key must NOT retrigger or drop the active top note
+		{
+			WaveForgeDsp dsp;
+			WaveForgeDsp::Params p{};
+			p.bankA = &bankA;
+			p.bankB = &bankA;
+			p.oscALevel = 0.8f;
+			p.oscBLevel = 0.0f;
+			p.ampAttackSec = 0.05f;
+			p.ampDecaySec = 0.05f;
+			p.ampSustain = 1.0f;
+			p.ampReleaseSec = 0.2f;
+			p.voiceMode = WaveForgeVoiceMode::Mono;
+			p.glideMs = 0.0f;
+
+			constexpr double sr = 48000.0;
+			std::vector<SampleFrame> buf(256);
+			dsp.setVoiceConfig(WaveForgeVoiceMode::Mono, 0.0f, false);
+			dsp.noteOn(1u, 261.63f, 0.9f, 0.0f); // C4
+			for (int b = 0; b < 12; ++b) { dsp.render(buf.data(), 256, sr, 120.0, p); }
+			dsp.noteOn(2u, 329.63f, 0.9f, 0.0f); // E4 (top)
+			for (int b = 0; b < 12; ++b) { dsp.render(buf.data(), 256, sr, 120.0, p); }
+
+			// Measure steady-state RMS before releasing bottom key C4
+			double rmsBefore = 0.0;
+			for (const auto& f : buf) { rmsBefore += static_cast<double>(f[0]) * f[0]; }
+			rmsBefore = std::sqrt(rmsBefore / static_cast<double>(buf.size()));
+
+			// Release bottom key C4 while E4 is still held: E4 must continue seamlessly without env dip!
+			dsp.noteOff(1u);
+			dsp.render(buf.data(), 256, sr, 120.0, p);
+			QCOMPARE(dsp.activeVoices(), 1);
+			double rmsAfter = 0.0;
+			for (const auto& f : buf) { rmsAfter += static_cast<double>(f[0]) * f[0]; }
+			rmsAfter = std::sqrt(rmsAfter / static_cast<double>(buf.size()));
+			QVERIFY2(rmsAfter > rmsBefore * 0.7,
+				qPrintable(QStringLiteral("Releasing non-top key dipped/retriggered Mono voice: before=%1 after=%2")
+					.arg(rmsBefore).arg(rmsAfter)));
+		}
+
+		// 2. CC120 All Sound Off: fast de-click kill finishes within ~4 ms even with 5s amp release
+		{
+			WaveForgeDsp dsp;
+			WaveForgeDsp::Params p{};
+			p.bankA = &bankA;
+			p.bankB = &bankA;
+			p.oscALevel = 0.8f;
+			p.ampAttackSec = 0.002f;
+			p.ampSustain = 1.0f;
+			p.ampReleaseSec = 5.0f;
+
+			constexpr double sr = 48000.0;
+			std::vector<SampleFrame> buf(256);
+			dsp.noteOn(10u, 220.0f, 1.0f, 0.0f);
+			dsp.render(buf.data(), 256, sr, 120.0, p);
+			QCOMPARE(dsp.activeVoices(), 1);
+
+			dsp.allSoundOff();
+			dsp.render(buf.data(), 256, sr, 120.0, p);
+			for (const auto& f : buf) { QVERIFY(std::isfinite(f[0]) && std::isfinite(f[1])); }
+			QCOMPARE(dsp.activeVoices(), 0);
+		}
+
+		// 3. 192 kHz Comb filter at low bass frequency (55 Hz A1 -> delay ~3490 samples > old 2048 cap!)
+		{
+			WaveForgeDsp dsp;
+			WaveForgeDsp::Params p{};
+			p.bankA = &bankA;
+			p.bankB = &bankA;
+			p.oscALevel = 0.8f;
+			p.filterMode = WaveForgeFilterMode::CombPos;
+			p.filterCutoffHz = 55.0f;
+			p.filterRes = 0.78f;
+
+			constexpr double sr = 192000.0;
+			std::vector<SampleFrame> buf(2048);
+			dsp.noteOn(20u, 55.0f, 0.9f, 0.0f);
+			float peak = 0.0f;
+			for (int b = 0; b < 6; ++b)
+			{
+				dsp.render(buf.data(), 2048, sr, 120.0, p);
+				for (const auto& f : buf)
+				{
+					QVERIFY(std::isfinite(f[0]) && std::isfinite(f[1]));
+					peak = std::max(peak, std::max(std::abs(f[0]), std::abs(f[1])));
+				}
+			}
+			QVERIFY2(peak > 0.05f && peak < 4.0f,
+				qPrintable(QStringLiteral("192 kHz CombPos 55 Hz peak out of range: %1").arg(peak)));
+		}
 	}
 };
 
