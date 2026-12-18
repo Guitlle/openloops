@@ -59,7 +59,9 @@ enum class VocoderChordType : int
 	Minor = 3,
 	Maj7 = 4,
 	Min7 = 5,
-	Sus4 = 6
+	Sus4 = 6,
+	Maj9 = 7,
+	Min9 = 8
 };
 
 class VocoderDsp
@@ -211,7 +213,7 @@ public:
 		}
 
 		// Precompute chord frequencies for built-in carrier
-		std::array<int, 4> chordIntervals{};
+		std::array<int, 5> chordIntervals{};
 		const int chordVoices = buildChordIntervals(p.chordType, chordIntervals);
 		const float detuneRatio = std::clamp(p.carrierDetune, 0.0f, 1.0f) * 0.018f;
 
@@ -530,19 +532,21 @@ private:
 		}
 	}
 
-	static int buildChordIntervals(VocoderChordType type, std::array<int, 4>& out) noexcept
+	static int buildChordIntervals(VocoderChordType type, std::array<int, 5>& out) noexcept
 	{
 		switch (type)
 		{
-			case VocoderChordType::Unison:      out = {0, 0, 0, 0}; return 1;
-			case VocoderChordType::OctaveFifth: out = {0, 7, 12, 0}; return 3;
-			case VocoderChordType::Major:       out = {0, 4, 7, 12}; return 4;
-			case VocoderChordType::Minor:       out = {0, 3, 7, 12}; return 4;
-			case VocoderChordType::Maj7:        out = {0, 4, 7, 11}; return 4;
-			case VocoderChordType::Min7:        out = {0, 3, 7, 10}; return 4;
-			case VocoderChordType::Sus4:        out = {0, 5, 7, 12}; return 4;
+			case VocoderChordType::Unison:      out = {0, 0, 0, 0, 0}; return 1;
+			case VocoderChordType::OctaveFifth: out = {0, 7, 12, 0, 0}; return 3;
+			case VocoderChordType::Major:       out = {0, 4, 7, 12, 0}; return 4;
+			case VocoderChordType::Minor:       out = {0, 3, 7, 12, 0}; return 4;
+			case VocoderChordType::Maj7:        out = {0, 4, 7, 11, 0}; return 4;
+			case VocoderChordType::Min7:        out = {0, 3, 7, 10, 0}; return 4;
+			case VocoderChordType::Sus4:        out = {0, 5, 7, 12, 0}; return 4;
+			case VocoderChordType::Maj9:        out = {0, 4, 7, 11, 14}; return 5;
+			case VocoderChordType::Min9:        out = {0, 3, 7, 10, 14}; return 5;
 		}
-		out = {0, 4, 7, 12};
+		out = {0, 4, 7, 12, 0};
 		return 4;
 	}
 
@@ -679,7 +683,7 @@ private:
 		m_detectedPitchHz.store(midiToHz(m_trackedMidiNote), std::memory_order_relaxed);
 	}
 
-	void synthesizeInternalCarrier(float baseMidi, const std::array<int, 4>& intervals, int voiceCount,
+	void synthesizeInternalCarrier(float baseMidi, const std::array<int, 5>& intervals, int voiceCount,
 		VocoderCarrierWave wave, float detuneRatio, float srF, float& outL, float& outR) noexcept
 	{
 		if (wave == VocoderCarrierWave::WhisperNoise)
@@ -772,7 +776,7 @@ private:
 	int m_yinHop = 0;
 	float m_trackedMidiNote = 48.0f;
 	bool m_hasTrackedPitch = false;
-	std::array<double, 12> m_carrierPhases{};
+	std::array<double, 15> m_carrierPhases{};
 	uint32_t m_rng = 0x51A7F00Du;
 
 	// UI lock-free telemetry

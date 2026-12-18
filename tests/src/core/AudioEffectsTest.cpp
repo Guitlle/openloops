@@ -897,6 +897,37 @@ private slots:
 		QVERIFY2(crossAmp > 0.14 && crossAmp > centerAmp * 0.55,
 			qPrintable(QStringLiteral("Comb notch or weak AGC at crossover %1 Hz: cross=%2, center(%3 Hz)=%4")
 				.arg(midHz).arg(crossAmp).arg(centerHz).arg(centerAmp)));
+
+		// 9. 5-voice Jazz Chords (Maj9 & Min9) in InternalCarrier ChordPad + SuperSaw mode
+		for (VocoderChordType ct : {VocoderChordType::Maj9, VocoderChordType::Min9})
+		{
+			voc.reset();
+			VocoderDsp::Params jp;
+			jp.numBands = 32;
+			jp.routingMode = VocoderRoutingMode::InternalCarrier;
+			jp.pitchMode = VocoderPitchMode::AutoTrack;
+			jp.carrierWave = VocoderCarrierWave::ChordPad;
+			jp.chordType = ct;
+			jp.carrierDetune = 0.38f;
+			jp.stereoSpread = 0.8f;
+			jp.sibilanceAmount = 0.45f;
+			jp.mix = 1.0f;
+
+			std::vector<SampleFrame> jBuf(4096);
+			for (int i = 0; i < 4096; ++i)
+			{
+				const float v = 0.55f * std::sin(2.0f * std::numbers::pi_v<float> * 261.63f * i / static_cast<float>(sr));
+				jBuf[static_cast<size_t>(i)] = SampleFrame{v, v};
+			}
+			voc.processBlock(jBuf.data(), nullptr, 4096, sr, jp);
+			float jPeak = 0.0f;
+			for (const auto& f : jBuf)
+			{
+				QVERIFY(std::isfinite(f[0]) && std::isfinite(f[1]));
+				jPeak = std::max(jPeak, std::max(std::abs(f[0]), std::abs(f[1])));
+			}
+			QVERIFY2(jPeak > 0.04f, qPrintable(QStringLiteral("Jazz chord %1 silent: peak=%2").arg(static_cast<int>(ct)).arg(jPeak)));
+		}
 	}
 };
 

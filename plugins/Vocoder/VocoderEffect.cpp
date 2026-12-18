@@ -140,7 +140,7 @@ Effect::ProcessStatus VocoderEffect::processWithAux(
 	p.carrierWave = static_cast<VocoderCarrierWave>(std::clamp(m_controls.carrierWaveModel().value(), 0, 3));
 	p.pitchMode = static_cast<VocoderPitchMode>(std::clamp(m_controls.pitchModeModel().value(), 0, 1));
 	p.rootKey = std::clamp(m_controls.rootKeyModel().value(), 0, 11);
-	p.chordType = static_cast<VocoderChordType>(std::clamp(m_controls.chordTypeModel().value(), 0, 6));
+	p.chordType = static_cast<VocoderChordType>(std::clamp(m_controls.chordTypeModel().value(), 0, 8));
 	p.scaleType = std::clamp(m_controls.scaleTypeModel().value(), 0, 4);
 	p.carrierDetune = m_controls.carrierDetuneModel().value() * 0.01f;
 	p.bandEqDb = m_bandEqScratch.data();

@@ -409,10 +409,10 @@ private slots:
 
 	void factoryXpfPresetsLoadWaveForgeModulatorsMidiFxAndAudioFx()
 	{
-		// Verify discovery of all 24 curated WaveForge .xpf factory presets (01-12 + 13-24 DnB/Psytrance/Dubstep)
+		// Verify discovery of all 41 curated WaveForge .xpf factory presets (01-24 + 25-36 Classics + 37-39 B3/Lingus + 40-41 Djesse)
 		const auto presets = InstrumentTrack::findPresetsForInstrument(QStringLiteral("waveforge"));
-		QVERIFY2(presets.size() >= 24,
-			qPrintable(QStringLiteral("Expected >= 24 WaveForge .xpf presets, found %1").arg(presets.size())));
+		QVERIFY2(presets.size() >= 41,
+			qPrintable(QStringLiteral("Expected >= 41 WaveForge .xpf presets, found %1").arg(presets.size())));
 
 		auto findPresetPath = [&](const QString& substr) -> QString {
 			for (const auto& pair : presets)
@@ -524,6 +524,23 @@ private slots:
 		QCOMPARE(readXmlParam(ridEl, QStringLiteral("sub_bypass_flt")), QStringLiteral("1"));  // Sub Direct Out
 		QCOMPARE(readXmlParam(ridEl, QStringLiteral("filter_drive_mode")), QStringLiteral("2"));// Fold Drive
 		QCOMPARE(readXmlParam(ridEl, QStringLiteral("filter_drive_post")), QStringLiteral("1"));// Post-Filter
+
+		// 5. Verify Cory Henry B3 Organ custom drawbar harmonic table & Jacob Collier Djesse 32-band Vocoder chain
+		const QString b3Path = findPresetPath(QStringLiteral("Jazz B3 888 Perc Organ"));
+		QVERIFY2(!b3Path.isEmpty(), "Missing 37 Jazz B3 888 Perc Organ.xpf");
+		QVERIFY(track->loadPresetFile(b3Path, true));
+		const QDomElement b3El = saveWaveForgeXml();
+		QVERIFY2(!readXmlParam(b3El, QStringLiteral("custom_harmonics_a")).isEmpty(),
+			"Expected custom B3 drawbar harmonic partials on OSC A");
+
+		const QString djessePath = findPresetPath(QStringLiteral("Djesse 32-Band Vocal Harmonizer"));
+		QVERIFY2(!djessePath.isEmpty(), "Missing 40 Djesse 32-Band Vocal Harmonizer.xpf");
+		QVERIFY(track->loadPresetFile(djessePath, true));
+		QCOMPARE(static_cast<int>(track->audioBusHandle()->effects()->effects().size()), 2);
+		QCOMPARE(QString::fromUtf8(track->audioBusHandle()->effects()->effects()[0]->descriptor()->name),
+			QStringLiteral("vocoder"));
+		QCOMPARE(QString::fromUtf8(track->audioBusHandle()->effects()->effects()[1]->descriptor()->name),
+			QStringLiteral("reverbsc"));
 
 		delete track;
 	}

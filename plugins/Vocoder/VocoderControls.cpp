@@ -41,7 +41,7 @@ VocoderControls::VocoderControls(VocoderEffect* effect)
 	, m_carrierWave(0, 0, 3, this, tr("Carrier Wave"))
 	, m_pitchMode(0, 0, 1, this, tr("Pitch Mode"))
 	, m_rootKey(0, 0, 11, this, tr("Root Key"))
-	, m_chordType(2, 0, 6, this, tr("Chord Type"))
+	, m_chordType(2, 0, 8, this, tr("Chord Type"))
 	, m_scaleType(1, 0, 4, this, tr("Scale Type"))
 	, m_carrierDetune(35.0f, 0.0f, 100.0f, 1.0f, this, tr("Carrier Detune"))
 {
@@ -257,6 +257,24 @@ void VocoderControls::applyPreset(int presetIndex)
 			m_chordType.setValue(static_cast<int>(VocoderChordType::Major));
 			m_scaleType.setValue(1);
 			m_carrierDetune.setValue(40.0f);
+			setBandEqVocalClarity();
+			break;
+		case 7: // Djesse Jazz Maj9 Choir (32-Band Lush Auto-Harmony)
+			m_routingMode.setValue(static_cast<int>(VocoderRoutingMode::InternalCarrier));
+			m_bandCountIdx.setValue(3); // 32-Band HQ
+			m_formant.setValue(0.0f);
+			m_bandwidth.setValue(1.05f);
+			m_attack.setValue(7.0f);
+			m_release.setValue(65.0f);
+			m_sibilance.setValue(45.0f);
+			m_spread.setValue(80.0f);
+			m_drive.setValue(1.0f);
+			m_outputGain.setValue(0.5f);
+			m_carrierWave.setValue(static_cast<int>(VocoderCarrierWave::ChordPad));
+			m_pitchMode.setValue(static_cast<int>(VocoderPitchMode::AutoTrack));
+			m_chordType.setValue(static_cast<int>(VocoderChordType::Maj9));
+			m_scaleType.setValue(1);
+			m_carrierDetune.setValue(38.0f);
 			setBandEqVocalClarity();
 			break;
 		default:

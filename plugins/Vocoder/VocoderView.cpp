@@ -404,7 +404,8 @@ VocoderView::VocoderView(VocoderControls* controls)
 		tr("Deep Monster Formant"),
 		tr("Crisp Whisper"),
 		tr("8-Bit Retro Talkbox"),
-		tr("Auto-Harmony Vocals")
+		tr("Auto-Harmony Vocals"),
+		tr("Djesse Jazz Maj9 Choir")
 	});
 	m_presetCombo->setCurrentIndex(-1);
 	connect(m_presetCombo, qOverload<int>(&QComboBox::activated), this, [this](int idx) {
@@ -564,7 +565,7 @@ VocoderView::VocoderView(VocoderControls* controls)
 	});
 
 	m_chordCombo = new QComboBox(m_carrierControlsBox);
-	m_chordCombo->addItems({tr("Unison"), tr("Oct+5th"), tr("Major"), tr("Minor"), tr("Maj7"), tr("Min7"), tr("Sus4")});
+	m_chordCombo->addItems({tr("Unison"), tr("Oct+5th"), tr("Major"), tr("Minor"), tr("Maj7"), tr("Min7"), tr("Sus4"), tr("Maj9"), tr("Min9")});
 	connect(m_chordCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
 		if (m_controls) { m_controls->chordTypeModel().setValue(idx); }
 	});
@@ -638,7 +639,7 @@ void VocoderView::syncFromModels()
 	}
 	{
 		QSignalBlocker b7(m_chordCombo);
-		m_chordCombo->setCurrentIndex(std::clamp(m_controls->chordTypeModel().value(), 0, 6));
+		m_chordCombo->setCurrentIndex(std::clamp(m_controls->chordTypeModel().value(), 0, 8));
 	}
 	{
 		QSignalBlocker b8(m_scaleCombo);
