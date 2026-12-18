@@ -326,10 +326,26 @@ void VocoderSpectrumWidget::paintEvent(QPaintEvent*)
 	}
 	else
 	{
-		p.setPen(QColor(148, 163, 184, 175));
+		const auto mode = static_cast<VocoderRoutingMode>(std::clamp(m_controls->routingModeModel().value(), 0, 3));
+		QString hint;
+		switch (mode)
+		{
+			case VocoderRoutingMode::LiveMicToTrack:
+				hint = tr("Mod: Live Mic (Mixer IN) → Car: This Synth Track · Hold notes & speak (Mute IN Direct MON)");
+				break;
+			case VocoderRoutingMode::SidechainToTrack:
+				hint = tr("Mod: Aux 3/4 Sidechain → Car: This Track · Route voice track to Aux 3/4");
+				break;
+			case VocoderRoutingMode::TrackToSidechain:
+				hint = tr("Mod: This Track (Voice) → Car: Aux 3/4 Sidechain · Route synth to Aux 3/4");
+				break;
+			case VocoderRoutingMode::InternalCarrier:
+				hint = tr("Mod: This Track (Voice/Audio) → Car: Built-in Synth · Drag curve to paint EQ");
+				break;
+		}
+		p.setPen(QColor(148, 163, 184, 195));
 		p.drawText(QRectF(area.left() + 4.0, area.top() + 1.0, std::max(320.0, area.width() - 8.0), 14.0),
-			Qt::AlignLeft | Qt::AlignVCenter,
-			tr("Amber: Modulator · Cyan: Output · Drag: Paint Band EQ (Right-drag reset)"));
+			Qt::AlignLeft | Qt::AlignVCenter, hint);
 	}
 }
 

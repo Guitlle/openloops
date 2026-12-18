@@ -124,6 +124,7 @@ public:
 			m_carFiltersL[static_cast<size_t>(b)] = SvfBp2{};
 			m_carFiltersR[static_cast<size_t>(b)] = SvfBp2{};
 			m_bandEnv[static_cast<size_t>(b)] = 0.0f;
+			m_carEnv[static_cast<size_t>(b)] = 0.0f;
 			m_modLevels[static_cast<size_t>(b)].store(0.0f, std::memory_order_relaxed);
 			m_outLevels[static_cast<size_t>(b)].store(0.0f, std::memory_order_relaxed);
 			m_bandCenterHz[static_cast<size_t>(b)].store(1000.0f, std::memory_order_relaxed);
@@ -136,6 +137,10 @@ public:
 		m_hfEnv = 0.0f;
 		m_lfEnv = 0.0f;
 		m_lastModIn = 0.0f;
+		m_modPreEmphPrev = 0.0f;
+		m_modAgcEnv = 0.0f;
+		m_carPreEmphL = 0.0f;
+		m_carPreEmphR = 0.0f;
 		m_yinRing.fill(0.0f);
 		m_yinWindow.fill(0.0f);
 		m_yinCmnd.fill(0.0f);
@@ -159,13 +164,17 @@ public:
 		const double sr = (sampleRate >= 8000.0 && std::isfinite(sampleRate)) ? sampleRate : 44100.0;
 		const float srF = static_cast<float>(sr);
 		const int bands = sanitizeBandCount(p.numBands);
-		const float bwQ = std::clamp(std::isfinite(p.bandwidthQ) ? p.bandwidthQ : 1.6f, 0.5f, 4.0f);
+		const float bwQ = std::clamp(std::isfinite(p.bandwidthQ) ? p.bandwidthQ : 1.0f, 0.5f, 4.0f);
 		updateFilterCoefficients(sr, bands, bwQ);
 
 		const float atkSec = std::clamp(p.attackMs, 1.0f, 80.0f) * 0.001f;
 		const float relSec = std::clamp(p.releaseMs, 5.0f, 500.0f) * 0.001f;
 		const float atkCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, srF * atkSec));
 		const float relCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, srF * relSec));
+		const float agcAtkCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, srF * 0.008f));
+		const float agcRelCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, srF * 0.160f));
+		const float carAtkCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, srF * 0.018f));
+		const float carRelCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, srF * 0.090f));
 
 		// Sib detector filter coeffs (~4.5 kHz HPF & ~1.0 kHz LPF)
 		const float hfCutCoeff = std::exp(-2.0f * std::numbers::pi_v<float> * std::min(4500.0f, srF * 0.35f) / srF);
@@ -177,11 +186,12 @@ public:
 		const float bandShift = formantClamped * static_cast<float>(std::max(1, bands - 1)) / totalSemitones;
 
 		const float spread = std::clamp(std::isfinite(p.stereoSpread) ? p.stereoSpread : 0.35f, 0.0f, 1.0f);
-		const float sibAmt = std::clamp(std::isfinite(p.sibilanceAmount) ? p.sibilanceAmount : 0.25f, 0.0f, 1.0f);
+		const float sibAmt = std::clamp(std::isfinite(p.sibilanceAmount) ? p.sibilanceAmount : 0.35f, 0.0f, 1.0f);
 		const float driveLin = std::pow(10.0f, std::clamp(std::isfinite(p.driveDb) ? p.driveDb : 0.0f, 0.0f, 18.0f) / 20.0f);
 		const float outGainLin = std::pow(10.0f, std::clamp(std::isfinite(p.outputGainDb) ? p.outputGainDb : 0.0f, -12.0f, 12.0f) / 20.0f);
 		const float mix = std::clamp(std::isfinite(p.mix) ? p.mix : 1.0f, 0.0f, 1.0f);
-		const float bandComp = 2.6f * std::sqrt(16.0f / static_cast<float>(bands));
+		// Flat-summing alternating-polarity bank calibrated with carrier spectral leveling
+		const float bandComp = 2.2f * std::sqrt(static_cast<float>(bands) / 16.0f);
 
 		std::array<float, kMaxBands> eqLin{};
 		std::array<float, kMaxBands> panL{};
@@ -270,14 +280,32 @@ public:
 					p.carrierWave, detuneRatio, srF, carL, carR);
 			}
 
+			// 0. Vocal Pre-Emphasis (flattens -6 dB/oct speech glottal tilt so F1/F2/F3 formants balance)
+			//    followed by noise-gated broadband Modulator AGC so normal mic speech sits upfront.
+			const float preRaw = modMono - 0.88f * m_modPreEmphPrev;
+			m_modPreEmphPrev = flushDenormal(modMono);
+			const float preAbs = std::abs(preRaw);
+			const float agcCoeff = (preAbs > m_modAgcEnv) ? agcAtkCoeff : agcRelCoeff;
+			m_modAgcEnv = flushDenormal(m_modAgcEnv + agcCoeff * (preAbs - m_modAgcEnv));
+			const float agcGain = (m_modAgcEnv > 0.0012f)
+				? std::clamp(0.45f / std::max(0.045f, m_modAgcEnv), 0.7f, 10.0f)
+				: 1.0f;
+			const float preMod = preRaw * agcGain;
+
+			// Gentle carrier harmonic brightening so upper formant bands (1.5-8 kHz) speak clearly
+			const float brightCarL = carL + 0.65f * (carL - m_carPreEmphL);
+			const float brightCarR = carR + 0.65f * (carR - m_carPreEmphR);
+			m_carPreEmphL = flushDenormal(carL);
+			m_carPreEmphR = flushDenormal(carR);
+
 			// 1. Modulator Analysis Filter Bank + Envelope Follower
 			for (int b = 0; b < bands; ++b)
 			{
 				const size_t idx = static_cast<size_t>(b);
-				const float bp = tickSvfBp2(m_modFilters[idx], m_bandCoeffs[idx], modMono);
+				const float bp = tickSvfBp2(m_modFilters[idx], m_bandCoeffs[idx], preMod);
 				if (!p.freeze)
 				{
-					const float envTarget = std::min(8.0f, std::abs(bp) * 2.2f);
+					const float envTarget = std::min(6.0f, std::abs(bp) * 2.8f);
 					const float c = (envTarget > m_bandEnv[idx]) ? atkCoeff : relCoeff;
 					m_bandEnv[idx] += c * (envTarget - m_bandEnv[idx]);
 					if (m_bandEnv[idx] < 1e-18f) { m_bandEnv[idx] = 0.0f; }
@@ -292,10 +320,11 @@ public:
 			m_lfState = flushDenormal(m_lfState + lfCutCoeff * (modMono - m_lfState));
 			m_hfEnv += sibEnvCoeff * (std::abs(hp) - m_hfEnv);
 			m_lfEnv += sibEnvCoeff * (std::abs(m_lfState) - m_lfEnv);
-			const float unvoicedRatio = std::clamp((m_hfEnv / (m_lfEnv + 1e-4f) - 0.75f) * 0.85f, 0.0f, 1.0f);
+			const float unvoicedRatio = std::clamp((m_hfEnv / (m_lfEnv + 1e-4f) - 0.65f) * 0.9f, 0.0f, 1.0f);
 			blockSibPeak = std::max(blockSibPeak, unvoicedRatio);
 
-			// 3. Synthesis Bank with Formant Shift + Paintable EQ + Stereo Band Spread
+			// 3. Synthesis Bank with Alternating Band Polarity (+1/-1 eliminates 180-deg comb notches!),
+			//    Per-Band Carrier Spectral Leveling ("Enhance"), Formant Shift, Paintable EQ, & Stereo Spread
 			float wetL = 0.0f;
 			float wetR = 0.0f;
 			for (int b = 0; b < bands; ++b)
@@ -303,26 +332,31 @@ public:
 				const size_t idx = static_cast<size_t>(b);
 				const float srcPos = static_cast<float>(b) - bandShift;
 				const float modAmp = sampleInterpolatedEnv(srcPos, bands) * eqLin[idx];
-				const float cL = tickSvfBp2(m_carFiltersL[idx], m_bandCoeffs[idx], carL);
-				const float cR = tickSvfBp2(m_carFiltersR[idx], m_bandCoeffs[idx], carR);
-				const float outL = cL * modAmp * panL[idx];
-				const float outR = cR * modAmp * panR[idx];
-				wetL += outL;
-				wetR += outR;
+				const float cL = tickSvfBp2(m_carFiltersL[idx], m_bandCoeffs[idx], brightCarL);
+				const float cR = tickSvfBp2(m_carFiltersR[idx], m_bandCoeffs[idx], brightCarR);
+				const float cAbs = 0.5f * (std::abs(cL) + std::abs(cR));
+				const float cCoeff = (cAbs > m_carEnv[idx]) ? carAtkCoeff : carRelCoeff;
+				m_carEnv[idx] = flushDenormal(m_carEnv[idx] + cCoeff * (cAbs - m_carEnv[idx]));
+				const float carEnhance = std::clamp(0.18f / (m_carEnv[idx] + 0.020f), 0.55f, 5.0f);
+				const float polarity = (b & 1) ? -1.0f : 1.0f;
+				const float outL = cL * carEnhance * modAmp * panL[idx];
+				const float outR = cR * carEnhance * modAmp * panR[idx];
+				wetL += polarity * outL;
+				wetR += polarity * outR;
 				bandOutPeak[idx] = std::max(bandOutPeak[idx], 0.5f * (std::abs(outL) + std::abs(outR)) * bandComp);
 			}
 
 			wetL *= bandComp;
 			wetR *= bandComp;
 
-			// 4. Add Crisp Unvoiced Sibilance Clarity
+			// 4. Add Crisp Unvoiced Sibilance Clarity ("S", "T", "CH", "F" consonants)
 			if (!p.freeze && sibAmt > 0.001f && unvoicedRatio > 0.01f)
 			{
-				const float sibGain = unvoicedRatio * sibAmt * 1.35f;
+				const float sibGain = unvoicedRatio * sibAmt * 1.45f * std::min(2.5f, agcGain * 0.5f);
 				if (p.routingMode == VocoderRoutingMode::InternalCarrier)
 				{
-					const float nL = hp * 0.75f + fastRandSigned() * (m_hfEnv * 0.35f);
-					const float nR = hp * 0.75f + fastRandSigned() * (m_hfEnv * 0.35f);
+					const float nL = hp * 0.80f + fastRandSigned() * (m_hfEnv * 0.30f);
+					const float nR = hp * 0.80f + fastRandSigned() * (m_hfEnv * 0.30f);
 					wetL += nL * sibGain;
 					wetR += nR * sibGain;
 				}
@@ -333,7 +367,7 @@ public:
 				}
 			}
 
-			// 5. Drive Saturation + Output Gain + Dry/Wet Blend
+			// 5. Drive Saturation + Output Gain + Soft Safety Limiter + Dry/Wet Blend
 			if (driveLin > 1.01f)
 			{
 				wetL = std::tanh(wetL * driveLin);
@@ -341,6 +375,8 @@ public:
 			}
 			wetL *= outGainLin;
 			wetR *= outGainLin;
+			if (std::abs(wetL) > 0.95f) { wetL = 0.95f * std::tanh(wetL / 0.95f); }
+			if (std::abs(wetR) > 0.95f) { wetR = 0.95f * std::tanh(wetR / 0.95f); }
 
 			const float finalL = trkL * (1.0f - mix) + wetL * mix;
 			const float finalR = trkR * (1.0f - mix) + wetR * mix;
@@ -476,8 +512,10 @@ private:
 		m_fMin = 80.0f;
 		m_fMax = std::min(10000.0f, static_cast<float>(0.42 * sr));
 		const float ratio = std::pow(m_fMax / m_fMin, 1.0f / static_cast<float>(std::max(1, bands - 1)));
-		const float baseQ = 1.0f / std::max(0.08f, ratio - 1.0f / ratio);
-		const float q = std::clamp(baseQ * bwMul, 1.8f, 24.0f);
+		const float sqrtR = std::sqrt(ratio);
+		// Optimal 4th-order (cascaded SVF) crossover Q for flat sum (~1.8 dB ripple) with alternating polarity
+		const float baseQ = 0.82f / std::max(0.06f, sqrtR - 1.0f / sqrtR);
+		const float q = std::clamp(baseQ * bwMul, 1.1f, 24.0f);
 		const float k = 1.0f / q;
 
 		for (int b = 0; b < bands; ++b)
@@ -546,8 +584,11 @@ private:
 		const float rms = static_cast<float>(std::sqrt(sumSq / static_cast<double>(kYinWin)));
 		if (rms < 0.008f)
 		{
-			m_hasTrackedPitch = false;
-			m_detectedPitchHz.store(0.0f, std::memory_order_relaxed);
+			// Hold last tracked pitch across brief pauses/consonants so Internal Carrier doesn't jump to C3
+			if (!m_hasTrackedPitch)
+			{
+				m_detectedPitchHz.store(0.0f, std::memory_order_relaxed);
+			}
 			return;
 		}
 
@@ -600,8 +641,10 @@ private:
 
 		if (bestTau <= 0)
 		{
-			m_hasTrackedPitch = false;
-			m_detectedPitchHz.store(0.0f, std::memory_order_relaxed);
+			if (!m_hasTrackedPitch)
+			{
+				m_detectedPitchHz.store(0.0f, std::memory_order_relaxed);
+			}
 			return;
 		}
 
@@ -709,12 +752,17 @@ private:
 	std::array<SvfBp2, kMaxBands> m_carFiltersL{};
 	std::array<SvfBp2, kMaxBands> m_carFiltersR{};
 	std::array<float, kMaxBands> m_bandEnv{};
+	std::array<float, kMaxBands> m_carEnv{};
 
 	float m_hfState = 0.0f;
 	float m_lfState = 0.0f;
 	float m_hfEnv = 0.0f;
 	float m_lfEnv = 0.0f;
 	float m_lastModIn = 0.0f;
+	float m_modPreEmphPrev = 0.0f;
+	float m_modAgcEnv = 0.0f;
+	float m_carPreEmphL = 0.0f;
+	float m_carPreEmphR = 0.0f;
 
 	// Pitch tracking & internal carrier state (zero allocations)
 	std::array<float, kYinWin> m_yinRing{};

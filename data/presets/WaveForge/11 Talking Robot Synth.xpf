@@ -9,7 +9,7 @@
       </instrument>
       <fxchain numofeffects="1" enabled="1">
         <effect name="vocoder" on="1" wet="1.0" autoquit="1">
-          <vocodercontrols routing_mode="0" band_count_idx="1" freeze="0" formant="0" bandwidth="1.7" attack="6" release="55" sibilance="38" spread="55" drive="3" output_gain="1"/>
+          <vocodercontrols routing_mode="0" band_count_idx="1" freeze="0" formant="0" bandwidth="1.0" attack="4" release="38" sibilance="38" spread="55" drive="3" output_gain="0"/>
           <key/>
         </effect>
       </fxchain>

@@ -31,12 +31,12 @@ VocoderControls::VocoderControls(VocoderEffect* effect)
 	, m_bandCountIdx(1, 0, 3, this, tr("Band Count"))
 	, m_freeze(false, this, tr("Spectral Freeze"))
 	, m_formant(0.0f, -12.0f, 12.0f, 0.25f, this, tr("Formant Shift"))
-	, m_bandwidth(1.6f, 0.5f, 4.0f, 0.05f, this, tr("Bandwidth Q"))
-	, m_attack(8.0f, 1.0f, 80.0f, 0.5f, this, tr("Attack"))
-	, m_release(60.0f, 5.0f, 500.0f, 1.0f, this, tr("Release"))
-	, m_sibilance(25.0f, 0.0f, 100.0f, 1.0f, this, tr("Sibilance"))
+	, m_bandwidth(1.0f, 0.5f, 4.0f, 0.05f, this, tr("Bandwidth Q"))
+	, m_attack(4.0f, 1.0f, 80.0f, 0.5f, this, tr("Attack"))
+	, m_release(38.0f, 5.0f, 500.0f, 1.0f, this, tr("Release"))
+	, m_sibilance(35.0f, 0.0f, 100.0f, 1.0f, this, tr("Sibilance"))
 	, m_spread(35.0f, 0.0f, 100.0f, 1.0f, this, tr("Stereo Spread"))
-	, m_drive(0.0f, 0.0f, 18.0f, 0.2f, this, tr("Drive"))
+	, m_drive(2.0f, 0.0f, 18.0f, 0.2f, this, tr("Drive"))
 	, m_outputGain(0.0f, -12.0f, 12.0f, 0.2f, this, tr("Output Gain"))
 	, m_carrierWave(0, 0, 3, this, tr("Carrier Wave"))
 	, m_pitchMode(0, 0, 1, this, tr("Pitch Mode"))
@@ -159,12 +159,12 @@ void VocoderControls::applyPreset(int presetIndex)
 		case 0: // Classic Robot (16-Band)
 			m_bandCountIdx.setValue(1);
 			m_formant.setValue(0.0f);
-			m_bandwidth.setValue(1.8f);
-			m_attack.setValue(5.0f);
-			m_release.setValue(45.0f);
-			m_sibilance.setValue(25.0f);
+			m_bandwidth.setValue(1.05f);
+			m_attack.setValue(3.5f);
+			m_release.setValue(32.0f);
+			m_sibilance.setValue(32.0f);
 			m_spread.setValue(20.0f);
-			m_drive.setValue(2.0f);
+			m_drive.setValue(3.0f);
 			m_outputGain.setValue(0.0f);
 			m_carrierWave.setValue(static_cast<int>(VocoderCarrierWave::Pulse));
 			m_chordType.setValue(static_cast<int>(VocoderChordType::OctaveFifth));
@@ -172,11 +172,11 @@ void VocoderControls::applyPreset(int presetIndex)
 			break;
 		case 1: // Daft Punk SuperSaw
 			m_bandCountIdx.setValue(1);
-			m_formant.setValue(1.5f);
-			m_bandwidth.setValue(1.5f);
-			m_attack.setValue(4.0f);
-			m_release.setValue(50.0f);
-			m_sibilance.setValue(35.0f);
+			m_formant.setValue(1.0f);
+			m_bandwidth.setValue(0.95f);
+			m_attack.setValue(3.0f);
+			m_release.setValue(35.0f);
+			m_sibilance.setValue(42.0f);
 			m_spread.setValue(55.0f);
 			m_drive.setValue(4.5f);
 			m_outputGain.setValue(0.0f);
@@ -188,13 +188,13 @@ void VocoderControls::applyPreset(int presetIndex)
 		case 2: // Lush Stereo Choir (32-Band)
 			m_bandCountIdx.setValue(3);
 			m_formant.setValue(0.0f);
-			m_bandwidth.setValue(2.4f);
-			m_attack.setValue(18.0f);
-			m_release.setValue(160.0f);
-			m_sibilance.setValue(20.0f);
+			m_bandwidth.setValue(1.15f);
+			m_attack.setValue(12.0f);
+			m_release.setValue(120.0f);
+			m_sibilance.setValue(25.0f);
 			m_spread.setValue(85.0f);
-			m_drive.setValue(1.0f);
-			m_outputGain.setValue(1.5f);
+			m_drive.setValue(1.5f);
+			m_outputGain.setValue(0.5f);
 			m_carrierWave.setValue(static_cast<int>(VocoderCarrierWave::ChordPad));
 			m_chordType.setValue(static_cast<int>(VocoderChordType::Minor));
 			m_carrierDetune.setValue(50.0f);
@@ -203,13 +203,13 @@ void VocoderControls::applyPreset(int presetIndex)
 		case 3: // Deep Monster Formant
 			m_bandCountIdx.setValue(2);
 			m_formant.setValue(-5.5f);
-			m_bandwidth.setValue(1.9f);
-			m_attack.setValue(10.0f);
-			m_release.setValue(90.0f);
-			m_sibilance.setValue(12.0f);
+			m_bandwidth.setValue(1.1f);
+			m_attack.setValue(6.0f);
+			m_release.setValue(65.0f);
+			m_sibilance.setValue(18.0f);
 			m_spread.setValue(30.0f);
-			m_drive.setValue(7.0f);
-			m_outputGain.setValue(1.0f);
+			m_drive.setValue(6.5f);
+			m_outputGain.setValue(0.5f);
 			m_carrierWave.setValue(static_cast<int>(VocoderCarrierWave::ChordPad));
 			m_chordType.setValue(static_cast<int>(VocoderChordType::Unison));
 			setBandEqSmile();
@@ -217,23 +217,23 @@ void VocoderControls::applyPreset(int presetIndex)
 		case 4: // Crisp Whisper
 			m_bandCountIdx.setValue(2);
 			m_formant.setValue(2.5f);
-			m_bandwidth.setValue(1.3f);
-			m_attack.setValue(3.0f);
-			m_release.setValue(35.0f);
+			m_bandwidth.setValue(0.90f);
+			m_attack.setValue(2.5f);
+			m_release.setValue(28.0f);
 			m_sibilance.setValue(65.0f);
 			m_spread.setValue(60.0f);
-			m_drive.setValue(0.0f);
-			m_outputGain.setValue(1.0f);
+			m_drive.setValue(1.0f);
+			m_outputGain.setValue(0.5f);
 			m_carrierWave.setValue(static_cast<int>(VocoderCarrierWave::WhisperNoise));
 			setBandEqBrightTilt();
 			break;
 		case 5: // 8-Bit Retro Talkbox (8-Band)
 			m_bandCountIdx.setValue(0);
 			m_formant.setValue(0.0f);
-			m_bandwidth.setValue(2.6f);
+			m_bandwidth.setValue(1.45f);
 			m_attack.setValue(2.0f);
-			m_release.setValue(30.0f);
-			m_sibilance.setValue(18.0f);
+			m_release.setValue(25.0f);
+			m_sibilance.setValue(24.0f);
 			m_spread.setValue(10.0f);
 			m_drive.setValue(6.0f);
 			m_outputGain.setValue(0.0f);
@@ -245,13 +245,13 @@ void VocoderControls::applyPreset(int presetIndex)
 			m_routingMode.setValue(static_cast<int>(VocoderRoutingMode::InternalCarrier));
 			m_bandCountIdx.setValue(2);
 			m_formant.setValue(0.0f);
-			m_bandwidth.setValue(1.7f);
-			m_attack.setValue(6.0f);
-			m_release.setValue(70.0f);
-			m_sibilance.setValue(38.0f);
+			m_bandwidth.setValue(1.0f);
+			m_attack.setValue(4.0f);
+			m_release.setValue(45.0f);
+			m_sibilance.setValue(40.0f);
 			m_spread.setValue(65.0f);
-			m_drive.setValue(2.0f);
-			m_outputGain.setValue(0.5f);
+			m_drive.setValue(2.5f);
+			m_outputGain.setValue(0.0f);
 			m_carrierWave.setValue(static_cast<int>(VocoderCarrierWave::SuperSaw));
 			m_pitchMode.setValue(static_cast<int>(VocoderPitchMode::AutoTrack));
 			m_chordType.setValue(static_cast<int>(VocoderChordType::Major));

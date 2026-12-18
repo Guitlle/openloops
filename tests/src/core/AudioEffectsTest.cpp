@@ -854,6 +854,49 @@ private slots:
 				QVERIFY(std::isfinite(f[0]) && std::isfinite(f[1]));
 			}
 		}
+
+		// 8. Alternating-polarity crossover flatness & quiet -20 dBFS speech AGC lift
+		voc.reset();
+		VocoderDsp::Params flatP;
+		flatP.numBands = 16;
+		flatP.routingMode = VocoderRoutingMode::SidechainToTrack;
+		flatP.bandwidthQ = 1.0f;
+		flatP.attackMs = 4.0f;
+		flatP.releaseMs = 35.0f;
+		flatP.sibilanceAmount = 0.0f;
+		flatP.stereoSpread = 0.0f;
+		flatP.mix = 1.0f;
+		// Prime band centers then compare band-6 center against geometric midpoint between band 6 and band 7
+		std::vector<SampleFrame> dummy(64, SampleFrame{0.0f, 0.0f});
+		voc.processBlock(dummy.data(), dummy.data(), 64, sr, flatP);
+		const float centerHz = voc.bandCenterHz(6);
+		const float midHz = std::sqrt(centerHz * voc.bandCenterHz(7));
+		std::vector<SampleFrame> midCar(frames);
+		std::vector<SampleFrame> quietMod(frames);
+		for (int i = 0; i < frames; ++i)
+		{
+			const float c = 0.45f * std::sin(2.0f * std::numbers::pi_v<float> * centerHz * i / static_cast<float>(sr));
+			const float m = 0.10f * std::sin(2.0f * std::numbers::pi_v<float> * centerHz * i / static_cast<float>(sr));
+			midCar[static_cast<size_t>(i)] = SampleFrame{c, c};
+			quietMod[static_cast<size_t>(i)] = SampleFrame{m, m};
+		}
+		voc.processBlock(midCar.data(), quietMod.data(), frames, sr, flatP);
+		const double centerAmp = measureToneAmp(midCar, centerHz);
+
+		voc.reset();
+		for (int i = 0; i < frames; ++i)
+		{
+			const float c = 0.45f * std::sin(2.0f * std::numbers::pi_v<float> * midHz * i / static_cast<float>(sr));
+			// Quiet -20 dBFS (0.10 peak) speech-level modulator at the exact crossover midpoint
+			const float m = 0.10f * std::sin(2.0f * std::numbers::pi_v<float> * midHz * i / static_cast<float>(sr));
+			midCar[static_cast<size_t>(i)] = SampleFrame{c, c};
+			quietMod[static_cast<size_t>(i)] = SampleFrame{m, m};
+		}
+		voc.processBlock(midCar.data(), quietMod.data(), frames, sr, flatP);
+		const double crossAmp = measureToneAmp(midCar, midHz);
+		QVERIFY2(crossAmp > 0.14 && crossAmp > centerAmp * 0.55,
+			qPrintable(QStringLiteral("Comb notch or weak AGC at crossover %1 Hz: cross=%2, center(%3 Hz)=%4")
+				.arg(midHz).arg(crossAmp).arg(centerHz).arg(centerAmp)));
 	}
 };
 
