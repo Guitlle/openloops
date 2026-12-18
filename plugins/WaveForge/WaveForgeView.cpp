@@ -236,9 +236,9 @@ WaveForgeMorphPadWidget::WaveForgeMorphPadWidget(WaveForgeInstrument* inst, QWid
 	: QWidget(parent)
 	, m_inst(inst)
 {
-	setFixedHeight(132);
+	setFixedHeight(76);
 	setCursor(Qt::CrossCursor);
-	setToolTip(tr("Drag 2D Morph Pad (X/Y automatable & ModulatorRack-targetable)"));
+	setToolTip(tr("Drag 2D Morph Pad (use MORPH X / MORPH Y knobs below for MOD LFO mapping & automation)"));
 }
 
 void WaveForgeMorphPadWidget::setFromPoint(const QPointF& pt)
@@ -741,7 +741,15 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 
 	m_morphPad = new WaveForgeMorphPadWidget(inst, morphCard);
 	morphLay->addWidget(m_morphPad);
-	morphLay->addStretch(1);
+
+	auto* morphKnobRow = new QHBoxLayout();
+	morphKnobRow->setSpacing(6);
+	morphKnobRow->addStretch(1);
+	makeKnob(morphCard, morphKnobRow, inst->morphXModel(), tr("MORPH X"), QString());
+	makeKnob(morphCard, morphKnobRow, inst->morphYModel(), tr("MORPH Y"), QString());
+	morphKnobRow->addStretch(1);
+	morphLay->addLayout(morphKnobRow);
+
 	upperRow->addWidget(morphCard, 4);
 
 	root->addLayout(upperRow);
