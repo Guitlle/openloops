@@ -31,6 +31,7 @@
 #include "plugins/LoFiColor/LoFiColorDsp.h"
 #include "plugins/NoiseGate/NoiseGateDsp.h"
 #include "plugins/SoftClipper/SoftClipperDsp.h"
+#include "plugins/StereoStage/StereoStageDsp.h"
 #include "plugins/StereoUtility/StereoUtilityDsp.h"
 #include "plugins/TransientShaper/TransientShaperDsp.h"
 #include "plugins/Tuner/TunerDsp.h"
@@ -211,6 +212,26 @@ bool runStereoUtilityRt(StereoUtilityDsp& dsp, SampleFrame* buf) noexcept LMMS_N
 	p.monoBassHz = 120.0f;
 	for (int b = 0; b < kNumBlocks; ++b)
 	{
+		fillTestSignal(buf, kBlockSize, b);
+		dsp.processBlock(buf, kBlockSize, kSampleRate, p);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+bool runStereoStageRt(StereoStageDsp& dsp, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	StereoStageDsp::Params p{};
+	p.bandWidth = {0.0f, 95.0f, 125.0f, 150.0f};
+	p.bandPan = {0.0f, -15.0f, 15.0f, 0.0f};
+	p.stageX = 45.0f;
+	p.stageDepth = 55.0f;
+	p.stereoizerAmount = 70.0f;
+	p.stereoizerTone = 60.0f;
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		p.stereoizerMode = static_cast<StereoizerMode>(b % 4);
+		p.listenMode = static_cast<StereoStageListenMode>((b / 4) % 4);
 		fillTestSignal(buf, kBlockSize, b);
 		dsp.processBlock(buf, kBlockSize, kSampleRate, p);
 		if (!allFinite(buf, kBlockSize)) { return false; }
@@ -442,6 +463,11 @@ private slots:
 			StereoUtilityDsp dsp;
 			dsp.reset();
 			QVERIFY(runStereoUtilityRt(dsp, buf.data()));
+		}
+		{
+			StereoStageDsp dsp;
+			dsp.reset();
+			QVERIFY(runStereoStageRt(dsp, buf.data()));
 		}
 		{
 			StereoTransientShaperDsp dsp;

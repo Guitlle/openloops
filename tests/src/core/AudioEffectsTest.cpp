@@ -34,6 +34,7 @@
 #include "../../../plugins/DeEsser/DeEsserDsp.h"
 #include "../../../plugins/Limiter/LimiterDsp.h"
 #include "../../../plugins/NoiseGate/NoiseGateDsp.h"
+#include "../../../plugins/StereoStage/StereoStageDsp.h"
 #include "../../../plugins/StereoUtility/StereoUtilityDsp.h"
 #include "../../../plugins/TransientShaper/TransientShaperDsp.h"
 #include "../../../plugins/Tuner/TunerDsp.h"
@@ -927,6 +928,319 @@ private slots:
 				jPeak = std::max(jPeak, std::max(std::abs(f[0]), std::abs(f[1])));
 			}
 			QVERIFY2(jPeak > 0.04f, qPrintable(QStringLiteral("Jazz chord %1 silent: peak=%2").arg(static_cast<int>(ct)).arg(jPeak)));
+		}
+	}
+
+	void stereoStageMultibandStereoizersAndStagePanner()
+	{
+		constexpr double sr = 48000.0;
+
+		// 1. 4-Band Phase-Coherent LR4 Crossover Flatness (< 0.05 dB ripple across all crossovers!)
+		{
+			constexpr int frames = 16384;
+			const std::array<float, 7> testFreqs = {50.0f, 140.0f, 500.0f, 1200.0f, 3000.0f, 6000.0f, 12000.0f};
+			for (float hz : testFreqs)
+			{
+				StereoStageDsp dsp;
+				StereoStageDsp::Params p; // Default: all bands 100%, stereoizer Off, Stage (0, 0)
+				std::vector<SampleFrame> buf(frames);
+				for (int i = 0; i < frames; ++i)
+				{
+					const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * hz * i / static_cast<float>(sr));
+					buf[static_cast<size_t>(i)] = SampleFrame{s, s};
+				}
+				dsp.processBlock(buf.data(), frames, sr, p);
+
+				// Measure steady-state RMS over second half
+				double sumSq = 0.0;
+				constexpr int start = frames / 2;
+				for (int i = start; i < frames; ++i)
+				{
+					sumSq += static_cast<double>(buf[static_cast<size_t>(i)][0]) * buf[static_cast<size_t>(i)][0];
+				}
+				const double rmsOut = std::sqrt(sumSq / static_cast<double>(frames - start));
+				const double rmsIn = 0.5 / std::numbers::sqrt2;
+				const double diffDb = 20.0 * std::log10(std::max(rmsOut, 1e-12) / rmsIn);
+				QVERIFY2(std::abs(diffDb) < 0.05,
+					qPrintable(QStringLiteral("LR4 flatness error at %1 Hz: %2 dB").arg(hz).arg(diffDb)));
+			}
+		}
+
+		// 2. Per-Band Mono-Sub & Band Solo Isolation
+		{
+			constexpr int frames = 12000;
+			StereoStageDsp dsp;
+			StereoStageDsp::Params p;
+			p.xover1Hz = 140.0f;
+			p.xover2Hz = 1200.0f;
+			p.xover3Hz = 6000.0f;
+			p.bandWidth = {0.0f, 100.0f, 100.0f, 100.0f}; // Mono Sub
+
+			// Out-of-phase 60 Hz (Sub) -> should collapse to near silence
+			std::vector<SampleFrame> subBuf(frames);
+			for (int i = 0; i < frames; ++i)
+			{
+				const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * 60.0f * i / static_cast<float>(sr));
+				subBuf[static_cast<size_t>(i)] = SampleFrame{s, -s};
+			}
+			dsp.processBlock(subBuf.data(), frames, sr, p);
+			double subSideSq = 0.0;
+			for (int i = frames / 2; i < frames; ++i)
+			{
+				const double side = 0.5 * (subBuf[static_cast<size_t>(i)][0] - subBuf[static_cast<size_t>(i)][1]);
+				subSideSq += side * side;
+			}
+			const double subSideRms = std::sqrt(subSideSq / static_cast<double>(frames / 2));
+			QVERIFY2(subSideRms < 0.02, qPrintable(QStringLiteral("Mono-Sub leaked 60 Hz side: %1").arg(subSideRms)));
+
+			// Out-of-phase 3000 Hz (High-Mid) -> must remain full stereo!
+			dsp.reset();
+			std::vector<SampleFrame> hiBuf(frames);
+			for (int i = 0; i < frames; ++i)
+			{
+				const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * 3000.0f * i / static_cast<float>(sr));
+				hiBuf[static_cast<size_t>(i)] = SampleFrame{s, -s};
+			}
+			dsp.processBlock(hiBuf.data(), frames, sr, p);
+			double hiSideSq = 0.0;
+			for (int i = frames / 2; i < frames; ++i)
+			{
+				const double side = 0.5 * (hiBuf[static_cast<size_t>(i)][0] - hiBuf[static_cast<size_t>(i)][1]);
+				hiSideSq += side * side;
+			}
+			const double hiSideRms = std::sqrt(hiSideSq / static_cast<double>(frames / 2));
+			QVERIFY2(hiSideRms > 0.30, qPrintable(QStringLiteral("High-Mid side lost: %1").arg(hiSideRms)));
+
+			// Band Solo on Sub (band 0) attenuates 3000 Hz by > 30 dB
+			dsp.reset();
+			p.bandWidth = {100.0f, 100.0f, 100.0f, 100.0f};
+			p.bandSolo = {true, false, false, false};
+			for (int i = 0; i < frames; ++i)
+			{
+				const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * 3000.0f * i / static_cast<float>(sr));
+				hiBuf[static_cast<size_t>(i)] = SampleFrame{s, s};
+			}
+			dsp.processBlock(hiBuf.data(), frames, sr, p);
+			double soloLeak = 0.0;
+			for (int i = frames / 2; i < frames; ++i)
+			{
+				soloLeak = std::max(soloLeak, static_cast<double>(std::abs(hiBuf[static_cast<size_t>(i)][0])));
+			}
+			QVERIFY2(soloLeak < 0.01, qPrintable(QStringLiteral("Sub Solo leaked 3000 Hz: %1").arg(soloLeak)));
+		}
+
+		// 3. Spectral Stereoizer: 100% Mono-Compatible Widening
+		{
+			constexpr int frames = 8192;
+			StereoStageDsp refDsp;
+			StereoStageDsp specDsp;
+			StereoStageDsp::Params refP;
+			StereoStageDsp::Params specP;
+			specP.stereoizerMode = StereoizerMode::Spectral;
+			specP.stereoizerAmount = 100.0f;
+			specP.stereoizerTone = 60.0f;
+
+			std::vector<SampleFrame> refBuf(frames);
+			std::vector<SampleFrame> specBuf(frames);
+			for (int i = 0; i < frames; ++i)
+			{
+				const float t = static_cast<float>(i) / static_cast<float>(sr);
+				const float s = 0.25f * std::sin(2.0f * std::numbers::pi_v<float> * 440.0f * t)
+					+ 0.20f * std::sin(2.0f * std::numbers::pi_v<float> * 1320.0f * t)
+					+ 0.15f * std::sin(2.0f * std::numbers::pi_v<float> * 3500.0f * t);
+				refBuf[static_cast<size_t>(i)] = SampleFrame{s, s};
+				specBuf[static_cast<size_t>(i)] = SampleFrame{s, s};
+			}
+			refDsp.processBlock(refBuf.data(), frames, sr, refP);
+			specDsp.processBlock(specBuf.data(), frames, sr, specP);
+
+			double maxMonoDiff = 0.0;
+			double sideSq = 0.0;
+			double midSq = 0.0;
+			for (int i = 2048; i < frames; ++i)
+			{
+				const double refMid = 0.5 * (refBuf[static_cast<size_t>(i)][0] + refBuf[static_cast<size_t>(i)][1]);
+				const double specMid = 0.5 * (specBuf[static_cast<size_t>(i)][0] + specBuf[static_cast<size_t>(i)][1]);
+				const double specSide = 0.5 * (specBuf[static_cast<size_t>(i)][0] - specBuf[static_cast<size_t>(i)][1]);
+				maxMonoDiff = std::max(maxMonoDiff, std::abs(specMid - refMid));
+				midSq += specMid * specMid;
+				sideSq += specSide * specSide;
+			}
+			QVERIFY2(maxMonoDiff < 1e-4, qPrintable(QStringLiteral("Spectral stereoizer altered mono sum by %1").arg(maxMonoDiff)));
+			QVERIFY2(std::sqrt(sideSq) > std::sqrt(midSq) * 0.20,
+				qPrintable(QStringLiteral("Spectral stereoizer side too weak: side=%1 mid=%2").arg(std::sqrt(sideSq)).arg(std::sqrt(midSq))));
+		}
+
+		// 4. Micro-Pitch Stereoizer (H3000 / MicroShift style)
+		{
+			constexpr int frames = 12000;
+			StereoStageDsp dsp;
+			StereoStageDsp::Params p;
+			p.stereoizerMode = StereoizerMode::MicroPitch;
+			p.stereoizerAmount = 75.0f;
+			p.stereoizerTone = 60.0f;
+
+			std::vector<SampleFrame> buf(frames);
+			for (int i = 0; i < frames; ++i)
+			{
+				const float s = 0.45f * std::sin(2.0f * std::numbers::pi_v<float> * 550.0f * i / static_cast<float>(sr));
+				buf[static_cast<size_t>(i)] = SampleFrame{s, s};
+			}
+			dsp.processBlock(buf.data(), frames, sr, p);
+
+			double sideSq = 0.0;
+			double midSq = 0.0;
+			for (int i = 4096; i < frames; ++i)
+			{
+				QVERIFY(std::isfinite(buf[static_cast<size_t>(i)][0]) && std::isfinite(buf[static_cast<size_t>(i)][1]));
+				const double m = 0.5 * (buf[static_cast<size_t>(i)][0] + buf[static_cast<size_t>(i)][1]);
+				const double sd = 0.5 * (buf[static_cast<size_t>(i)][0] - buf[static_cast<size_t>(i)][1]);
+				midSq += m * m;
+				sideSq += sd * sd;
+			}
+			QVERIFY2(std::sqrt(sideSq) > std::sqrt(midSq) * 0.12,
+				qPrintable(QStringLiteral("MicroPitch side too weak: side=%1 mid=%2").arg(std::sqrt(sideSq)).arg(std::sqrt(midSq))));
+		}
+
+		// 5. Transient-Safe Sustain Widener: preserves punch during attack, widens sustain tail
+		{
+			constexpr int frames = 16000;
+			StereoStageDsp dsp;
+			StereoStageDsp::Params p;
+			p.stereoizerMode = StereoizerMode::Sustain;
+			p.stereoizerAmount = 100.0f;
+			p.stereoizerTone = 85.0f;
+
+			// Quiet silence -> sharp loud percussive burst (samples 4000..4480) -> steady sustain tail (4800..15000)
+			std::vector<SampleFrame> buf(frames, SampleFrame{0.0f, 0.0f});
+			for (int i = 4000; i < frames; ++i)
+			{
+				const float env = (i < 4350) ? 0.90f : 0.25f;
+				const float s = env * std::sin(2.0f * std::numbers::pi_v<float> * 600.0f * i / static_cast<float>(sr));
+				buf[static_cast<size_t>(i)] = SampleFrame{s, s};
+			}
+			dsp.processBlock(buf.data(), frames, sr, p);
+			QVERIFY2(dsp.transientActivity() > 0.25f,
+				qPrintable(QStringLiteral("Expected transient detector trigger, got %1").arg(dsp.transientActivity())));
+
+			auto sideToMidRatio = [&](int a, int b) {
+				double m2 = 0.0, s2 = 0.0;
+				for (int i = a; i < b; ++i)
+				{
+					const double m = 0.5 * (buf[static_cast<size_t>(i)][0] + buf[static_cast<size_t>(i)][1]);
+					const double sd = 0.5 * (buf[static_cast<size_t>(i)][0] - buf[static_cast<size_t>(i)][1]);
+					m2 += m * m;
+					s2 += sd * sd;
+				}
+				return std::sqrt(s2 / std::max(m2, 1e-12));
+			};
+			const double attackRatio = sideToMidRatio(4060, 4340);
+			const double sustainRatio = sideToMidRatio(9000, 15000);
+			QVERIFY2(sustainRatio > attackRatio * 1.4,
+				qPrintable(QStringLiteral("Sustain widener failed to protect attack: attackRatio=%1 sustainRatio=%2")
+					.arg(attackRatio).arg(sustainRatio)));
+		}
+
+		// 6. 2D Psychoacoustic Stage Panner: ILD + Head-Shadow LPF + Depth Early Reflections
+		{
+			constexpr int frames = 8192;
+			StereoStageDsp dsp;
+			StereoStageDsp::Params p;
+			p.stageX = 100.0f; // Hard Right -> Left ear gets ITD delay + ILD attenuation + Head-Shadow LPF
+			p.stageDepth = 0.0f;
+
+			// Prime smoothing with 8 kHz high-frequency tone
+			std::vector<SampleFrame> hiBuf(frames);
+			for (int i = 0; i < frames; ++i)
+			{
+				const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * 8000.0f * i / static_cast<float>(sr));
+				hiBuf[static_cast<size_t>(i)] = SampleFrame{s, s};
+			}
+			dsp.processBlock(hiBuf.data(), frames, sr, p);
+			double hiL = 0.0, hiR = 0.0;
+			for (int i = 4096; i < frames; ++i)
+			{
+				hiL += hiBuf[static_cast<size_t>(i)][0] * hiBuf[static_cast<size_t>(i)][0];
+				hiR += hiBuf[static_cast<size_t>(i)][1] * hiBuf[static_cast<size_t>(i)][1];
+			}
+			const double hiFarRatio = std::sqrt(hiL / std::max(hiR, 1e-12));
+
+			// Compare against 200 Hz low-frequency tone: head shadow must attenuate 8 kHz far ear MORE than 200 Hz!
+			dsp.reset();
+			std::vector<SampleFrame> loBuf(frames);
+			for (int i = 0; i < frames; ++i)
+			{
+				const float s = 0.5f * std::sin(2.0f * std::numbers::pi_v<float> * 200.0f * i / static_cast<float>(sr));
+				loBuf[static_cast<size_t>(i)] = SampleFrame{s, s};
+			}
+			dsp.processBlock(loBuf.data(), frames, sr, p);
+			double loL = 0.0, loR = 0.0;
+			for (int i = 4096; i < frames; ++i)
+			{
+				loL += loBuf[static_cast<size_t>(i)][0] * loBuf[static_cast<size_t>(i)][0];
+				loR += loBuf[static_cast<size_t>(i)][1] * loBuf[static_cast<size_t>(i)][1];
+			}
+			const double loFarRatio = std::sqrt(loL / std::max(loR, 1e-12));
+			QVERIFY2(hiFarRatio < loFarRatio * 0.65,
+				qPrintable(QStringLiteral("Head-shadow LPF not attenuating far ear highs: hiRatio=%1 loRatio=%2")
+					.arg(hiFarRatio).arg(loFarRatio)));
+
+			// Depth early reflections: impulse at sample 2000 should produce reflection tail between 2200..3600
+			dsp.reset();
+			p.stageX = 0.0f;
+			p.stageDepth = 85.0f;
+			std::vector<SampleFrame> impBuf(4096, SampleFrame{0.0f, 0.0f});
+			impBuf[2000] = SampleFrame{1.0f, 1.0f};
+			dsp.processBlock(impBuf.data(), 4096, sr, p);
+			double erEnergy = 0.0;
+			for (int i = 2200; i < 3600; ++i)
+			{
+				erEnergy += impBuf[static_cast<size_t>(i)][0] * impBuf[static_cast<size_t>(i)][0]
+					+ impBuf[static_cast<size_t>(i)][1] * impBuf[static_cast<size_t>(i)][1];
+			}
+			QVERIFY2(erEnergy > 1e-3, qPrintable(QStringLiteral("Stage Depth produced no early reflections: %1").arg(erEnergy)));
+		}
+
+		// 7. Plugin discovery, instantiation, XML save/restore & vectorscope telemetry
+		{
+			std::unique_ptr<Effect> fx(Effect::instantiate("stereostage", nullptr, nullptr));
+			QVERIFY2(fx != nullptr, "Failed to instantiate stereostage plugin");
+			QVERIFY(fx->controls() != nullptr);
+
+			QDomDocument doc;
+			QDomElement root = doc.createElement("stereostagecontrols");
+			root.setAttribute("stereoizer_mode", "1");
+			root.setAttribute("stereoizer_amount", "75");
+			root.setAttribute("width0", "0");
+			root.setAttribute("width3", "155");
+			root.setAttribute("stage_x", "-45");
+			root.setAttribute("stage_depth", "40");
+			fx->controls()->restoreState(root);
+
+			QDomElement savedParent = doc.createElement("wrapper");
+			const QDomElement saved = fx->controls()->saveState(doc, savedParent);
+			QCOMPARE(saved.attribute("stereoizer_mode"), QStringLiteral("1"));
+			QCOMPARE(saved.attribute("width0"), QStringLiteral("0"));
+			QCOMPARE(saved.attribute("width3"), QStringLiteral("155"));
+			QCOMPARE(saved.attribute("stage_x"), QStringLiteral("-45"));
+			QCOMPARE(saved.attribute("stage_depth"), QStringLiteral("40"));
+
+			AudioBuffer ab(512, 2);
+			ab.allocateInterleavedBuffer();
+			auto sf = ab.interleavedBuffer().asSampleFrames();
+			for (f_cnt_t i = 0; i < 512; ++i)
+			{
+				const float s = 0.4f * std::sin(2.0f * std::numbers::pi_v<float> * 440.0f * i / static_cast<float>(sr));
+				sf[i] = SampleFrame{s, s};
+			}
+			toPlanar(ab.interleavedBuffer(), ab.groupBuffers(0));
+			ab.updateAllSilenceFlags();
+			fx->processAudioBuffer(ab);
+			auto outSf = ab.interleavedBuffer().asSampleFrames();
+			for (f_cnt_t i = 0; i < 512; ++i)
+			{
+				QVERIFY(std::isfinite(outSf[i][0]) && std::isfinite(outSf[i][1]));
+			}
 		}
 	}
 };

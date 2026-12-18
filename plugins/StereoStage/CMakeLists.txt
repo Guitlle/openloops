@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(stereostage
+	StereoStageDsp.h
+	StereoStageControls.cpp
+	StereoStageEffect.cpp
+	StereoStageView.cpp
+	MOCFILES
+	StereoStageControls.h
+	StereoStageView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

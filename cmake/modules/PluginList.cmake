@@ -51,6 +51,7 @@ SET(LMMS_PLUGIN_LIST
 	SlewDistortion
 	SoftClipper
 	SpectrumAnalyzer
+	StereoStage
 	StereoUtility
 	TransientShaper
 	Tuner

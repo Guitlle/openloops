@@ -106,6 +106,7 @@ private slots:
 	{
 		qputenv("OPENLOOPS_DISABLE_RPC", "1");
 		QDir::addSearchPath("plugins", QCoreApplication::applicationDirPath() + "/../plugins");
+		QDir::addSearchPath("artwork", QStringLiteral(QT_TESTCASE_SOURCEDIR) + QStringLiteral("/../data/themes/default"));
 		ConfigManager::inst()->setValue("app", "configured", "1");
 		ConfigManager::inst()->setValue("audioengine", "audiodev", "Dummy (no sound output)");
 		Engine::init(true);
@@ -589,6 +590,59 @@ private slots:
 		QVERIFY(view != nullptr);
 		const QPixmap shot = view->grab();
 		QVERIFY(!shot.isNull() && shot.width() == 400 && shot.height() == 286);
+	}
+
+	void testStereoStageGuiAndLiveTelemetry()
+	{
+		std::unique_ptr<Effect> stage(Effect::instantiate(QStringLiteral("stereostage"), nullptr, nullptr));
+		QVERIFY(stage != nullptr);
+		stage->wetDryModel()->setValue(1.0f);
+
+		// Configure a rich modern mastering/widening scene
+		setControlAttrs(stage.get(), {
+			{QStringLiteral("stereoizer_mode"), QStringLiteral("1")},
+			{QStringLiteral("stereoizer_amount"), QStringLiteral("68")},
+			{QStringLiteral("stereoizer_tone"), QStringLiteral("60")},
+			{QStringLiteral("xover1"), QStringLiteral("140")},
+			{QStringLiteral("xover2"), QStringLiteral("1250")},
+			{QStringLiteral("xover3"), QStringLiteral("6200")},
+			{QStringLiteral("width0"), QStringLiteral("0")},
+			{QStringLiteral("width1"), QStringLiteral("92")},
+			{QStringLiteral("width2"), QStringLiteral("134")},
+			{QStringLiteral("width3"), QStringLiteral("158")},
+			{QStringLiteral("pan2"), QStringLiteral("12")},
+			{QStringLiteral("stage_x"), QStringLiteral("-28")},
+			{QStringLiteral("stage_depth"), QStringLiteral("32")}
+		});
+
+		// Pump rich broadband stereo audio so vectorscope & band meters light up
+		const float sr = static_cast<float>(Engine::audioEngine()->outputSampleRate());
+		std::vector<SampleFrame> buf(4096);
+		for (size_t i = 0; i < buf.size(); ++i)
+		{
+			const float t = static_cast<float>(i) / sr;
+			const float sub = 0.30f * std::sin(2.0f * std::numbers::pi_v<float> * 75.0f * t);
+			const float lmL = 0.24f * std::sin(2.0f * std::numbers::pi_v<float> * 420.0f * t);
+			const float lmR = 0.24f * std::sin(2.0f * std::numbers::pi_v<float> * 423.0f * t + 0.4f);
+			const float hmL = 0.20f * std::sin(2.0f * std::numbers::pi_v<float> * 2600.0f * t);
+			const float hmR = 0.20f * std::sin(2.0f * std::numbers::pi_v<float> * 2607.0f * t + 1.1f);
+			const float air = 0.14f * std::sin(2.0f * std::numbers::pi_v<float> * 8800.0f * t);
+			buf[i] = SampleFrame{sub + lmL + hmL + air, sub + lmR + hmR - air * 0.6f};
+		}
+		processStereo(stage.get(), buf);
+
+		std::unique_ptr<gui::EffectControlDialog> view(stage->controls()->createView());
+		QVERIFY(view != nullptr);
+		view->show();
+		QTest::qWait(80); // Allow telemetry timer tick to paint live vectorscope & meters
+		const QPixmap shot = view->grab();
+		QVERIFY(!shot.isNull() && shot.width() == 760 && shot.height() == 426);
+
+		const QByteArray savePath = qgetenv("STEREOSTAGE_SAVE_PREVIEW_PATH");
+		if (!savePath.isEmpty())
+		{
+			QVERIFY(shot.save(QString::fromUtf8(savePath)));
+		}
 	}
 };
 
