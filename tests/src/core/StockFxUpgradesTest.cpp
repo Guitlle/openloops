@@ -32,6 +32,7 @@
 #include "Engine.h"
 #include "PluginFactory.h"
 #include "SampleFrame.h"
+#include "Song.h"
 
 using namespace lmms;
 
@@ -128,6 +129,7 @@ private slots:
 		QVERIFY(std::abs(fx->wetLevel() - 0.32f) < 0.02f);
 		fx->wetDryModel()->setValue(1.0f);
 		setControlAttrs(fx.get(), {
+			{QStringLiteral("SyncEnabled"), QStringLiteral("0")},
 			{QStringLiteral("DelayTimeSamples_syncmode"), QStringLiteral("0")},
 			{QStringLiteral("DelayTimeSamples"), QStringLiteral("0.02")},
 			{QStringLiteral("FeebackAmount"), QStringLiteral("0.7")},
@@ -158,6 +160,7 @@ private slots:
 			if (!d) { return -1.0; }
 			d->wetDryModel()->setValue(1.0f);
 			setControlAttrs(d.get(), {
+				{QStringLiteral("SyncEnabled"), QStringLiteral("0")},
 				{QStringLiteral("DelayTimeSamples_syncmode"), QStringLiteral("0")},
 				{QStringLiteral("DelayTimeSamples"), QStringLiteral("0.02")},
 				{QStringLiteral("FeebackAmount"), QStringLiteral("0.8")},
@@ -185,6 +188,7 @@ private slots:
 			if (!d) { return -1.0; }
 			d->wetDryModel()->setValue(1.0f);
 			setControlAttrs(d.get(), {
+				{QStringLiteral("SyncEnabled"), QStringLiteral("0")},
 				{QStringLiteral("DelayTimeSamples_syncmode"), QStringLiteral("0")},
 				{QStringLiteral("DelayTimeSamples"), QStringLiteral("0.02")},
 				{QStringLiteral("FeebackAmount"), QStringLiteral("0.5")},
@@ -200,11 +204,70 @@ private slots:
 		const double ducked = runDelayDuck(QStringLiteral("1"));
 		QVERIFY2(ducked < unducked * 0.25, "Input ducking should strongly reduce wet delay while dry signal is loud");
 
-		// 4. Headless GUI smoke test
+		// 4. Dual L/R independent delay times (L=20 ms, R=40 ms) & Stereo Width (0% -> mono sum)
+		{
+			std::unique_ptr<Effect> dual(Effect::instantiate(QStringLiteral("delay"), nullptr, nullptr));
+			QVERIFY(dual != nullptr);
+			dual->wetDryModel()->setValue(1.0f);
+			setControlAttrs(dual.get(), {
+				{QStringLiteral("RoutingMode"), QStringLiteral("1")}, // Dual L/R
+				{QStringLiteral("SyncEnabled"), QStringLiteral("0")},
+				{QStringLiteral("DelayTimeSamples"), QStringLiteral("0.02")},
+				{QStringLiteral("DelayTimeR"), QStringLiteral("0.04")},
+				{QStringLiteral("FeebackAmount"), QStringLiteral("0.0")},
+				{QStringLiteral("HpFreq"), QStringLiteral("20")},
+				{QStringLiteral("LpFreq"), QStringLiteral("20000")},
+				{QStringLiteral("Ducking"), QStringLiteral("0")},
+				{QStringLiteral("Width"), QStringLiteral("100")}
+			});
+			std::vector<SampleFrame> b(tapSamples * 3 + 128, SampleFrame{0.0f, 0.0f});
+			b[0] = SampleFrame{1.0f, 1.0f};
+			processStereo(dual.get(), b);
+			QVERIFY2(std::abs(b[tapSamples][0]) > 0.8f && std::abs(b[tapSamples][1]) < 0.01f,
+				"Dual L/R should fire Left tap at 20 ms only");
+			QVERIFY2(std::abs(b[tapSamples * 2][1]) > 0.8f && std::abs(b[tapSamples * 2][0]) < 0.01f,
+				"Dual L/R should fire Right tap at 40 ms only");
+		}
+
+		// 5. BPM-Synced Dotted 1/8 (1/8D @ 120 BPM = 375 ms) + Tape & BBD character stability
+		{
+			for (int charMode : {1, 2})
+			{
+				std::unique_ptr<Effect> td(Effect::instantiate(QStringLiteral("delay"), nullptr, nullptr));
+				QVERIFY(td != nullptr);
+				td->wetDryModel()->setValue(1.0f);
+				setControlAttrs(td.get(), {
+					{QStringLiteral("RoutingMode"), QStringLiteral("2")},
+					{QStringLiteral("CharMode"), QString::number(charMode)},
+					{QStringLiteral("SyncEnabled"), QStringLiteral("1")},
+					{QStringLiteral("SyncDivL"), QStringLiteral("7")}, // 1/8D
+					{QStringLiteral("FeebackAmount"), QStringLiteral("0.55")},
+					{QStringLiteral("ModDepth"), QStringLiteral("25")},
+					{QStringLiteral("Drive"), QStringLiteral("40")},
+					{QStringLiteral("Width"), QStringLiteral("85")},
+					{QStringLiteral("Ducking"), QStringLiteral("0")}
+				});
+				const float bpm = Engine::getSong() ? static_cast<float>(Engine::getSong()->getTempo()) : 140.0f;
+				const size_t dottedSamples = static_cast<size_t>(std::round(0.75f * (60.0f / bpm) * sr));
+				std::vector<SampleFrame> b(dottedSamples + 512, SampleFrame{0.0f, 0.0f});
+				b[0] = SampleFrame{0.9f, 0.9f};
+				processStereo(td.get(), b);
+				double peakAroundTap = 0.0;
+				for (size_t i = dottedSamples - 128; i < dottedSamples + 128; ++i)
+				{
+					QVERIFY(std::isfinite(b[i][0]) && std::isfinite(b[i][1]));
+					peakAroundTap = std::max(peakAroundTap, static_cast<double>(std::abs(b[i][0])));
+				}
+				QVERIFY2(peakAroundTap > 0.4,
+					qPrintable(QStringLiteral("Synced 1/8D tap missing in charMode=%1 (peak=%2)").arg(charMode).arg(peakAroundTap)));
+			}
+		}
+
+		// 6. Headless GUI smoke test (modern dark Qt 6 studio view)
 		std::unique_ptr<gui::EffectControlDialog> view(fx->controls()->createView());
 		QVERIFY(view != nullptr);
 		const QPixmap shot = view->grab();
-		QVERIFY(!shot.isNull() && shot.width() == 300 && shot.height() >= 260);
+		QVERIFY(!shot.isNull() && shot.width() >= 480 && shot.height() >= 320);
 	}
 
 	void testReverbScPreDelayLowCutWidthDuckingAndGui()

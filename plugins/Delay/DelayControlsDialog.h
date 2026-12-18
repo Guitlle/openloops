@@ -1,72 +1,93 @@
 /*
- * delaycontrolsdialog.h - declaration of DelayControlsDialog class.
+ * DelayControlsDialog.h - Modern Dark Qt 6 Studio UI for OpenLoops Studio Delay
  *
  * Copyright (c) 2014 David French <dave/dot/french3/at/googlemail/dot/com>
+ * Copyright (c) 2026 OpenLoops Studio Contributors
  *
- * This file is part of LMMS - https://lmms.io
+ * This file is part of OpenLoops Studio (forked from LMMS).
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public
  * License as published by the Free Software Foundation; either
  * version 2 of the License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
- * General Public License for more details.
- *
- * You should have received a copy of the GNU General Public
- * License along with this program (see COPYING); if not, write to the
- * Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
- * Boston, MA 02110-1301 USA.
- *
  */
 
 #ifndef DELAYCONTROLSDIALOG_H
 #define DELAYCONTROLSDIALOG_H
 
+#include <array>
+
+#include <QPointer>
+#include <QTimer>
+#include <QWidget>
+
 #include "EffectControlDialog.h"
+
+class QComboBox;
+class QLabel;
+class QPushButton;
 
 namespace lmms
 {
 
-
 class DelayControls;
-class FloatModel;
 
 namespace gui
 {
+
+class Knob;
+
+class DelayTapVisualizer : public QWidget
+{
+	Q_OBJECT
+public:
+	explicit DelayTapVisualizer(DelayControls* controls, QWidget* parent = nullptr);
+
+protected:
+	void paintEvent(QPaintEvent* event) override;
+	void mousePressEvent(QMouseEvent* event) override;
+	void mouseMoveEvent(QMouseEvent* event) override;
+	void mouseReleaseEvent(QMouseEvent* event) override;
+
+private:
+	void handleDrag(const QPointF& pt);
+
+	QPointer<DelayControls> m_controls;
+	bool m_dragging = false;
+};
 
 class DelayControlsDialog : public EffectControlDialog
 {
 	Q_OBJECT
 public:
-	DelayControlsDialog( DelayControls* controls );
-	~DelayControlsDialog() override = default;
-};
+	explicit DelayControlsDialog(DelayControls* controls);
+	~DelayControlsDialog() override;
 
-class XyPad : public QWidget
-{
-	Q_OBJECT
-public:
-	XyPad( QWidget *parent = 0, FloatModel *xModel = 0, FloatModel *yModel = 0 );
-	~XyPad() override = default;
+	QSize sizeHint() const override { return QSize(486, 332); }
+	QSize minimumSizeHint() const override { return QSize(486, 332); }
 
-protected:
-	void paintEvent ( QPaintEvent * event ) override;
-	void mousePressEvent(QMouseEvent * event ) override;
-	void mouseReleaseEvent(QMouseEvent * event) override;
-	void mouseMoveEvent(QMouseEvent * event) override;
+private slots:
+	void syncFromModels();
 
 private:
-	FloatModel *m_xModel;
-	FloatModel *m_yModel;
-	bool m_acceptInput;
+	QPointer<DelayControls> m_controls;
+
+	QComboBox* m_presetCombo = nullptr;
+	QComboBox* m_charCombo = nullptr;
+	std::array<QPushButton*, 3> m_routingBtns{};
+	QPushButton* m_syncBtn = nullptr;
+
+	QComboBox* m_divLCombo = nullptr;
+	QComboBox* m_divRCombo = nullptr;
+	Knob* m_timeLKnob = nullptr;
+	Knob* m_timeRKnob = nullptr;
+	QLabel* m_rightLbl = nullptr;
+
+	DelayTapVisualizer* m_visualizer = nullptr;
+	QTimer m_timer;
 };
 
-
 } // namespace gui
-
 } // namespace lmms
 
 #endif // DELAYCONTROLSDIALOG_H
