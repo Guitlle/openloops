@@ -3587,6 +3587,7 @@ void LoopDeckEngine::finalizeAudioRecordingRT(LoopSlot& slot, double bpm, sample
 	commit.targetCycleFrames = targetCycleFrames;
 	commit.sampleRate = sr > 0 ? sr : 48000;
 	commit.bpmAtRecord = bpm;
+	commit.recStartMasterBeat = slot.recStartMasterBeat;
 	commit.samples.assign(slot.recAudioBuf.begin(), slot.recAudioBuf.begin() + static_cast<std::ptrdiff_t>(framesToKeep));
 
 	{
@@ -3631,6 +3632,7 @@ void LoopDeckEngine::finalizeMidiRecordingRT(LoopSlot& slot, double bpm) noexcep
 	commit.detectTempo = detectTempo;
 	commit.recordedBeats = recordedBeats;
 	commit.recordedSeconds = slot.recElapsedSeconds;
+	commit.recStartMasterBeat = slot.recStartMasterBeat;
 	commit.notes = std::move(slot.recFinishedNotes);
 	slot.recFinishedNotes.clear();
 
@@ -3702,9 +3704,26 @@ void LoopDeckEngine::applyPendingActionRT(LoopSlot& slot, double nowBeat, double
 		case LoopPendingAction::Unmute:
 			if (slot.state == LoopTransportState::Stopped)
 			{
-				slot.phaseBeats = 0.0;
-				slot.prevPhaseBeats = 0.0;
-				slot.audioReadPos = 0.0;
+				const bool anyOtherActive = std::any_of(m_slots.begin(), m_slots.end(), [&](const auto& other) {
+					if (!other || other.get() == &slot) { return false; }
+					return other->state == LoopTransportState::Playing
+						|| other->state == LoopTransportState::Overdubbing
+						|| other->state == LoopTransportState::Recording
+						|| other->state == LoopTransportState::Muted;
+				});
+				if (anyOtherActive)
+				{
+					// Phase-lock newly launched loop to master clock (honoring its saved phaseOffsetBeats)
+					syncSlotPhaseToMasterLocked(slot, nowBeat);
+				}
+				else
+				{
+					// Launching first loop from silence: start cleanly at Bar 1
+					m_masterBeat.store(0.0, std::memory_order_relaxed);
+					slot.phaseBeats = 0.0;
+					slot.prevPhaseBeats = 0.0;
+					slot.audioReadPos = 0.0;
+				}
 			}
 			slot.state = LoopTransportState::Playing;
 			if (m_printingToSong.load(std::memory_order_relaxed) && !slot.printSegmentOpen)
@@ -4618,6 +4637,42 @@ void LoopDeckEngine::processPendingMainThreadEvents()
 		}
 	}
 
+	auto alignInitialRecordedPhase = [this](uint32_t loopId, double recStartMasterBeat) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		LoopSlot* s = findSlotLocked(loopId);
+		if (!s) { return; }
+		const double lenBeats = std::max(kMinLoopBeats, s->cfg.lengthBeats);
+		const double relPhase = wrapPositive(recStartMasterBeat, lenBeats);
+		if (relPhase <= 1e-4 || (lenBeats - relPhase) <= 1e-4)
+		{
+			syncSlotPhaseToMasterLocked(*s, m_masterBeat.load(std::memory_order_relaxed));
+			return;
+		}
+		const bool hasOtherLoops = std::any_of(m_slots.begin(), m_slots.end(), [loopId](const auto& other) {
+			return other && other->cfg.id != loopId
+				&& (!other->audioLayers.empty() || !other->midiLayers.empty() || !other->patternLayers.empty());
+		});
+		const double phaseShift = wrapPositive(-relPhase, lenBeats);
+		if (!hasOtherLoops)
+		{
+			const double shiftedMaster = m_masterBeat.load(std::memory_order_relaxed) + phaseShift;
+			m_masterBeat.store(shiftedMaster, std::memory_order_relaxed);
+			for (auto& ev : m_retroMidiRing)
+			{
+				if (ev.beat > 0.0 || ev.key != 0) { ev.beat += phaseShift; }
+			}
+			s->cfg.phaseOffsetBeats = 0.0;
+			s->telPhaseOffsetFrac.store(0.0f, std::memory_order_relaxed);
+			syncSlotPhaseToMasterLocked(*s, shiftedMaster);
+		}
+		else
+		{
+			s->cfg.phaseOffsetBeats = phaseShift;
+			s->telPhaseOffsetFrac.store(static_cast<float>(phaseShift / lenBeats), std::memory_order_relaxed);
+			syncSlotPhaseToMasterLocked(*s, m_masterBeat.load(std::memory_order_relaxed));
+		}
+	};
+
 	for (auto& ac : audioCommits)
 	{
 		if (ac.detectTempo && !ac.samples.empty() && ac.sampleRate > 0)
@@ -4683,6 +4738,10 @@ void LoopDeckEngine::processPendingMainThreadEvents()
 		}
 
 		addAudioLayerDirect(ac.loopId, std::move(ac.samples), ac.sampleRate, QString(), true);
+		if (ac.isInitialLoop)
+		{
+			alignInitialRecordedPhase(ac.loopId, ac.recStartMasterBeat);
+		}
 
 		// Release temporary 3-minute recording buffer once finished so idle loops hold 0 MB
 		{
@@ -4737,6 +4796,10 @@ void LoopDeckEngine::processPendingMainThreadEvents()
 			}
 		}
 		addMidiLayerDirect(mc.loopId, std::move(mc.notes), QString());
+		if (mc.isInitialLoop)
+		{
+			alignInitialRecordedPhase(mc.loopId, mc.recStartMasterBeat);
+		}
 	}
 }
 
@@ -5458,9 +5521,7 @@ void LoopDeckEngine::applyStateLocked(const LoopDeckState& st, double nowBeat) n
 		{
 			if (s->state == LoopTransportState::Stopped)
 			{
-				s->phaseBeats = 0.0;
-				s->prevPhaseBeats = 0.0;
-				s->audioReadPos = 0.0;
+				syncSlotPhaseToMasterLocked(*s, nowBeat);
 			}
 			s->state = LoopTransportState::Playing;
 			if (m_printingToSong.load(std::memory_order_relaxed) && !s->printSegmentOpen)

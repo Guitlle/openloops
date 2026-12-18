@@ -2551,6 +2551,78 @@ private slots:
 		deck->clearAll();
 		delete patInst;
 	}
+
+	void testRelativeRecordingPhasePersistenceAndIndividualLoopLaunchSync()
+	{
+		AudioEngine* ae = Engine::audioEngine();
+		Song* song = Engine::getSong();
+		LoopDeckEngine* deck = ae ? ae->loopDeck() : nullptr;
+		QVERIFY(ae && song && deck);
+
+		auto* dev = ae->audioDev();
+		if (dev) { dev->stopProcessing(); }
+		deck->clearAll();
+		deck->setDeckOpen(true);
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+		deck->setCaptureMode(LoopCaptureMode::Live);
+		song->setTempo(120);
+
+		auto* inst = new InstrumentTrack(song);
+		song->addTrack(inst);
+
+		const sample_rate_t sr = ae->outputSampleRate() > 0 ? ae->outputSampleRate() : 44100;
+		const f_cnt_t block = ae->framesPerPeriod() > 0 ? ae->framesPerPeriod() : 256;
+		auto advanceBeats = [&](double targetDelta) {
+			const double startB = deck->masterBeat();
+			while (deck->masterBeat() - startB < targetDelta)
+			{
+				deck->processMidiBlockRT(block, 120.0, sr);
+			}
+		};
+
+		// Loop 1: 8-beat loop starting at beat 0
+		const uint32_t l1 = deck->addLoop(LoopKind::Midi, QStringLiteral("L1"), 8.0, 0, inst);
+		QVERIFY(deck->addMidiLayerDirect(l1, {MidiLoopNote{0.0, 0.25, 60, 100}}, QStringLiteral("Base")) != 0);
+		deck->playAllLoops();
+
+		// Advance Loop 1 to beat 4.0 (Bar 2), then live-record Loop 2 (8 beats)
+		advanceBeats(4.0);
+		const uint32_t l2 = deck->addLoop(LoopKind::Midi, QStringLiteral("L2"), 8.0, 0, inst);
+		LoopSlotConfig l2InitCfg;
+		QVERIFY(deck->getLoopConfig(l2, l2InitCfg));
+		l2InitCfg.autoLength = false;
+		QVERIFY(deck->updateLoopConfig(l2, l2InitCfg));
+
+		QVERIFY(deck->triggerPrimaryAction(l2)); // Empty -> Recording at masterBeat ~4.0
+		deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOn, 0, 64, 100, nullptr, MidiEvent::Source::External));
+		advanceBeats(0.5);
+		deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOff, 0, 64, 0, nullptr, MidiEvent::Source::External));
+		advanceBeats(7.5);
+		QVERIFY(deck->triggerPrimaryAction(l2)); // Recording -> Playing
+		deck->processPendingMainThreadEvents();
+
+		LoopSlotConfig l2After;
+		QVERIFY(deck->getLoopConfig(l2, l2After));
+		QVERIFY2(std::abs(l2After.phaseOffsetBeats - 4.0) < 0.25,
+			qPrintable(QStringLiteral("Expected Loop 2 phaseOffsetBeats ~4.0, got %1").arg(l2After.phaseOffsetBeats)));
+
+		// Stop all loops (like reopening a project), then launch Loop 1 from silence -> starts at Bar 1 (0)
+		deck->stopAllLoops();
+		QVERIFY(deck->triggerPrimaryAction(l1));
+		QVERIFY(deck->telemetry(l1).phase < 0.05f);
+
+		// Advance 2 beats (25% of 8 beats), then click Loop 2 individually -> must sync to master phase (~0.25)!
+		advanceBeats(2.0);
+		QVERIFY(deck->triggerPrimaryAction(l2));
+		const float l2Phase = deck->telemetry(l2).phase;
+		QVERIFY2(std::abs(l2Phase - 0.25f) < 0.06f,
+			qPrintable(QStringLiteral("Expected individually launched Loop 2 to sync to master phase ~0.25, got %1").arg(l2Phase)));
+
+		if (dev) { dev->startProcessing(); }
+		deck->clearAll();
+		song->removeTrack(inst);
+		delete inst;
+	}
 };
 
 QTEST_MAIN(LoopDeckTest)

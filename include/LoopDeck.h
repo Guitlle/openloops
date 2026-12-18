@@ -592,6 +592,7 @@ private:
 		size_t targetCycleFrames = 0;
 		sample_rate_t sampleRate = 48000;
 		double bpmAtRecord = 120.0;
+		double recStartMasterBeat = 0.0;
 		std::vector<SampleFrame> samples;
 	};
 
@@ -602,6 +603,7 @@ private:
 		bool detectTempo = false;
 		double recordedBeats = 4.0;
 		double recordedSeconds = 2.0;
+		double recStartMasterBeat = 0.0;
 		std::vector<MidiLoopNote> notes;
 	};
 
