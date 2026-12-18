@@ -59,6 +59,12 @@ public:
 		const QString& outSfzPath,
 		QString* errorOut = nullptr);
 
+	//! Decode a single audio file (WAV/FLAC/OGG/AIFF) into a compact int16 stereo buffer + embedded loop markers.
+	static std::shared_ptr<const MultiSamplerSample> decodeSampleFile(const QString& absFilePath);
+
+	//! Detect a MIDI key hint from a sample filename (e.g. "Piano_C4.wav" -> 60, "Kick.wav" -> 36, else -1).
+	static int detectSampleKeyHint(const QString& filePath, bool* outIsDrumHint = nullptr);
+
 	//! Convert SFZ note name ("c4", "F#2", "Bb3", "60") to MIDI note 0..127 (or -1 if invalid).
 	static int parseMidiNote(const QString& token);
 	static QString formatMidiNote(int midiNote);

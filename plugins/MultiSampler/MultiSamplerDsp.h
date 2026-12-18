@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <numbers>
 #include <string>
 #include <vector>
@@ -142,7 +143,7 @@ struct MultiSamplerRegion
 
 struct MultiSamplerPatch
 {
-	std::vector<MultiSamplerSample> samples;
+	std::vector<std::shared_ptr<const MultiSamplerSample>> samples;
 	std::vector<MultiSamplerRegion> regions;
 	std::array<uint32_t, 129> keyRegionOffsets{};
 	std::vector<int> keyRegionIndices;
@@ -153,6 +154,41 @@ struct MultiSamplerPatch
 	bool isDrumKit = false;
 	bool hasExplicitCc4 = false;
 	std::string name;
+
+	int findKeyForPiece(DrumPiece piece, int preferredKey) const noexcept
+	{
+		const uint8_t target = static_cast<uint8_t>(piece);
+		// 1. Prefer the standard GM key if this patch actually maps that piece there
+		if (preferredKey >= 0 && preferredKey < 128)
+		{
+			for (const auto& r : regions)
+			{
+				if (r.trigger == SfzTriggerMode::Attack
+					&& r.drumPiece == target
+					&& preferredKey >= r.lokey && preferredKey <= r.hikey)
+				{
+					return preferredKey;
+				}
+			}
+		}
+		// 2. Otherwise pick the best matching attack region classified as this drum piece
+		int fallbackKey = -1;
+		for (const auto& r : regions)
+		{
+			if (r.trigger != SfzTriggerMode::Attack || r.drumPiece != target) { continue; }
+			const int k = std::clamp(r.pitchKeycenter, r.lokey, r.hikey);
+			if (r.sampleIndex >= 0 && r.sampleIndex < static_cast<int>(samples.size()) && samples[static_cast<size_t>(r.sampleIndex)])
+			{
+				const auto& nm = samples[static_cast<size_t>(r.sampleIndex)]->name;
+				// Avoid choosing a choke/edge articulation as primary audition hit if a center hit exists
+				const bool isSecondary = (nm.find("Choke") != std::string::npos || nm.find("choke") != std::string::npos
+					|| nm.find("Edge") != std::string::npos || nm.find("edge") != std::string::npos);
+				if (!isSecondary) { return k; }
+			}
+			if (fallbackKey < 0) { fallbackKey = k; }
+		}
+		return fallbackKey;
+	}
 
 	void buildKeyIndex()
 	{
@@ -739,12 +775,14 @@ public:
 				v.active = false;
 				continue;
 			}
-			const auto& samp = patch->samples[static_cast<size_t>(reg.sampleIndex)];
-			if (samp.numFrames <= 0 || samp.pcm.size() < static_cast<size_t>(samp.numFrames * 2))
+			const auto* sampPtr = patch->samples[static_cast<size_t>(reg.sampleIndex)].get();
+			if (!sampPtr || sampPtr->numFrames <= 0
+				|| sampPtr->pcm.size() < static_cast<size_t>(sampPtr->numFrames * 2))
 			{
 				v.active = false;
 				continue;
 			}
+			const auto& samp = *sampPtr;
 
 			const auto& pm = p.pieceMix[static_cast<size_t>(std::min<int>(v.drumPiece, kNumPieces - 1))];
 			if (patch->isDrumKit && pm.mute)
@@ -778,23 +816,17 @@ public:
 			const float panL = std::cos(panAngle) * std::numbers::sqrt2_v<float>;
 			const float panR = std::sin(panAngle) * std::numbers::sqrt2_v<float>;
 
-			// Loop bounds resolution (maxEnd is exclusive frame count, matching libsndfile loopEnd)
+			// Loop bounds resolution (maxEnd is exclusive frame count, matching libsndfile loopEnd).
+			// Never synthesize a 0..maxEnd loop when loop points are absent — re-looping from frame 0
+			// would repeatedly re-trigger attack transients on instruments like electric pianos.
 			const int maxEnd = (reg.sampleEnd > 0 && reg.sampleEnd <= samp.numFrames)
 				? reg.sampleEnd
 				: samp.numFrames;
 			const int lastValidIdx = std::max(0, maxEnd - 1);
-			int loopS = (reg.loopStart >= 0) ? reg.loopStart : samp.embeddedLoopStart;
-			int loopE = (reg.loopEnd > 0) ? reg.loopEnd : samp.embeddedLoopEnd;
+			const int loopS = (reg.loopStart >= 0) ? reg.loopStart : samp.embeddedLoopStart;
+			const int loopE = (reg.loopEnd > 0) ? reg.loopEnd : samp.embeddedLoopEnd;
 			const bool wantsLoop = (reg.loopMode == SfzLoopMode::LoopContinuous)
 				|| (reg.loopMode == SfzLoopMode::LoopSustain && v.envStage != EnvStage::Release);
-			if (wantsLoop && loopE <= loopS)
-			{
-				if (reg.loopMode == SfzLoopMode::LoopContinuous && maxEnd > 64)
-				{
-					loopS = 0;
-					loopE = maxEnd;
-				}
-			}
 			const bool hasValidLoop = wantsLoop && loopS >= 0 && loopE > loopS + 8 && loopE <= maxEnd;
 
 			// Per-voice ZDF lowpass filter setup

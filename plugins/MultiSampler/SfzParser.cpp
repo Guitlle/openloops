@@ -540,6 +540,24 @@ DrumPiece refineDrumPieceClassification(int midiKey, const QString& sampleRel)
 	{
 		return DrumPiece::Snare;
 	}
+	if (lower.contains(QStringLiteral("crash")) || lower.contains(QStringLiteral("splash"))
+		|| lower.contains(QStringLiteral("china")))
+	{
+		return (midiKey == 52 || midiKey == 57 || midiKey == 58) ? DrumPiece::CrashR : DrumPiece::CrashL;
+	}
+	if (lower.contains(QStringLiteral("ride")))
+	{
+		return DrumPiece::Ride;
+	}
+	if (lower.contains(QStringLiteral("floortom")) || lower.contains(QStringLiteral("floor_tom"))
+		|| lower.contains(QStringLiteral("floor tom")))
+	{
+		return DrumPiece::FloorTom;
+	}
+	if (lower.contains(QStringLiteral("rototom")))
+	{
+		return DrumPiece::Perc;
+	}
 	return classifyDrumPiece(midiKey);
 }
 
@@ -559,32 +577,8 @@ bool loadDecodedSampleIntoPatch(
 		return true;
 	}
 
-	auto decoded = SampleDecoder::decode(absFilePath);
-	if (!decoded || decoded->data.empty()) { return false; }
-
-	MultiSamplerSample samp;
-	samp.numFrames = static_cast<int>(decoded->data.size());
-	samp.sampleRate = (decoded->sampleRate > 0) ? static_cast<double>(decoded->sampleRate) : 44100.0;
-	samp.name = QFileInfo(absFilePath).fileName().toStdString();
-	samp.pcm.resize(static_cast<size_t>(samp.numFrames) * 2);
-
-	for (int i = 0; i < samp.numFrames; ++i)
-	{
-		const float l = std::clamp(decoded->data[static_cast<size_t>(i)][0], -1.0f, 1.0f);
-		const float r = std::clamp(decoded->data[static_cast<size_t>(i)][1], -1.0f, 1.0f);
-		samp.pcm[static_cast<size_t>(i) * 2] = static_cast<int16_t>(std::lround(l * 32767.0f));
-		samp.pcm[static_cast<size_t>(i) * 2 + 1] = static_cast<int16_t>(std::lround(r * 32767.0f));
-	}
-
-	const QString suf = QFileInfo(absFilePath).suffix().toLower();
-	if (suf == QStringLiteral("wav") || suf == QStringLiteral("aiff") || suf == QStringLiteral("aif"))
-	{
-		if (const auto loops = SampleDecoder::readLoopPoints(absFilePath))
-		{
-			samp.embeddedLoopStart = loops->first;
-			samp.embeddedLoopEnd = loops->second;
-		}
-	}
+	auto samp = SfzParser::decodeSampleFile(absFilePath);
+	if (!samp) { return false; }
 
 	outIndex = static_cast<int>(patch.samples.size());
 	patch.samples.push_back(std::move(samp));
@@ -616,6 +610,70 @@ QString resolveFactoryDrumSample(const QString& filename)
 }
 
 } // namespace
+
+std::shared_ptr<const MultiSamplerSample> SfzParser::decodeSampleFile(const QString& absFilePath)
+{
+	auto decoded = SampleDecoder::decode(absFilePath);
+	if (!decoded || decoded->data.empty()) { return nullptr; }
+
+	auto samp = std::make_shared<MultiSamplerSample>();
+	samp->numFrames = static_cast<int>(decoded->data.size());
+	samp->sampleRate = (decoded->sampleRate > 0) ? static_cast<double>(decoded->sampleRate) : 44100.0;
+	samp->name = QFileInfo(absFilePath).fileName().toStdString();
+	samp->pcm.resize(static_cast<size_t>(samp->numFrames) * 2);
+
+	for (int i = 0; i < samp->numFrames; ++i)
+	{
+		const float l = std::clamp(decoded->data[static_cast<size_t>(i)][0], -1.0f, 1.0f);
+		const float r = std::clamp(decoded->data[static_cast<size_t>(i)][1], -1.0f, 1.0f);
+		samp->pcm[static_cast<size_t>(i) * 2] = static_cast<int16_t>(std::lround(l * 32767.0f));
+		samp->pcm[static_cast<size_t>(i) * 2 + 1] = static_cast<int16_t>(std::lround(r * 32767.0f));
+	}
+
+	const QString suf = QFileInfo(absFilePath).suffix().toLower();
+	if (suf == QStringLiteral("wav") || suf == QStringLiteral("flac")
+		|| suf == QStringLiteral("aiff") || suf == QStringLiteral("aif"))
+	{
+		if (const auto loops = SampleDecoder::readLoopPoints(absFilePath))
+		{
+			samp->embeddedLoopStart = loops->first;
+			samp->embeddedLoopEnd = loops->second;
+		}
+	}
+	return samp;
+}
+
+int SfzParser::detectSampleKeyHint(const QString& filePath, bool* outIsDrumHint)
+{
+	if (outIsDrumHint) { *outIsDrumHint = false; }
+	const QString base = QFileInfo(filePath).completeBaseName();
+	static const QRegularExpression kNoteTokenRe(QStringLiteral("(?:^|[ _\\-])([A-Ga-g][#bB]?-?[0-9])(?:$|[ _\\-.])"));
+	const auto nm = kNoteTokenRe.match(base);
+	if (nm.hasMatch())
+	{
+		const int key = parseMidiNote(nm.captured(1));
+		if (key >= 0) { return key; }
+	}
+
+	const QString low = base.toLower();
+	int dk = -1;
+	if (low.contains(QStringLiteral("kick")) || low.contains(QStringLiteral("bassdrum"))) { dk = 36; }
+	else if (low.contains(QStringLiteral("rim")) || low.contains(QStringLiteral("sidestick"))) { dk = 37; }
+	else if (low.contains(QStringLiteral("snare"))) { dk = 38; }
+	else if (low.contains(QStringLiteral("clap"))) { dk = 39; }
+	else if (low.contains(QStringLiteral("open")) && low.contains(QStringLiteral("hat"))) { dk = 46; }
+	else if (low.contains(QStringLiteral("pedal")) && low.contains(QStringLiteral("hat"))) { dk = 44; }
+	else if (low.contains(QStringLiteral("hat")) || low.contains(QStringLiteral("hihat"))) { dk = 42; }
+	else if (low.contains(QStringLiteral("crash"))) { dk = 49; }
+	else if (low.contains(QStringLiteral("ride"))) { dk = 51; }
+	else if (low.contains(QStringLiteral("floor")) && low.contains(QStringLiteral("tom"))) { dk = 41; }
+	else if (low.contains(QStringLiteral("hi")) && low.contains(QStringLiteral("tom"))) { dk = 48; }
+	else if (low.contains(QStringLiteral("tom"))) { dk = 45; }
+	else if (low.contains(QStringLiteral("shaker"))) { dk = 82; }
+
+	if (dk >= 0 && outIsDrumHint) { *outIsDrumHint = true; }
+	return dk;
+}
 
 int SfzParser::parseMidiNote(const QString& token)
 {
@@ -948,6 +1006,52 @@ std::shared_ptr<MultiSamplerPatch> SfzParser::parseText(
 		|| (singleKeyRegions * 10 >= nRegs * 6)
 		|| (oneShotCount * 10 >= nRegs * 7);
 
+	// Non-GM drum kits (e.g., AVL Drumkits) map key 48 to a Hi-Hat swish and put the primary rack tom
+	// on key 45 (12"/14" Tom) with tom 2 / edge on key 47. If no region was classified as HiTom yet,
+	// promote the primary MidTom key (preferring non-edge center hits such as key 45) to HiTom.
+	if (patch->isDrumKit)
+	{
+		bool hasHiTom = false;
+		int bestMidTomKey = -1;
+		bool bestMidTomIsCenter = false;
+		for (const auto& r : patch->regions)
+		{
+			if (r.drumPiece == static_cast<uint8_t>(DrumPiece::HiTom))
+			{
+				hasHiTom = true;
+				break;
+			}
+			if (r.drumPiece == static_cast<uint8_t>(DrumPiece::MidTom))
+			{
+				const int k = r.lokey;
+				bool isCenter = true;
+				if (r.sampleIndex >= 0 && r.sampleIndex < static_cast<int>(patch->samples.size())
+					&& patch->samples[static_cast<size_t>(r.sampleIndex)])
+				{
+					const auto& nm = patch->samples[static_cast<size_t>(r.sampleIndex)]->name;
+					isCenter = (nm.find("Edge") == std::string::npos && nm.find("edge") == std::string::npos
+						&& nm.find("Tom2") == std::string::npos && nm.find("tom2") == std::string::npos);
+				}
+				if (bestMidTomKey < 0 || (isCenter && !bestMidTomIsCenter)
+					|| (isCenter == bestMidTomIsCenter && k < bestMidTomKey))
+				{
+					bestMidTomKey = k;
+					bestMidTomIsCenter = isCenter;
+				}
+			}
+		}
+		if (!hasHiTom && bestMidTomKey >= 0)
+		{
+			for (auto& r : patch->regions)
+			{
+				if (r.drumPiece == static_cast<uint8_t>(DrumPiece::MidTom) && r.lokey == bestMidTomKey)
+				{
+					r.drumPiece = static_cast<uint8_t>(DrumPiece::HiTom);
+				}
+			}
+		}
+	}
+
 	patch->buildKeyIndex();
 	return patch;
 }
@@ -1031,7 +1135,7 @@ std::shared_ptr<MultiSamplerPatch> SfzParser::buildStarterAcousticKit(QStringLis
 		{
 			continue;
 		}
-		const auto& samp = patch->samples[static_cast<size_t>(sampIdx)];
+		const auto& samp = *patch->samples[static_cast<size_t>(sampIdx)];
 		int onsetOffset = 0;
 		const int maxScan = std::min(samp.numFrames, 1024);
 		for (int f = 0; f < maxScan; ++f)
@@ -1254,6 +1358,12 @@ bool SfzParser::exportSfz(
 	const QString& outSfzPath,
 	QString* errorOut)
 {
+	if (patch.regions.empty())
+	{
+		if (errorOut) { *errorOut = QStringLiteral("Cannot export an empty patch with 0 zones"); }
+		return false;
+	}
+
 	QFile f(outSfzPath);
 	if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
 	{
@@ -1263,8 +1373,12 @@ bool SfzParser::exportSfz(
 
 	const QDir outDir = QFileInfo(outSfzPath).absoluteDir();
 	QTextStream ts(&f);
-	ts << "// Exported by OpenLoops Studio MultiSampler\n\n";
-	ts << "<global>\n";
+	ts << "// Exported by OpenLoops Studio MultiSampler\n";
+	if (!patch.name.empty())
+	{
+		ts << "// Patch: " << QString::fromStdString(patch.name) << "\n";
+	}
+	ts << "\n<global>\n";
 	if (patch.isDrumKit) { ts << "loop_mode=one_shot\n"; }
 
 	for (const auto& r : patch.regions)
@@ -1293,20 +1407,37 @@ bool SfzParser::exportSfz(
 		{
 			ts << "seq_length=" << r.seqLength << " seq_position=" << r.seqPosition << "\n";
 		}
+		if (r.trigger == SfzTriggerMode::Release) { ts << "trigger=release\n"; }
 		if (r.group > 0) { ts << "group=" << r.group << "\n"; }
-		if (r.offBy > 0) { ts << "off_by=" << r.offBy << "\n"; }
-		if (r.loopMode == SfzLoopMode::OneShot && !patch.isDrumKit) { ts << "loop_mode=one_shot\n"; }
+		if (r.offBy > 0)
+		{
+			ts << "off_by=" << r.offBy << "\n";
+			if (!r.offModeFast) { ts << "off_mode=normal\n"; }
+		}
+		if (r.notePolyphony > 0) { ts << "note_polyphony=" << r.notePolyphony << "\n"; }
+		if (r.loopMode == SfzLoopMode::NoLoop && patch.isDrumKit) { ts << "loop_mode=no_loop\n"; }
+		else if (r.loopMode == SfzLoopMode::OneShot && !patch.isDrumKit) { ts << "loop_mode=one_shot\n"; }
 		else if (r.loopMode == SfzLoopMode::LoopContinuous) { ts << "loop_mode=loop_continuous\n"; }
 		else if (r.loopMode == SfzLoopMode::LoopSustain) { ts << "loop_mode=loop_sustain\n"; }
 		if (r.loopStart >= 0 && r.loopEnd > r.loopStart)
 		{
 			ts << "loop_start=" << r.loopStart << " loop_end=" << r.loopEnd << "\n";
 		}
+		if (r.offset > 0) { ts << "offset=" << r.offset << "\n"; }
+		if (r.sampleEnd > 0) { ts << "end=" << r.sampleEnd << "\n"; }
 		if (std::abs(r.volumeDb) > 0.01f) { ts << "volume=" << r.volumeDb << "\n"; }
 		if (std::abs(r.pan) > 0.01f) { ts << "pan=" << r.pan << "\n"; }
 		if (std::abs(r.tuneCents) > 0.01f) { ts << "tune=" << r.tuneCents << "\n"; }
+		if (std::abs(r.transposeSemis) > 0.01f) { ts << "transpose=" << r.transposeSemis << "\n"; }
+		if (std::abs(r.pitchKeytrack - 100.0f) > 0.1f) { ts << "pitch_keytrack=" << r.pitchKeytrack << "\n"; }
+		if (std::abs(r.ampVeltrack - 100.0f) > 0.1f) { ts << "amp_veltrack=" << r.ampVeltrack << "\n"; }
 		if (r.ampegAttack > 0.002f) { ts << "ampeg_attack=" << r.ampegAttack << "\n"; }
+		if (r.ampegHold > 0.001f) { ts << "ampeg_hold=" << r.ampegHold << "\n"; }
+		if (r.ampegDecay > 0.001f) { ts << "ampeg_decay=" << r.ampegDecay << "\n"; }
+		if (std::abs(r.ampegSustain - 100.0f) > 0.1f) { ts << "ampeg_sustain=" << r.ampegSustain << "\n"; }
 		if (std::abs(r.ampegRelease - 0.25f) > 0.01f) { ts << "ampeg_release=" << r.ampegRelease << "\n"; }
+		if (r.cutoffHz < 19900.0f) { ts << "cutoff=" << r.cutoffHz << "\n"; }
+		if (r.resonance > 0.01f) { ts << "resonance=" << (r.resonance * 24.0f) << "\n"; }
 	}
 	return true;
 }

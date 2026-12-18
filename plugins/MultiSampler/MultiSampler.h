@@ -73,16 +73,29 @@ public:
 	Q_INVOKABLE void reclaimRetiredPatches();
 	static QStringList discoverInstalledLibraries();
 
+	// Interactive Zone Map Editor API (copy-on-write, RT-safe, zero PCM copies)
+	Q_INVOKABLE bool createEmptyPatch(const QString& name = QStringLiteral("Custom Patch"));
+	Q_INVOKABLE int addSampleFilesToPatch(const QStringList& filePaths, int dropKey = -1, int dropVel = -1);
+	Q_INVOKABLE bool replaceRegionSample(int regionIndex, const QString& filePath);
+	bool updateRegion(int regionIndex, const MultiSamplerRegion& updated);
+	Q_INVOKABLE int duplicateRegion(int regionIndex);
+	Q_INVOKABLE bool deleteRegion(int regionIndex);
+	Q_INVOKABLE bool autoSpreadRegionKeys();
+
 	QString currentPatchName() const;
 	QString currentSfzPath() const { return m_sfzPath; }
 	bool isUsingStarterKit() const { return m_isStarterKit; }
+	bool isPatchEdited() const { return m_isEdited; }
 	const QStringList& samplePaths() const { return m_samplePaths; }
 	std::shared_ptr<const MultiSamplerPatch> activePatchShared() const;
 	Q_INVOKABLE int activeRegionCount() const noexcept { return m_activeRegionCount.load(std::memory_order_relaxed); }
 	Q_INVOKABLE int retiredPatchCount() const;
+	Q_INVOKABLE int auditionKeyForPiece(int pieceIndex) const;
+	int auditionKeyForPiece(DrumPiece piece) const { return auditionKeyForPiece(static_cast<int>(piece)); }
 
-	// Thread-safe audition from Drum Kit / Zone Map UI
-	void triggerAudition(int midiKey, int velocity127 = 100);
+	// Thread-safe audition from Drum Kit / Zone Map UI (returns note tag for releaseAudition)
+	uint32_t triggerAudition(int midiKey, int velocity127 = 100);
+	void releaseAudition(uint32_t tag, int midiKey = 60);
 
 	// 1-Click E-Drum MIDI Learn
 	void startMidiLearn(DrumPiece piece);
@@ -124,6 +137,7 @@ public:
 
 signals:
 	void patchChanged();
+	void patchEdited();
 	void midiMapChanged();
 	void midiLearnCompleted(int pieceIndex, int rawMidiKey);
 
@@ -166,11 +180,14 @@ private:
 
 	void pushEvent(const QueuedEvent& ev) noexcept;
 	void pushUiEvent(const QueuedEvent& ev) noexcept;
+	void updatePieceTargetKeys(const MultiSamplerPatch* patch) noexcept;
 	void publishPatch(
 		std::shared_ptr<const MultiSamplerPatch> patch,
 		const QString& sfzPath,
 		bool isStarter,
-		QStringList samplePaths);
+		QStringList samplePaths,
+		bool isEdited = false,
+		bool emitEditOnly = false);
 	void syncMidiMapToAudio();
 	MultiSamplerDsp::Params buildDspParams() const;
 
@@ -199,7 +216,11 @@ private:
 	std::atomic<uint64_t> m_rtRenderEpoch{0};
 	QString m_sfzPath;
 	bool m_isStarterKit = false;
+	bool m_isEdited = false;
 	QStringList m_samplePaths;
+
+	// Dynamic per-piece audition/learn target keys resolved from the active patch
+	std::array<std::atomic<int>, kNumPieces> m_pieceTargetKeys{};
 
 	// E-drum MIDI map (lock-free atomic array read by RT thread)
 	std::array<int8_t, 128> m_customMap{};

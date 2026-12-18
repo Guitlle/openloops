@@ -27,6 +27,8 @@
 #include <QFile>
 #include <QString>
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <memory>
 #include <sndfile.h>
 
@@ -232,10 +234,127 @@ auto SampleDecoder::decode(const QString& audioFile) -> std::optional<Result>
 	return result;
 }
 
+namespace
+{
+
+uint32_t readLeU32(const unsigned char* p)
+{
+	return static_cast<uint32_t>(p[0])
+		| (static_cast<uint32_t>(p[1]) << 8)
+		| (static_cast<uint32_t>(p[2]) << 16)
+		| (static_cast<uint32_t>(p[3]) << 24);
+}
+
+auto readFlacLoopPoints(QFile& file) -> std::optional<std::pair<int, int>>
+{
+	file.seek(0);
+	const QByteArray magic = file.read(4);
+	if (magic != "fLaC") { return std::nullopt; }
+
+	int vorbisStart = -1;
+	int vorbisEnd = -1;
+	int vorbisLength = -1;
+
+	while (!file.atEnd())
+	{
+		unsigned char hdr[4]{};
+		if (file.read(reinterpret_cast<char*>(hdr), 4) != 4) { break; }
+		const bool isLast = (hdr[0] & 0x80u) != 0;
+		const uint8_t blockType = hdr[0] & 0x7Fu;
+		const uint32_t blockLen = (static_cast<uint32_t>(hdr[1]) << 16)
+			| (static_cast<uint32_t>(hdr[2]) << 8)
+			| static_cast<uint32_t>(hdr[3]);
+		if (blockLen > 16u * 1024u * 1024u) { break; }
+
+		if (blockType == 2u && blockLen >= 72u && blockLen <= 65536u)
+		{
+			// FLAC APPLICATION block — check for "riff" foreign WAV "smpl" chunk (flac --keep-foreign-metadata)
+			const QByteArray body = file.read(blockLen);
+			if (body.size() == static_cast<qsizetype>(blockLen)
+				&& std::memcmp(body.constData(), "riff", 4) == 0)
+			{
+				const auto smplIdx = body.indexOf("smpl", 4);
+				if (smplIdx >= 4 && smplIdx + 8 + 36 + 24 <= body.size())
+				{
+					const auto* smplData = reinterpret_cast<const unsigned char*>(body.constData() + smplIdx + 8);
+					const uint32_t numLoops = readLeU32(smplData + 28);
+					if (numLoops > 0u)
+					{
+						const uint32_t start = readLeU32(smplData + 36 + 8);
+						const uint32_t end = readLeU32(smplData + 36 + 12);
+						if (end > start && end < 0x7FFFFFFFu)
+						{
+							// WAV smpl loop_end is inclusive; convert to exclusive frame count matching libsndfile
+							return std::pair<int, int>{static_cast<int>(start), static_cast<int>(end + 1u)};
+						}
+					}
+				}
+			}
+		}
+		else if (blockType == 4u && blockLen >= 8u && blockLen <= 65536u)
+		{
+			// VORBIS_COMMENT block — check standard LOOPSTART / LOOPEND / LOOPLENGTH tags
+			const QByteArray body = file.read(blockLen);
+			if (body.size() == static_cast<qsizetype>(blockLen))
+			{
+				const auto* raw = reinterpret_cast<const unsigned char*>(body.constData());
+				uint32_t off = 0;
+				const uint32_t vendorLen = readLeU32(raw + off);
+				off += 4u;
+				if (off + vendorLen + 4u <= blockLen)
+				{
+					off += vendorLen;
+					const uint32_t count = readLeU32(raw + off);
+					off += 4u;
+					for (uint32_t c = 0; c < count && off + 4u <= blockLen; ++c)
+					{
+						const uint32_t strLen = readLeU32(raw + off);
+						off += 4u;
+						if (off + strLen > blockLen) { break; }
+						const QString entry = QString::fromUtf8(body.constData() + off, static_cast<int>(strLen));
+						off += strLen;
+						const auto eq = entry.indexOf(QLatin1Char('='));
+						if (eq <= 0) { continue; }
+						const QString k = entry.left(eq).trimmed().toUpper();
+						bool ok = false;
+						const int v = entry.mid(eq + 1).trimmed().toInt(&ok);
+						if (!ok || v < 0) { continue; }
+						if (k == QStringLiteral("LOOPSTART") || k == QStringLiteral("LOOP_START")) { vorbisStart = v; }
+						else if (k == QStringLiteral("LOOPEND") || k == QStringLiteral("LOOP_END")) { vorbisEnd = v; }
+						else if (k == QStringLiteral("LOOPLENGTH") || k == QStringLiteral("LOOP_LENGTH")) { vorbisLength = v; }
+					}
+				}
+			}
+		}
+		else
+		{
+			if (!file.seek(file.pos() + static_cast<qint64>(blockLen))) { break; }
+		}
+
+		if (isLast) { break; }
+	}
+
+	if (vorbisStart >= 0)
+	{
+		if (vorbisEnd > vorbisStart) { return std::pair<int, int>{vorbisStart, vorbisEnd}; }
+		if (vorbisLength > 0) { return std::pair<int, int>{vorbisStart, vorbisStart + vorbisLength}; }
+	}
+	return std::nullopt;
+}
+
+} // namespace
+
 auto SampleDecoder::readLoopPoints(const QString& audioFile) -> std::optional<std::pair<int, int>>
 {
 	auto file = QFile{audioFile};
 	if (!file.open(QIODevice::ReadOnly)) { return std::nullopt; }
+
+	if (auto flacLoops = readFlacLoopPoints(file))
+	{
+		file.close();
+		return flacLoops;
+	}
+	file.seek(0);
 
 	auto sfInfo = SF_INFO{};
 	SNDFILE* sndFile = sf_open_fd(file.handle(), SFM_READ, &sfInfo, false);

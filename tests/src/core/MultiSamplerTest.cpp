@@ -238,8 +238,8 @@ private slots:
 		QCOMPARE(pianoReg.hikey, 64);
 		QCOMPARE(pianoReg.pitchKeycenter, 60);
 		QCOMPARE(pianoReg.loopMode, SfzLoopMode::LoopContinuous);
-		QCOMPARE(patch->samples[static_cast<size_t>(pianoReg.sampleIndex)].embeddedLoopStart, 1000);
-		QCOMPARE(patch->samples[static_cast<size_t>(pianoReg.sampleIndex)].embeddedLoopEnd, 5001);
+		QCOMPARE(patch->samples[static_cast<size_t>(pianoReg.sampleIndex)]->embeddedLoopStart, 1000);
+		QCOMPARE(patch->samples[static_cast<size_t>(pianoReg.sampleIndex)]->embeddedLoopEnd, 5001);
 
 		// Verify DSP round-robin alternates RR1 (220 Hz) and RR2 (520 Hz)
 		MultiSamplerDsp dsp;
@@ -432,8 +432,8 @@ private slots:
 		QTest::qWait(80);
 		const QPixmap drumShot = view->grab();
 		QVERIFY(!drumShot.isNull());
-		QCOMPARE(drumShot.width(), 780);
-		QCOMPARE(drumShot.height(), 472);
+		QCOMPARE(drumShot.width(), 800);
+		QCOMPARE(drumShot.height(), 540);
 
 		// Click "ZONE MAP" button cleanly to switch to Tab 1
 		QPushButton* zoneBtn = nullptr;
@@ -451,8 +451,8 @@ private slots:
 		QTest::qWait(80);
 		const QPixmap zoneShot = view->grab();
 		QVERIFY(!zoneShot.isNull());
-		QCOMPARE(zoneShot.width(), 780);
-		QCOMPARE(zoneShot.height(), 472);
+		QCOMPARE(zoneShot.width(), 800);
+		QCOMPARE(zoneShot.height(), 540);
 
 		const QByteArray saveDir = qgetenv("MULTISAMPLER_SAVE_PREVIEW_DIR");
 		if (!saveDir.isEmpty())
@@ -677,6 +677,270 @@ private slots:
 		}
 
 		song->clearProject();
+	}
+
+	void testBugFixesAndZoneMapEditor()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		// 1. FLAC embedded "riff"/"smpl" loop marker extraction (jRhodes3c format)
+		{
+			const QString flacPath = tmp.path() + "/jrhodes_f1_looped.flac";
+			QFile f(flacPath);
+			QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+			auto writeBe24 = [&](uint32_t v) {
+				const char b[3] = {
+					static_cast<char>((v >> 16) & 0xFFu),
+					static_cast<char>((v >> 8) & 0xFFu),
+					static_cast<char>(v & 0xFFu)
+				};
+				f.write(b, 3);
+			};
+			auto writeLe32 = [&](uint32_t v) {
+				const char b[4] = {
+					static_cast<char>(v & 0xFFu),
+					static_cast<char>((v >> 8) & 0xFFu),
+					static_cast<char>((v >> 16) & 0xFFu),
+					static_cast<char>((v >> 24) & 0xFFu)
+				};
+				f.write(b, 4);
+			};
+
+			f.write("fLaC", 4);
+			// Block 0: dummy STREAMINFO (34 bytes)
+			const char blk0 = 0x00;
+			f.write(&blk0, 1);
+			writeBe24(34u);
+			f.write(QByteArray(34, '\0'));
+
+			// Block 2 (last): APPLICATION "riff" containing WAV "smpl" chunk with loop 48450..50491
+			const char blk2 = static_cast<char>(0x80u | 2u);
+			f.write(&blk2, 1);
+			writeBe24(4u + 8u + 36u + 24u);
+			f.write("riff", 4);
+			f.write("smpl", 4);
+			writeLe32(36u + 24u);
+			for (int z = 0; z < 7; ++z) { writeLe32(0u); }
+			writeLe32(1u); // numSampleLoops
+			writeLe32(0u); // samplerData
+			writeLe32(0u); // cuePointId
+			writeLe32(0u); // type = forward
+			writeLe32(48450u); // start
+			writeLe32(50491u); // end (inclusive)
+			writeLe32(0u);
+			writeLe32(0u);
+			f.close();
+
+			const auto loops = SampleDecoder::readLoopPoints(flacPath);
+			QVERIFY2(loops.has_value(), "Expected FLAC APPLICATION riff/smpl loop points to be extracted");
+			QCOMPARE(loops->first, 48450);
+			QCOMPARE(loops->second, 50492);
+		}
+
+		// 2. loop_mode=loop_continuous with NO loop points must NOT re-trigger from frame 0
+		{
+			const QString noLoopWav = tmp.path() + "/Rhodes_NoLoop.wav";
+			QVERIFY(writePcm16Wav(noLoopWav, 44100, 1024, 110.0f, 0.7f));
+			const QString sfzText = QStringLiteral(
+				"<region> sample=Rhodes_NoLoop.wav lokey=24 hikey=48 pitch_keycenter=36 "
+				"loop_mode=loop_continuous ampeg_decay=100 ampeg_sustain=0.3\n");
+			QString err;
+			auto patch = SfzParser::parseText(sfzText, tmp.path(), QStringLiteral("NoLoopRhodes"), &err);
+			QVERIFY2(patch != nullptr, qPrintable(err));
+
+			MultiSamplerDsp dsp;
+			MultiSamplerDsp::Params p;
+			p.patch = patch.get();
+			p.room = 0.0f;
+			dsp.noteOn(1u, 36, 100, 0.0f, p);
+			std::vector<SampleFrame> buf(512);
+			for (int b = 0; b < 6; ++b) // 3072 frames > 1024 sample length
+			{
+				dsp.render(buf.data(), 512, 44100.0, p);
+			}
+			QCOMPARE(dsp.activeVoiceCount(), 0);
+		}
+
+		// 3. AVL Drumkits mapping: key 48 is Hi-Hat swish, key 45 is 12" Tom (HiTom), key 47 is 13" Tom2 (MidTom)
+		{
+			QVERIFY(QDir().mkpath(tmp.path() + "/Samples"));
+			const QStringList avlFiles = {
+				"36-Pearl22Kick-1.wav",
+				"38-PearlSnare2-1.wav",
+				"41-Pearl16FloorTom-1.wav",
+				"42-SabianRockHatClosed-1.wav",
+				"45-Pearl12Tom-1.wav",
+				"46-SabianRockHatSemiOpen-1.wav",
+				"47-Pearl13Tom2-1.wav",
+				"48-SabianRockHatSwish-1.wav",
+				"49-SabianAA16Crash-1.wav",
+				"50-SabianAA16CrashChoke-1.wav",
+				"51-SabianAAX20Ride-1.wav"
+			};
+			for (const QString& fn : avlFiles)
+			{
+				QVERIFY(writePcm16Wav(tmp.path() + "/Samples/" + fn, 44100, 1024, 200.0f));
+			}
+
+			const QString avlSfz = tmp.path() + "/Black_Pearl_5pc.sfz";
+			{
+				QFile f(avlSfz);
+				QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text));
+				f.write(
+					"<group> key=36 loop_mode=one_shot\n<region> sample=Samples/36-Pearl22Kick-1.wav\n"
+					"<group> key=38 loop_mode=one_shot\n<region> sample=Samples/38-PearlSnare2-1.wav\n"
+					"<group> key=41 loop_mode=one_shot\n<region> sample=Samples/41-Pearl16FloorTom-1.wav\n"
+					"<group> key=42 loop_mode=one_shot\n<region> sample=Samples/42-SabianRockHatClosed-1.wav\n"
+					"<group> key=45 loop_mode=one_shot\n<region> sample=Samples/45-Pearl12Tom-1.wav\n"
+					"<group> key=46 loop_mode=one_shot\n<region> sample=Samples/46-SabianRockHatSemiOpen-1.wav\n"
+					"<group> key=47 loop_mode=one_shot\n<region> sample=Samples/47-Pearl13Tom2-1.wav\n"
+					"<group> key=48 loop_mode=one_shot\n<region> sample=Samples/48-SabianRockHatSwish-1.wav\n"
+					"<group> key=49 loop_mode=one_shot\n<region> sample=Samples/49-SabianAA16Crash-1.wav\n"
+					"<group> key=50 loop_mode=one_shot\n<region> sample=Samples/50-SabianAA16CrashChoke-1.wav\n"
+					"<group> key=51 loop_mode=one_shot\n<region> sample=Samples/51-SabianAAX20Ride-1.wav\n");
+			}
+
+			auto* song = Engine::getSong();
+			QVERIFY(song != nullptr);
+			song->clearProject();
+			auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+			QVERIFY(track != nullptr);
+			auto* inst = track->loadInstrument(QStringLiteral("multisampler"));
+			QVERIFY(inst != nullptr);
+
+			bool loadedAvl = false;
+			QVERIFY(QMetaObject::invokeMethod(inst, "loadSfzFile", Qt::DirectConnection,
+				Q_RETURN_ARG(bool, loadedAvl), Q_ARG(QString, avlSfz)));
+			QVERIFY(loadedAvl);
+
+			int hiTomKey = -1, midTomKey = -1, floorTomKey = -1, hiHatKey = -1;
+			QVERIFY(QMetaObject::invokeMethod(inst, "auditionKeyForPiece", Qt::DirectConnection,
+				Q_RETURN_ARG(int, hiTomKey), Q_ARG(int, static_cast<int>(DrumPiece::HiTom))));
+			QVERIFY(QMetaObject::invokeMethod(inst, "auditionKeyForPiece", Qt::DirectConnection,
+				Q_RETURN_ARG(int, midTomKey), Q_ARG(int, static_cast<int>(DrumPiece::MidTom))));
+			QVERIFY(QMetaObject::invokeMethod(inst, "auditionKeyForPiece", Qt::DirectConnection,
+				Q_RETURN_ARG(int, floorTomKey), Q_ARG(int, static_cast<int>(DrumPiece::FloorTom))));
+			QVERIFY(QMetaObject::invokeMethod(inst, "auditionKeyForPiece", Qt::DirectConnection,
+				Q_RETURN_ARG(int, hiHatKey), Q_ARG(int, static_cast<int>(DrumPiece::HiHat))));
+
+			QCOMPARE(hiTomKey, 45);     // NOT 48 (SabianRockHatSwish)!
+			QCOMPARE(midTomKey, 47);
+			QCOMPARE(floorTomKey, 41);
+			QCOMPARE(hiHatKey, 42);
+
+			// 4. Interactive Zone Map Editor + Audition release-on-mouseup + SFZ Export round-trip + XML persistence
+			const QString s1 = tmp.path() + "/Piano_C3.wav";
+			const QString s2 = tmp.path() + "/Piano_C4.wav";
+			const QString s3 = tmp.path() + "/Piano_C5.wav";
+			QVERIFY(writePcm16Wav(s1, 44100, 8192, 130.81f, 0.7f, 2000, 6000));
+			QVERIFY(writePcm16Wav(s2, 44100, 8192, 261.63f, 0.7f, 2000, 6000));
+			QVERIFY(writePcm16Wav(s3, 44100, 8192, 523.25f, 0.7f, 2000, 6000));
+
+			bool createdEmpty = false;
+			QVERIFY(QMetaObject::invokeMethod(inst, "createEmptyPatch", Qt::DirectConnection,
+				Q_RETURN_ARG(bool, createdEmpty), Q_ARG(QString, QStringLiteral("Studio Keys"))));
+			QVERIFY(createdEmpty);
+
+			int regCount = -1;
+			QVERIFY(QMetaObject::invokeMethod(inst, "activeRegionCount", Qt::DirectConnection, Q_RETURN_ARG(int, regCount)));
+			QCOMPARE(regCount, 0);
+
+			int firstAdded = -1;
+			const QStringList addList{s1, s2};
+			QVERIFY(QMetaObject::invokeMethod(inst, "addSampleFilesToPatch", Qt::DirectConnection,
+				Q_RETURN_ARG(int, firstAdded), Q_ARG(QStringList, addList), Q_ARG(int, -1), Q_ARG(int, -1)));
+			QCOMPARE(firstAdded, 0);
+			QVERIFY(QMetaObject::invokeMethod(inst, "activeRegionCount", Qt::DirectConnection, Q_RETURN_ARG(int, regCount)));
+			QCOMPARE(regCount, 2);
+
+			int dupIdx = -1;
+			QVERIFY(QMetaObject::invokeMethod(inst, "duplicateRegion", Qt::DirectConnection,
+				Q_RETURN_ARG(int, dupIdx), Q_ARG(int, 1)));
+			QCOMPARE(dupIdx, 2);
+
+			bool swapped = false;
+			QVERIFY(QMetaObject::invokeMethod(inst, "replaceRegionSample", Qt::DirectConnection,
+				Q_RETURN_ARG(bool, swapped), Q_ARG(int, 2), Q_ARG(QString, s3)));
+			QVERIFY(swapped);
+
+			bool spreadOk = false;
+			QVERIFY(QMetaObject::invokeMethod(inst, "autoSpreadRegionKeys", Qt::DirectConnection,
+				Q_RETURN_ARG(bool, spreadOk)));
+			QVERIFY(spreadOk);
+
+			// Export edited patch to SFZ and re-parse to verify full round-trip fidelity
+			const QString exportedSfz = tmp.path() + "/exported_keys.sfz";
+			bool exportOk = false;
+			QVERIFY(QMetaObject::invokeMethod(inst, "exportCurrentSfz", Qt::DirectConnection,
+				Q_RETURN_ARG(bool, exportOk), Q_ARG(QString, exportedSfz)));
+			QVERIFY(exportOk);
+			QString parseErr;
+			auto reparsed = SfzParser::parseFile(exportedSfz, &parseErr);
+			QVERIFY2(reparsed != nullptr, qPrintable(parseErr));
+			QCOMPARE(static_cast<int>(reparsed->regions.size()), 3);
+
+			// XML saveState / restoreState persistence of edited custom patch
+			QDomDocument doc;
+			QDomElement rootEl = doc.createElement(QStringLiteral("root"));
+			const QDomElement saved = inst->saveState(doc, rootEl);
+			bool deleted = false;
+			QVERIFY(QMetaObject::invokeMethod(inst, "deleteRegion", Qt::DirectConnection,
+				Q_RETURN_ARG(bool, deleted), Q_ARG(int, 2)));
+			QVERIFY(deleted);
+			QVERIFY(QMetaObject::invokeMethod(inst, "activeRegionCount", Qt::DirectConnection, Q_RETURN_ARG(int, regCount)));
+			QCOMPARE(regCount, 2);
+
+			inst->restoreState(saved);
+			QVERIFY(QMetaObject::invokeMethod(inst, "activeRegionCount", Qt::DirectConnection, Q_RETURN_ARG(int, regCount)));
+			QCOMPARE(regCount, 3);
+
+			// GUI verification: Zone Map mouse press auditions & mouse release stops the note cleanly
+			std::unique_ptr<gui::PluginView> view(inst->createView(nullptr));
+			QVERIFY(view != nullptr);
+			view->show();
+			QApplication::processEvents();
+
+			QWidget* zoneMap = nullptr;
+			for (auto* w : view->findChildren<QWidget*>())
+			{
+				if (w->metaObject()->className() == QByteArray("lmms::gui::ZoneMapWidget"))
+				{
+					zoneMap = w;
+					break;
+				}
+			}
+			QVERIFY2(zoneMap != nullptr, "ZoneMapWidget not found in MultiSamplerView");
+
+			const QPointF clickPt(zoneMap->width() * 0.5, zoneMap->height() * 0.45);
+			QMouseEvent pressEv(QEvent::MouseButtonPress, clickPt, zoneMap->mapToGlobal(clickPt.toPoint()),
+				Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+			QCoreApplication::sendEvent(zoneMap, &pressEv);
+			const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+			std::vector<SampleFrame> outBuf(static_cast<size_t>(fpp));
+			inst->play(outBuf.data());
+			QVERIFY2(rmsStereo(outBuf) > 0.005, "Expected audible sound on Zone Map mouse press");
+
+			QMouseEvent releaseEv(QEvent::MouseButtonRelease, clickPt, zoneMap->mapToGlobal(clickPt.toPoint()),
+				Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+			QCoreApplication::sendEvent(zoneMap, &releaseEv);
+			for (int b = 0; b < 80; ++b) { inst->play(outBuf.data()); }
+			QVERIFY2(rmsStereo(outBuf) < 1e-4, "Expected Zone Map audition note to release cleanly on mouse release");
+
+			const QString shotDir = qEnvironmentVariable("OPENLOOPS_MS_SCREENSHOT_DIR");
+			if (!shotDir.isEmpty())
+			{
+				QDir().mkpath(shotDir);
+				view->grab().save(shotDir + "/multisampler_zonemap_v2.png");
+				bool loadedStarter = false;
+				QVERIFY(QMetaObject::invokeMethod(inst, "loadStarterKit", Qt::DirectConnection, Q_RETURN_ARG(bool, loadedStarter)));
+				QApplication::processEvents();
+				view->grab().save(shotDir + "/multisampler_drumkit_v2.png");
+			}
+
+			view.reset();
+			song->clearProject();
+		}
 	}
 
 	void smokeTestRealSfzFile()

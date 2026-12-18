@@ -486,14 +486,14 @@ private slots:
 			msPatch.defaultCc.fill(0);
 			msPatch.defaultCc[7] = 127;
 			msPatch.defaultCc[10] = 64;
-			MultiSamplerSample msSample;
-			msSample.numFrames = static_cast<int>(drumSample.size());
-			msSample.sampleRate = kSampleRate;
-			msSample.pcm.resize(drumSample.size() * 2);
+			auto msSample = std::make_shared<MultiSamplerSample>();
+			msSample->numFrames = static_cast<int>(drumSample.size());
+			msSample->sampleRate = kSampleRate;
+			msSample->pcm.resize(drumSample.size() * 2);
 			for (size_t i = 0; i < drumSample.size(); ++i)
 			{
-				msSample.pcm[i * 2] = static_cast<int16_t>(std::clamp(drumSample[i][0], -1.0f, 1.0f) * 32767.0f);
-				msSample.pcm[i * 2 + 1] = static_cast<int16_t>(std::clamp(drumSample[i][1], -1.0f, 1.0f) * 32767.0f);
+				msSample->pcm[i * 2] = static_cast<int16_t>(std::clamp(drumSample[i][0], -1.0f, 1.0f) * 32767.0f);
+				msSample->pcm[i * 2 + 1] = static_cast<int16_t>(std::clamp(drumSample[i][1], -1.0f, 1.0f) * 32767.0f);
 			}
 			msPatch.samples.push_back(std::move(msSample));
 			MultiSamplerRegion rLoop;
