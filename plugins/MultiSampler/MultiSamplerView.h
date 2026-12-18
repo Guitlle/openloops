@@ -171,6 +171,12 @@ private:
 	QTimer m_timer;
 	bool m_updatingUi = false;
 	int m_chokeLedHoldTicks = 0;
+	int m_lastZones = -1;
+	int m_lastVoices = -1;
+	int m_lastCc4 = -1;
+	bool m_lastChokeLit = false;
+	bool m_lastSustainLit = false;
+	bool m_lastHadActivity = false;
 };
 
 } // namespace lmms::gui

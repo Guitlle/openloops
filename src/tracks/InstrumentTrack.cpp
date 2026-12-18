@@ -371,9 +371,28 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 					break;
 				}
 
-				// play a note only if it is not already playing and if it is within configured bounds
-				if (m_notes[event.key()] == nullptr && event.key() >= firstKey() && event.key() <= lastKey())
+				// Play live MIDI notes within configured bounds. If the same key is still active
+				// (e.g. rapid e-drum rolls / double-kick faster than pad gate time), cleanly release
+				// the previous handle first so strikes are never silently dropped.
+				if (event.key() >= firstKey() && event.key() <= lastKey())
 				{
+					if (m_notes[event.key()] != nullptr)
+					{
+						Engine::audioEngine()->requestChangeInModel();
+						if (m_notes[event.key()] != nullptr)
+						{
+							m_notes[event.key()]->noteOff( offset );
+							if (isSustainPedalPressed() &&
+								m_notes[event.key()]->origin() ==
+								NotePlayHandle::Origin::MidiInput)
+							{
+								m_sustainedNotes << m_notes[event.key()];
+							}
+							m_notes[event.key()] = nullptr;
+						}
+						Engine::audioEngine()->doneChangeInModel();
+					}
+
 					NotePlayHandle* nph =
 						NotePlayHandleManager::acquire(
 								this, offset,

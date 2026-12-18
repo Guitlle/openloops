@@ -79,15 +79,11 @@ QString stripCommentsKeepLines(const QString& text)
 	return out;
 }
 
-QString expandDefines(const QString& s, const QHash<QString, QString>& defines)
+QString expandDefines(const QString& s, const QHash<QString, QString>& defines, const QStringList& sortedKeys)
 {
-	if (defines.isEmpty() || !s.contains(QLatin1Char('$'))) { return s; }
-	QStringList keys = defines.keys();
-	std::sort(keys.begin(), keys.end(), [](const QString& a, const QString& b) {
-		return a.size() > b.size();
-	});
+	if (sortedKeys.isEmpty() || !s.contains(QLatin1Char('$'))) { return s; }
 	QString out = s;
-	for (const QString& k : keys)
+	for (const QString& k : sortedKeys)
 	{
 		if (out.contains(k))
 		{
@@ -191,6 +187,7 @@ void preprocessSfzRecursive(
 	const QString& currentDir,
 	const QString& rootDir,
 	QHash<QString, QString>& defines,
+	QStringList& sortedDefineKeys,
 	QString& outExpanded,
 	int depth)
 {
@@ -217,8 +214,16 @@ void preprocessSfzRecursive(
 			if (m.hasMatch())
 			{
 				const QString key = m.captured(1);
-				const QString val = expandDefines(m.captured(2).trimmed(), defines);
+				const QString val = expandDefines(m.captured(2).trimmed(), defines, sortedDefineKeys);
+				const bool isNew = !defines.contains(key);
 				defines.insert(key, val);
+				if (isNew)
+				{
+					sortedDefineKeys.append(key);
+					std::sort(sortedDefineKeys.begin(), sortedDefineKeys.end(), [](const QString& a, const QString& b) {
+						return a.size() > b.size();
+					});
+				}
 			}
 			continue;
 		}
@@ -228,7 +233,7 @@ void preprocessSfzRecursive(
 		auto it = kIncludeRe.globalMatch(rawLine);
 		if (!it.hasNext())
 		{
-			outExpanded.append(expandDefines(rawLine, defines));
+			outExpanded.append(expandDefines(rawLine, defines, sortedDefineKeys));
 			outExpanded.append(QLatin1Char('\n'));
 			continue;
 		}
@@ -238,11 +243,11 @@ void preprocessSfzRecursive(
 			const auto m = it.next();
 			if (m.capturedStart() > cursor)
 			{
-				outExpanded.append(expandDefines(rawLine.mid(cursor, m.capturedStart() - cursor), defines));
+				outExpanded.append(expandDefines(rawLine.mid(cursor, m.capturedStart() - cursor), defines, sortedDefineKeys));
 				outExpanded.append(QLatin1Char(' '));
 			}
 
-			QString incRel = expandDefines(m.captured(1).trimmed(), defines);
+			QString incRel = expandDefines(m.captured(1).trimmed(), defines, sortedDefineKeys);
 			QString resolved = resolveRelativeFileCaseInsensitive(currentDir, incRel);
 			if (resolved.isEmpty() && currentDir != rootDir)
 			{
@@ -260,6 +265,7 @@ void preprocessSfzRecursive(
 						QFileInfo(resolved).absolutePath(),
 						rootDir,
 						defines,
+						sortedDefineKeys,
 						outExpanded,
 						depth + 1);
 					outExpanded.append(QLatin1Char('\n'));
@@ -269,7 +275,7 @@ void preprocessSfzRecursive(
 		}
 		if (cursor < rawLine.size())
 		{
-			outExpanded.append(expandDefines(rawLine.mid(cursor), defines));
+			outExpanded.append(expandDefines(rawLine.mid(cursor), defines, sortedDefineKeys));
 		}
 		outExpanded.append(QLatin1Char('\n'));
 	}
@@ -570,10 +576,14 @@ bool loadDecodedSampleIntoPatch(
 		samp.pcm[static_cast<size_t>(i) * 2 + 1] = static_cast<int16_t>(std::lround(r * 32767.0f));
 	}
 
-	if (const auto loops = SampleDecoder::readLoopPoints(absFilePath))
+	const QString suf = QFileInfo(absFilePath).suffix().toLower();
+	if (suf == QStringLiteral("wav") || suf == QStringLiteral("aiff") || suf == QStringLiteral("aif"))
 	{
-		samp.embeddedLoopStart = loops->first;
-		samp.embeddedLoopEnd = loops->second;
+		if (const auto loops = SampleDecoder::readLoopPoints(absFilePath))
+		{
+			samp.embeddedLoopStart = loops->first;
+			samp.embeddedLoopEnd = loops->second;
+		}
 	}
 
 	outIndex = static_cast<int>(patch.samples.size());
@@ -675,9 +685,10 @@ std::shared_ptr<MultiSamplerPatch> SfzParser::parseText(
 	QStringList* outSamplePaths)
 {
 	QHash<QString, QString> defines;
+	QStringList sortedDefineKeys;
 	QString expanded;
 	expanded.reserve(sfzText.size() * 2);
-	preprocessSfzRecursive(sfzText, baseDir, baseDir, defines, expanded, 0);
+	preprocessSfzRecursive(sfzText, baseDir, baseDir, defines, sortedDefineKeys, expanded, 0);
 
 	auto patch = std::make_shared<MultiSamplerPatch>();
 	patch->defaultCc.fill(0);
@@ -937,6 +948,7 @@ std::shared_ptr<MultiSamplerPatch> SfzParser::parseText(
 		|| (singleKeyRegions * 10 >= nRegs * 6)
 		|| (oneShotCount * 10 >= nRegs * 7);
 
+	patch->buildKeyIndex();
 	return patch;
 }
 
@@ -1019,8 +1031,23 @@ std::shared_ptr<MultiSamplerPatch> SfzParser::buildStarterAcousticKit(QStringLis
 		{
 			continue;
 		}
+		const auto& samp = patch->samples[static_cast<size_t>(sampIdx)];
+		int onsetOffset = 0;
+		const int maxScan = std::min(samp.numFrames, 1024);
+		for (int f = 0; f < maxScan; ++f)
+		{
+			const int aL = std::abs(static_cast<int>(samp.pcm[static_cast<size_t>(f) * 2]));
+			const int aR = std::abs(static_cast<int>(samp.pcm[static_cast<size_t>(f) * 2 + 1]));
+			if (std::max(aL, aR) > 160) // ~-46 dBFS
+			{
+				onsetOffset = std::max(0, f - 4);
+				break;
+			}
+		}
+
 		MultiSamplerRegion r;
 		r.sampleIndex = sampIdx;
+		r.offset = onsetOffset;
 		r.lokey = r.hikey = r.pitchKeycenter = e.key;
 		r.lovel = e.lovel;
 		r.hivel = e.hivel;
@@ -1037,7 +1064,9 @@ std::shared_ptr<MultiSamplerPatch> SfzParser::buildStarterAcousticKit(QStringLis
 		patch->regions.push_back(r);
 	}
 
-	return patch->regions.empty() ? nullptr : patch;
+	if (patch->regions.empty()) { return nullptr; }
+	patch->buildKeyIndex();
+	return patch;
 }
 
 std::shared_ptr<MultiSamplerPatch> SfzParser::buildFromSampleFiles(
@@ -1176,10 +1205,8 @@ std::shared_ptr<MultiSamplerPatch> SfzParser::buildFromSampleFiles(
 		int velIdx = 0;
 		for (const auto& [_, rrList] : byVel)
 		{
-			const int lovel = (velIdx * 127) / std::max(1, numVel) + (velIdx == 0 ? 1 : 1);
 			const int clampedLo = (velIdx == 0) ? 1 : (velIdx * 128) / numVel;
 			const int clampedHi = (velIdx + 1 == numVel) ? 127 : ((velIdx + 1) * 128) / numVel - 1;
-			(void)lovel;
 
 			const int numRr = static_cast<int>(rrList.size());
 			for (int rIdx = 0; rIdx < numRr; ++rIdx)
@@ -1216,7 +1243,9 @@ std::shared_ptr<MultiSamplerPatch> SfzParser::buildFromSampleFiles(
 		}
 	}
 
-	return patch->regions.empty() ? nullptr : patch;
+	if (patch->regions.empty()) { return nullptr; }
+	patch->buildKeyIndex();
+	return patch;
 }
 
 bool SfzParser::exportSfz(

@@ -144,6 +144,8 @@ struct MultiSamplerPatch
 {
 	std::vector<MultiSamplerSample> samples;
 	std::vector<MultiSamplerRegion> regions;
+	std::array<uint32_t, 129> keyRegionOffsets{};
+	std::vector<int> keyRegionIndices;
 	std::array<uint8_t, 128> defaultCc{};
 	int swLokey = -1;
 	int swHikey = -1;
@@ -151,6 +153,46 @@ struct MultiSamplerPatch
 	bool isDrumKit = false;
 	bool hasExplicitCc4 = false;
 	std::string name;
+
+	void buildKeyIndex()
+	{
+		keyRegionIndices.clear();
+		std::array<uint32_t, 128> counts{};
+		for (const auto& r : regions)
+		{
+			const int lo = std::clamp(r.lokey, 0, 127);
+			const int hi = std::clamp(r.hikey, lo, 127);
+			for (int k = lo; k <= hi; ++k)
+			{
+				++counts[static_cast<size_t>(k)];
+			}
+		}
+		uint32_t total = 0;
+		for (int k = 0; k < 128; ++k)
+		{
+			keyRegionOffsets[static_cast<size_t>(k)] = total;
+			total += counts[static_cast<size_t>(k)];
+		}
+		keyRegionOffsets[128] = total;
+		keyRegionIndices.resize(total);
+
+		std::array<uint32_t, 128> cursor{};
+		for (int k = 0; k < 128; ++k)
+		{
+			cursor[static_cast<size_t>(k)] = keyRegionOffsets[static_cast<size_t>(k)];
+		}
+		const int nReg = static_cast<int>(regions.size());
+		for (int idx = 0; idx < nReg; ++idx)
+		{
+			const auto& r = regions[static_cast<size_t>(idx)];
+			const int lo = std::clamp(r.lokey, 0, 127);
+			const int hi = std::clamp(r.hikey, lo, 127);
+			for (int k = lo; k <= hi; ++k)
+			{
+				keyRegionIndices[cursor[static_cast<size_t>(k)]++] = idx;
+			}
+		}
+	}
 };
 
 inline constexpr DrumPiece classifyDrumPiece(int midiKey) noexcept
@@ -277,9 +319,9 @@ inline std::array<int8_t, 128> buildDrumMidiMap(DrumMidiMap preset) noexcept
 class MultiSamplerDsp
 {
 public:
-	static constexpr int kMaxVoices = 64;
+	static constexpr int kMaxVoices = 96;
 	static constexpr int kNumPieces = static_cast<int>(DrumPiece::Count);
-	static constexpr int kRoomBufSize = 2048;
+	static constexpr int kRoomBufSize = 8192;
 	static constexpr int kRoomBufMask = kRoomBufSize - 1;
 
 	struct PieceMix
@@ -324,12 +366,16 @@ public:
 		m_cc[7] = 127;
 		m_cc[10] = 64;
 		m_receivedCc4 = false;
+		m_hatPedalClosed = false;
+		m_samplesSinceNote44 = 100000u;
 		m_rrCounters.fill(0u);
 		m_activeKeyswitch = -1;
 		m_lastPatch = nullptr;
 		m_rngState = 0x5A17D39Bu;
 		m_nextOrder = 1u;
 
+		m_cachedSr = 0.0;
+		m_roomTailSamplesLeft = 0;
 		m_punchEnvFast = 0.0f;
 		m_punchEnvSlow = 0.0f;
 		m_roomBufL.fill(0.0f);
@@ -359,6 +405,10 @@ public:
 	void setPatchDefaults(const MultiSamplerPatch* patch) noexcept LMMS_NONBLOCKING
 	{
 		if (patch == m_lastPatch) { return; }
+		const bool hadHardwareCc4 = m_receivedCc4;
+		const uint8_t prevCc4 = m_cc[4];
+		const bool prevHatClosed = m_hatPedalClosed;
+
 		m_lastPatch = patch;
 		for (auto& v : m_voices)
 		{
@@ -372,11 +422,19 @@ public:
 		m_cc[7] = 127;
 		m_cc[10] = 64;
 		m_receivedCc4 = false;
+		m_hatPedalClosed = false;
+		m_samplesSinceNote44 = 100000u;
 		m_rrCounters.fill(0u);
 		if (patch)
 		{
 			m_cc = patch->defaultCc;
 			m_activeKeyswitch = patch->swDefault;
+			if (hadHardwareCc4 && patch->defaultCc[4] == 0)
+			{
+				m_cc[4] = prevCc4;
+				m_receivedCc4 = true;
+				m_hatPedalClosed = prevHatClosed;
+			}
 		}
 		else
 		{
@@ -426,6 +484,11 @@ public:
 					hatCloseScale = 1.0f - t * 0.78f;
 				}
 			}
+		}
+
+		if (effectiveKey == 44)
+		{
+			m_samplesSinceNote44 = 0u;
 		}
 
 		m_lastMidiKey.store(rawKey, std::memory_order_relaxed);
@@ -483,9 +546,9 @@ public:
 
 	void setCc(int ccNum, int value, const Params& p) noexcept LMMS_NONBLOCKING
 	{
+		if (p.patch) { setPatchDefaults(p.patch); }
 		const int cc = std::clamp(ccNum, 0, 127);
 		const int val = std::clamp(value, 0, 127);
-		const int prev = m_cc[static_cast<size_t>(cc)];
 		m_cc[static_cast<size_t>(cc)] = static_cast<uint8_t>(val);
 
 		if (cc == 4)
@@ -494,20 +557,32 @@ public:
 			m_cc4Atomic.store(val, std::memory_order_relaxed);
 			if (p.patch && p.patch->isDrumKit && !p.patch->hasExplicitCc4)
 			{
-				// Foot chick when pedal crosses closed threshold upward
-				if (prev < 72 && val >= 92)
+				// Hysteresis latch handles both smooth continuous e-drum pedals (60->75->88->95)
+				// and discrete switch pedals cleanly without missing transitions.
+				if (!m_hatPedalClosed && val >= 92)
 				{
-					// Choke ringing open/semi-open hat voices
+					m_hatPedalClosed = true;
+					// Choke ringing open/semi-open hat voices smoothly
 					for (auto& v : m_voices)
 					{
 						if (v.active && (v.mappedKey == 46 || v.mappedKey == 26))
 						{
-							startFastChoke(v, 0.008f);
+							startFastChoke(v, 0.010f);
 						}
 					}
-					const int chickVel = std::clamp(62 + (val - 90) * 2, 45, 115);
-					triggerRegionsForKey(
-						0u, 44, 44, chickVel, 0.0f, SfzTriggerMode::Attack, 1.0f, p);
+					const double srRef = (m_cachedSr > 8000.0) ? m_cachedSr : 44100.0;
+					const uint32_t dedupSamples = static_cast<uint32_t>(srRef * 0.060);
+					if (m_samplesSinceNote44 >= dedupSamples)
+					{
+						m_samplesSinceNote44 = 0u;
+						const int chickVel = std::clamp(62 + (val - 90) * 2, 45, 115);
+						triggerRegionsForKey(
+							0u, 44, 44, chickVel, 0.0f, SfzTriggerMode::Attack, 1.0f, p);
+					}
+				}
+				else if (m_hatPedalClosed && val <= 64)
+				{
+					m_hatPedalClosed = false;
 				}
 			}
 		}
@@ -546,6 +621,32 @@ public:
 				}
 			}
 		}
+		else if (cc == 120) // MIDI All Sound Off (Panic) — choke ALL voices including ringing cymbals
+		{
+			m_cc[64] = 0;
+			m_sustainAtomic.store(false, std::memory_order_relaxed);
+			for (auto& v : m_voices)
+			{
+				if (v.active) { startFastChoke(v, 0.006f); }
+			}
+		}
+		else if (cc == 123) // MIDI All Notes Off — release sustained/held voices
+		{
+			m_cc[64] = 0;
+			m_sustainAtomic.store(false, std::memory_order_relaxed);
+			for (auto& v : m_voices)
+			{
+				if (!v.active) { continue; }
+				v.sustainHeld = false;
+				if (v.loopMode != SfzLoopMode::OneShot
+					&& v.envStage != EnvStage::Release && v.envStage != EnvStage::ChokeFade)
+				{
+					v.envStage = EnvStage::Release;
+					v.envSamplesInStage = 0.0f;
+					v.releaseStartLevel = v.envLevel;
+				}
+			}
+		}
 	}
 
 	void polyAftertouch(int rawMidiKey, int pressure, const Params& p) noexcept LMMS_NONBLOCKING
@@ -556,11 +657,21 @@ public:
 			p.patch->isDrumKit ? static_cast<int>(p.midiMap[static_cast<size_t>(rawKey)]) : rawKey,
 			0, 127);
 
+		// Multi-zone e-drum cymbals (Roland/Alesis/Yamaha) often send PolyAT on the edge note
+		// while the bow or bell note is ringing -> choke all voices belonging to that cymbal piece.
+		const DrumPiece targetPiece = classifyDrumPiece(mappedKey);
+		const bool chokeWholeCymbal = p.patch->isDrumKit && (
+			targetPiece == DrumPiece::CrashL
+			|| targetPiece == DrumPiece::CrashR
+			|| targetPiece == DrumPiece::Ride
+			|| targetPiece == DrumPiece::HiHat);
+
 		bool chokedAny = false;
 		for (auto& v : m_voices)
 		{
 			if (!v.active) { continue; }
-			if (v.rawKey == rawKey || v.mappedKey == mappedKey)
+			if (v.rawKey == rawKey || v.mappedKey == mappedKey
+				|| (chokeWholeCymbal && v.drumPiece == static_cast<uint8_t>(targetPiece)))
 			{
 				startFastChoke(v, 0.045f); // Realistic hand cymbal grab (~45 ms damp)
 				chokedAny = true;
@@ -578,6 +689,12 @@ public:
 
 		const double sr = (sampleRate > 8000.0) ? sampleRate : 44100.0;
 		const float srf = static_cast<float>(sr);
+		ensureSampleRateCoeffs(sr);
+
+		if (m_samplesSinceNote44 < 0x7FFFFFFFu)
+		{
+			m_samplesSinceNote44 += static_cast<uint32_t>(frames);
+		}
 
 		for (int i = 0; i < frames; ++i)
 		{
@@ -605,7 +722,6 @@ public:
 		const float pitchBend = std::clamp(p.pitchBendSemis, -24.0f, 24.0f);
 		const float targetOutGain = std::pow(10.0f, std::clamp(p.outputGainDb, -24.0f, 12.0f) / 20.0f);
 		const float targetWidth = std::clamp(p.width, 0.0f, 2.0f);
-		const float smoothAlpha = 1.0f - std::exp(-1.0f / (0.012f * srf));
 
 		int activeCount = 0;
 
@@ -631,11 +747,10 @@ public:
 			}
 
 			const auto& pm = p.pieceMix[static_cast<size_t>(std::min<int>(v.drumPiece, kNumPieces - 1))];
-			if (pm.mute)
+			if (patch->isDrumKit && pm.mute)
 			{
-				// Still advance/release envelopes even when muted so notes don't stick
-				v.envStage = EnvStage::Release;
-				v.releaseTimeSec = 0.015f;
+				// Smooth 12 ms choke fade when muted live (zero click/pop)
+				startFastChoke(v, 0.012f);
 			}
 
 			// Compute sample playback rate increment
@@ -651,9 +766,9 @@ public:
 			const double rate = srRatio * std::exp2(static_cast<double>(pitchOffsetSemis) / 12.0);
 
 			// Effective gain & constant-power stereo panning
-			const float pieceGain = (patch->isDrumKit && !pm.mute)
+			const float pieceGain = patch->isDrumKit
 				? std::pow(10.0f, std::clamp(pm.levelDb, -24.0f, 12.0f) / 20.0f)
-				: (pm.mute ? 0.0f : 1.0f);
+				: 1.0f;
 			const float totalGain = v.baseGain * pieceGain;
 
 			const float totalPan = std::clamp(
@@ -663,10 +778,11 @@ public:
 			const float panL = std::cos(panAngle) * std::numbers::sqrt2_v<float>;
 			const float panR = std::sin(panAngle) * std::numbers::sqrt2_v<float>;
 
-			// Loop bounds resolution
-			const int maxEnd = (reg.sampleEnd > 0 && reg.sampleEnd < samp.numFrames)
+			// Loop bounds resolution (maxEnd is exclusive frame count, matching libsndfile loopEnd)
+			const int maxEnd = (reg.sampleEnd > 0 && reg.sampleEnd <= samp.numFrames)
 				? reg.sampleEnd
-				: (samp.numFrames - 1);
+				: samp.numFrames;
+			const int lastValidIdx = std::max(0, maxEnd - 1);
 			int loopS = (reg.loopStart >= 0) ? reg.loopStart : samp.embeddedLoopStart;
 			int loopE = (reg.loopEnd > 0) ? reg.loopEnd : samp.embeddedLoopEnd;
 			const bool wantsLoop = (reg.loopMode == SfzLoopMode::LoopContinuous)
@@ -697,23 +813,29 @@ public:
 				svfA3 = svfG * svfA2;
 			}
 
-			// AHDSR stage durations in samples
+			// AHDSR stage durations in samples (precompute exponential decay multiplier once per block)
 			const float atkSamples = std::max(1.0f, reg.ampegAttack * (patch->isDrumKit ? 1.0f : atkScale) * srf);
-			const float holdSamples = std::max(0.0f, reg.ampegHold * srf);
+			const float holdSec = (v.holdOverrideSec >= 0.0f) ? v.holdOverrideSec : reg.ampegHold;
+			const float holdSamples = std::max(0.0f, holdSec * srf);
 			const float decSamples = std::max(1.0f, reg.ampegDecay * srf);
+			const float decayCoeff = (reg.ampegDecay > 0.0005f) ? std::exp(-4.5f / decSamples) : 0.0f;
 			const float sustainLevel = std::clamp(reg.ampegSustain * 0.01f, 0.0f, 1.0f);
 			const float relSec = (v.envStage == EnvStage::ChokeFade)
 				? v.chokeTimeSec
 				: std::max(0.004f, v.releaseTimeSec * (v.loopMode == SfzLoopMode::OneShot ? 1.0f : relScale));
 			const float relSamples = std::max(4.0f, relSec * srf);
+			const float invRelSamples = 1.0f / relSamples;
 
 			constexpr float kInv32768 = 1.0f / 32768.0f;
 			const int16_t* pcm = samp.pcm.data();
 			bool stillAlive = true;
+			const double loopLenD = hasValidLoop ? static_cast<double>(loopE - loopS) : 0.0;
+			const double loopEndD = static_cast<double>(loopE);
+			const double maxEndD = static_cast<double>(lastValidIdx);
 
 			for (int i = 0; i < frames; ++i)
 			{
-				// Envelope update
+				// Envelope update (branch-minimal, zero transcendentals per sample)
 				switch (v.envStage)
 				{
 				case EnvStage::Attack:
@@ -724,7 +846,9 @@ public:
 						v.envLevel = 1.0f;
 						v.envSamplesInStage = 0.0f;
 						v.envStage = (holdSamples > 1.0f) ? EnvStage::Hold
-							: ((reg.ampegDecay > 0.0005f) ? EnvStage::Decay : EnvStage::Sustain);
+							: (v.autoReleaseAfterHold ? EnvStage::Release
+							: ((reg.ampegDecay > 0.0005f) ? EnvStage::Decay : EnvStage::Sustain));
+						if (v.envStage == EnvStage::Release) { v.releaseStartLevel = 1.0f; }
 					}
 					break;
 				case EnvStage::Hold:
@@ -733,13 +857,19 @@ public:
 					if (v.envSamplesInStage >= holdSamples)
 					{
 						v.envSamplesInStage = 0.0f;
-						v.envStage = (reg.ampegDecay > 0.0005f) ? EnvStage::Decay : EnvStage::Sustain;
+						if (v.autoReleaseAfterHold)
+						{
+							v.releaseStartLevel = 1.0f;
+							v.envStage = EnvStage::Release;
+						}
+						else
+						{
+							v.envStage = (reg.ampegDecay > 0.0005f) ? EnvStage::Decay : EnvStage::Sustain;
+						}
 					}
 					break;
 				case EnvStage::Decay:
-				{
-					const float t = std::min(1.0f, v.envSamplesInStage / decSamples);
-					v.envLevel = sustainLevel + (1.0f - sustainLevel) * std::exp(-4.5f * t);
+					v.envLevel = sustainLevel + (v.envLevel - sustainLevel) * decayCoeff;
 					v.envSamplesInStage += 1.0f;
 					if (v.envSamplesInStage >= decSamples)
 					{
@@ -747,14 +877,13 @@ public:
 						v.envStage = EnvStage::Sustain;
 					}
 					break;
-				}
 				case EnvStage::Sustain:
 					v.envLevel = sustainLevel;
 					break;
 				case EnvStage::Release:
 				case EnvStage::ChokeFade:
 				{
-					const float t = v.envSamplesInStage / relSamples;
+					const float t = v.envSamplesInStage * invRelSamples;
 					if (t >= 1.0f)
 					{
 						v.envLevel = 0.0f;
@@ -771,40 +900,51 @@ public:
 
 				if (!stillAlive) { break; }
 
-				// Sample lookup + linear interpolation
+				// Sample lookup + 4-point Hermite cubic interpolation (crisp cymbals & pitched pianos)
 				if (hasValidLoop)
 				{
-					const double loopLen = static_cast<double>(loopE - loopS);
-					while (v.playPos >= static_cast<double>(loopE))
+					while (v.playPos >= loopEndD)
 					{
-						v.playPos -= loopLen;
+						v.playPos -= loopLenD;
 					}
 				}
-				else if (v.playPos >= static_cast<double>(maxEnd))
+				else if (v.playPos >= maxEndD)
 				{
 					stillAlive = false;
 					break;
 				}
 
-				const int idx0 = static_cast<int>(v.playPos);
+				const int idx0 = std::clamp(static_cast<int>(v.playPos), 0, lastValidIdx);
 				const float frac = static_cast<float>(v.playPos - static_cast<double>(idx0));
+
+				int idxM1 = idx0 - 1;
 				int idx1 = idx0 + 1;
-				if (hasValidLoop && idx1 >= loopE)
+				int idx2 = idx0 + 2;
+				if (hasValidLoop)
 				{
-					idx1 = loopS;
+					if (idxM1 < loopS) { idxM1 = (idx0 == loopS) ? (loopE - 1) : std::max(0, idxM1); }
+					if (idx1 >= loopE) { idx1 -= (loopE - loopS); }
+					if (idx2 >= loopE) { idx2 -= (loopE - loopS); }
 				}
-				else if (idx1 > maxEnd)
+				else
 				{
-					idx1 = maxEnd;
+					if (idxM1 < 0) { idxM1 = 0; }
+					if (idx1 > lastValidIdx) { idx1 = lastValidIdx; }
+					if (idx2 > lastValidIdx) { idx2 = lastValidIdx; }
 				}
 
-				const float l0 = static_cast<float>(pcm[idx0 * 2]) * kInv32768;
-				const float r0 = static_cast<float>(pcm[idx0 * 2 + 1]) * kInv32768;
-				const float l1 = static_cast<float>(pcm[idx1 * 2]) * kInv32768;
-				const float r1 = static_cast<float>(pcm[idx1 * 2 + 1]) * kInv32768;
-
-				float sL = l0 + frac * (l1 - l0);
-				float sR = r0 + frac * (r1 - r0);
+				float sL = hermite4(
+					static_cast<float>(pcm[idxM1 * 2]),
+					static_cast<float>(pcm[idx0 * 2]),
+					static_cast<float>(pcm[idx1 * 2]),
+					static_cast<float>(pcm[idx2 * 2]),
+					frac) * kInv32768;
+				float sR = hermite4(
+					static_cast<float>(pcm[idxM1 * 2 + 1]),
+					static_cast<float>(pcm[idx0 * 2 + 1]),
+					static_cast<float>(pcm[idx1 * 2 + 1]),
+					static_cast<float>(pcm[idx2 * 2 + 1]),
+					frac) * kInv32768;
 
 				if (useFilter)
 				{
@@ -846,58 +986,79 @@ public:
 		const float punchAmt = std::clamp(p.punch, 0.0f, 1.0f);
 		const float roomAmt = std::clamp(p.room, 0.0f, 1.0f);
 
-		const float fastAtk = 1.0f - std::exp(-1.0f / (0.0008f * srf));
-		const float fastRel = 1.0f - std::exp(-1.0f / (0.012f * srf));
-		const float slowAtk = 1.0f - std::exp(-1.0f / (0.025f * srf));
-		const float slowRel = 1.0f - std::exp(-1.0f / (0.140f * srf));
-		const float roomDamp = 1.0f - std::exp(-2.0f * std::numbers::pi_v<float> * 5200.0f / srf);
+		if (activeCount > 0)
+		{
+			m_roomTailSamplesLeft = (roomAmt > 1e-4f) ? static_cast<int>(0.45 * sr) : 0;
+		}
+		else if (m_roomTailSamplesLeft > 0)
+		{
+			m_roomTailSamplesLeft = std::max(0, m_roomTailSamplesLeft - frames);
+		}
 
-		const float erTapsL[4] = {0.0061f * srf, 0.0137f * srf, 0.0229f * srf, 0.0341f * srf};
-		const float erTapsR[4] = {0.0079f * srf, 0.0163f * srf, 0.0263f * srf, 0.0389f * srf};
+		if (activeCount == 0 && m_roomTailSamplesLeft <= 0)
+		{
+			// Zero-CPU idle bypass when silent and room tail has fully decayed
+			m_smoothGain = targetOutGain;
+			m_smoothWidth = targetWidth;
+			m_punchEnvFast = 0.0f;
+			m_punchEnvSlow = 0.0f;
+			m_roomLpL = 0.0f;
+			m_roomLpR = 0.0f;
+			m_activeVoicesAtomic.store(0, std::memory_order_relaxed);
+			decayTelemetry(blockDecay, piecePeak, keyPeak);
+			return;
+		}
+
+		const bool doPunch = (punchAmt > 1e-4f);
+		const bool doRoom = (roomAmt > 1e-4f);
+		const float punchDrive = 1.0f + 0.18f * punchAmt;
+		const float roomFb = 0.28f * roomAmt;
+		const float roomWet = roomAmt * 0.42f;
 
 		for (int i = 0; i < frames; ++i)
 		{
-			m_smoothGain += smoothAlpha * (targetOutGain - m_smoothGain);
-			m_smoothWidth += smoothAlpha * (targetWidth - m_smoothWidth);
+			m_smoothGain += m_smoothAlpha * (targetOutGain - m_smoothGain);
+			m_smoothWidth += m_smoothAlpha * (targetWidth - m_smoothWidth);
 
 			float l = out[i][0];
 			float r = out[i][1];
 
-			// Transient Punch enhancer + gentle console glue
-			if (punchAmt > 1e-4f)
+			// Transient Punch enhancer + gentle console glue (fast smooth Padé tanh)
+			if (doPunch)
 			{
 				const float det = std::max(std::abs(l), std::abs(r));
-				m_punchEnvFast += ((det > m_punchEnvFast) ? fastAtk : fastRel) * (det - m_punchEnvFast);
-				m_punchEnvSlow += ((det > m_punchEnvSlow) ? slowAtk : slowRel) * (det - m_punchEnvSlow);
+				m_punchEnvFast += ((det > m_punchEnvFast) ? m_fastAtk : m_fastRel) * (det - m_punchEnvFast);
+				m_punchEnvSlow += ((det > m_punchEnvSlow) ? m_slowAtk : m_slowRel) * (det - m_punchEnvSlow);
 				const float diff = std::clamp((m_punchEnvFast - m_punchEnvSlow) * 6.0f, 0.0f, 1.0f);
-				const float punchMul = 1.0f + punchAmt * 0.85f * diff;
-				l = std::tanh((l * punchMul) * (1.0f + 0.18f * punchAmt));
-				r = std::tanh((r * punchMul) * (1.0f + 0.18f * punchAmt));
+				const float punchMul = (1.0f + punchAmt * 0.85f * diff) * punchDrive;
+				l = fastTanh(l * punchMul);
+				r = fastTanh(r * punchMul);
 			}
 
-			// Studio Room Ambience (4-tap early reflections + feedback tail)
-			m_roomBufL[m_roomWriteIdx] = l + m_roomLpR * (0.28f * roomAmt);
-			m_roomBufR[m_roomWriteIdx] = r + m_roomLpL * (0.28f * roomAmt);
-			if (roomAmt > 1e-4f)
+			// Studio Room Ambience (4-tap early reflections + feedback tail, denormal-safe)
+			if (doRoom)
 			{
+				m_roomBufL[m_roomWriteIdx] = l + m_roomLpR * roomFb;
+				m_roomBufR[m_roomWriteIdx] = r + m_roomLpL * roomFb;
 				const float rawL =
-					0.34f * readRoomTap(m_roomBufL, erTapsL[0])
-					- 0.27f * readRoomTap(m_roomBufR, erTapsL[1])
-					+ 0.21f * readRoomTap(m_roomBufL, erTapsL[2])
-					- 0.15f * readRoomTap(m_roomBufR, erTapsL[3]);
+					0.34f * readRoomTap(m_roomBufL, m_erTapsL[0])
+					- 0.27f * readRoomTap(m_roomBufR, m_erTapsL[1])
+					+ 0.21f * readRoomTap(m_roomBufL, m_erTapsL[2])
+					- 0.15f * readRoomTap(m_roomBufR, m_erTapsL[3]);
 				const float rawR =
-					0.34f * readRoomTap(m_roomBufR, erTapsR[0])
-					- 0.27f * readRoomTap(m_roomBufL, erTapsR[1])
-					+ 0.21f * readRoomTap(m_roomBufR, erTapsR[2])
-					- 0.15f * readRoomTap(m_roomBufL, erTapsR[3]);
-				m_roomLpL += roomDamp * (rawL - m_roomLpL);
-				m_roomLpR += roomDamp * (rawR - m_roomLpR);
+					0.34f * readRoomTap(m_roomBufR, m_erTapsR[0])
+					- 0.27f * readRoomTap(m_roomBufL, m_erTapsR[1])
+					+ 0.21f * readRoomTap(m_roomBufR, m_erTapsR[2])
+					- 0.15f * readRoomTap(m_roomBufL, m_erTapsR[3]);
+				m_roomLpL += m_roomDamp * (rawL - m_roomLpL);
+				m_roomLpR += m_roomDamp * (rawR - m_roomLpR);
+				if (std::abs(m_roomLpL) < 1e-20f) { m_roomLpL = 0.0f; }
+				if (std::abs(m_roomLpR) < 1e-20f) { m_roomLpR = 0.0f; }
 
-				const float wet = roomAmt * 0.42f;
-				l = l + m_roomLpL * wet;
-				r = r + m_roomLpR * wet;
+				l += m_roomLpL * roomWet;
+				r += m_roomLpR * roomWet;
+				m_roomWriteIdx = (m_roomWriteIdx + 1) & kRoomBufMask;
 			}
-			m_roomWriteIdx = (m_roomWriteIdx + 1) & kRoomBufMask;
 
 			// M/S Width & Output Gain
 			if (std::abs(m_smoothWidth - 1.0f) > 1e-3f)
@@ -975,6 +1136,8 @@ private:
 		float releaseStartLevel = 1.0f;
 		float releaseTimeSec = 0.25f;
 		float chokeTimeSec = 0.006f;
+		float holdOverrideSec = -1.0f;
+		bool autoReleaseAfterHold = false;
 
 		float ic1L = 0.0f, ic2L = 0.0f;
 		float ic1R = 0.0f, ic2R = 0.0f;
@@ -1012,14 +1175,50 @@ private:
 		return std::clamp(static_cast<int>(std::lround(shaped * 127.0f)), 1, 127);
 	}
 
-	float nextRandBipolar() noexcept
+	uint32_t nextRandU24() noexcept
 	{
 		uint32_t x = m_rngState;
 		x ^= x << 13;
 		x ^= x >> 17;
 		x ^= x << 5;
 		m_rngState = x;
-		return (static_cast<float>(x & 0xFFFFu) / 32767.5f) - 1.0f;
+		return x & 0xFFFFFFu;
+	}
+
+	float nextRandBipolar() noexcept
+	{
+		return (static_cast<float>(nextRandU24() & 0xFFFFu) / 32767.5f) - 1.0f;
+	}
+
+	static inline float fastTanh(float x) noexcept
+	{
+		const float xc = std::clamp(x, -3.0f, 3.0f);
+		const float x2 = xc * xc;
+		return xc * (27.0f + x2) / (27.0f + 9.0f * x2);
+	}
+
+	static inline float hermite4(float y0, float y1, float y2, float y3, float t) noexcept
+	{
+		const float c0 = y1;
+		const float c1 = 0.5f * (y2 - y0);
+		const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+		const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+		return ((c3 * t + c2) * t + c1) * t + c0;
+	}
+
+	void ensureSampleRateCoeffs(double sr) noexcept
+	{
+		if (sr == m_cachedSr) { return; }
+		m_cachedSr = sr;
+		const float srf = static_cast<float>(sr);
+		m_smoothAlpha = 1.0f - std::exp(-1.0f / (0.012f * srf));
+		m_fastAtk = 1.0f - std::exp(-1.0f / (0.0008f * srf));
+		m_fastRel = 1.0f - std::exp(-1.0f / (0.012f * srf));
+		m_slowAtk = 1.0f - std::exp(-1.0f / (0.025f * srf));
+		m_slowRel = 1.0f - std::exp(-1.0f / (0.140f * srf));
+		m_roomDamp = 1.0f - std::exp(-2.0f * std::numbers::pi_v<float> * 5200.0f / srf);
+		m_erTapsL = {0.0061f * srf, 0.0137f * srf, 0.0229f * srf, 0.0341f * srf};
+		m_erTapsR = {0.0079f * srf, 0.0163f * srf, 0.0263f * srf, 0.0389f * srf};
 	}
 
 	float readRoomTap(const std::array<float, kRoomBufSize>& ring, float delaySamples) const noexcept
@@ -1144,7 +1343,7 @@ private:
 		int curvedVel,
 		float notePan,
 		SfzTriggerMode trig,
-		float releaseScaleFactor,
+		float hatCloseScale,
 		const Params& p) noexcept
 	{
 		const MultiSamplerPatch* patch = p.patch;
@@ -1154,7 +1353,7 @@ private:
 		const uint32_t rrStep = (trig == SfzTriggerMode::Attack)
 			? (m_rrCounters[static_cast<size_t>(mappedKey)]++)
 			: m_rrCounters[static_cast<size_t>(mappedKey)];
-		const float randRoll = 0.5f * (nextRandBipolar() + 1.0f);
+		const float randRoll = static_cast<float>(nextRandU24()) * (1.0f / 16777216.0f);
 		const uint32_t batchOrder = m_nextOrder++;
 
 		// Small shared strike humanization (subtle, keeps close mics locked)
@@ -1163,19 +1362,32 @@ private:
 		const float strikeGainMul = std::pow(10.0f, (nextRandBipolar() * (0.6f * hum)) / 20.0f);
 		const float strikeResMod = nextRandBipolar() * (0.04f * hum);
 
-		const int nRegions = static_cast<int>(patch->regions.size());
-		for (int idx = 0; idx < nRegions; ++idx)
+		const bool hasKeyIndex = !patch->keyRegionIndices.empty();
+		const uint32_t beginIter = hasKeyIndex ? patch->keyRegionOffsets[static_cast<size_t>(mappedKey)] : 0u;
+		const uint32_t endIter = hasKeyIndex
+			? patch->keyRegionOffsets[static_cast<size_t>(mappedKey + 1)]
+			: static_cast<uint32_t>(patch->regions.size());
+
+		for (uint32_t iter = beginIter; iter < endIter; ++iter)
 		{
+			const int idx = hasKeyIndex ? patch->keyRegionIndices[iter] : static_cast<int>(iter);
 			const auto& r = patch->regions[static_cast<size_t>(idx)];
 			if (r.trigger != trig) { continue; }
-			if (mappedKey < r.lokey || mappedKey > r.hikey) { continue; }
+			if (!hasKeyIndex && (mappedKey < r.lokey || mappedKey > r.hikey)) { continue; }
 			if (curvedVel < r.lovel || curvedVel > r.hivel) { continue; }
+			if (patch->isDrumKit && p.pieceMix[static_cast<size_t>(std::min<int>(r.drumPiece, kNumPieces - 1))].mute)
+			{
+				continue;
+			}
 			if (r.seqLength > 1)
 			{
 				const int pos = 1 + static_cast<int>(rrStep % static_cast<uint32_t>(r.seqLength));
 				if (pos != r.seqPosition) { continue; }
 			}
-			if (randRoll < r.lorand || randRoll > r.hirand) { continue; }
+			if (randRoll < r.lorand || (r.hirand < 1.0f ? (randRoll >= r.hirand) : (randRoll > 1.0f)))
+			{
+				continue;
+			}
 			if (!regionMatchesCcAndSw(r)) { continue; }
 
 			enforceChokeAndPolyphony(r, mappedKey, batchOrder);
@@ -1208,11 +1420,23 @@ private:
 			const float relGain = (trig == SfzTriggerMode::Release) ? 0.55f : 1.0f;
 			v.baseGain = velGain * regGain * strikeGainMul * relGain;
 
-			v.envStage = (r.ampegAttack > 0.0005f) ? EnvStage::Attack
-				: ((r.ampegHold > 0.0005f) ? EnvStage::Hold
-				: ((r.ampegDecay > 0.0005f) ? EnvStage::Decay : EnvStage::Sustain));
+			if (hatCloseScale < 0.99f && trig == SfzTriggerMode::Attack)
+			{
+				// Continuous half-open e-drum hi-hat tightening: preserve crisp stick attack,
+				// then auto-release proportionally to CC4 pedal closure even for one-shot kits.
+				v.autoReleaseAfterHold = true;
+				v.holdOverrideSec = 0.020f + 0.040f * hatCloseScale;
+				v.releaseTimeSec = 0.050f + 0.480f * hatCloseScale;
+				v.envStage = (r.ampegAttack > 0.0005f) ? EnvStage::Attack : EnvStage::Hold;
+			}
+			else
+			{
+				v.envStage = (r.ampegAttack > 0.0005f) ? EnvStage::Attack
+					: ((r.ampegHold > 0.0005f) ? EnvStage::Hold
+					: ((r.ampegDecay > 0.0005f) ? EnvStage::Decay : EnvStage::Sustain));
+				v.releaseTimeSec = std::max(0.004f, r.ampegRelease);
+			}
 			v.envLevel = (v.envStage == EnvStage::Attack) ? 0.0f : 1.0f;
-			v.releaseTimeSec = std::max(0.004f, r.ampegRelease * releaseScaleFactor);
 
 			// Also record immediate hit telemetry so ultra-short UI polls see every strike
 			const size_t dp = static_cast<size_t>(std::min<int>(r.drumPiece, kNumPieces - 1));
@@ -1254,10 +1478,24 @@ private:
 	std::array<uint8_t, 128> m_cc{};
 	std::array<uint32_t, 128> m_rrCounters{};
 	bool m_receivedCc4 = false;
+	bool m_hatPedalClosed = false;
+	uint32_t m_samplesSinceNote44 = 100000u;
 	int m_activeKeyswitch = -1;
 	const MultiSamplerPatch* m_lastPatch = nullptr;
 	uint32_t m_rngState = 0x5A17D39Bu;
 	uint32_t m_nextOrder = 1u;
+
+	// Cached sample-rate dependent master DSP coefficients
+	double m_cachedSr = 0.0;
+	float m_smoothAlpha = 0.002f;
+	float m_fastAtk = 0.03f;
+	float m_fastRel = 0.002f;
+	float m_slowAtk = 0.001f;
+	float m_slowRel = 0.0002f;
+	float m_roomDamp = 0.5f;
+	std::array<float, 4> m_erTapsL{};
+	std::array<float, 4> m_erTapsR{};
+	int m_roomTailSamplesLeft = 0;
 
 	// Master Punch & Studio Room Ambience
 	float m_punchEnvFast = 0.0f;

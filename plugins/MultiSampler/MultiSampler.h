@@ -56,6 +56,7 @@ public:
 	void playNote(NotePlayHandle* n, SampleFrame* workingBuffer) override;
 	void deleteNotePluginData(NotePlayHandle* n) override;
 	bool handleMidiEvent(const MidiEvent& event, const TimePos& time = TimePos(), f_cnt_t offset = 0) override;
+	float desiredReleaseTimeMs() const override { return 10.0f; }
 
 	void saveSettings(QDomDocument& doc, QDomElement& element) override;
 	void loadSettings(const QDomElement& element) override;
@@ -69,6 +70,7 @@ public:
 	Q_INVOKABLE bool loadSfzFile(const QString& filePath, QString* errorOut = nullptr);
 	Q_INVOKABLE bool loadSampleFiles(const QStringList& filePaths, QString* errorOut = nullptr);
 	Q_INVOKABLE bool exportCurrentSfz(const QString& outPath, QString* errorOut = nullptr) const;
+	Q_INVOKABLE void reclaimRetiredPatches();
 	static QStringList discoverInstalledLibraries();
 
 	QString currentPatchName() const;
@@ -76,6 +78,8 @@ public:
 	bool isUsingStarterKit() const { return m_isStarterKit; }
 	const QStringList& samplePaths() const { return m_samplePaths; }
 	std::shared_ptr<const MultiSamplerPatch> activePatchShared() const;
+	Q_INVOKABLE int activeRegionCount() const noexcept { return m_activeRegionCount.load(std::memory_order_relaxed); }
+	Q_INVOKABLE int retiredPatchCount() const;
 
 	// Thread-safe audition from Drum Kit / Zone Map UI
 	void triggerAudition(int midiKey, int velocity127 = 100);
@@ -139,13 +143,29 @@ private:
 		int keyOrCc = 0;
 		int value = 0;
 		float pan = 0.0f;
+		f_cnt_t frameOffset = 0;
 	};
 
-	static constexpr size_t kQueueCapacity = 256;
+	struct EventSlot
+	{
+		std::atomic<size_t> seq{0};
+		QueuedEvent ev{};
+	};
+
+	struct RetiredPatch
+	{
+		std::shared_ptr<const MultiSamplerPatch> patch;
+		uint64_t retireAfterEpoch = 0;
+	};
+
+	static constexpr size_t kQueueCapacity = 512;
 	static constexpr size_t kQueueMask = kQueueCapacity - 1;
+	static constexpr size_t kUiQueueCapacity = 64;
+	static constexpr size_t kUiQueueMask = kUiQueueCapacity - 1;
 	static constexpr uintptr_t kReleasedBit = uintptr_t{1} << 31;
 
-	void pushEvent(const QueuedEvent& ev);
+	void pushEvent(const QueuedEvent& ev) noexcept;
+	void pushUiEvent(const QueuedEvent& ev) noexcept;
 	void publishPatch(
 		std::shared_ptr<const MultiSamplerPatch> patch,
 		const QString& sfzPath,
@@ -170,11 +190,13 @@ private:
 	IntModel m_selectedPiece;
 	std::array<PieceModels, kNumPieces> m_pieces;
 
-	// Patch & sample paths (retaining shared_ptrs guarantees zero RT deallocation)
+	// Patch & sample paths (epoch-based non-RT reclamation guarantees zero RT deallocation & zero leaks)
 	mutable QMutex m_retainMutex;
-	std::vector<std::shared_ptr<const MultiSamplerPatch>> m_retainedPatches;
+	std::vector<RetiredPatch> m_retiredPatches;
 	std::shared_ptr<const MultiSamplerPatch> m_currentPatchShared;
 	std::atomic<const MultiSamplerPatch*> m_activePatch{nullptr};
+	std::atomic<int> m_activeRegionCount{0};
+	std::atomic<uint64_t> m_rtRenderEpoch{0};
 	QString m_sfzPath;
 	bool m_isStarterKit = false;
 	QStringList m_samplePaths;
@@ -187,11 +209,16 @@ private:
 	std::atomic<int> m_learningPiece{-1};
 	std::atomic<int> m_learnedEvent{-1}; // (piece << 8) | rawKey
 
-	// Lock-free SPSC/MPSC event queue -> audio thread
-	std::array<QueuedEvent, kQueueCapacity> m_eventQueue{};
-	std::atomic<size_t> m_writeClaimed{0};
-	std::atomic<size_t> m_writeCommitted{0};
-	std::atomic<size_t> m_readSeq{0};
+	// Wait-free bounded MPSC queue (RT/MIDI threads -> audio render)
+	std::array<EventSlot, kQueueCapacity> m_eventQueue{};
+	std::atomic<size_t> m_writePos{0};
+	std::atomic<size_t> m_readPos{0};
+
+	// Dedicated SPSC queue (GUI audition -> audio render, prevents GUI/RT priority inversion)
+	std::array<QueuedEvent, kUiQueueCapacity> m_uiQueue{};
+	std::atomic<size_t> m_uiWritePos{0};
+	std::atomic<size_t> m_uiReadPos{0};
+
 	std::atomic<uint32_t> m_nextTag{1u};
 
 	MultiSamplerDsp m_dsp;

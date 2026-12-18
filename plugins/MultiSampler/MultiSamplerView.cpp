@@ -777,7 +777,7 @@ MultiSamplerView::MultiSamplerView(MultiSamplerInstrument* inst, QWidget* parent
 	hdrRow->addWidget(m_drumTabBtn);
 	hdrRow->addWidget(m_zoneTabBtn);
 
-	m_statusBadge = new QLabel(QStringLiteral("0z · 0/64v"), this);
+	m_statusBadge = new QLabel(QStringLiteral("0z · 0/%1v").arg(MultiSamplerDsp::kMaxVoices), this);
 	m_statusBadge->setFixedHeight(22);
 	m_statusBadge->setAlignment(Qt::AlignCenter);
 	m_statusBadge->setStyleSheet(QStringLiteral(
@@ -1050,7 +1050,6 @@ MultiSamplerView::MultiSamplerView(MultiSamplerInstrument* inst, QWidget* parent
 	connect(&inst->velCurveModel(), &Model::dataChanged, this, &MultiSamplerView::syncFromModels);
 	connect(&inst->midiMapModel(), &Model::dataChanged, this, &MultiSamplerView::syncFromModels);
 
-	rebuildLibraryCombo();
 	onPatchChanged();
 	syncPieceInspector();
 	syncFromModels();
@@ -1216,6 +1215,9 @@ void MultiSamplerView::updateTelemetry()
 {
 	if (!m_inst) { return; }
 
+	// Promptly free any retired SFZ patches once RT audio thread has moved past their epoch
+	m_inst->reclaimRetiredPatches();
+
 	DrumPiece learnedPiece = DrumPiece::Kick;
 	int learnedKey = -1;
 	if (m_inst->pollMidiLearn(&learnedPiece, &learnedKey))
@@ -1223,49 +1225,89 @@ void MultiSamplerView::updateTelemetry()
 		m_midiLearnBtn->setChecked(false);
 		m_pieceMapLabel->setText(tr("Mapped %1 (%2)!").arg(SfzParser::formatMidiNote(learnedKey)).arg(learnedKey));
 		syncFromModels();
+		if (m_drumStage) { m_drumStage->update(); }
 	}
 
-	const auto patch = m_inst->activePatchShared();
-	const int zones = patch ? static_cast<int>(patch->regions.size()) : 0;
+	if (!isVisible()) { return; }
+
+	const int zones = m_inst->activeRegionCount();
 	const int voices = m_inst->dsp().activeVoiceCount();
-	m_statusBadge->setText(QStringLiteral("%1z · %2/64v").arg(zones).arg(voices));
+	if (zones != m_lastZones || voices != m_lastVoices)
+	{
+		m_lastZones = zones;
+		m_lastVoices = voices;
+		m_statusBadge->setText(QStringLiteral("%1z · %2/%3v").arg(zones).arg(voices).arg(MultiSamplerDsp::kMaxVoices));
+	}
 
 	const int cc4 = m_inst->dsp().cc4Value();
-	if (cc4 >= 90) { m_cc4Readout->setText(QStringLiteral("CC4 HAT: CLOSED")); }
-	else if (cc4 >= 40) { m_cc4Readout->setText(QStringLiteral("CC4 HAT: %1%").arg((127 - cc4) * 100 / 127)); }
-	else { m_cc4Readout->setText(QStringLiteral("CC4 HAT: OPEN")); }
+	if (cc4 != m_lastCc4)
+	{
+		m_lastCc4 = cc4;
+		if (cc4 >= 90) { m_cc4Readout->setText(QStringLiteral("CC4 HAT: CLOSED")); }
+		else if (cc4 >= 40) { m_cc4Readout->setText(QStringLiteral("CC4 HAT: %1%").arg((127 - cc4) * 100 / 127)); }
+		else { m_cc4Readout->setText(QStringLiteral("CC4 HAT: OPEN")); }
+		if (m_pages->currentIndex() == 0 && m_drumStage) { m_drumStage->update(); }
+	}
 
 	if (m_inst->dsp().consumeChokeFlash())
 	{
 		m_chokeLedHoldTicks = 10;
 	}
-	if (m_chokeLedHoldTicks > 0)
+	const bool chokeLit = (m_chokeLedHoldTicks > 0);
+	if (m_chokeLedHoldTicks > 0) { --m_chokeLedHoldTicks; }
+	if (chokeLit != m_lastChokeLit)
 	{
-		--m_chokeLedHoldTicks;
-		m_chokeLed->setStyleSheet(QStringLiteral(
-			"background: #7c2d12; color: #fdba74; border: 1px solid #f97316; border-radius: 3px; "
-			"padding: 1px 5px; font-size: 8px; font-weight: bold;"));
-	}
-	else
-	{
-		m_chokeLed->setStyleSheet(QStringLiteral(
-			"background: #0f141e; color: #475569; border: 1px solid #334155; border-radius: 3px; "
-			"padding: 1px 5px; font-size: 8px; font-weight: bold;"));
+		m_lastChokeLit = chokeLit;
+		m_chokeLed->setStyleSheet(chokeLit
+			? QStringLiteral(
+				"background: #7c2d12; color: #fdba74; border: 1px solid #f97316; border-radius: 3px; "
+				"padding: 1px 5px; font-size: 8px; font-weight: bold;")
+			: QStringLiteral(
+				"background: #0f141e; color: #475569; border: 1px solid #334155; border-radius: 3px; "
+				"padding: 1px 5px; font-size: 8px; font-weight: bold;"));
 	}
 
 	const bool sus = m_inst->dsp().sustainActive();
-	m_sustainLed->setStyleSheet(sus
-		? QStringLiteral("background: #064e3b; color: #34d399; border: 1px solid #10b981; border-radius: 3px; padding: 1px 6px; font-size: 8px; font-weight: bold;")
-		: QStringLiteral("background: #0f141e; color: #475569; border: 1px solid #334155; border-radius: 3px; padding: 1px 6px; font-size: 8px; font-weight: bold;"));
+	if (sus != m_lastSustainLit)
+	{
+		m_lastSustainLit = sus;
+		m_sustainLed->setStyleSheet(sus
+			? QStringLiteral("background: #064e3b; color: #34d399; border: 1px solid #10b981; border-radius: 3px; padding: 1px 6px; font-size: 8px; font-weight: bold;")
+			: QStringLiteral("background: #0f141e; color: #475569; border: 1px solid #334155; border-radius: 3px; padding: 1px 6px; font-size: 8px; font-weight: bold;"));
+	}
 
-	if (m_pages->currentIndex() == 0 && m_drumStage)
+	// Only repaint interactive stage / zone map while active, decaying, or learning (0% idle GPU/CPU)
+	bool hasActivity = (voices > 0) || (m_inst->learningPiece() >= 0);
+	if (!hasActivity)
 	{
-		m_drumStage->update();
+		if (m_pages->currentIndex() == 0)
+		{
+			for (int i = 0; i < MultiSamplerDsp::kNumPieces; ++i)
+			{
+				if (m_inst->dsp().pieceActivity(i) > 0.015f) { hasActivity = true; break; }
+			}
+		}
+		else
+		{
+			for (int k = 12; k <= 108; ++k)
+			{
+				if (m_inst->dsp().keyActivity(k) > 0.015f) { hasActivity = true; break; }
+			}
+		}
 	}
-	else if (m_pages->currentIndex() == 1 && m_zoneMap)
+
+	if (hasActivity || m_lastHadActivity)
 	{
-		m_zoneMap->update();
+		if (m_pages->currentIndex() == 0 && m_drumStage)
+		{
+			m_drumStage->update();
+		}
+		else if (m_pages->currentIndex() == 1 && m_zoneMap)
+		{
+			m_zoneMap->update();
+		}
 	}
+	m_lastHadActivity = hasActivity;
 }
 
 } // namespace lmms::gui

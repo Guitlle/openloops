@@ -465,6 +465,220 @@ private slots:
 		song->clearProject();
 	}
 
+	void testLiveEdrumEdgeCasesAndOptimizations()
+	{
+		QStringList paths;
+		auto kit = SfzParser::buildStarterAcousticKit(&paths);
+		QVERIFY(kit != nullptr);
+		QVERIFY(!kit->keyRegionIndices.empty());
+
+		// 1. Continuous smooth CC4 pedal sweep (0 -> 50 -> 75 -> 88 -> 95) chokes open hat & triggers chick
+		{
+			MultiSamplerDsp dsp;
+			MultiSamplerDsp::Params p;
+			p.patch = kit.get();
+			p.room = 0.0f;
+
+			dsp.noteOn(1u, 46, 115, 0.0f, p);
+			std::vector<SampleFrame> buf(256);
+			dsp.render(buf.data(), 256, 44100.0, p);
+			QCOMPARE(dsp.activeVoiceCount(), 1);
+
+			for (int val : {50, 75, 88})
+			{
+				dsp.setCc(4, val, p);
+				dsp.render(buf.data(), 256, 44100.0, p);
+			}
+			// Crossing 92 smoothly must latch closed and choke the ringing open hat
+			dsp.setCc(4, 95, p);
+			dsp.render(buf.data(), 256, 44100.0, p);
+			QVERIFY2(rmsStereo(buf) > 0.005, "Expected foot chick on smooth continuous CC4 pedal close");
+
+			// 2. Half-open hi-hat (CC4 = 75) auto-releases tightly instead of ringing full length
+			dsp.reset();
+			dsp.setCc(4, 75, p);
+			dsp.noteOn(2u, 46, 110, 0.0f, p);
+			for (int b = 0; b < 60; ++b) // ~350 ms total
+			{
+				dsp.render(buf.data(), 256, 44100.0, p);
+			}
+			QCOMPARE(dsp.activeVoiceCount(), 0);
+		}
+
+		// 3. Multi-zone cymbal choke (Ride bow 51 ringing -> grab Ride edge 59 PolyAT chokes it!)
+		{
+			MultiSamplerDsp dsp;
+			MultiSamplerDsp::Params p;
+			p.patch = kit.get();
+			std::vector<SampleFrame> buf(256);
+
+			dsp.noteOn(3u, 51, 120, 0.0f, p);
+			dsp.render(buf.data(), 256, 44100.0, p);
+			QCOMPARE(dsp.activeVoiceCount(), 1);
+
+			dsp.polyAftertouch(59, 127, p); // Ride edge grab
+			QVERIFY(dsp.consumeChokeFlash());
+			for (int b = 0; b < 12; ++b)
+			{
+				dsp.render(buf.data(), 256, 44100.0, p);
+			}
+			QCOMPARE(dsp.activeVoiceCount(), 0);
+		}
+
+		// 4. Panic CC 120 (All Sound Off) chokes ringing OneShot crash cymbals cleanly
+		{
+			MultiSamplerDsp dsp;
+			MultiSamplerDsp::Params p;
+			p.patch = kit.get();
+			std::vector<SampleFrame> buf(256);
+
+			dsp.noteOn(4u, 49, 120, 0.0f, p);
+			dsp.render(buf.data(), 256, 44100.0, p);
+			QCOMPARE(dsp.activeVoiceCount(), 1);
+
+			dsp.setCc(120, 0, p);
+			for (int b = 0; b < 4; ++b)
+			{
+				dsp.render(buf.data(), 256, 44100.0, p);
+			}
+			QCOMPARE(dsp.activeVoiceCount(), 0);
+		}
+
+		// 5. Muting Perc on drum kit must NOT silence non-drum melodic SFZ instruments
+		{
+			QTemporaryDir tmp;
+			QVERIFY(tmp.isValid());
+			const QString toneWav = tmp.path() + "/Piano_C4.wav";
+			QVERIFY(writePcm16Wav(toneWav, 44100, 4096, 440.0f, 0.7f));
+			auto melodic = SfzParser::buildFromSampleFiles({toneWav});
+			QVERIFY(melodic != nullptr);
+			QVERIFY(!melodic->isDrumKit);
+
+			MultiSamplerDsp dsp;
+			MultiSamplerDsp::Params p;
+			p.patch = melodic.get();
+			p.pieceMix[static_cast<size_t>(DrumPiece::Perc)].mute = true;
+			dsp.noteOn(5u, 60, 110, 0.0f, p);
+			std::vector<SampleFrame> buf(512);
+			dsp.render(buf.data(), 512, 44100.0, p);
+			QVERIFY2(rmsStereo(buf) > 0.05, "Drum piece mute must not silence melodic non-drum SFZ instruments");
+		}
+
+		// 6. Live InstrumentTrack tests: short e-drum gate, rapid roll re-trigger, sample-accurate offset,
+		//    epoch-based patch reclamation, and XML persistence of drag-dropped custom kits
+		auto* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+		song->clearProject();
+
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		auto* inst = track->loadInstrument(QStringLiteral("multisampler"));
+		QVERIFY(inst != nullptr);
+		QVERIFY(inst->desiredReleaseTimeMs() >= 5.0f);
+
+		const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+		std::vector<SampleFrame> buf(static_cast<size_t>(fpp));
+
+		// 6a. Sample-accurate sub-block offset: NoteOn at fpp/2 must be silent before fpp/2 and audible after!
+		{
+			const f_cnt_t mid = fpp / 2;
+			Note offNote(TimePos(48), TimePos(0), 36, DefaultVolume, DefaultPanning);
+			auto* nph = NotePlayHandleManager::acquire(track, mid, fpp, offNote);
+			inst->playNote(nph, buf.data());
+			inst->play(buf.data());
+
+			double prePeak = 0.0;
+			double postPeak = 0.0;
+			for (f_cnt_t i = 0; i < mid; ++i)
+			{
+				prePeak = std::max(prePeak, static_cast<double>(std::max(std::abs(buf[i][0]), std::abs(buf[i][1]))));
+			}
+			for (f_cnt_t i = mid; i < fpp; ++i)
+			{
+				postPeak = std::max(postPeak, static_cast<double>(std::max(std::abs(buf[i][0]), std::abs(buf[i][1]))));
+			}
+			QVERIFY2(prePeak < 1e-6, qPrintable(QStringLiteral("Expected silence before sample offset, got %1").arg(prePeak)));
+			QVERIFY2(postPeak > 0.01, qPrintable(QStringLiteral("Expected audible onset after sample offset, got %1").arg(postPeak)));
+			inst->deleteNotePluginData(nph);
+			NotePlayHandleManager::release(nph);
+			inst->handleMidiEvent(MidiEvent(MidiControlChange, 0, 120, 0));
+			for (int b = 0; b < 4; ++b) { inst->play(buf.data()); }
+		}
+
+		// 6b. Ultra-short live e-drum hit (NoteOn + NoteOff before play()) must NOT be swallowed!
+		{
+			Note shortNote(TimePos(48), TimePos(0), 38, DefaultVolume, DefaultPanning);
+			auto* nph = NotePlayHandleManager::acquire(track, 0, fpp * 4, shortNote);
+			nph->noteOff(0); // Pad gate closed before audio period ran
+			QVERIFY2(nph->framesLeft() > 0, "desiredReleaseTimeMs must keep framesLeft() > 0 for short e-drum hits");
+			inst->playNote(nph, buf.data());
+			inst->play(buf.data());
+			QVERIFY2(rmsStereo(buf) > 0.005, "Ultra-short e-drum hit must produce full audible snare audio");
+			inst->deleteNotePluginData(nph);
+			NotePlayHandleManager::release(nph);
+		}
+
+		// 6c. Rapid double-stroke re-trigger via InstrumentTrack::processInEvent (two NoteOn before NoteOff)
+		{
+			track->processInEvent(MidiEvent(MidiNoteOn, 0, 38, 100));
+			track->processInEvent(MidiEvent(MidiNoteOn, 0, 38, 120)); // Must re-trigger instead of dropping!
+			track->processInEvent(MidiEvent(MidiNoteOff, 0, 38, 0));
+			track->silenceAllNotes(false);
+		}
+
+		// 6d. Epoch-based retired patch reclamation frees old patches after 2 RT blocks (no RAM leak)
+		{
+			bool ok1 = false, ok2 = false;
+			QVERIFY(QMetaObject::invokeMethod(inst, "loadStarterKit", Qt::DirectConnection, Q_RETURN_ARG(bool, ok1)));
+			QVERIFY(QMetaObject::invokeMethod(inst, "loadStarterKit", Qt::DirectConnection, Q_RETURN_ARG(bool, ok2)));
+			QVERIFY(ok1 && ok2);
+			int retired = -1;
+			QVERIFY(QMetaObject::invokeMethod(inst, "retiredPatchCount", Qt::DirectConnection, Q_RETURN_ARG(int, retired)));
+			QVERIFY(retired >= 1);
+			inst->play(buf.data());
+			inst->play(buf.data());
+			QVERIFY(QMetaObject::invokeMethod(inst, "reclaimRetiredPatches", Qt::DirectConnection));
+			QVERIFY(QMetaObject::invokeMethod(inst, "retiredPatchCount", Qt::DirectConnection, Q_RETURN_ARG(int, retired)));
+			QCOMPARE(retired, 0);
+		}
+
+		// 6e. Drag-and-dropped custom sample kit persists across XML saveState / restoreState
+		{
+			QTemporaryDir tmp;
+			QVERIFY(tmp.isValid());
+			const QString k1 = tmp.path() + "/CustomKick_v1.wav";
+			const QString k2 = tmp.path() + "/CustomSnare_v1.wav";
+			QVERIFY(writePcm16Wav(k1, 44100, 1024, 90.0f));
+			QVERIFY(writePcm16Wav(k2, 44100, 1024, 240.0f));
+			bool loaded = false;
+			QStringList dropList{k1, k2};
+			QVERIFY(QMetaObject::invokeMethod(
+				inst, "loadSampleFiles", Qt::DirectConnection,
+				Q_RETURN_ARG(bool, loaded), Q_ARG(QStringList, dropList)));
+			QVERIFY(loaded);
+			int regCount = 0;
+			QVERIFY(QMetaObject::invokeMethod(inst, "activeRegionCount", Qt::DirectConnection, Q_RETURN_ARG(int, regCount)));
+			QCOMPARE(regCount, 2);
+
+			QDomDocument doc;
+			QDomElement root = doc.createElement(QStringLiteral("root"));
+			const QDomElement saved = inst->saveState(doc, root);
+			QCOMPARE(saved.attribute(QStringLiteral("starter_kit")), QStringLiteral("0"));
+
+			bool starterOk = false;
+			QVERIFY(QMetaObject::invokeMethod(inst, "loadStarterKit", Qt::DirectConnection, Q_RETURN_ARG(bool, starterOk)));
+			QVERIFY(starterOk);
+			QVERIFY(QMetaObject::invokeMethod(inst, "activeRegionCount", Qt::DirectConnection, Q_RETURN_ARG(int, regCount)));
+			QVERIFY(regCount >= 15);
+
+			inst->restoreState(saved);
+			QVERIFY(QMetaObject::invokeMethod(inst, "activeRegionCount", Qt::DirectConnection, Q_RETURN_ARG(int, regCount)));
+			QCOMPARE(regCount, 2);
+		}
+
+		song->clearProject();
+	}
+
 	void smokeTestRealSfzFile()
 	{
 		const QString sfzPath = qEnvironmentVariable("OPENLOOPS_SFZ_SMOKE_FILE");

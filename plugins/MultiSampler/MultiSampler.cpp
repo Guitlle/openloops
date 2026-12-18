@@ -92,6 +92,11 @@ MultiSamplerInstrument::MultiSamplerInstrument(InstrumentTrack* instrumentTrack)
 		pm.tuneSemis->setCenterValue(0.0f);
 	}
 
+	for (size_t i = 0; i < kQueueCapacity; ++i)
+	{
+		m_eventQueue[i].seq.store(i, std::memory_order_relaxed);
+	}
+
 	m_customMap = buildDrumMidiMap(DrumMidiMap::GmRoland);
 	connect(&m_midiMapPreset, &Model::dataChanged, this, &MultiSamplerInstrument::syncMidiMapToAudio);
 	syncMidiMapToAudio();
@@ -120,36 +125,73 @@ MultiSamplerInstrument::~MultiSamplerInstrument()
 	}
 }
 
-void MultiSamplerInstrument::pushEvent(const QueuedEvent& ev)
+void MultiSamplerInstrument::pushEvent(const QueuedEvent& ev) noexcept
 {
-	size_t writeClaimed = m_writeClaimed.load(std::memory_order_relaxed);
-	size_t index = 0;
-	size_t nextIndex = 0;
-
+	// Wait-free bounded MPSC (Vyukov ring): never spin-waits on another producer thread,
+	// preventing priority inversion across RT audio workers and external MIDI input threads.
+	size_t pos = m_writePos.load(std::memory_order_relaxed);
 	for (;;)
 	{
-		const size_t readSeq = m_readSeq.load(std::memory_order_acquire);
-		if (writeClaimed - readSeq >= kQueueCapacity)
+		auto& slot = m_eventQueue[pos & kQueueMask];
+		const size_t seq = slot.seq.load(std::memory_order_acquire);
+		const ptrdiff_t diff = static_cast<ptrdiff_t>(seq) - static_cast<ptrdiff_t>(pos);
+		if (diff == 0)
 		{
-			return; // Never block RT thread on overflow
+			if (m_writePos.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed))
+			{
+				slot.ev = ev;
+				slot.seq.store(pos + 1, std::memory_order_release);
+				return;
+			}
 		}
-		index = writeClaimed;
-		nextIndex = writeClaimed + 1;
-		if (m_writeClaimed.compare_exchange_weak(
-			writeClaimed, nextIndex, std::memory_order_acquire, std::memory_order_relaxed))
+		else if (diff < 0)
 		{
-			break;
+			return; // Queue full — drop cleanly without ever blocking RT thread
+		}
+		else
+		{
+			pos = m_writePos.load(std::memory_order_relaxed);
 		}
 	}
+}
 
-	m_eventQueue[index & kQueueMask] = ev;
+void MultiSamplerInstrument::pushUiEvent(const QueuedEvent& ev) noexcept
+{
+	const size_t w = m_uiWritePos.load(std::memory_order_relaxed);
+	const size_t r = m_uiReadPos.load(std::memory_order_acquire);
+	if (w - r >= kUiQueueCapacity) { return; }
+	m_uiQueue[w & kUiQueueMask] = ev;
+	m_uiWritePos.store(w + 1, std::memory_order_release);
+}
 
-	size_t expected = index;
-	while (!m_writeCommitted.compare_exchange_weak(
-		expected, nextIndex, std::memory_order_release, std::memory_order_relaxed))
+void MultiSamplerInstrument::reclaimRetiredPatches()
+{
+	const uint64_t curEpoch = m_rtRenderEpoch.load(std::memory_order_acquire);
+	std::vector<std::shared_ptr<const MultiSamplerPatch>> toFree;
 	{
-		expected = index;
+		QMutexLocker lock(&m_retainMutex);
+		auto it = m_retiredPatches.begin();
+		while (it != m_retiredPatches.end())
+		{
+			if (curEpoch >= it->retireAfterEpoch)
+			{
+				toFree.push_back(std::move(it->patch));
+				it = m_retiredPatches.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
 	}
+	// Destroy freed PCM buffers outside the lock on the calling non-RT thread
+	toFree.clear();
+}
+
+int MultiSamplerInstrument::retiredPatchCount() const
+{
+	QMutexLocker lock(&m_retainMutex);
+	return static_cast<int>(m_retiredPatches.size());
 }
 
 void MultiSamplerInstrument::publishPatch(
@@ -159,18 +201,22 @@ void MultiSamplerInstrument::publishPatch(
 	QStringList samplePaths)
 {
 	const MultiSamplerPatch* raw = patch.get();
+	const int regionCount = patch ? static_cast<int>(patch->regions.size()) : 0;
 	{
 		QMutexLocker lock(&m_retainMutex);
-		if (patch)
+		if (m_currentPatchShared && m_currentPatchShared != patch)
 		{
-			m_retainedPatches.push_back(patch);
+			const uint64_t curEpoch = m_rtRenderEpoch.load(std::memory_order_acquire);
+			m_retiredPatches.push_back(RetiredPatch{std::move(m_currentPatchShared), curEpoch + 2u});
 		}
 		m_currentPatchShared = std::move(patch);
 		m_sfzPath = sfzPath;
 		m_isStarterKit = isStarter;
 		m_samplePaths = std::move(samplePaths);
 	}
+	m_activeRegionCount.store(regionCount, std::memory_order_relaxed);
 	m_activePatch.store(raw, std::memory_order_release);
+	reclaimRetiredPatches();
 	emit patchChanged();
 }
 
@@ -257,12 +303,13 @@ void MultiSamplerInstrument::triggerAudition(int midiKey, int velocity127)
 {
 	const uint32_t tag = m_nextTag.fetch_add(1u, std::memory_order_relaxed) & 0x7FFFFFFFu;
 	const uint32_t safeTag = (tag == 0u) ? 1u : tag;
-	pushEvent(QueuedEvent{
+	pushUiEvent(QueuedEvent{
 		EventType::NoteOn,
 		safeTag,
 		std::clamp(midiKey, 0, 127),
 		std::clamp(velocity127, 1, 127),
-		0.0f
+		0.0f,
+		0
 	});
 }
 
@@ -399,13 +446,18 @@ void MultiSamplerInstrument::playNote(NotePlayHandle* n, SampleFrame*)
 		uint32_t tag = m_nextTag.fetch_add(1u, std::memory_order_relaxed) & 0x7FFFFFFFu;
 		if (tag == 0u) { tag = m_nextTag.fetch_add(1u, std::memory_order_relaxed) & 0x7FFFFFFFu; }
 		if (tag == 0u) { tag = 1u; }
-		n->m_pluginData = reinterpret_cast<void*>(static_cast<uintptr_t>(tag));
+
+		const bool releasedOnFirstCall = n->isReleased()
+			&& (!n->instrumentTrack() || !n->instrumentTrack()->isSustainPedalPressed());
+		const uintptr_t dataBits = static_cast<uintptr_t>(tag) | (releasedOnFirstCall ? kReleasedBit : uintptr_t{0});
+		n->m_pluginData = reinterpret_cast<void*>(dataBits);
 
 		const int baseVel = (instrumentTrack() && instrumentTrack()->midiPort())
 			? instrumentTrack()->midiPort()->baseVelocity()
 			: DefaultVolume;
 		const int vel127 = std::clamp(n->midiVelocity(baseVel), 1, 127);
 		const float pan = std::clamp(static_cast<float>(n->getPanning()) / 100.0f, -1.0f, 1.0f);
+		const f_cnt_t onOffset = std::max<f_cnt_t>(0, n->offset());
 
 		// 1-Click E-Drum MIDI Learn capture (lock-free handoff to UI/main thread)
 		const int learnPiece = m_learningPiece.load(std::memory_order_acquire);
@@ -420,7 +472,14 @@ void MultiSamplerInstrument::playNote(NotePlayHandle* n, SampleFrame*)
 			}
 		}
 
-		pushEvent(QueuedEvent{EventType::NoteOn, tag, rawKey, vel127, pan});
+		pushEvent(QueuedEvent{EventType::NoteOn, tag, rawKey, vel127, pan, onOffset});
+		if (releasedOnFirstCall)
+		{
+			// Ultra-short live hit (NoteOn + NoteOff inside same audio buffer): trigger NoteOn first,
+			// then release after at least 1 sample (OneShot drums ignore NoteOff and ring naturally).
+			const f_cnt_t offOffset = std::max<f_cnt_t>(onOffset + 1, n->framesBeforeRelease());
+			pushEvent(QueuedEvent{EventType::NoteOff, tag, rawKey, 0, 0.0f, offOffset});
+		}
 		return;
 	}
 
@@ -432,7 +491,8 @@ void MultiSamplerInstrument::playNote(NotePlayHandle* n, SampleFrame*)
 		&& (!n->instrumentTrack() || !n->instrumentTrack()->isSustainPedalPressed()))
 	{
 		n->m_pluginData = reinterpret_cast<void*>(raw | kReleasedBit);
-		pushEvent(QueuedEvent{EventType::NoteOff, tag, rawKey, 0, 0.0f});
+		const f_cnt_t offOffset = std::max<f_cnt_t>(0, n->framesBeforeRelease());
+		pushEvent(QueuedEvent{EventType::NoteOff, tag, rawKey, 0, 0.0f, offOffset});
 	}
 }
 
@@ -444,13 +504,14 @@ void MultiSamplerInstrument::deleteNotePluginData(NotePlayHandle* n)
 	const bool alreadyReleased = (raw & kReleasedBit) != 0;
 	if (!alreadyReleased && tag != 0u)
 	{
-		pushEvent(QueuedEvent{EventType::NoteOff, tag, std::clamp(n->key(), 0, 127), 0, 0.0f});
+		pushEvent(QueuedEvent{EventType::NoteOff, tag, std::clamp(n->key(), 0, 127), 0, 0.0f, 0});
 	}
 	n->m_pluginData = nullptr;
 }
 
-bool MultiSamplerInstrument::handleMidiEvent(const MidiEvent& event, const TimePos&, f_cnt_t)
+bool MultiSamplerInstrument::handleMidiEvent(const MidiEvent& event, const TimePos&, f_cnt_t offset)
 {
+	const f_cnt_t safeOffset = std::max<f_cnt_t>(0, offset);
 	switch (event.type())
 	{
 	case MidiControlChange:
@@ -459,7 +520,8 @@ bool MultiSamplerInstrument::handleMidiEvent(const MidiEvent& event, const TimeP
 			0u,
 			static_cast<int>(event.controllerNumber()),
 			static_cast<int>(event.controllerValue()),
-			0.0f
+			0.0f,
+			safeOffset
 		});
 		return true;
 	case MidiKeyPressure:
@@ -468,7 +530,8 @@ bool MultiSamplerInstrument::handleMidiEvent(const MidiEvent& event, const TimeP
 			0u,
 			std::clamp(static_cast<int>(event.key()), 0, 127),
 			std::clamp(static_cast<int>(event.velocity()), 0, 127),
-			0.0f
+			0.0f,
+			safeOffset
 		});
 		return true;
 	default:
@@ -484,11 +547,57 @@ void MultiSamplerInstrument::play(SampleFrame* workingBuffer)
 
 	const MultiSamplerDsp::Params p = buildDspParams();
 
-	const size_t readSeq = m_readSeq.load(std::memory_order_relaxed);
-	const size_t committed = m_writeCommitted.load(std::memory_order_acquire);
-	for (size_t i = readSeq; i < committed; ++i)
+	// Drain wait-free RT/MIDI MPSC queue + dedicated GUI audition SPSC queue into stack batch
+	constexpr size_t kMaxBatch = 256;
+	std::array<QueuedEvent, kMaxBatch> batch{};
+	size_t count = 0;
+
 	{
-		const QueuedEvent& ev = m_eventQueue[i & kQueueMask];
+		size_t pos = m_readPos.load(std::memory_order_relaxed);
+		while (count < kMaxBatch)
+		{
+			auto& slot = m_eventQueue[pos & kQueueMask];
+			const size_t seq = slot.seq.load(std::memory_order_acquire);
+			if (static_cast<ptrdiff_t>(seq) - static_cast<ptrdiff_t>(pos + 1) != 0)
+			{
+				break;
+			}
+			QueuedEvent ev = slot.ev;
+			ev.frameOffset = std::clamp<f_cnt_t>(ev.frameOffset, 0, std::max<f_cnt_t>(0, frames - 1));
+			batch[count++] = ev;
+			slot.seq.store(pos + kQueueCapacity, std::memory_order_release);
+			++pos;
+		}
+		m_readPos.store(pos, std::memory_order_relaxed);
+	}
+
+	{
+		size_t uiRead = m_uiReadPos.load(std::memory_order_relaxed);
+		const size_t uiWrite = m_uiWritePos.load(std::memory_order_acquire);
+		while (uiRead != uiWrite && count < kMaxBatch)
+		{
+			QueuedEvent ev = m_uiQueue[uiRead & kUiQueueMask];
+			ev.frameOffset = 0;
+			batch[count++] = ev;
+			++uiRead;
+		}
+		m_uiReadPos.store(uiRead, std::memory_order_release);
+	}
+
+	// Stable insertion sort by sample offset (O(N) when already ordered, zero heap allocation)
+	for (size_t i = 1; i < count; ++i)
+	{
+		const QueuedEvent key = batch[i];
+		size_t j = i;
+		while (j > 0 && batch[j - 1].frameOffset > key.frameOffset)
+		{
+			batch[j] = batch[j - 1];
+			--j;
+		}
+		batch[j] = key;
+	}
+
+	auto dispatchEvent = [&](const QueuedEvent& ev) noexcept {
 		switch (ev.type)
 		{
 		case EventType::NoteOn:
@@ -504,10 +613,31 @@ void MultiSamplerInstrument::play(SampleFrame* workingBuffer)
 			m_dsp.polyAftertouch(ev.keyOrCc, ev.value, p);
 			break;
 		}
-	}
-	m_readSeq.store(committed, std::memory_order_release);
+	};
 
-	m_dsp.render(workingBuffer, static_cast<int>(frames), sr, p);
+	// Sample-accurate sub-block rendering so live MIDI offsets, flams, and chokes hit exact samples
+	f_cnt_t cursor = 0;
+	size_t evIdx = 0;
+	while (evIdx < count)
+	{
+		const f_cnt_t targetOffset = batch[evIdx].frameOffset;
+		if (targetOffset > cursor)
+		{
+			m_dsp.render(workingBuffer + cursor, static_cast<int>(targetOffset - cursor), sr, p);
+			cursor = targetOffset;
+		}
+		while (evIdx < count && batch[evIdx].frameOffset <= cursor)
+		{
+			dispatchEvent(batch[evIdx++]);
+		}
+	}
+	if (cursor < frames)
+	{
+		m_dsp.render(workingBuffer + cursor, static_cast<int>(frames - cursor), sr, p);
+	}
+
+	// Advance RT render epoch so non-RT thread can safely reclaim retired patches with zero leaks
+	m_rtRenderEpoch.fetch_add(1u, std::memory_order_release);
 }
 
 void MultiSamplerInstrument::saveSettings(QDomDocument& doc, QDomElement& element)
@@ -516,6 +646,16 @@ void MultiSamplerInstrument::saveSettings(QDomDocument& doc, QDomElement& elemen
 	if (!m_sfzPath.isEmpty())
 	{
 		element.setAttribute(QStringLiteral("sfz_path"), PathUtil::toShortestRelative(m_sfzPath));
+	}
+	else if (!m_isStarterKit)
+	{
+		QMutexLocker lock(&m_retainMutex);
+		for (const QString& sp : m_samplePaths)
+		{
+			QDomElement se = doc.createElement(QStringLiteral("sample"));
+			se.setAttribute(QStringLiteral("path"), PathUtil::toShortestRelative(sp));
+			element.appendChild(se);
+		}
 	}
 
 	m_velCurve.saveSettings(doc, element, "vel_curve");
@@ -608,7 +748,29 @@ void MultiSamplerInstrument::loadSettings(const QDomElement& element)
 			loadStarterKit();
 		}
 	}
-	else if (starter)
+	else if (!starter)
+	{
+		QStringList restoredSamples;
+		for (QDomElement se = element.firstChildElement(QStringLiteral("sample"));
+			!se.isNull();
+			se = se.nextSiblingElement(QStringLiteral("sample")))
+		{
+			const QString p = se.attribute(QStringLiteral("path"));
+			if (!p.isEmpty()) { restoredSamples.append(PathUtil::toAbsolute(p)); }
+		}
+		if (!restoredSamples.isEmpty())
+		{
+			if (!loadSampleFiles(restoredSamples))
+			{
+				loadStarterKit();
+			}
+		}
+		else
+		{
+			loadStarterKit();
+		}
+	}
+	else
 	{
 		loadStarterKit();
 	}
