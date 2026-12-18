@@ -35,6 +35,81 @@
       "sha256": ""
     },
     {
+      "id": "sfz.avl_drumkits",
+      "name": "AVL Drumkits — Black Pearl & Red Zeppelin",
+      "category": "sfz_pack",
+      "version": "1.1.0",
+      "license": "CC-BY-SA-3.0",
+      "size_mb": 15.3,
+      "description": "Organic 5-velocity acoustic rock/pop drum kits (Pearl 4pc/5pc & Ludwig Red Zeppelin) with shell ring, center/edge hits, and hi-hat choke for MultiSampler & e-drums.",
+      "homepage": "http://www.bandshed.net/avldrumkits",
+      "install_filename": "AVL_Drumkits",
+      "platform_urls": {
+        "any": "https://github.com/studiorack/avl-drumkits/releases/download/v1.1.0/avl-drumkits.zip"
+      },
+      "sha256": "4a4ac29d1a373b8e4beb76995659198c6674907df9abd48ccd8736fb72d3e59a"
+    },
+    {
+      "id": "sfz.virtuosity_drums",
+      "name": "Virtuosity Drums — Acoustic Studio/Jazz Kit",
+      "category": "sfz_pack",
+      "version": "0.9.23",
+      "license": "CC0-1.0",
+      "size_mb": 379.2,
+      "description": "Deeply sampled acoustic studio & jazz drum library (Versilian Studios & Karoryfer) with multi-velocity layers, 3x round-robins, rimshots/flams/buzz, and CC4 hi-hat pedal.",
+      "homepage": "https://vis.versilstudios.com/virtuosity-drums.html",
+      "install_filename": "Virtuosity_Drums",
+      "platform_urls": {
+        "any": "https://github.com/studiorack/virtuosity-drums/releases/download/v0.9.23/virtuosity-drums-compact.zip"
+      },
+      "sha256": "c241254a20a7fd66ef668df7928195085cc85b28118cff11c2a0bdcf4c88e7f0"
+    },
+    {
+      "id": "sfz.avl_percussions",
+      "name": "AVL Acoustic Percussions",
+      "category": "sfz_pack",
+      "version": "1.1.0",
+      "license": "CC-BY-SA-3.0",
+      "size_mb": 1.6,
+      "description": "11 multi-layered acoustic percussion instruments (congas, bongos, shaker, tambourine, cowbell, claves, guiro, woodblocks) in SFZ format.",
+      "homepage": "http://www.bandshed.net/avldrumkits",
+      "install_filename": "AVL_Percussions",
+      "platform_urls": {
+        "any": "https://github.com/studiorack/avl-percussions/releases/download/v1.1.0/avl-percussions.zip"
+      },
+      "sha256": "c4f15aa29d54e5f3b06e8db6bb6d4182317c1bbdfabd61ed3146492e908d429c"
+    },
+    {
+      "id": "sfz.salamander_grand_piano",
+      "name": "Salamander Grand Piano V3 (Yamaha C5)",
+      "category": "sfz_pack",
+      "version": "3.0.0",
+      "license": "CC-BY-3.0",
+      "size_mb": 75.4,
+      "description": "Concert Yamaha C5 grand piano recorded in stereo with 16 velocity layers per minor third plus hammer & pedal release noises for MultiSampler.",
+      "homepage": "https://github.com/sfzinstruments/SalamanderGrandPiano/",
+      "install_filename": "Salamander_Grand_Piano",
+      "platform_urls": {
+        "any": "https://github.com/studiorack/salamander-grand-piano/releases/download/v3.0.0/salamander-grand-piano-compact.zip"
+      },
+      "sha256": "ec1ead3ab0f428428ce38498baf4eb26857fc818cbfb7a79dba8bbf01438fee1"
+    },
+    {
+      "id": "sfz.jrhodes3c",
+      "name": "jRhodes3c Electric Piano (1977 Mark I Stage 73)",
+      "category": "sfz_pack",
+      "version": "3c",
+      "license": "CC-BY-3.0",
+      "size_mb": 17.4,
+      "description": "Classic 1977 Fender Rhodes Mark I Stage 73 electric piano with 5 velocity layers and clean looped sustain for MultiSampler.",
+      "homepage": "https://github.com/sfzinstruments/jlearman.jRhodes3c",
+      "install_filename": "jRhodes3c",
+      "platform_urls": {
+        "any": "https://github.com/sfzinstruments/jlearman.jRhodes3c/archive/a61459a0cbf9c8f20d269b68693c656ff352de78.zip"
+      },
+      "sha256": "73aa5bb965fb893a5098c01ec2f177a5c9bea49e7cb515f58fa47d43daab5dda"
+    },
+    {
       "id": "clap.surge_xt",
       "name": "Surge XT",
       "category": "clap_plugin",

@@ -44,6 +44,7 @@ ContentManagerDialog::ContentManagerDialog(QWidget* parent)
 	auto* topBar = new QHBoxLayout();
 	m_categoryFilter = new QComboBox(this);
 	m_categoryFilter->addItem(tr("All Categories"), "");
+	m_categoryFilter->addItem(tr("SFZ Instruments & Drums"), "sfz_pack");
 	m_categoryFilter->addItem(tr("SoundFonts"), "soundfont");
 	m_categoryFilter->addItem(tr("CLAP Plugins"), "clap_plugin");
 	m_categoryFilter->addItem(tr("VST3 Plugins"), "vst3_plugin");
@@ -51,7 +52,7 @@ ContentManagerDialog::ContentManagerDialog(QWidget* parent)
 	topBar->addWidget(m_categoryFilter);
 
 	m_searchBox = new QLineEdit(this);
-	m_searchBox->setPlaceholderText(tr("Filter SoundFonts, CLAP/VST3 synths, effects..."));
+	m_searchBox->setPlaceholderText(tr("Filter SFZ drum kits, pianos, SoundFonts, CLAP/VST3..."));
 	topBar->addWidget(m_searchBox, 1);
 
 	auto importFiles = [this](const QStringList& files) {
@@ -78,9 +79,16 @@ ContentManagerDialog::ContentManagerDialog(QWidget* parent)
 				{
 					summary.append(tr("SoundFont: %1").arg(QFileInfo(sf).fileName()));
 				}
+				for (const QString& sfz : res.installedSfzPacks)
+				{
+					summary.append(tr("SFZ Pack: %1").arg(QFileInfo(sfz).fileName()));
+				}
 				for (const QString& d : res.installedDataDirs)
 				{
-					summary.append(tr("Data: %1").arg(d));
+					if (!res.installedSfzPacks.contains(d))
+					{
+						summary.append(tr("Data: %1").arg(d));
+					}
 				}
 			}
 			else
@@ -93,7 +101,7 @@ ContentManagerDialog::ContentManagerDialog(QWidget* parent)
 		{
 			m_statusLabel->setText(tr("Imported %1 item(s).").arg(summary.size()));
 			QMessageBox::information(this, tr("Import Complete"),
-				tr("Imported into OpenLoops Studio:\n\n• %1\n\nNewly added CLAP and VST3 instruments and effects are available immediately in the Instrument Plugins sidebar and Mixer → Add Effect.")
+				tr("Imported into OpenLoops Studio:\n\n• %1\n\nNewly added CLAP/VST3 plugins appear in the Instrument Plugins sidebar & Mixer → Add Effect; SFZ kits appear inside MultiSampler.")
 					.arg(summary.join(QStringLiteral("\n• "))));
 		}
 		if (!errors.isEmpty())
@@ -107,19 +115,19 @@ ContentManagerDialog::ContentManagerDialog(QWidget* parent)
 	auto* importBtn = new QToolButton(this);
 	importBtn->setText(tr("Import Package..."));
 	importBtn->setPopupMode(QToolButton::MenuButtonPopup);
-	importBtn->setToolTip(tr("Extract and install CLAP/VST3 plugins (plus factory data) or SoundFonts from a local .deb, .zip, .tar.*, .7z, .clap, .vst3, .sf2, or .sf3 file"));
+	importBtn->setToolTip(tr("Extract and install CLAP/VST3 plugins, SFZ instrument/drum packs, or SoundFonts from a local .deb, .zip, .tar.*, .7z, .clap, .vst3, .sf2, or .sf3 file"));
 	auto pickFiles = [this, importFiles]() {
 		importFiles(QFileDialog::getOpenFileNames(
 			this,
-			tr("Import Plugin Package or SoundFont"),
+			tr("Import Plugin Package, SFZ Pack, or SoundFont"),
 			QDir::homePath() + QStringLiteral("/Downloads"),
-			tr("Plugin Packages & SoundFonts (*.deb *.zip *.tar.gz *.tgz *.tar.xz *.tar.zst *.7z *.clap *.vst3 *.sf2 *.sf3);;All Files (*)")));
+			tr("Packages & SoundFonts (*.deb *.zip *.tar.gz *.tgz *.tar.xz *.tar.zst *.7z *.clap *.vst3 *.sf2 *.sf3);;All Files (*)")));
 	};
 	connect(importBtn, &QToolButton::clicked, this, pickFiles);
 	auto* importMenu = new QMenu(importBtn);
 	importMenu->addAction(tr("Import package / plugin file..."), this, pickFiles);
-	importMenu->addAction(tr("Import VST3 bundle folder..."), this, [this, importFiles]() {
-		const QString dir = QFileDialog::getExistingDirectory(this, tr("Select a .vst3 Bundle Folder"),
+	importMenu->addAction(tr("Import VST3 bundle or SFZ folder..."), this, [this, importFiles]() {
+		const QString dir = QFileDialog::getExistingDirectory(this, tr("Select a .vst3 Bundle or SFZ Pack Folder"),
 			QDir::homePath() + QStringLiteral("/Downloads"));
 		if (!dir.isEmpty()) { importFiles({dir}); }
 	});
@@ -190,6 +198,16 @@ ContentManagerDialog::ContentManagerDialog(QWidget* parent)
 	loadDefaultCatalog();
 }
 
+void ContentManagerDialog::selectCategory(const QString& categoryId)
+{
+	if (!m_categoryFilter) { return; }
+	const int idx = m_categoryFilter->findData(categoryId);
+	if (idx >= 0)
+	{
+		m_categoryFilter->setCurrentIndex(idx);
+	}
+}
+
 void ContentManagerDialog::loadDefaultCatalog()
 {
 	const QString appDir = QCoreApplication::applicationDirPath();
@@ -215,6 +233,15 @@ void ContentManagerDialog::populateTable()
 	const QString cat = m_categoryFilter->currentData().toString();
 	const QString query = m_searchBox->text().trimmed().toLower();
 
+	auto friendlyCategory = [](const QString& c) -> QString {
+		if (c == QStringLiteral("sfz_pack")) { return tr("SFZ Pack"); }
+		if (c == QStringLiteral("soundfont")) { return tr("SoundFont"); }
+		if (c == QStringLiteral("clap_plugin")) { return tr("CLAP"); }
+		if (c == QStringLiteral("vst3_plugin")) { return tr("VST3"); }
+		if (c == QStringLiteral("sample_pack")) { return tr("Sample Pack"); }
+		return c;
+	};
+
 	m_table->setRowCount(0);
 	for (const ContentItem& item : m_manager.items())
 	{
@@ -232,7 +259,7 @@ void ContentManagerDialog::populateTable()
 		auto* nameCell = new QTableWidgetItem(item.name);
 		nameCell->setToolTip(item.description);
 		m_table->setItem(row, 0, nameCell);
-		m_table->setItem(row, 1, new QTableWidgetItem(item.category));
+		m_table->setItem(row, 1, new QTableWidgetItem(friendlyCategory(item.category)));
 		m_table->setItem(row, 2, new QTableWidgetItem(item.license));
 		m_table->setItem(row, 3, new QTableWidgetItem(QString::number(item.sizeMb, 'f', 1) + " MB"));
 

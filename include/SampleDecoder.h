@@ -28,12 +28,14 @@
 #include <QString>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "SampleFrame.h"
+#include "lmms_export.h"
 
 namespace lmms {
-class SampleDecoder
+class LMMS_EXPORT SampleDecoder
 {
 public:
 	struct Result
@@ -49,6 +51,7 @@ public:
 	};
 
 	static auto decode(const QString& audioFile) -> std::optional<Result>;
+	static auto readLoopPoints(const QString& audioFile) -> std::optional<std::pair<int, int>>;
 	static auto supportedAudioTypes() -> const std::vector<AudioType>&;
 };
 } // namespace lmms

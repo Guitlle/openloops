@@ -82,6 +82,7 @@ QString ContentManager::soundfontDir() const { return m_baseDir + "/soundfonts";
 QString ContentManager::clapDir() const { return m_baseDir + "/clap"; }
 QString ContentManager::vst3Dir() const { return m_baseDir + "/vst3"; }
 QString ContentManager::samplePackDir() const { return m_baseDir + "/samples"; }
+QString ContentManager::sfzDir() const { return m_baseDir + "/samples/sfz"; }
 
 QString ContentManager::targetDirForCategory(const QString& category) const
 {
@@ -89,7 +90,48 @@ QString ContentManager::targetDirForCategory(const QString& category) const
 	if (category == "clap_plugin") { return clapDir(); }
 	if (category == "vst3_plugin") { return vst3Dir(); }
 	if (category == "sample_pack") { return samplePackDir(); }
+	if (category == "sfz_pack") { return sfzDir(); }
 	return m_baseDir + "/other";
+}
+
+QStringList ContentManager::discoverInstalledSfzFiles(const QString& baseDir)
+{
+	const QString root = (baseDir.isEmpty() ? defaultBaseDir() : baseDir) + QStringLiteral("/samples/sfz");
+	QDir rootDir(root);
+	if (!rootDir.exists()) { return {}; }
+
+	static const QSet<QString> skipDirs = {
+		QStringLiteral("mappings"),
+		QStringLiteral("keymaps"),
+		QStringLiteral("data"),
+		QStringLiteral("include"),
+		QStringLiteral("__macosx"),
+		QStringLiteral(".git")
+	};
+
+	QStringList result;
+	QDirIterator it(root, QStringList{QStringLiteral("*.sfz")}, QDir::Files, QDirIterator::Subdirectories);
+	while (it.hasNext())
+	{
+		const QString absPath = QFileInfo(it.next()).absoluteFilePath();
+		const QString rel = rootDir.relativeFilePath(absPath);
+		const QStringList parts = rel.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+		bool skip = false;
+		// Skip internal include/sub-mapping folders inside SFZ packs
+		for (int i = 0; i + 1 < parts.size(); ++i)
+		{
+			if (skipDirs.contains(parts[i].toLower()))
+			{
+				skip = true;
+				break;
+			}
+		}
+		if (!skip) { result.append(absPath); }
+	}
+	std::sort(result.begin(), result.end(), [](const QString& a, const QString& b) {
+		return a.compare(b, Qt::CaseInsensitive) < 0;
+	});
+	return result;
 }
 
 bool ContentManager::loadCatalogFromFile(const QString& jsonFilePath)
@@ -396,7 +438,8 @@ bool ContentManager::installItem(const QString& id)
 					return;
 				}
 
-				const ImportResult imported = importLocalPackage(archivePath, importKindsForCategory(item.category));
+				const ImportResult imported = importLocalPackage(
+					archivePath, importKindsForCategory(item.category), item.installFilename);
 				QFile::remove(archivePath);
 				if (!imported.ok)
 				{
@@ -408,6 +451,7 @@ bool ContentManager::installItem(const QString& id)
 				allFiles.append(imported.installedClapFiles);
 				allFiles.append(imported.installedVst3Bundles);
 				allFiles.append(imported.installedSoundfonts);
+				allFiles.append(imported.installedSfzPacks);
 				const QString primaryPath = !allFiles.isEmpty() ? allFiles.first() : QString();
 
 				InstalledContentRecord rec;
@@ -615,10 +659,51 @@ unsigned ContentManager::importKindsForCategory(const QString& category)
 	if (category == "clap_plugin") { return ImportClap | ImportSoundfonts; }
 	if (category == "vst3_plugin") { return ImportVst3; }
 	if (category == "soundfont") { return ImportSoundfonts; }
+	if (category == "sfz_pack" || category == "sample_pack") { return ImportSfzPacks; }
 	return ImportAll;
 }
 
-ContentManager::ImportResult ContentManager::importLocalPackage(const QString& filePath, unsigned kinds)
+namespace
+{
+
+bool directoryContainsSfz(const QString& dirPath)
+{
+	QDirIterator it(dirPath, QStringList{QStringLiteral("*.sfz")}, QDir::Files, QDirIterator::Subdirectories);
+	while (it.hasNext())
+	{
+		const QString p = it.next();
+		if (!p.contains(QStringLiteral("/__MACOSX/")))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+QString sanitizePackFolderName(QString name)
+{
+	name = name.trimmed();
+	name.replace(QLatin1Char('/'), QLatin1Char('_'));
+	name.replace(QLatin1Char('\\'), QLatin1Char('_'));
+	return name.isEmpty() ? QStringLiteral("SFZ_Pack") : name;
+}
+
+QString stripArchiveSuffix(QString name)
+{
+	for (const char* suf : {".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tgz", ".zip", ".7z", ".tar"})
+	{
+		if (name.toLower().endsWith(QLatin1String(suf)))
+		{
+			name.chop(static_cast<int>(std::char_traits<char>::length(suf)));
+			return name;
+		}
+	}
+	return name;
+}
+
+} // namespace
+
+ContentManager::ImportResult ContentManager::importLocalPackage(const QString& filePath, unsigned kinds, const QString& sfzPackName)
 {
 	ImportResult res;
 	const QFileInfo fi(filePath);
@@ -691,7 +776,22 @@ ContentManager::ImportResult ContentManager::importLocalPackage(const QString& f
 		}
 	};
 
-	// Direct single-file / bundle imports (.clap, .vst3, .sf2, .sf3)
+	auto installSfzPackDir = [&](const QString& srcDirPath, const QString& fallbackName) {
+		QDir().mkpath(sfzDir());
+		const QString folderName = sanitizePackFolderName(!sfzPackName.isEmpty() ? sfzPackName : fallbackName);
+		const QString dst = sfzDir() + "/" + folderName;
+		if (QFileInfo::exists(dst))
+		{
+			QDir(dst).removeRecursively();
+		}
+		if (copyDirectoryRecursive(srcDirPath, dst))
+		{
+			res.installedSfzPacks.append(dst);
+			res.installedDataDirs.append(dst);
+		}
+	};
+
+	// Direct single-file / bundle / folder imports (.clap, .vst3, .sf2, .sf3, SFZ pack dir)
 	if (lower.endsWith(QStringLiteral(".clap")))
 	{
 		installClapEntry(fi);
@@ -708,6 +808,18 @@ ContentManager::ImportResult ContentManager::importLocalPackage(const QString& f
 	else if (lower.endsWith(QStringLiteral(".sf2")) || lower.endsWith(QStringLiteral(".sf3")))
 	{
 		installSoundfontEntry(fi);
+	}
+	else if (fi.isDir())
+	{
+		if ((kinds & ImportSfzPacks) && directoryContainsSfz(fi.absoluteFilePath()))
+		{
+			installSfzPackDir(fi.absoluteFilePath(), fi.fileName());
+		}
+		else
+		{
+			res.error = QStringLiteral("No .vst3 binary or .sfz instruments found in directory %1").arg(fi.fileName());
+			return res;
+		}
 	}
 	else
 	{
@@ -746,7 +858,7 @@ ContentManager::ImportResult ContentManager::importLocalPackage(const QString& f
 		}
 		else
 		{
-			res.error = QStringLiteral("Unsupported package format: %1 (expected .deb, .zip, .tar.*, .7z, .clap, .vst3, .sf2, or .sf3)").arg(fi.fileName());
+			res.error = QStringLiteral("Unsupported package format: %1 (expected .deb, .zip, .tar.*, .7z, .clap, .vst3, .sf2, .sf3, or SFZ pack)").arg(fi.fileName());
 			return res;
 		}
 
@@ -754,6 +866,26 @@ ContentManager::ImportResult ContentManager::importLocalPackage(const QString& f
 		{
 			res.error = QStringLiteral("Failed to extract package: %1 (ensure dpkg-deb/ar/tar/unzip/7z is installed)").arg(fi.fileName());
 			return res;
+		}
+
+		// Check if extracted archive is an SFZ instrument/drum pack
+		if ((kinds & ImportSfzPacks) && directoryContainsSfz(staging.path()))
+		{
+			QDir stDir(staging.path());
+			const auto rootEntries = stDir.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot);
+			QStringList nonMacDirs;
+			int rootFiles = 0;
+			for (const QFileInfo& re : rootEntries)
+			{
+				if (re.fileName() == QStringLiteral("__MACOSX")) { continue; }
+				if (re.isDir()) { nonMacDirs.append(re.absoluteFilePath()); }
+				else if (re.isFile()) { ++rootFiles; }
+			}
+			const QString srcRoot = (rootFiles == 0 && nonMacDirs.size() == 1)
+				? nonMacDirs.first()
+				: staging.path();
+			const QString fallbackName = stripArchiveSuffix(fi.fileName());
+			installSfzPackDir(srcRoot, fallbackName);
 		}
 
 		// Recursively collect any *.clap, *.vst3, *.sf2, *.sf3 inside the extracted tree
@@ -817,9 +949,10 @@ ContentManager::ImportResult ContentManager::importLocalPackage(const QString& f
 		}
 	}
 
-	if (res.installedClapFiles.isEmpty() && res.installedVst3Bundles.isEmpty() && res.installedSoundfonts.isEmpty())
+	if (res.installedClapFiles.isEmpty() && res.installedVst3Bundles.isEmpty()
+		&& res.installedSoundfonts.isEmpty() && res.installedSfzPacks.isEmpty())
 	{
-		res.error = QStringLiteral("No .clap / .vst3 plugins or .sf2/.sf3 SoundFonts were found inside %1").arg(fi.fileName());
+		res.error = QStringLiteral("No .clap / .vst3 plugins, .sf2/.sf3 SoundFonts, or .sfz packs were found inside %1").arg(fi.fileName());
 		return res;
 	}
 

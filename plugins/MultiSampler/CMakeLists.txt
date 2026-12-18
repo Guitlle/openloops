@@ -1,0 +1,13 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(multisampler
+	MultiSamplerDsp.h
+	SfzParser.cpp
+	SfzParser.h
+	MultiSampler.cpp
+	MultiSamplerView.cpp
+	MOCFILES
+	MultiSampler.h
+	MultiSamplerView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

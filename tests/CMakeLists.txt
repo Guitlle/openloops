@@ -26,6 +26,7 @@ set(LMMS_TESTS
 	src/core/MidiRouterTest.cpp
 	src/core/MixerPdcTest.cpp
 	src/core/ModulatorTest.cpp
+	src/core/MultiSamplerTest.cpp
 	src/core/ParametricEqTest.cpp
 	src/core/PatternEditorTest.cpp
 	src/core/PianoRollOpsTest.cpp
@@ -129,6 +130,9 @@ add_dependencies(MixerPdcTest openloops_test_clap clapeffect clapinstrument)
 set_target_properties(MixerPdcTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(ModulatorTest tripleoscillator openloops_test_clap clapinstrument)
 set_target_properties(ModulatorTest PROPERTIES ENABLE_EXPORTS ON)
+target_sources(MultiSamplerTest PRIVATE ../plugins/MultiSampler/SfzParser.cpp)
+add_dependencies(MultiSamplerTest multisampler)
+set_target_properties(MultiSamplerTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(ParametricEqTest parametriceq)
 set_target_properties(ParametricEqTest PROPERTIES ENABLE_EXPORTS ON)
 add_dependencies(PatternEditorTest kicker)

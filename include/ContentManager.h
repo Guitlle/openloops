@@ -70,7 +70,10 @@ public:
 	QString clapDir() const;
 	QString vst3Dir() const;
 	QString samplePackDir() const;
+	QString sfzDir() const;
 	QString targetDirForCategory(const QString& category) const;
+
+	static QStringList discoverInstalledSfzFiles(const QString& baseDir = QString());
 
 	// Catalog loading
 	bool loadCatalogFromFile(const QString& jsonFilePath);
@@ -92,6 +95,7 @@ public:
 		QStringList installedClapFiles;
 		QStringList installedVst3Bundles;
 		QStringList installedSoundfonts;
+		QStringList installedSfzPacks;
 		QStringList installedDataDirs;
 	};
 
@@ -101,17 +105,19 @@ public:
 		ImportClap = 1u << 0,
 		ImportVst3 = 1u << 1,
 		ImportSoundfonts = 1u << 2,
-		ImportAll = ImportClap | ImportVst3 | ImportSoundfonts
+		ImportSfzPacks = 1u << 3,
+		ImportAll = ImportClap | ImportVst3 | ImportSoundfonts | ImportSfzPacks
 	};
 	//! Catalog items only install the format they advertise (e.g. a "vst3_plugin"
 	//! .deb that also ships a .clap installs just the VST3 bundle)
 	static unsigned importKindsForCategory(const QString& category);
 
 	// Install / Uninstall / Local package import
-	// (.deb, .zip, .tar.*, .7z, .clap, .vst3 bundle, .sf2, .sf3)
+	// (.deb, .zip, .tar.*, .7z, .clap, .vst3 bundle, .sf2, .sf3, SFZ pack folders)
 	bool installItem(const QString& id);
 	bool uninstallItem(const QString& id);
-	ImportResult importLocalPackage(const QString& filePath, unsigned kinds = ImportAll);
+	ImportResult importLocalPackage(const QString& filePath, unsigned kinds = ImportAll,
+		const QString& sfzPackName = QString());
 
 signals:
 	void catalogLoaded(int itemCount);

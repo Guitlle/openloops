@@ -452,6 +452,91 @@ private slots:
 		qInfo() << "Discovered VST3 classes from smoke archives:" << discovered;
 		QVERIFY(discovered >= static_cast<size_t>(archives.size()));
 	}
+
+	void starterCatalogHasSfzPacksAndZipImportUninstall()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		// 1. Starter catalog lists all 5 curated open-licensed SFZ packs with 64-char SHA-256
+		ContentManager catalogMgr(tmp.path() + "/cat_check");
+		QVERIFY(catalogMgr.loadCatalogFromFile(QStringLiteral(OPENLOOPS_CATALOG_PATH)));
+		const QStringList sfzIds = {
+			"sfz.avl_drumkits", "sfz.virtuosity_drums", "sfz.avl_percussions",
+			"sfz.salamander_grand_piano", "sfz.jrhodes3c"
+		};
+		for (const QString& id : sfzIds)
+		{
+			const ContentItem* item = catalogMgr.findItem(id);
+			QVERIFY2(item != nullptr, qPrintable(id));
+			QCOMPARE(item->category, QString("sfz_pack"));
+			QVERIFY(item->hasDirectDownload());
+			QCOMPARE(item->sha256.size(), 64);
+		}
+		QCOMPARE(catalogMgr.targetDirForCategory("sfz_pack"), catalogMgr.sfzDir());
+		QCOMPARE(ContentManager::importKindsForCategory("sfz_pack"), unsigned(ContentManager::ImportSfzPacks));
+
+		// 2. Archive containing nested GitHub-style wrapper directory + .sfz + mappings/ + Samples/
+		const QString stageSrc = tmp.path() + "/zip_stage/RepoName-abc123";
+		QVERIFY(QDir().mkpath(stageSrc + "/Samples"));
+		QVERIFY(QDir().mkpath(stageSrc + "/Mappings"));
+		{
+			QFile f1(stageSrc + "/Studio_Kit.sfz");
+			QVERIFY(f1.open(QIODevice::WriteOnly));
+			f1.write("<region> key=36 sample=Samples/kick.wav\n");
+			QFile f2(stageSrc + "/Mappings/kick_map.sfz");
+			QVERIFY(f2.open(QIODevice::WriteOnly));
+			f2.write("// include-only mapping file\n");
+			QFile f3(stageSrc + "/Samples/kick.wav");
+			QVERIFY(f3.open(QIODevice::WriteOnly));
+			f3.write("RIFF_DUMMY_SAMPLE");
+		}
+		const QString zipPath = tmp.path() + "/demo-kit.zip";
+		QCOMPARE(QProcess::execute("python3", {"-c",
+			QStringLiteral("import shutil; shutil.make_archive('%1', 'zip', '%2')")
+				.arg(tmp.path() + "/demo-kit", tmp.path() + "/zip_stage")}), 0);
+		QVERIFY(QFileInfo::exists(zipPath));
+		const QString zipSha = sha256File(zipPath);
+
+		QJsonArray items;
+		items.append(QJsonObject{
+			{"id", "test.sfz_kit"},
+			{"name", "Demo Acoustic Kit"},
+			{"category", "sfz_pack"},
+			{"version", "1.0.0"},
+			{"license", "CC0"},
+			{"install_filename", "Demo_Acoustic_Kit"},
+			{"platform_urls", QJsonObject{{"any", QUrl::fromLocalFile(zipPath).toString()}}},
+			{"sha256", zipSha}
+		});
+
+		const QString installRoot = tmp.path() + "/openloops_sfz_install";
+		ContentManager mgr(installRoot);
+		QVERIFY(mgr.loadCatalogFromJson(QJsonDocument(QJsonObject{{"items", items}}).toJson()));
+
+		QSignalSpy okSpy(&mgr, &ContentManager::installFinished);
+		QSignalSpy failSpy(&mgr, &ContentManager::installFailed);
+		QVERIFY(mgr.installItem("test.sfz_kit"));
+		QVERIFY(okSpy.wait(10000));
+		QCOMPARE(failSpy.count(), 0);
+		QVERIFY(mgr.isInstalled("test.sfz_kit"));
+
+		const QString packDir = mgr.sfzDir() + "/Demo_Acoustic_Kit";
+		QVERIFY(QFileInfo(packDir + "/Studio_Kit.sfz").isFile());
+		QVERIFY(QFileInfo(packDir + "/Samples/kick.wav").isFile());
+
+		// Discovery finds top-level Studio_Kit.sfz and ignores Mappings/kick_map.sfz
+		const QStringList discovered = ContentManager::discoverInstalledSfzFiles(installRoot);
+		QCOMPARE(discovered.size(), 1);
+		QCOMPARE(discovered.first(), QFileInfo(packDir + "/Studio_Kit.sfz").absoluteFilePath());
+
+		// Uninstall recursively removes entire SFZ pack folder
+		ContentManager reloaded(installRoot);
+		QVERIFY(reloaded.isInstalled("test.sfz_kit"));
+		QVERIFY(reloaded.uninstallItem("test.sfz_kit"));
+		QVERIFY(!reloaded.isInstalled("test.sfz_kit"));
+		QVERIFY(!QFileInfo::exists(packDir));
+	}
 };
 
 QTEST_MAIN(ContentManagerTest)

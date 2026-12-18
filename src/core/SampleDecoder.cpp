@@ -232,4 +232,28 @@ auto SampleDecoder::decode(const QString& audioFile) -> std::optional<Result>
 	return result;
 }
 
+auto SampleDecoder::readLoopPoints(const QString& audioFile) -> std::optional<std::pair<int, int>>
+{
+	auto file = QFile{audioFile};
+	if (!file.open(QIODevice::ReadOnly)) { return std::nullopt; }
+
+	auto sfInfo = SF_INFO{};
+	SNDFILE* sndFile = sf_open_fd(file.handle(), SFM_READ, &sfInfo, false);
+	if (!sndFile) { return std::nullopt; }
+
+	std::optional<std::pair<int, int>> result;
+	SF_INSTRUMENT inst{};
+	if (sf_command(sndFile, SFC_GET_INSTRUMENT, &inst, sizeof(inst)) == SF_TRUE
+		&& inst.loop_count > 0 && inst.loops[0].end > inst.loops[0].start)
+	{
+		result = std::pair<int, int>{
+			static_cast<int>(inst.loops[0].start),
+			static_cast<int>(inst.loops[0].end)};
+	}
+
+	sf_close(sndFile);
+	file.close();
+	return result;
+}
+
 } // namespace lmms

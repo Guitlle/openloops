@@ -26,11 +26,12 @@
 namespace lmms::gui
 {
 
-class ContentManagerDialog : public QDialog
+class LMMS_EXPORT ContentManagerDialog : public QDialog
 {
 	Q_OBJECT
 public:
 	explicit ContentManagerDialog(QWidget* parent = nullptr);
+	void selectCategory(const QString& categoryId);
 
 private slots:
 	void populateTable();

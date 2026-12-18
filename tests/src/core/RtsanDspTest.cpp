@@ -29,6 +29,7 @@
 #include "plugins/GrooveShaper/GrooveShaperDsp.h"
 #include "plugins/Limiter/LimiterDsp.h"
 #include "plugins/LoFiColor/LoFiColorDsp.h"
+#include "plugins/MultiSampler/MultiSamplerDsp.h"
 #include "plugins/NoiseGate/NoiseGateDsp.h"
 #include "plugins/SoftClipper/SoftClipperDsp.h"
 #include "plugins/StereoStage/StereoStageDsp.h"
@@ -164,6 +165,36 @@ bool runLoFiColorRt(LoFiColorDsp& dsp, SampleFrame* buf) noexcept LMMS_NONBLOCKI
 	{
 		fillTestSignal(buf, kBlockSize, b);
 		dsp.processBlock(buf, kBlockSize, static_cast<float>(kSampleRate), p);
+		if (!allFinite(buf, kBlockSize)) { return false; }
+	}
+	return true;
+}
+
+bool runMultiSamplerRt(MultiSamplerDsp& dsp, const MultiSamplerPatch& patch, SampleFrame* buf) noexcept LMMS_NONBLOCKING
+{
+	MultiSamplerDsp::Params p{};
+	p.patch = &patch;
+	p.velCurve = VelocityCurve::Punchy;
+	p.humanize = 0.25f;
+	p.punch = 0.35f;
+	p.room = 0.30f;
+	p.width = 1.15f;
+	p.filterCutoffHz = 12000.0f;
+	p.filterReso = 0.15f;
+	p.midiMap = buildDrumMidiMap(DrumMidiMap::GmRoland);
+
+	dsp.setPatchDefaults(&patch);
+	dsp.setCc(64, 127, p);
+	dsp.noteOn(1u, 60, 110, 0.0f, p);
+	dsp.noteOn(2u, 46, 105, -0.2f, p);
+	for (int b = 0; b < kNumBlocks; ++b)
+	{
+		if (b == 3) { dsp.noteOff(1u, p); }
+		if (b == 4) { dsp.setCc(4, 110, p); }
+		if (b == 6) { dsp.noteOn(3u, 42, 95, -0.2f, p); }
+		if (b == 8) { dsp.setCc(64, 0, p); }
+		if (b == 10) { dsp.polyAftertouch(60, 127, p); }
+		dsp.render(buf, kBlockSize, kSampleRate, p);
 		if (!allFinite(buf, kBlockSize)) { return false; }
 	}
 	return true;
@@ -448,6 +479,43 @@ private slots:
 			LoFiColorDsp dsp;
 			dsp.reset();
 			QVERIFY(runLoFiColorRt(dsp, buf.data()));
+		}
+		{
+			MultiSamplerPatch msPatch;
+			msPatch.isDrumKit = true;
+			msPatch.defaultCc.fill(0);
+			msPatch.defaultCc[7] = 127;
+			msPatch.defaultCc[10] = 64;
+			MultiSamplerSample msSample;
+			msSample.numFrames = static_cast<int>(drumSample.size());
+			msSample.sampleRate = kSampleRate;
+			msSample.pcm.resize(drumSample.size() * 2);
+			for (size_t i = 0; i < drumSample.size(); ++i)
+			{
+				msSample.pcm[i * 2] = static_cast<int16_t>(std::clamp(drumSample[i][0], -1.0f, 1.0f) * 32767.0f);
+				msSample.pcm[i * 2 + 1] = static_cast<int16_t>(std::clamp(drumSample[i][1], -1.0f, 1.0f) * 32767.0f);
+			}
+			msPatch.samples.push_back(std::move(msSample));
+			MultiSamplerRegion rLoop;
+			rLoop.sampleIndex = 0;
+			rLoop.lokey = 60; rLoop.hikey = 60; rLoop.pitchKeycenter = 60;
+			rLoop.loopMode = SfzLoopMode::LoopContinuous;
+			rLoop.loopStart = 128; rLoop.loopEnd = 900;
+			msPatch.regions.push_back(rLoop);
+			MultiSamplerRegion rOpenHat;
+			rOpenHat.sampleIndex = 0;
+			rOpenHat.lokey = 46; rOpenHat.hikey = 46; rOpenHat.pitchKeycenter = 46;
+			rOpenHat.loopMode = SfzLoopMode::OneShot; rOpenHat.group = 2; rOpenHat.offBy = 1;
+			msPatch.regions.push_back(rOpenHat);
+			MultiSamplerRegion rClosedHat;
+			rClosedHat.sampleIndex = 0;
+			rClosedHat.lokey = 42; rClosedHat.hikey = 42; rClosedHat.pitchKeycenter = 42;
+			rClosedHat.loopMode = SfzLoopMode::OneShot; rClosedHat.group = 1; rClosedHat.offBy = 1;
+			msPatch.regions.push_back(rClosedHat);
+
+			auto dsp = std::make_unique<MultiSamplerDsp>();
+			dsp->reset();
+			QVERIFY(runMultiSamplerRt(*dsp, msPatch, buf.data()));
 		}
 		{
 			StereoNoiseGateDsp dsp;

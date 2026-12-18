@@ -1,0 +1,495 @@
+/*
+ * MultiSamplerTest.cpp - Unit, SFZ parser, E-Drum MIDI, and GUI tests for MultiSampler
+ *
+ * Copyright (c) 2026 OpenLoops Studio Contributors
+ *
+ * This file is part of OpenLoops Studio (forked from LMMS).
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ */
+
+#include <QApplication>
+#include <QDir>
+#include <QDomDocument>
+#include <QFile>
+#include <QFileInfo>
+#include <QMetaObject>
+#include <QPixmap>
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+#include "AudioEngine.h"
+#include "ConfigManager.h"
+#include "Engine.h"
+#include "Instrument.h"
+#include "InstrumentTrack.h"
+#include "MidiEvent.h"
+#include "Note.h"
+#include "NotePlayHandle.h"
+#include "PluginFactory.h"
+#include "PluginView.h"
+#include "SampleDecoder.h"
+#include "SampleFrame.h"
+#include "Song.h"
+#include "Track.h"
+
+#include "plugins/MultiSampler/MultiSamplerDsp.h"
+#include "plugins/MultiSampler/SfzParser.h"
+
+using namespace lmms;
+
+namespace
+{
+
+bool writePcm16Wav(
+	const QString& path,
+	int sampleRate,
+	int frames,
+	float freqHz,
+	float amp = 0.6f,
+	int loopStart = -1,
+	int loopEnd = -1)
+{
+	QFile f(path);
+	if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) { return false; }
+
+	const uint32_t dataBytes = static_cast<uint32_t>(frames * 2 * 2); // stereo 16-bit
+	const bool hasSmpl = (loopStart >= 0 && loopEnd > loopStart);
+	const uint32_t smplChunkTotal = hasSmpl ? (8u + 36u + 24u) : 0u;
+	const uint32_t riffSize = 4u + (8u + 16u) + (8u + dataBytes) + smplChunkTotal;
+
+	auto writeU32 = [&](uint32_t v) {
+		const char b[4] = {
+			static_cast<char>(v & 0xFFu),
+			static_cast<char>((v >> 8) & 0xFFu),
+			static_cast<char>((v >> 16) & 0xFFu),
+			static_cast<char>((v >> 24) & 0xFFu)
+		};
+		f.write(b, 4);
+	};
+	auto writeU16 = [&](uint16_t v) {
+		const char b[2] = {
+			static_cast<char>(v & 0xFFu),
+			static_cast<char>((v >> 8) & 0xFFu)
+		};
+		f.write(b, 2);
+	};
+
+	f.write("RIFF", 4);
+	writeU32(riffSize);
+	f.write("WAVE", 4);
+
+	// fmt chunk
+	f.write("fmt ", 4);
+	writeU32(16u);
+	writeU16(1u); // PCM
+	writeU16(2u); // Stereo
+	writeU32(static_cast<uint32_t>(sampleRate));
+	writeU32(static_cast<uint32_t>(sampleRate * 4));
+	writeU16(4u);
+	writeU16(16u);
+
+	// data chunk
+	f.write("data", 4);
+	writeU32(dataBytes);
+	constexpr float kTwoPi = 6.2831853071795864769f;
+	for (int i = 0; i < frames; ++i)
+	{
+		const float s = amp * std::sin(kTwoPi * freqHz * static_cast<float>(i) / static_cast<float>(sampleRate));
+		const int16_t pcm = static_cast<int16_t>(std::lround(std::clamp(s, -1.0f, 1.0f) * 32767.0f));
+		writeU16(static_cast<uint16_t>(pcm));
+		writeU16(static_cast<uint16_t>(pcm));
+	}
+
+	// optional smpl chunk for embedded loop point verification
+	if (hasSmpl)
+	{
+		f.write("smpl", 4);
+		writeU32(36u + 24u);
+		for (int z = 0; z < 7; ++z) { writeU32(0u); }
+		writeU32(1u); // cSampleLoops
+		writeU32(0u); // cbSamplerData
+		// SampleLoop struct
+		writeU32(0u); // dwIdentifier
+		writeU32(0u); // dwType (forward)
+		writeU32(static_cast<uint32_t>(loopStart));
+		writeU32(static_cast<uint32_t>(loopEnd));
+		writeU32(0u); // dwFraction
+		writeU32(0u); // dwPlayCount (infinite)
+	}
+	return true;
+}
+
+double rmsStereo(const std::vector<SampleFrame>& buf, int start = 0, int count = -1)
+{
+	const int n = (count < 0) ? std::max(0, static_cast<int>(buf.size()) - start) : count;
+	if (n <= 0) { return 0.0; }
+	double sum = 0.0;
+	for (int i = start; i < start + n; ++i)
+	{
+		const double l = buf[static_cast<size_t>(i)][0];
+		const double r = buf[static_cast<size_t>(i)][1];
+		sum += 0.5 * (l * l + r * r);
+	}
+	return std::sqrt(sum / static_cast<double>(n));
+}
+
+} // namespace
+
+class MultiSamplerTest : public QObject
+{
+	Q_OBJECT
+
+private slots:
+	void initTestCase()
+	{
+		qputenv("OPENLOOPS_DISABLE_RPC", "1");
+		QDir::addSearchPath("plugins", QCoreApplication::applicationDirPath() + "/../plugins");
+		QDir::addSearchPath("artwork", QStringLiteral(QT_TESTCASE_SOURCEDIR) + "/../data/themes/default");
+		ConfigManager::inst()->setValue("app", "configured", "1");
+		ConfigManager::inst()->setValue("audioengine", "audiodev", "Dummy (no sound output)");
+		Engine::init(true);
+		getPluginFactory()->discoverPlugins();
+	}
+
+	void cleanupTestCase()
+	{
+		if (auto* song = Engine::getSong())
+		{
+			song->clearProject();
+		}
+		Engine::destroy();
+	}
+
+	void testSfzParserPreprocessorIncludeLoopAndVelocity()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		QVERIFY(QDir().mkpath(tmp.path() + "/Samples"));
+		QVERIFY(QDir().mkpath(tmp.path() + "/Mappings"));
+
+		// Verify embedded WAV loop point reader
+		const QString pianoWav = tmp.path() + "/Samples/Piano_C4.wav";
+		QVERIFY(writePcm16Wav(pianoWav, 44100, 8192, 440.0f, 0.7f, 1000, 5000));
+		const auto loops = SampleDecoder::readLoopPoints(pianoWav);
+		QVERIFY(loops.has_value());
+		QCOMPARE(loops->first, 1000);
+		QCOMPARE(loops->second, 5001);
+
+		const QString relWav = tmp.path() + "/Samples/Hammer_Rel.wav";
+		QVERIFY(writePcm16Wav(relWav, 44100, 2048, 880.0f, 0.4f));
+		const QString rr1Wav = tmp.path() + "/Samples/Snare_RR1.wav";
+		QVERIFY(writePcm16Wav(rr1Wav, 44100, 2048, 220.0f, 0.6f));
+		const QString rr2Wav = tmp.path() + "/Samples/Snare_RR2.wav";
+		QVERIFY(writePcm16Wav(rr2Wav, 44100, 2048, 520.0f, 0.6f));
+
+		{
+			QFile inc(tmp.path() + "/Mappings/vel_def.txt");
+			QVERIFY(inc.open(QIODevice::WriteOnly));
+			inc.write("#define $VTAG C4\n");
+		}
+		{
+			QFile inc(tmp.path() + "/Mappings/region_tpl.txt");
+			QVERIFY(inc.open(QIODevice::WriteOnly));
+			inc.write("<region> lokey=c4 hikey=e4 pitch_keycenter=$VTAG loop_mode=loop_continuous sample=Piano_$VTAG.wav\n");
+		}
+
+		// Inline #include inside <group>, keyswitches, release trigger, RR & CC4 gating
+		const QString sfzPath = tmp.path() + "/test_library.sfz";
+		{
+			QFile sfz(sfzPath);
+			QVERIFY(sfz.open(QIODevice::WriteOnly));
+			sfz.write(
+				"<control>\n"
+				"default_path=Samples/\n"
+				"set_cc4=0\n"
+				"<global>\n"
+				"sw_lokey=24 sw_hikey=25 sw_default=24\n"
+				"<group> sw_last=24 #include \"Mappings/vel_def.txt\" lovel=1 hivel=127 #include \"Mappings/region_tpl.txt\"\n"
+				"<group> trigger=release loop_mode=one_shot\n"
+				"<region> lokey=c4 hikey=e4 pitch_keycenter=c4 sample=Hammer_Rel.wav\n"
+				"<group> key=38 loop_mode=one_shot seq_length=2\n"
+				"<region> seq_position=1 sample=Snare_RR1.wav\n"
+				"<region> seq_position=2 sample=Snare_RR2.wav\n"
+			);
+		}
+
+		QString err;
+		auto patch = SfzParser::parseFile(sfzPath, &err);
+		QVERIFY2(patch != nullptr, qPrintable(err));
+		QCOMPARE(static_cast<int>(patch->regions.size()), 4);
+		QCOMPARE(patch->swLokey, 24);
+		QCOMPARE(patch->swHikey, 25);
+		QCOMPARE(patch->swDefault, 24);
+
+		// Check embedded loop points propagated into Piano region
+		const auto& pianoReg = patch->regions[0];
+		QCOMPARE(pianoReg.lokey, 60);
+		QCOMPARE(pianoReg.hikey, 64);
+		QCOMPARE(pianoReg.pitchKeycenter, 60);
+		QCOMPARE(pianoReg.loopMode, SfzLoopMode::LoopContinuous);
+		QCOMPARE(patch->samples[static_cast<size_t>(pianoReg.sampleIndex)].embeddedLoopStart, 1000);
+		QCOMPARE(patch->samples[static_cast<size_t>(pianoReg.sampleIndex)].embeddedLoopEnd, 5001);
+
+		// Verify DSP round-robin alternates RR1 (220 Hz) and RR2 (520 Hz)
+		MultiSamplerDsp dsp;
+		MultiSamplerDsp::Params p;
+		p.patch = patch.get();
+		p.humanize = 0.0f;
+		p.punch = 0.0f;
+		p.room = 0.0f;
+
+		dsp.noteOn(1u, 38, 100, 0.0f, p);
+		std::vector<SampleFrame> hit1(2048);
+		dsp.render(hit1.data(), 2048, 44100.0, p);
+
+		dsp.reset();
+		dsp.setPatchDefaults(patch.get());
+		dsp.noteOn(2u, 38, 100, 0.0f, p); // RR1
+		std::vector<SampleFrame> tmpBuf(2048);
+		dsp.render(tmpBuf.data(), 2048, 44100.0, p);
+		dsp.noteOn(3u, 38, 100, 0.0f, p); // RR2
+		std::vector<SampleFrame> hit2(2048);
+		dsp.render(hit2.data(), 2048, 44100.0, p);
+
+		// Correlate hit1 vs hit2: different RR sample frequencies -> low correlation
+		double diffSum = 0.0;
+		for (int i = 0; i < 1024; ++i)
+		{
+			diffSum += std::abs(hit1[static_cast<size_t>(i)][0] - hit2[static_cast<size_t>(i)][0]);
+		}
+		QVERIFY2(diffSum > 10.0, "Expected round-robin hits 1 and 2 to trigger distinct samples");
+
+		// Keyswitch 24 should NOT spawn a voice
+		dsp.reset();
+		dsp.noteOn(4u, 24, 100, 0.0f, p);
+		QCOMPARE(dsp.activeVoiceCount(), 0);
+
+		// CC64 sustain pedal holds loop until CC64 release + triggers release hammer
+		dsp.setCc(64, 127, p);
+		dsp.noteOn(5u, 60, 100, 0.0f, p);
+		dsp.render(tmpBuf.data(), 512, 44100.0, p);
+		dsp.noteOff(5u, p);
+		dsp.render(tmpBuf.data(), 512, 44100.0, p);
+		QVERIFY2(dsp.activeVoiceCount() >= 1, "CC64 sustain must keep looped piano voice alive after noteOff");
+		QVERIFY(dsp.sustainActive());
+	}
+
+	void testStarterAcousticKitChokeAutoCc4AndPolyAt()
+	{
+		QStringList paths;
+		auto kit = SfzParser::buildStarterAcousticKit(&paths);
+		QVERIFY2(kit != nullptr, "Starter acoustic kit should load from bundled data/samples/drums/");
+		QVERIFY(kit->isDrumKit);
+		QVERIFY(kit->regions.size() >= 15);
+
+		MultiSamplerDsp dsp;
+		MultiSamplerDsp::Params p;
+		p.patch = kit.get();
+
+		// 1. Open Hi-Hat (46) is choked immediately when Closed Hi-Hat (42) strikes
+		dsp.noteOn(10u, 46, 110, 0.0f, p);
+		std::vector<SampleFrame> buf(256);
+		dsp.render(buf.data(), 256, 44100.0, p);
+		QCOMPARE(dsp.activeVoiceCount(), 1);
+
+		dsp.noteOn(11u, 42, 110, 0.0f, p);
+		// Render > 10 ms so fast choke fade completes cleanly
+		for (int b = 0; b < 6; ++b)
+		{
+			dsp.render(buf.data(), 256, 44100.0, p);
+		}
+		QVERIFY(dsp.activeVoiceCount() <= 1);
+
+		// 2. Auto-CC4 pedal closing (>92) generates pedal chick (44) and closes open hat
+		dsp.reset();
+		dsp.noteOn(12u, 46, 100, 0.0f, p);
+		dsp.render(buf.data(), 256, 44100.0, p);
+		dsp.setCc(4, 115, p);
+		dsp.render(buf.data(), 256, 44100.0, p);
+		QVERIFY2(rmsStereo(buf) > 0.005, "Expected CC4 pedal chick audio when stepping on hi-hat pedal");
+
+		// 3. Polyphonic Aftertouch cymbal grab chokes ringing Crash (49)
+		dsp.reset();
+		dsp.noteOn(13u, 49, 120, 0.0f, p);
+		dsp.render(buf.data(), 256, 44100.0, p);
+		QCOMPARE(dsp.activeVoiceCount(), 1);
+		dsp.polyAftertouch(49, 127, p);
+		QVERIFY(dsp.consumeChokeFlash());
+		for (int b = 0; b < 12; ++b)
+		{
+			dsp.render(buf.data(), 256, 44100.0, p);
+		}
+		QCOMPARE(dsp.activeVoiceCount(), 0);
+	}
+
+	void testDragDropAutoMapperAndSfzExportRoundTrip()
+	{
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+
+		const QString f1 = tmp.path() + "/Lead_C3_v1.wav";
+		const QString f2 = tmp.path() + "/Lead_C3_v2.wav";
+		const QString f3 = tmp.path() + "/Lead_C4.wav";
+		QVERIFY(writePcm16Wav(f1, 44100, 1024, 130.81f));
+		QVERIFY(writePcm16Wav(f2, 44100, 1024, 130.81f));
+		QVERIFY(writePcm16Wav(f3, 44100, 1024, 261.63f));
+
+		QString err;
+		QStringList samplePaths;
+		auto patch = SfzParser::buildFromSampleFiles({f1, f2, f3}, &err, &samplePaths);
+		QVERIFY2(patch != nullptr, qPrintable(err));
+		QCOMPARE(static_cast<int>(patch->regions.size()), 3);
+
+		const QString exportedSfz = tmp.path() + "/exported.sfz";
+		QVERIFY2(SfzParser::exportSfz(*patch, samplePaths, exportedSfz, &err), qPrintable(err));
+		QVERIFY(QFileInfo::exists(exportedSfz));
+
+		auto reimported = SfzParser::parseFile(exportedSfz, &err);
+		QVERIFY2(reimported != nullptr, qPrintable(err));
+		QCOMPARE(static_cast<int>(reimported->regions.size()), 3);
+	}
+
+	void testPluginTrackMidiChokeXmlPersistenceAndDualGui()
+	{
+		auto* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		auto* inst = track->loadInstrument(QStringLiteral("multisampler"));
+		QVERIFY2(inst != nullptr, "Failed to instantiate multisampler plugin");
+		QCOMPARE(inst->nodeName(), QStringLiteral("multisampler"));
+		QVERIFY(inst->isSingleStreamed());
+
+		// Trigger Acoustic Crash (49) via NotePlayHandle -> confirm audible playback
+		Note crashNote(TimePos(48), TimePos(0), 49, DefaultVolume, DefaultPanning);
+		auto* nph = NotePlayHandleManager::acquire(track, 0, 1024, crashNote);
+		std::vector<SampleFrame> buf(static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()));
+
+		inst->playNote(nph, buf.data());
+		inst->play(buf.data());
+		const double r1 = rmsStereo(buf);
+		inst->play(buf.data());
+		const double r2 = rmsStereo(buf);
+		QVERIFY2(std::max(r1, r2) > 0.005, "Expected audible starter kit Crash hit on key 49");
+
+		// Simulate note finishing before e-drum cymbal grab arrives -> InstrumentTrack::processInEvent forwards PolyAT!
+		inst->deleteNotePluginData(nph);
+		NotePlayHandleManager::release(nph);
+		track->processInEvent(MidiEvent(MidiKeyPressure, 0, 49, 127));
+		for (int b = 0; b < 20; ++b)
+		{
+			inst->play(buf.data());
+		}
+		QVERIFY2(rmsStereo(buf) < std::max(r1, r2) * 0.12,
+			qPrintable(QStringLiteral("Expected PolyAT choke to attenuate Crash tail, got rms=%1").arg(rmsStereo(buf))));
+
+		// XML serialization round-trip
+		QDomDocument doc;
+		QDomElement root = doc.createElement(QStringLiteral("root"));
+		const QDomElement saved = inst->saveState(doc, root);
+		QCOMPARE(saved.attribute(QStringLiteral("starter_kit")), QStringLiteral("1"));
+
+		auto* track2 = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track2 != nullptr);
+		auto* inst2 = track2->loadInstrument(QStringLiteral("multisampler"));
+		QVERIFY(inst2 != nullptr);
+		inst2->restoreState(saved);
+
+		Note kickNote(TimePos(48), TimePos(0), 36, DefaultVolume, DefaultPanning);
+		auto* nph2 = NotePlayHandleManager::acquire(track2, 0, 1024, kickNote);
+		inst2->playNote(nph2, buf.data());
+		inst2->play(buf.data());
+		QVERIFY2(rmsStereo(buf) > 0.005, "Restored MultiSampler should play kick cleanly");
+		inst2->deleteNotePluginData(nph2);
+		NotePlayHandleManager::release(nph2);
+
+		// Render & inspect BOTH Qt 6 UI tabs (Drum Kit + Zone Map) with live illuminated hits
+		std::unique_ptr<gui::PluginView> view(inst->createView(nullptr));
+		QVERIFY(view != nullptr);
+		view->show();
+
+		for (int hitKey : {36, 38, 42})
+		{
+			Note hNote(TimePos(48), TimePos(0), hitKey, DefaultVolume, DefaultPanning);
+			auto* hn = NotePlayHandleManager::acquire(track, 0, 512, hNote);
+			inst->playNote(hn, buf.data());
+			inst->deleteNotePluginData(hn);
+			NotePlayHandleManager::release(hn);
+		}
+		inst->play(buf.data());
+		QTest::qWait(80);
+		const QPixmap drumShot = view->grab();
+		QVERIFY(!drumShot.isNull());
+		QCOMPARE(drumShot.width(), 780);
+		QCOMPARE(drumShot.height(), 472);
+
+		// Click "ZONE MAP" button cleanly to switch to Tab 1
+		QPushButton* zoneBtn = nullptr;
+		const auto buttons = view->findChildren<QPushButton*>();
+		for (auto* b : buttons)
+		{
+			if (b->text() == QStringLiteral("ZONE MAP"))
+			{
+				zoneBtn = b;
+				break;
+			}
+		}
+		QVERIFY(zoneBtn != nullptr);
+		zoneBtn->click();
+		QTest::qWait(80);
+		const QPixmap zoneShot = view->grab();
+		QVERIFY(!zoneShot.isNull());
+		QCOMPARE(zoneShot.width(), 780);
+		QCOMPARE(zoneShot.height(), 472);
+
+		const QByteArray saveDir = qgetenv("MULTISAMPLER_SAVE_PREVIEW_DIR");
+		if (!saveDir.isEmpty())
+		{
+			const QDir d(QString::fromUtf8(saveDir));
+			QVERIFY(drumShot.save(d.filePath(QStringLiteral("multisampler_drumkit_preview.png"))));
+			QVERIFY(zoneShot.save(d.filePath(QStringLiteral("multisampler_zonemap_preview.png"))));
+		}
+
+		song->clearProject();
+	}
+
+	void smokeTestRealSfzFile()
+	{
+		const QString sfzPath = qEnvironmentVariable("OPENLOOPS_SFZ_SMOKE_FILE");
+		if (sfzPath.isEmpty()) { QSKIP("OPENLOOPS_SFZ_SMOKE_FILE not set"); }
+
+		QString err;
+		auto patch = SfzParser::parseFile(sfzPath, &err);
+		QVERIFY2(patch != nullptr, qPrintable(err));
+		QVERIFY2(patch->regions.size() >= 100,
+			qPrintable(QStringLiteral("Expected >=100 regions in %1, got %2").arg(sfzPath).arg(patch->regions.size())));
+
+		MultiSamplerDsp dsp;
+		MultiSamplerDsp::Params p;
+		p.patch = patch.get();
+		for (int key : {36, 38, 42, 46, 49})
+		{
+			dsp.noteOn(static_cast<uint32_t>(key), key, 110, 0.0f, p);
+			std::vector<SampleFrame> buf(2048);
+			dsp.render(buf.data(), 2048, 48000.0, p);
+			QVERIFY2(rmsStereo(buf) > 0.005,
+				qPrintable(QStringLiteral("Expected audible stereo output on key %1 in %2").arg(key).arg(sfzPath)));
+		}
+		qInfo() << "Verified real SFZ pack:" << sfzPath << "samples:" << patch->samples.size() << "regions:" << patch->regions.size();
+	}
+};
+
+QTEST_MAIN(MultiSamplerTest)
+#include "MultiSamplerTest.moc"

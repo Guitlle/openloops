@@ -427,6 +427,10 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 				// attached instrument will receive the event as well
 				m_notes[event.key()]->setVolume( event.volume( midiPort()->baseVelocity() ) );
 			}
+			else if (instrument())
+			{
+				instrument()->handleMidiEvent(event, time, offset);
+			}
 			eventHandled = true;
 			break;
 

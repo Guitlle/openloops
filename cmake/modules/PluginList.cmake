@@ -27,6 +27,7 @@ SET(LMMS_PLUGIN_LIST
 	DrumRack
 	Lb302
 	Monstro
+	MultiSampler
 	Sf2Player
 	SlicerT
 	WaveForge
