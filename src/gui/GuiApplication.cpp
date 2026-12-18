@@ -179,19 +179,12 @@ GuiApplication::GuiApplication()
 		p.setPen(QColor(241, 245, 249));
 		p.drawText(QRect(110, 42, 410, 44), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("OpenLoops Studio"));
 
-		QFont subFont = p.font();
-		subFont.setPointSize(10);
-		subFont.setBold(false);
-		p.setFont(subFont);
-		p.setPen(QColor(148, 163, 184));
-		p.drawText(QRect(112, 84, 410, 24), Qt::AlignLeft | Qt::AlignVCenter,
-			QStringLiteral("Lean Qt 6 · Native CLAP · Scriptable Pattern DAW"));
-
 		QFont attrFont = p.font();
 		attrFont.setPointSize(8);
+		attrFont.setBold(false);
 		p.setFont(attrFont);
 		p.setPen(QColor(100, 116, 139));
-		p.drawText(QRect(112, 108, 410, 20), Qt::AlignLeft | Qt::AlignVCenter,
+		p.drawText(QRect(112, 88, 410, 20), Qt::AlignLeft | Qt::AlignVCenter,
 			QStringLiteral("Forked from LMMS · GPL-2.0-or-later"));
 
 		// Outer border
