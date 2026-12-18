@@ -65,6 +65,9 @@ public:
 	//! Estimated hardware + driver round-trip latency in frames (playback + capture buffers).
 	virtual f_cnt_t estimatedRoundTripLatencyFrames() const;
 
+	//! Actual negotiated hardware capture sample rate (defaults to playback sampleRate()).
+	virtual sample_rate_t captureSampleRate() const { return sampleRate(); }
+
 	//! Enumerate live audio capture devices/sources exposed by this backend.
 	virtual QStringList availableCaptureDevices() const { return {}; }
 

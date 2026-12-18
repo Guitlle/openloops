@@ -387,6 +387,9 @@ private:
 	std::vector<SampleFrame> m_inputRing;
 	alignas(64) std::atomic<size_t> m_inputRingWrite{0};
 	alignas(64) std::atomic<size_t> m_inputRingRead{0};
+	double m_inputResamplePos = 0.0;
+	SampleFrame m_inputResamplePrev{0.0f, 0.0f};
+	bool m_inputResampleHasPrev = false;
 	std::vector<SampleFrame> m_currentInputPeriod;
 	f_cnt_t m_currentInputPeriodFrames{0};
 	std::unique_ptr<AudioRecorder> m_audioRecorder;

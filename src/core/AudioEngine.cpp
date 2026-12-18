@@ -203,19 +203,64 @@ void AudioEngine::pushInputFrames( const SampleFrame* _ab, const f_cnt_t _frames
 {
 	if (!_ab || _frames <= 0) { return; }
 
+	const sample_rate_t outRate = outputSampleRate();
+	const sample_rate_t capRate = (m_audioDev != nullptr && m_audioDev->captureSampleRate() > 0)
+		? m_audioDev->captureSampleRate()
+		: outRate;
+
 	const size_t w = m_inputRingWrite.load(std::memory_order_relaxed);
 	const size_t r = m_inputRingRead.load(std::memory_order_acquire);
 	const size_t avail = kInputRingCapacity - (w - r);
-	const size_t toWrite = std::min<size_t>(static_cast<size_t>(_frames), avail);
 
-	for (size_t i = 0; i < toWrite; ++i)
+	if (capRate == outRate || capRate <= 0 || outRate <= 0)
 	{
-		m_inputRing[(w + i) & kInputRingMask] = _ab[i];
+		const size_t toWrite = std::min<size_t>(static_cast<size_t>(_frames), avail);
+		for (size_t i = 0; i < toWrite; ++i)
+		{
+			m_inputRing[(w + i) & kInputRingMask] = _ab[i];
+		}
+		if (toWrite > 0)
+		{
+			m_inputRingWrite.store(w + toWrite, std::memory_order_release);
+		}
+		m_inputResamplePrev = _ab[_frames - 1];
+		m_inputResampleHasPrev = true;
+		m_inputResamplePos = 0.0;
+		return;
 	}
 
-	if (toWrite > 0)
+	// RT-safe linear resampling when hardware capture rate differs from outputSampleRate()
+	// (e.g., 48 kHz USB mic into 44.1 kHz ALSA playback) so m_inputRing never drifts or clicks.
+	const double step = static_cast<double>(capRate) / static_cast<double>(outRate);
+	const double inCount = static_cast<double>(_frames);
+	double pos = m_inputResamplePos;
+	size_t written = 0;
+
+	while (pos < inCount && written < avail)
 	{
-		m_inputRingWrite.store(w + toWrite, std::memory_order_release);
+		const int idx = static_cast<int>(std::floor(pos));
+		const float frac = static_cast<float>(pos - static_cast<double>(idx));
+		SampleFrame s0 = (idx < 0)
+			? (m_inputResampleHasPrev ? m_inputResamplePrev : _ab[0])
+			: _ab[idx];
+		SampleFrame s1 = (idx + 1 < static_cast<int>(_frames))
+			? _ab[idx + 1]
+			: _ab[_frames - 1];
+		m_inputRing[(w + written) & kInputRingMask] = SampleFrame{
+			s0[0] + (s1[0] - s0[0]) * frac,
+			s0[1] + (s1[1] - s0[1]) * frac
+		};
+		++written;
+		pos += step;
+	}
+
+	m_inputResamplePos = pos - inCount;
+	m_inputResamplePrev = _ab[_frames - 1];
+	m_inputResampleHasPrev = true;
+
+	if (written > 0)
+	{
+		m_inputRingWrite.store(w + written, std::memory_order_release);
 	}
 }
 
@@ -454,14 +499,16 @@ void AudioEngine::swapBuffers()
 	const size_t w = m_inputRingWrite.load(std::memory_order_acquire);
 	size_t avail = w - r;
 
-	// Cap stale capture backlog (e.g., from startup stalls or clock drift) to at most 3 periods
-	// so live monitoring and recording never lag seconds behind playback.
+	// Cap stale capture backlog (e.g., from startup stalls or clock drift) with enough jitter headroom
+	// for larger ALSA/PipeWire capture periods (e.g., 1024 frames) so normal capture callbacks never
+	// hard-skip or starve the next playback period into zero-fill clicks.
 	const size_t period = static_cast<size_t>(m_framesPerPeriod);
-	const size_t maxBacklog = period * 3;
+	const size_t maxBacklog = std::max<size_t>(period * 16, 4096);
 	if (avail > maxBacklog)
 	{
-		r = w - period;
-		avail = period;
+		const size_t targetKeep = std::min<size_t>(maxBacklog / 2, period * 4);
+		r = w - targetKeep;
+		avail = targetKeep;
 	}
 
 	const size_t toRead = std::min<size_t>(avail, period);

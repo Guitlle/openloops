@@ -692,11 +692,9 @@ bool AudioRecorder::copyRetrospectiveFrames(
 	const uint64_t avail = std::min<uint64_t>(w, maxSafe);
 	if (avail == 0) { return false; }
 
-	const uint64_t latencyShift = static_cast<uint64_t>(effectiveLatencyCompFrames(sr));
-	const uint64_t endPos = (avail > latencyShift) ? (w - latencyShift) : w;
+	const uint64_t endPos = w;
 	if (outEndWritePos) { *outEndWritePos = endPos; }
-	const uint64_t usableAvail = (avail > latencyShift) ? (avail - latencyShift) : avail;
-	const uint64_t want = std::min<uint64_t>(usableAvail, static_cast<uint64_t>(requestedFrames));
+	const uint64_t want = std::min<uint64_t>(avail, static_cast<uint64_t>(requestedFrames));
 	if (want == 0) { return false; }
 
 	out.resize(static_cast<size_t>(requestedFrames));
@@ -728,30 +726,40 @@ bool AudioRecorder::copyRetrospectiveRange(
 		return false;
 	}
 
+	const uint64_t reqLen = endRetroFrame - startRetroFrame;
+	if (reqLen == 0 || reqLen > static_cast<uint64_t>(kRetroRingCapacity))
+	{
+		return false;
+	}
+
 	const uint64_t w = m_retroWritePos.load(std::memory_order_acquire);
 	const uint64_t maxSafe = static_cast<uint64_t>(kRetroRingCapacity - 16384);
 	const uint64_t minValid = (w > maxSafe) ? (w - maxSafe) : 0u;
 
+	// Audio played on the beat arrives in m_retroRing +latencyShift frames later due to
+	// output + input round-trip latency, so read [start + L, end + L) to align it back to beat 1.
 	const uint64_t latencyShift = static_cast<uint64_t>(effectiveLatencyCompFrames(sr));
-	const uint64_t adjStart = (startRetroFrame > latencyShift) ? (startRetroFrame - latencyShift) : 0u;
-	const uint64_t adjEnd = (endRetroFrame > latencyShift) ? (endRetroFrame - latencyShift) : 0u;
-	if (adjEnd <= adjStart || adjEnd <= minValid || adjStart >= w)
+	const uint64_t adjStart = startRetroFrame + latencyShift;
+	const uint64_t adjEnd = endRetroFrame + latencyShift;
+	if (adjEnd <= minValid || adjStart >= w)
 	{
 		return false;
 	}
 
 	const uint64_t clampedStart = std::max(adjStart, minValid);
 	const uint64_t clampedEnd = std::min(adjEnd, w);
-	const uint64_t want = clampedEnd - clampedStart;
-	if (want == 0 || want > static_cast<uint64_t>(kRetroRingCapacity))
+	if (clampedEnd <= clampedStart)
 	{
 		return false;
 	}
 
-	out.resize(static_cast<size_t>(want));
+	out.assign(static_cast<size_t>(reqLen), SampleFrame{0.0f, 0.0f});
+	const size_t dstOffset = static_cast<size_t>(clampedStart - adjStart);
+	const uint64_t want = clampedEnd - clampedStart;
 	for (uint64_t i = 0; i < want; ++i)
 	{
-		out[static_cast<size_t>(i)] = m_retroRing[static_cast<size_t>((clampedStart + i) & kRetroRingMask)];
+		out[dstOffset + static_cast<size_t>(i)] =
+			m_retroRing[static_cast<size_t>((clampedStart + i) & kRetroRingMask)];
 	}
 	return true;
 }
@@ -791,12 +799,10 @@ bool AudioRecorder::computeRetrospectivePeaks(
 		return false;
 	}
 
-	const uint64_t latencyShift = static_cast<uint64_t>(effectiveLatencyCompFrames(sr));
-	const uint64_t endPos = (avail > latencyShift) ? (w - latencyShift) : w;
+	const uint64_t endPos = w;
 	if (outEndWritePos) { *outEndWritePos = endPos; }
-	const uint64_t usableAvail = (avail > latencyShift) ? (avail - latencyShift) : avail;
 	const uint64_t winU = static_cast<uint64_t>(windowFrames);
-	const uint64_t want = std::min<uint64_t>(usableAvail, winU);
+	const uint64_t want = std::min<uint64_t>(avail, winU);
 	if (want == 0) { return false; }
 
 	const uint64_t startIdx = endPos - want;

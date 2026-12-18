@@ -90,6 +90,12 @@ public:
 			+ AudioDevice::estimatedRoundTripLatencyFrames();
 	}
 
+	sample_rate_t captureSampleRate() const override
+	{
+		const sample_rate_t r = m_captureSampleRate.load(std::memory_order_relaxed);
+		return r > 0 ? r : sampleRate();
+	}
+
 	static QString probeDevice();
 
 	//! @brief Creates a list of all available devices.
@@ -133,6 +139,7 @@ private:
 	unsigned int m_captureChannels = 2;
 	bool m_captureIsFloat = true;
 	snd_pcm_uframes_t m_capturePeriodSize = 256;
+	std::atomic<sample_rate_t> m_captureSampleRate{0};
 	QString m_currentInputDevice;
 	std::atomic<bool> m_captureRunning{false};
 	std::thread m_captureThread;

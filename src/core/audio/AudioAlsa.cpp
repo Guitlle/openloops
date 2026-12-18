@@ -287,6 +287,7 @@ bool AudioAlsa::openCaptureDevice(const QString& deviceName, QString* errorOut)
 
 	unsigned int rate = static_cast<unsigned int>(sampleRate());
 	if ((err = snd_pcm_hw_params_set_rate_near(cap, hw, &rate, nullptr)) < 0) { return fail(err); }
+	m_captureSampleRate.store(static_cast<sample_rate_t>(rate), std::memory_order_relaxed);
 
 	snd_pcm_uframes_t period = static_cast<snd_pcm_uframes_t>(audioEngine()->framesPerPeriod());
 	snd_pcm_hw_params_set_period_size_near(cap, hw, &period, nullptr);
