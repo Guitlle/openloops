@@ -39,7 +39,9 @@ enum class WaveForgeWarpMode : int
 	Fold = 4,
 	Formant = 5,
 	FmBtoA = 6,
-	RmBtoA = 7
+	RmBtoA = 7,
+	Asym = 8,
+	Quantize = 9
 };
 
 enum class WaveForgeFilterMode : int
@@ -50,7 +52,70 @@ enum class WaveForgeFilterMode : int
 	Hp24 = 3,
 	Bp12 = 4,
 	Notch = 5,
-	Formant = 6
+	Formant = 6,
+	CombPos = 7,
+	CombNeg = 8
+};
+
+enum class WaveForgeDriveMode : int
+{
+	Soft = 0,
+	Tube = 1,
+	Fold = 2
+};
+
+enum class WaveForgeNoiseMode : int
+{
+	Colored = 0,
+	White = 1,
+	Pink = 2,
+	Transient = 3
+};
+
+enum class WaveForgeLfoShape : int
+{
+	Sine = 0,
+	Triangle = 1,
+	SawUp = 2,
+	SawDown = 3,
+	Square = 4,
+	SampleHold = 5
+};
+
+enum class WaveForgeModSource : int
+{
+	None = 0,
+	Env1 = 1,
+	Env2 = 2,
+	Env3 = 3,
+	Lfo1 = 4,
+	Lfo2 = 5,
+	Velocity = 6,
+	Keytrack = 7,
+	ModWheel = 8,
+	Aftertouch = 9
+};
+
+enum class WaveForgeModDest : int
+{
+	None = 0,
+	OscAPos = 1,
+	OscBPos = 2,
+	OscAWarp = 3,
+	OscBWarp = 4,
+	PitchAll = 5,
+	OscAPitch = 6,
+	OscBPitch = 7,
+	FilterCutoff = 8,
+	FilterRes = 9,
+	FilterDrive = 10,
+	UnisonDetune = 11,
+	MorphX = 12,
+	MorphY = 13,
+	VoicePan = 14,
+	VoiceLevel = 15,
+	NoiseLevel = 16,
+	SubLevel = 17
 };
 
 enum class WaveForgeMorphMode : int
@@ -78,6 +143,14 @@ struct WaveForgeWavetableBank
 	// Guard sample [kTableSize] == [0] enables branchless linear interpolation
 	std::array<std::array<std::array<float, kTableSize + 1>, kNumMips>, kNumFrames> mips{};
 	std::array<std::array<float, kTableSize>, kNumFrames> rawFrames{};
+};
+
+struct WaveForgeTransientSample
+{
+	static constexpr int kMaxSamples = 16384;
+	std::array<float, kMaxSamples> data{};
+	int length = 0;
+	double sampleRate = 44100.0;
 };
 
 // Off-RT utility: Radix-2 FFT + Band-Limited Mipmap & Procedural/Audio Wavetable Builder
@@ -416,6 +489,72 @@ public:
 		return true;
 	}
 
+	// Build a morphing 16-frame wavetable bank from 1..32 additive harmonic partial amplitudes
+	static bool buildBankFromHarmonics(
+		const float* partials, int count, WaveForgeWavetableBank& out) noexcept
+	{
+		if (!partials || count <= 0) { return false; }
+		constexpr int F = WaveForgeWavetableBank::kNumFrames;
+		constexpr int N = WaveForgeWavetableBank::kTableSize;
+		constexpr float kTwoPi = 2.0f * std::numbers::pi_v<float>;
+		const int nPartials = std::min(count, 32);
+
+		float energy = 0.0f;
+		for (int h = 0; h < nPartials; ++h)
+		{
+			if (std::isfinite(partials[h])) { energy += std::abs(partials[h]); }
+		}
+		if (energy < 1e-5f) { return false; }
+
+		for (int f = 0; f < F; ++f)
+		{
+			// Frame 0: warm low-pass rolloff of partials; Frame 8: exact sculpted spectrum;
+			// Frame 15: bright upper-harmonic presence lift & subtle phase spread
+			const float u = static_cast<float>(f) / static_cast<float>(F - 1);
+			const float tilt = (u - 0.5f) * 2.0f; // -1..+1
+			auto& dst = out.rawFrames[static_cast<size_t>(f)];
+			for (int i = 0; i < N; ++i)
+			{
+				const float ph = (static_cast<float>(i) / static_cast<float>(N)) * kTwoPi;
+				float s = 0.0f;
+				for (int h = 0; h < nPartials; ++h)
+				{
+					const float amp = std::isfinite(partials[h]) ? std::clamp(partials[h], 0.0f, 1.0f) : 0.0f;
+					if (amp < 1e-4f) { continue; }
+					const float hf = static_cast<float>(h + 1);
+					const float spectralScale = (tilt < 0.0f)
+						? std::exp(tilt * 0.22f * static_cast<float>(h))
+						: (1.0f + tilt * 0.06f * static_cast<float>(h));
+					s += amp * spectralScale * std::sin(ph * hf);
+				}
+				dst[static_cast<size_t>(i)] = s;
+			}
+		}
+		buildMipmaps(out);
+		return true;
+	}
+
+	// Build a crisp built-in percussive attack transient (used when NoiseMode::Transient has no custom WAV)
+	static void buildDefaultTransient(WaveForgeTransientSample& out, double sampleRate = 44100.0) noexcept
+	{
+		const double sr = (sampleRate >= 8000.0 && std::isfinite(sampleRate)) ? sampleRate : 44100.0;
+		const int len = std::min<int>(WaveForgeTransientSample::kMaxSamples, static_cast<int>(sr * 0.055)); // 55 ms
+		out.length = len;
+		out.sampleRate = sr;
+		uint32_t rng = 0x31415927u;
+		float lp = 0.0f;
+		for (int i = 0; i < len; ++i)
+		{
+			const float t = static_cast<float>(i) / static_cast<float>(sr);
+			rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+			const float white = (static_cast<float>(rng & 0x00FFFFFFu) / static_cast<float>(0x00800000u)) - 1.0f;
+			lp += 0.35f * (white - lp);
+			const float env = std::exp(-t * 95.0f);
+			const float click = std::sin(2.0f * std::numbers::pi_v<float> * (2400.0f * t - 18000.0f * t * t)) * std::exp(-t * 220.0f);
+			out.data[static_cast<size_t>(i)] = std::clamp((white * 0.45f + (white - lp) * 0.55f) * env + click * 0.65f, -1.0f, 1.0f);
+		}
+	}
+
 private:
 	static void fft(float* re, float* im, int n, bool inverse) noexcept
 	{
@@ -486,9 +625,28 @@ class WaveForgeDsp
 {
 public:
 	static constexpr int kMaxVoices = 16;
-	static constexpr int kMaxUnison = 7;
+	static constexpr int kMaxUnison = 8;
 	static constexpr int kSeqMaxSteps = 8;
 	static constexpr int kScopeSize = 64;
+	static constexpr int kModMatrixSlots = 8;
+	static constexpr int kHarmonicCount = 32;
+	static constexpr int kCombMaxDelay = 2048;
+
+	struct LfoParams
+	{
+		WaveForgeLfoShape shape = WaveForgeLfoShape::Sine;
+		bool sync = true;
+		float rateHz = 2.0f;       // 0.05..30 Hz
+		int rateSyncIdx = 3;       // 0=1/1, 1=1/2, 2=1/4, 3=1/4T, 4=1/8, 5=1/8T, 6=1/16, 7=1/16T, 8=1/32
+		bool retrigger = true;
+	};
+
+	struct ModSlot
+	{
+		WaveForgeModSource source = WaveForgeModSource::None;
+		WaveForgeModDest dest = WaveForgeModDest::None;
+		float amount = 0.0f;       // -1..+1
+	};
 
 	struct Params
 	{
@@ -499,9 +657,12 @@ public:
 		float oscAWarpAmt = 0.0f;   // 0..1
 		int oscAOctave = 0;         // -2..+2
 		int oscASemi = 0;           // -12..+12
-		int oscAUnison = 1;         // 1..7
+		int oscAUnison = 1;         // 1..8
 		float oscADetune = 0.25f;   // 0..1
 		float oscASpread = 0.65f;   // 0..1
+		float oscABlend = 0.75f;    // 0..1 (center vs side voices)
+		float oscAPhaseRand = 0.85f;// 0..1 (0=phase-locked bass, 1=random wide pad)
+		bool oscABypassFilter = false;
 		float oscALevel = 0.85f;    // 0..1
 
 		// Oscillator B
@@ -511,15 +672,22 @@ public:
 		float oscBWarpAmt = 0.0f;   // 0..1
 		int oscBOctave = 0;         // -2..+2
 		int oscBSemi = 0;           // -12..+12
-		int oscBUnison = 1;         // 1..7
+		int oscBUnison = 1;         // 1..8
 		float oscBDetune = 0.25f;   // 0..1
 		float oscBSpread = 0.65f;   // 0..1
+		float oscBBlend = 0.75f;    // 0..1
+		float oscBPhaseRand = 0.85f;// 0..1
+		bool oscBBypassFilter = false;
 		float oscBLevel = 0.45f;    // 0..1
 
-		// Sub & Noise
+		// Sub & Noise / Attack Transient
 		float subLevel = 0.2f;      // 0..1
 		int subOctave = -1;         // -2..-1
+		bool subBypassFilter = false;
 		float noiseLevel = 0.0f;    // 0..1
+		WaveForgeNoiseMode noiseMode = WaveForgeNoiseMode::Colored;
+		bool noiseBypassFilter = false;
+		const WaveForgeTransientSample* transientSample = nullptr;
 
 		// 2D Morph Pad (automatable & ModulatorRack-targetable)
 		float morphX = 0.5f;        // 0..1
@@ -535,11 +703,13 @@ public:
 		std::array<float, kSeqMaxSteps> wseqWave = {0.1f, 0.35f, 0.7f, 0.45f, 0.9f, 0.6f, 0.25f, 0.8f};
 		std::array<float, kSeqMaxSteps> wseqPitch = {0.0f, 0.0f, 7.0f, 0.0f, 12.0f, 7.0f, 0.0f, 5.0f};
 
-		// ZDF Multi-Mode / Formant Filter
+		// ZDF Multi-Mode / Formant / Comb Filter & Drive
 		WaveForgeFilterMode filterMode = WaveForgeFilterMode::Lp24;
 		float filterCutoffHz = 6500.0f; // 20..20000
 		float filterRes = 0.2f;         // 0..1
 		float filterDriveDb = 0.0f;     // 0..18
+		WaveForgeDriveMode filterDriveMode = WaveForgeDriveMode::Soft;
+		bool filterDrivePost = false;
 		float filterKeytrack = 0.35f;   // 0..1
 		float filterEnvAmt = 0.35f;     // -1..+1
 
@@ -548,25 +718,51 @@ public:
 		float ampDecaySec = 0.35f;
 		float ampSustain = 0.78f;
 		float ampReleaseSec = 0.25f;
+		float ampCurve = 0.0f;      // -1..+1
 
 		// Mod/Filter Envelope (ENV 2)
 		float modAttackSec = 0.005f;
 		float modDecaySec = 0.45f;
 		float modSustain = 0.25f;
 		float modReleaseSec = 0.30f;
+		float modCurve = 0.0f;      // -1..+1
 		float modToPosA = 0.0f;     // -1..+1
+
+		// Aux Per-Voice Envelope (ENV 3)
+		float env3AttackSec = 0.002f;
+		float env3DecaySec = 0.18f;
+		float env3Sustain = 0.0f;
+		float env3ReleaseSec = 0.15f;
+		float env3Curve = 0.35f;    // -1..+1
+
+		// 2 Per-Voice LFOs
+		std::array<LfoParams, 2> lfo{};
+
+		// 8-Slot Per-Voice Modulation Matrix
+		std::array<ModSlot, kModMatrixSlots> modMatrix{};
+
+		// Expressive MIDI performance state
+		float modWheel = 0.0f;      // 0..1
+		float aftertouch = 0.0f;    // 0..1
 
 		// Master
 		float masterGainDb = 0.0f;  // -24..+12
 		float pitchBendSemis = 0.0f;
 	};
 
-	WaveForgeDsp() noexcept { reset(); }
+	WaveForgeDsp() noexcept
+	{
+		WaveForgeTableBuilder::buildDefaultTransient(m_defaultTransient, 44100.0);
+		reset();
+	}
 
 	void reset() noexcept LMMS_NONBLOCKING
 	{
 		for (auto& v : m_voices) { v = Voice{}; }
 		m_seqPhase = 0.0;
+		m_freeLfoPhase = {0.0f, 0.25f};
+		m_phaseRandA = 0.85f;
+		m_phaseRandB = 0.85f;
 		m_voiceAgeCounter = 0;
 		m_rng = 0x7A41C39Du;
 		m_scopeWrite = 0;
@@ -578,11 +774,17 @@ public:
 		for (auto& s : m_scope) { s.store(0.0f, std::memory_order_relaxed); }
 	}
 
+	void setUnisonPhaseRandom(float phaseRandA, float phaseRandB) noexcept LMMS_NONBLOCKING
+	{
+		m_phaseRandA = std::clamp(std::isfinite(phaseRandA) ? phaseRandA : 0.85f, 0.0f, 1.0f);
+		m_phaseRandB = std::clamp(std::isfinite(phaseRandB) ? phaseRandB : 0.85f, 0.0f, 1.0f);
+	}
+
 	void noteOn(uint32_t tag, float freqHz, float velocity, float pan) noexcept LMMS_NONBLOCKING
 	{
 		if (freqHz <= 1.0f || !std::isfinite(freqHz)) { return; }
 
-		// Find free slot, matching tag, or quietest/oldest voice to steal
+		// Find free slot or steal quietest/releasing voice
 		int slot = -1;
 		for (int i = 0; i < kMaxVoices; ++i)
 		{
@@ -594,12 +796,11 @@ public:
 		}
 		if (slot < 0)
 		{
-			// Prefer stealing a releasing voice with lowest amp; else oldest voice
 			float bestScore = 1e9f;
 			for (int i = 0; i < kMaxVoices; ++i)
 			{
 				const auto& v = m_voices[static_cast<size_t>(i)];
-				const float score = (v.ampStage == EnvStage::Release ? 0.0f : 10.0f) + v.ampLevel;
+				const float score = (v.ampEnv.stage == EnvStage::Release ? 0.0f : 10.0f) + v.ampEnv.level;
 				if (score < bestScore)
 				{
 					bestScore = score;
@@ -617,28 +818,43 @@ public:
 		v.baseFreqHz = std::clamp(freqHz, 12.0f, 18000.0f);
 		v.velocity = std::clamp(std::isfinite(velocity) ? velocity : 0.8f, 0.01f, 1.0f);
 		v.pan = std::clamp(std::isfinite(pan) ? pan : 0.0f, -1.0f, 1.0f);
-		v.ampStage = EnvStage::Attack;
-		v.modStage = EnvStage::Attack;
-		v.ampLevel = 0.0f;
-		v.modLevel = 0.0f;
 
-		// Spread unison phases deterministically so chords don't phase-cancel
+		v.ampEnv.trigger();
+		v.modEnv.trigger();
+		v.env3.trigger();
+
+		// Initialize per-voice LFOs (retrig starts at 0; free picks up running phase + tiny voice offset)
+		for (int l = 0; l < 2; ++l)
+		{
+			v.lfo[static_cast<size_t>(l)].phase = 0.0f;
+			v.lfo[static_cast<size_t>(l)].freeOffset = std::fmod(static_cast<float>(slot) * 0.073f, 1.0f);
+			v.lfo[static_cast<size_t>(l)].shVal = nextRand01() * 2.0f - 1.0f;
+			v.lfo[static_cast<size_t>(l)].lastFreeWrap = m_freeLfoPhase[static_cast<size_t>(l)];
+		}
+
+		// Initialize unison phases according to Phase Random (0% = punchy phase-locked bass)
 		for (int u = 0; u < kMaxUnison; ++u)
 		{
-			v.phaseA[static_cast<size_t>(u)] = (u == 0) ? 0.0f : (nextRand01() * 0.85f);
-			v.phaseB[static_cast<size_t>(u)] = (u == 0) ? 0.0f : (nextRand01() * 0.85f);
+			v.phaseA[static_cast<size_t>(u)] = (u == 0 && m_phaseRandA < 0.99f)
+				? 0.0f
+				: (nextRand01() * m_phaseRandA);
+			v.phaseB[static_cast<size_t>(u)] = (u == 0 && m_phaseRandB < 0.99f)
+				? 0.0f
+				: (nextRand01() * m_phaseRandB);
 		}
 		v.subPhase = 0.0f;
+		v.transientPos = 0.0;
 	}
 
 	void noteOff(uint32_t tag) noexcept LMMS_NONBLOCKING
 	{
 		for (auto& v : m_voices)
 		{
-			if (v.active && v.tag == tag && v.ampStage != EnvStage::Release)
+			if (v.active && v.tag == tag && v.ampEnv.stage != EnvStage::Release)
 			{
-				v.ampStage = EnvStage::Release;
-				v.modStage = EnvStage::Release;
+				v.ampEnv.release();
+				v.modEnv.release();
+				v.env3.release();
 			}
 		}
 	}
@@ -661,8 +877,9 @@ public:
 		{
 			if (v.active)
 			{
-				v.ampStage = EnvStage::Release;
-				v.modStage = EnvStage::Release;
+				v.ampEnv.release();
+				v.modEnv.release();
+				v.env3.release();
 			}
 		}
 	}
@@ -681,6 +898,9 @@ public:
 		const float invSr = 1.0f / srF;
 		const double safeBpm = (bpm >= 20.0 && bpm <= 400.0 && std::isfinite(bpm)) ? bpm : 120.0;
 
+		m_phaseRandA = std::clamp(std::isfinite(p.oscAPhaseRand) ? p.oscAPhaseRand : 0.85f, 0.0f, 1.0f);
+		m_phaseRandB = std::clamp(std::isfinite(p.oscBPhaseRand) ? p.oscBPhaseRand : 0.85f, 0.0f, 1.0f);
+
 		for (int i = 0; i < frames; ++i)
 		{
 			outBuf[i] = SampleFrame{0.0f, 0.0f};
@@ -695,49 +915,55 @@ public:
 		const double seqIncPerSample = (safeBpm / 60.0) * kRateStepsPerBeat[rateIdx] / sr;
 		const float seqGlide = std::clamp(std::isfinite(p.wseqGlide) ? p.wseqGlide : 0.25f, 0.0f, 1.0f);
 
-		// Compute 2D Morph Pad modifiers
-		const float mx = std::clamp(std::isfinite(p.morphX) ? p.morphX : 0.5f, 0.0f, 1.0f);
-		const float my = std::clamp(std::isfinite(p.morphY) ? p.morphY : 0.5f, 0.0f, 1.0f);
-
-		float morphPosAOff = 0.0f;
-		float morphPosBOff = 0.0f;
-		float morphGainA = 1.0f;
-		float morphGainB = 1.0f;
-		float morphSubScale = 1.0f;
-		float morphWarpOff = 0.0f;
-		float morphCutOct = 0.0f;
-
-		switch (p.morphMode)
+		// Compute per-voice LFO phase increments (cycles per sample)
+		static constexpr double kLfoSyncCyclesPerBeat[9] = {
+			0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0
+		};
+		std::array<float, 2> lfoInc{};
+		for (int l = 0; l < 2; ++l)
 		{
-			case WaveForgeMorphMode::Vector4Corner:
+			const auto& lp = p.lfo[static_cast<size_t>(l)];
+			double hz = std::clamp(std::isfinite(lp.rateHz) ? static_cast<double>(lp.rateHz) : 2.0, 0.05, 30.0);
+			if (lp.sync)
 			{
-				// Centered (0.5, 0.5) is neutral; corners sculpt 4 contrasting timbral worlds
-				const float dx = (mx - 0.5f) * 2.0f; // -1..+1 (Left = Osc A focus, Right = Osc B focus)
-				const float dy = (my - 0.5f) * 2.0f; // -1..+1 (Top/0 = Bright/Open, Bottom/1 = Warm/Sub)
-				morphPosAOff = dx * 0.35f - dy * 0.30f;
-				morphPosBOff = -dx * 0.25f - dy * 0.35f;
-				morphGainA = std::clamp(1.0f - std::max(0.0f, dx) * 0.65f, 0.25f, 1.25f);
-				morphGainB = std::clamp(1.0f + std::min(0.0f, dx) * 0.65f + std::max(0.0f, dx) * 0.35f, 0.25f, 1.35f);
-				morphSubScale = std::clamp(1.0f + dy * 0.65f, 0.3f, 1.65f);
-				morphWarpOff = std::max(0.0f, dx * 0.3f - dy * 0.25f);
-				morphCutOct = -dy * 1.8f;
-				break;
+				const int sIdx = std::clamp(lp.rateSyncIdx, 0, 8);
+				hz = (safeBpm / 60.0) * kLfoSyncCyclesPerBeat[sIdx];
 			}
-			case WaveForgeMorphMode::WaveAxWaveB:
+			lfoInc[static_cast<size_t>(l)] = static_cast<float>(hz / sr);
+		}
+
+		// Pack active Mod Matrix slots so unused slots have zero per-sample overhead
+		ModSlot activeMods[kModMatrixSlots]{};
+		int activeModCount = 0;
+		bool hasMorphMod = false;
+		bool hasDetuneMod = false;
+		for (int m = 0; m < kModMatrixSlots; ++m)
+		{
+			const auto& slot = p.modMatrix[static_cast<size_t>(m)];
+			if (slot.source != WaveForgeModSource::None
+				&& slot.dest != WaveForgeModDest::None
+				&& std::isfinite(slot.amount)
+				&& std::abs(slot.amount) > 0.001f)
 			{
-				morphPosAOff = (mx - 0.5f);
-				morphPosBOff = (0.5f - my);
-				break;
-			}
-			case WaveForgeMorphMode::WarpXFilter:
-			{
-				morphWarpOff = (mx - 0.5f) * 0.9f;
-				morphCutOct = (0.5f - my) * 5.0f;
-				break;
+				activeMods[activeModCount] = ModSlot{slot.source, slot.dest, std::clamp(slot.amount, -1.0f, 1.0f)};
+				if (slot.dest == WaveForgeModDest::MorphX || slot.dest == WaveForgeModDest::MorphY)
+				{
+					hasMorphMod = true;
+				}
+				if (slot.dest == WaveForgeModDest::UnisonDetune)
+				{
+					hasDetuneMod = true;
+				}
+				++activeModCount;
 			}
 		}
 
-		// Precompute unison voice detune ratios and stereo pan weights
+		// Compute base 2D Morph Pad modifiers
+		const float baseMx = std::clamp(std::isfinite(p.morphX) ? p.morphX : 0.5f, 0.0f, 1.0f);
+		const float baseMy = std::clamp(std::isfinite(p.morphY) ? p.morphY : 0.5f, 0.0f, 1.0f);
+		MorphOffsets baseMorph = evalMorphOffsets(baseMx, baseMy, p.morphMode);
+
+		// Precompute unison voice detune ratios, blend weights, and stereo pan weights
 		const int uniA = std::clamp(p.oscAUnison, 1, kMaxUnison);
 		const int uniB = std::clamp(p.oscBUnison, 1, kMaxUnison);
 		std::array<float, kMaxUnison> detRatioA{};
@@ -746,8 +972,8 @@ public:
 		std::array<float, kMaxUnison> detRatioB{};
 		std::array<float, kMaxUnison> uniPanLB{};
 		std::array<float, kMaxUnison> uniPanRB{};
-		buildUnisonTable(uniA, p.oscADetune, p.oscASpread, detRatioA, uniPanLA, uniPanRA);
-		buildUnisonTable(uniB, p.oscBDetune, p.oscBSpread, detRatioB, uniPanLB, uniPanRB);
+		buildUnisonTable(uniA, p.oscADetune, p.oscASpread, p.oscABlend, detRatioA, uniPanLA, uniPanRA);
+		buildUnisonTable(uniB, p.oscBDetune, p.oscBSpread, p.oscBBlend, detRatioB, uniPanLB, uniPanRB);
 
 		const float octSemiA = static_cast<float>(std::clamp(p.oscAOctave, -2, 2) * 12 + std::clamp(p.oscASemi, -12, 12));
 		const float octSemiB = static_cast<float>(std::clamp(p.oscBOctave, -2, 2) * 12 + std::clamp(p.oscBSemi, -12, 12));
@@ -756,20 +982,22 @@ public:
 		const float subMul = (p.subOctave <= -2) ? 0.25f : 0.5f;
 
 		const float baseCutHz = std::clamp(std::isfinite(p.filterCutoffHz) ? p.filterCutoffHz : 6500.0f, 20.0f, 20000.0f);
-		const float filterRes = std::clamp(std::isfinite(p.filterRes) ? p.filterRes : 0.2f, 0.0f, 0.97f);
-		const float filterDrive = std::pow(10.0f, std::clamp(p.filterDriveDb, 0.0f, 18.0f) / 20.0f);
+		const float baseRes = std::clamp(std::isfinite(p.filterRes) ? p.filterRes : 0.2f, 0.0f, 0.97f);
+		const float baseDriveDb = std::clamp(std::isfinite(p.filterDriveDb) ? p.filterDriveDb : 0.0f, 0.0f, 18.0f);
+		const float baseDriveLin = std::pow(10.0f, baseDriveDb / 20.0f);
 		const float masterLin = std::pow(10.0f, std::clamp(p.masterGainDb, -24.0f, 12.0f) / 20.0f) * 0.42f;
+		const float modWheelVal = std::clamp(std::isfinite(p.modWheel) ? p.modWheel : 0.0f, 0.0f, 1.0f);
+		const float aftertouchVal = std::clamp(std::isfinite(p.aftertouch) ? p.aftertouch : 0.0f, 0.0f, 1.0f);
 
-		// ADSR step increments (per sample)
-		const float ampAtkInc = 1.0f / std::max(1.0f, srF * std::clamp(p.ampAttackSec, 0.001f, 5.0f));
-		const float ampDecCoeff = 1.0f - std::exp(-4.5f / std::max(1.0f, srF * std::clamp(p.ampDecaySec, 0.005f, 8.0f)));
-		const float ampSus = std::clamp(p.ampSustain, 0.0f, 1.0f);
-		const float ampRelCoeff = 1.0f - std::exp(-5.0f / std::max(1.0f, srF * std::clamp(p.ampReleaseSec, 0.005f, 10.0f)));
+		// Precompute per-sample envelope increments & rational curve tension parameters (zero pow per sample!)
+		const EnvCoeffs ampC = makeEnvCoeffs(p.ampAttackSec, p.ampDecaySec, p.ampSustain, p.ampReleaseSec, p.ampCurve, srF);
+		const EnvCoeffs modC = makeEnvCoeffs(p.modAttackSec, p.modDecaySec, p.modSustain, p.modReleaseSec, p.modCurve, srF);
+		const EnvCoeffs env3C = makeEnvCoeffs(p.env3AttackSec, p.env3DecaySec, p.env3Sustain, p.env3ReleaseSec, p.env3Curve, srF);
 
-		const float modAtkInc = 1.0f / std::max(1.0f, srF * std::clamp(p.modAttackSec, 0.001f, 5.0f));
-		const float modDecCoeff = 1.0f - std::exp(-4.5f / std::max(1.0f, srF * std::clamp(p.modDecaySec, 0.005f, 8.0f)));
-		const float modSus = std::clamp(p.modSustain, 0.0f, 1.0f);
-		const float modRelCoeff = 1.0f - std::exp(-5.0f / std::max(1.0f, srF * std::clamp(p.modReleaseSec, 0.005f, 10.0f)));
+		const WaveForgeTransientSample* transSrc = (p.transientSample && p.transientSample->length > 0)
+			? p.transientSample
+			: &m_defaultTransient;
+		const double transStep = (transSrc->sampleRate > 1000.0) ? (transSrc->sampleRate / sr) : 1.0;
 
 		// Count active voices
 		int activeCount = 0;
@@ -779,16 +1007,22 @@ public:
 		}
 		m_activeVoices.store(activeCount, std::memory_order_relaxed);
 
-		// Advance Wave Sequencer even when idle so step indicator stays synced
+		// Advance free-running LFOs & Wave Sequencer even when idle
 		if (activeCount == 0)
 		{
+			for (int l = 0; l < 2; ++l)
+			{
+				m_freeLfoPhase[static_cast<size_t>(l)] = std::fmod(
+					m_freeLfoPhase[static_cast<size_t>(l)] + lfoInc[static_cast<size_t>(l)] * static_cast<float>(frames),
+					1.0f);
+			}
 			if (p.wseqEnabled)
 			{
 				m_seqPhase = std::fmod(m_seqPhase + seqIncPerSample * static_cast<double>(frames), static_cast<double>(seqLen));
 				m_activeSeqStep.store(static_cast<int>(m_seqPhase) % seqLen, std::memory_order_relaxed);
 			}
-			m_livePosA.store(std::clamp(p.oscAPos + morphPosAOff, 0.0f, 1.0f), std::memory_order_relaxed);
-			m_livePosB.store(std::clamp(p.oscBPos + morphPosBOff, 0.0f, 1.0f), std::memory_order_relaxed);
+			m_livePosA.store(std::clamp(p.oscAPos + baseMorph.posAOff, 0.0f, 1.0f), std::memory_order_relaxed);
+			m_livePosB.store(std::clamp(p.oscBPos + baseMorph.posBOff, 0.0f, 1.0f), std::memory_order_relaxed);
 			m_outputPeak.store(m_outputPeak.load(std::memory_order_relaxed) * 0.85f, std::memory_order_relaxed);
 			return;
 		}
@@ -800,6 +1034,14 @@ public:
 
 		for (int i = 0; i < frames; ++i)
 		{
+			// Advance global free-running LFO phases
+			for (int l = 0; l < 2; ++l)
+			{
+				float fp = m_freeLfoPhase[static_cast<size_t>(l)] + lfoInc[static_cast<size_t>(l)];
+				if (fp >= 1.0f) { fp -= std::floor(fp); }
+				m_freeLfoPhase[static_cast<size_t>(l)] = fp;
+			}
+
 			// Evaluate Wave Sequencer at sample i
 			float seqWaveVal = 0.0f;
 			float seqPitchMul = 1.0f;
@@ -845,60 +1087,126 @@ public:
 			{
 				if (!v.active) { continue; }
 
-				// Step Amp ADSR
-				switch (v.ampStage)
+				// Step 3 per-voice curved ADSR envelopes
+				stepEnv(v.ampEnv, ampC);
+				if (v.ampEnv.stage == EnvStage::Release && v.ampEnv.level < 1e-4f)
 				{
-					case EnvStage::Attack:
-						v.ampLevel += ampAtkInc;
-						if (v.ampLevel >= 1.0f) { v.ampLevel = 1.0f; v.ampStage = EnvStage::Decay; }
-						break;
-					case EnvStage::Decay:
-						v.ampLevel += (ampSus - v.ampLevel) * ampDecCoeff;
-						break;
-					case EnvStage::Release:
-						v.ampLevel += (0.0f - v.ampLevel) * ampRelCoeff;
-						if (v.ampLevel < 1e-4f)
+					v.ampEnv.level = 0.0f;
+					v.active = false;
+					continue;
+				}
+				stepEnv(v.modEnv, modC);
+				stepEnv(v.env3, env3C);
+
+				// Step 2 per-voice LFOs (retrig or free-running)
+				float lfoVal[2] = {0.0f, 0.0f};
+				for (int l = 0; l < 2; ++l)
+				{
+					const auto& lp = p.lfo[static_cast<size_t>(l)];
+					auto& ls = v.lfo[static_cast<size_t>(l)];
+					float ph = 0.0f;
+					bool wrapped = false;
+					if (lp.retrigger)
+					{
+						ls.phase += lfoInc[static_cast<size_t>(l)];
+						if (ls.phase >= 1.0f)
 						{
-							v.ampLevel = 0.0f;
-							v.active = false;
-							continue;
+							ls.phase -= std::floor(ls.phase);
+							wrapped = true;
 						}
-						break;
+						ph = ls.phase;
+					}
+					else
+					{
+						ph = m_freeLfoPhase[static_cast<size_t>(l)] + ls.freeOffset;
+						if (ph >= 1.0f) { ph -= 1.0f; }
+						if (ph < ls.lastFreeWrap) { wrapped = true; }
+						ls.lastFreeWrap = ph;
+					}
+					if (wrapped && lp.shape == WaveForgeLfoShape::SampleHold)
+					{
+						ls.shVal = nextRand01() * 2.0f - 1.0f;
+					}
+					lfoVal[l] = evalLfoWave(ph, lp.shape, ls.shVal);
 				}
 
-				// Step Mod/Filter ADSR
-				switch (v.modStage)
+				// Evaluate Per-Voice Mod Matrix (active slots only)
+				float mOscAPos = 0.0f, mOscBPos = 0.0f;
+				float mOscAWarp = 0.0f, mOscBWarp = 0.0f;
+				float mPitchSemi = 0.0f, mPitchASemi = 0.0f, mPitchBSemi = 0.0f;
+				float mCutOct = 0.0f, mRes = 0.0f, mDriveDb = 0.0f;
+				float mDetune = 0.0f, mMorphX = 0.0f, mMorphY = 0.0f;
+				float mPan = 0.0f, mLevel = 0.0f, mNoise = 0.0f, mSub = 0.0f;
+
+				const float voiceKeyOct = std::log2(std::max(20.0f, v.baseFreqHz) / 261.63f);
+
+				if (activeModCount > 0)
 				{
-					case EnvStage::Attack:
-						v.modLevel += modAtkInc;
-						if (v.modLevel >= 1.0f) { v.modLevel = 1.0f; v.modStage = EnvStage::Decay; }
-						break;
-					case EnvStage::Decay:
-						v.modLevel += (modSus - v.modLevel) * modDecCoeff;
-						break;
-					case EnvStage::Release:
-						v.modLevel += (0.0f - v.modLevel) * modRelCoeff;
-						break;
+					const float keyNorm = std::clamp(voiceKeyOct * 0.25f, -1.0f, 1.0f);
+					for (int m = 0; m < activeModCount; ++m)
+					{
+						float srcVal = 0.0f;
+						switch (activeMods[m].source)
+						{
+							case WaveForgeModSource::None:       srcVal = 0.0f; break;
+							case WaveForgeModSource::Env1:       srcVal = v.ampEnv.level; break;
+							case WaveForgeModSource::Env2:       srcVal = v.modEnv.level; break;
+							case WaveForgeModSource::Env3:       srcVal = v.env3.level; break;
+							case WaveForgeModSource::Lfo1:       srcVal = lfoVal[0]; break;
+							case WaveForgeModSource::Lfo2:       srcVal = lfoVal[1]; break;
+							case WaveForgeModSource::Velocity:   srcVal = v.velocity; break;
+							case WaveForgeModSource::Keytrack:   srcVal = keyNorm; break;
+							case WaveForgeModSource::ModWheel:   srcVal = modWheelVal; break;
+							case WaveForgeModSource::Aftertouch: srcVal = aftertouchVal; break;
+						}
+						const float delta = srcVal * activeMods[m].amount;
+						switch (activeMods[m].dest)
+						{
+							case WaveForgeModDest::None:         break;
+							case WaveForgeModDest::OscAPos:      mOscAPos += delta; break;
+							case WaveForgeModDest::OscBPos:      mOscBPos += delta; break;
+							case WaveForgeModDest::OscAWarp:     mOscAWarp += delta; break;
+							case WaveForgeModDest::OscBWarp:     mOscBWarp += delta; break;
+							case WaveForgeModDest::PitchAll:     mPitchSemi += delta * 24.0f; break;
+							case WaveForgeModDest::OscAPitch:    mPitchASemi += delta * 24.0f; break;
+							case WaveForgeModDest::OscBPitch:    mPitchBSemi += delta * 24.0f; break;
+							case WaveForgeModDest::FilterCutoff: mCutOct += delta * 5.0f; break;
+							case WaveForgeModDest::FilterRes:    mRes += delta * 0.65f; break;
+							case WaveForgeModDest::FilterDrive:  mDriveDb += delta * 14.0f; break;
+							case WaveForgeModDest::UnisonDetune: mDetune += delta; break;
+							case WaveForgeModDest::MorphX:       mMorphX += delta * 0.5f; break;
+							case WaveForgeModDest::MorphY:       mMorphY += delta * 0.5f; break;
+							case WaveForgeModDest::VoicePan:     mPan += delta; break;
+							case WaveForgeModDest::VoiceLevel:   mLevel += delta; break;
+							case WaveForgeModDest::NoiseLevel:   mNoise += delta; break;
+							case WaveForgeModDest::SubLevel:     mSub += delta; break;
+						}
+					}
 				}
+
+				const MorphOffsets morph = hasMorphMod
+					? evalMorphOffsets(std::clamp(baseMx + mMorphX, 0.0f, 1.0f),
+						std::clamp(baseMy + mMorphY, 0.0f, 1.0f), p.morphMode)
+					: baseMorph;
 
 				// Resolve effective wavetable positions + warp + filter offset
-				float posA = p.oscAPos + morphPosAOff + v.modLevel * p.modToPosA * 0.7f;
-				float posB = p.oscBPos + morphPosBOff;
+				float posA = p.oscAPos + morph.posAOff + v.modEnv.level * p.modToPosA * 0.7f + mOscAPos;
+				float posB = p.oscBPos + morph.posBOff + mOscBPos;
 				float seqCutOct = 0.0f;
 				if (p.wseqEnabled)
 				{
 					switch (p.wseqTarget)
 					{
 						case WaveForgeSeqTarget::OscABPos:
-							posA = seqWaveVal;
-							posB = seqWaveVal;
+							posA = seqWaveVal + mOscAPos;
+							posB = seqWaveVal + mOscBPos;
 							break;
 						case WaveForgeSeqTarget::OscAPos:
-							posA = seqWaveVal;
+							posA = seqWaveVal + mOscAPos;
 							break;
 						case WaveForgeSeqTarget::MorphX:
-							posA = p.oscAPos + (seqWaveVal - 0.5f) * 0.8f;
-							posB = p.oscBPos - (seqWaveVal - 0.5f) * 0.5f;
+							posA = p.oscAPos + (seqWaveVal - 0.5f) * 0.8f + mOscAPos;
+							posB = p.oscBPos - (seqWaveVal - 0.5f) * 0.5f + mOscBPos;
 							break;
 						case WaveForgeSeqTarget::FilterCutoff:
 							seqCutOct = (seqWaveVal - 0.5f) * 5.0f;
@@ -910,8 +1218,19 @@ public:
 				lastLivePosA = posA;
 				lastLivePosB = posB;
 
-				const float warpA = std::clamp(p.oscAWarpAmt + morphWarpOff, 0.0f, 1.0f);
-				const float warpB = std::clamp(p.oscBWarpAmt + morphWarpOff * 0.6f, 0.0f, 1.0f);
+				const float warpA = std::clamp(p.oscAWarpAmt + morph.warpOff + mOscAWarp, 0.0f, 1.0f);
+				const float warpB = std::clamp(p.oscBWarpAmt + morph.warpOff * 0.6f + mOscBWarp, 0.0f, 1.0f);
+
+				const float voicePitchMul = (std::abs(mPitchSemi) > 1e-4f)
+					? std::pow(2.0f, std::clamp(mPitchSemi, -48.0f, 48.0f) / 12.0f)
+					: 1.0f;
+				const float modPitchAMul = (std::abs(mPitchASemi) > 1e-4f)
+					? std::pow(2.0f, std::clamp(mPitchASemi, -48.0f, 48.0f) / 12.0f)
+					: 1.0f;
+				const float modPitchBMul = (std::abs(mPitchBSemi) > 1e-4f)
+					? std::pow(2.0f, std::clamp(mPitchBSemi, -48.0f, 48.0f) / 12.0f)
+					: 1.0f;
+				const float detScale = hasDetuneMod ? std::clamp(1.0f + mDetune * 1.5f, 0.0f, 3.0f) : 1.0f;
 
 				// Render OSC B first (needed if OSC A uses FM B->A or RM B->A)
 				float bL = 0.0f;
@@ -922,11 +1241,13 @@ public:
 					|| p.oscAWarpMode == WaveForgeWarpMode::RmBtoA);
 				if (needB)
 				{
-					const float freqB = v.baseFreqHz * pitchMulB * seqPitchMul;
-					const float invUniB = 1.0f / std::sqrt(static_cast<float>(uniB));
+					const float freqB = v.baseFreqHz * pitchMulB * seqPitchMul * voicePitchMul * modPitchBMul;
 					for (int u = 0; u < uniB; ++u)
 					{
-						const float uf = freqB * detRatioB[static_cast<size_t>(u)];
+						const float dr = hasDetuneMod
+							? (1.0f + (detRatioB[static_cast<size_t>(u)] - 1.0f) * detScale)
+							: detRatioB[static_cast<size_t>(u)];
+						const float uf = freqB * dr;
 						const float inc = uf * invSr;
 						float ph = v.phaseB[static_cast<size_t>(u)];
 						const float s = evalOscSample(*p.bankB, ph, inc, posB, p.oscBWarpMode, warpB, 0.0f);
@@ -938,9 +1259,7 @@ public:
 						bR += s * uniPanRB[static_cast<size_t>(u)];
 						bMono += s;
 					}
-					bL *= invUniB;
-					bR *= invUniB;
-					bMono *= invUniB;
+					bMono /= static_cast<float>(uniB);
 				}
 
 				// Render OSC A
@@ -948,11 +1267,13 @@ public:
 				float aR = 0.0f;
 				if (p.bankA && p.oscALevel > 0.001f)
 				{
-					const float freqA = v.baseFreqHz * pitchMulA * seqPitchMul;
-					const float invUniA = 1.0f / std::sqrt(static_cast<float>(uniA));
+					const float freqA = v.baseFreqHz * pitchMulA * seqPitchMul * voicePitchMul * modPitchAMul;
 					for (int u = 0; u < uniA; ++u)
 					{
-						const float uf = freqA * detRatioA[static_cast<size_t>(u)];
+						const float dr = hasDetuneMod
+							? (1.0f + (detRatioA[static_cast<size_t>(u)] - 1.0f) * detScale)
+							: detRatioA[static_cast<size_t>(u)];
+						const float uf = freqA * dr;
 						const float inc = uf * invSr;
 						float ph = v.phaseA[static_cast<size_t>(u)];
 						const float s = evalOscSample(*p.bankA, ph, inc, posA, p.oscAWarpMode, warpA, bMono);
@@ -963,49 +1284,120 @@ public:
 						aL += s * uniPanLA[static_cast<size_t>(u)];
 						aR += s * uniPanRA[static_cast<size_t>(u)];
 					}
-					aL *= invUniA;
-					aR *= invUniA;
 				}
 
-				// Sub + Colored Noise
+				// Sub Oscillator (clean phase-locked sine)
 				float subSample = 0.0f;
-				if (p.subLevel > 0.001f)
+				const float effSubLvl = std::clamp(p.subLevel + mSub, 0.0f, 1.5f);
+				if (effSubLvl > 0.001f)
 				{
-					const float subInc = v.baseFreqHz * subMul * seqPitchMul * invSr;
-					subSample = std::sin(v.subPhase * 2.0f * std::numbers::pi_v<float>) * p.subLevel * morphSubScale;
+					const float subInc = v.baseFreqHz * subMul * seqPitchMul * voicePitchMul * invSr;
+					subSample = std::sin(v.subPhase * 2.0f * std::numbers::pi_v<float>) * effSubLvl * morph.subScale;
 					v.subPhase += subInc;
 					if (v.subPhase >= 1.0f) { v.subPhase -= std::floor(v.subPhase); }
 				}
+
+				// Noise / Attack Transient Layer (Colored / White / Pink / One-Shot Transient)
 				float noiseSample = 0.0f;
-				if (p.noiseLevel > 0.001f)
+				const float effNoiseLvl = std::clamp(p.noiseLevel + mNoise, 0.0f, 1.5f);
+				if (effNoiseLvl > 0.001f)
 				{
-					const float white = nextRand01() * 2.0f - 1.0f;
-					v.noiseLp += 0.25f * (white - v.noiseLp);
-					noiseSample = v.noiseLp * p.noiseLevel * 0.45f;
+					switch (p.noiseMode)
+					{
+						case WaveForgeNoiseMode::Colored:
+						{
+							const float white = nextRand01() * 2.0f - 1.0f;
+							v.noiseLp += 0.25f * (white - v.noiseLp);
+							noiseSample = v.noiseLp * effNoiseLvl * 0.45f;
+							break;
+						}
+						case WaveForgeNoiseMode::White:
+						{
+							const float white = nextRand01() * 2.0f - 1.0f;
+							noiseSample = white * effNoiseLvl * 0.35f;
+							break;
+						}
+						case WaveForgeNoiseMode::Pink:
+						{
+							// Lightweight Paul Kellet 3-stage pinking filter
+							const float white = nextRand01() * 2.0f - 1.0f;
+							v.pink0 = 0.99765f * v.pink0 + white * 0.0990460f;
+							v.pink1 = 0.96300f * v.pink1 + white * 0.2965164f;
+							v.pink2 = 0.57000f * v.pink2 + white * 1.0526913f;
+							const float pink = (v.pink0 + v.pink1 + v.pink2 + white * 0.1848f) * 0.16f;
+							noiseSample = pink * effNoiseLvl * 0.48f;
+							break;
+						}
+						case WaveForgeNoiseMode::Transient:
+						{
+							const int tIdx = static_cast<int>(v.transientPos);
+							if (tIdx >= 0 && tIdx < transSrc->length)
+							{
+								const int tNext = std::min(tIdx + 1, transSrc->length - 1);
+								const float frac = static_cast<float>(v.transientPos - static_cast<double>(tIdx));
+								const float ts = transSrc->data[static_cast<size_t>(tIdx)]
+									+ (transSrc->data[static_cast<size_t>(tNext)] - transSrc->data[static_cast<size_t>(tIdx)]) * frac;
+								noiseSample = ts * effNoiseLvl * 0.85f;
+								v.transientPos += transStep;
+							}
+							break;
+						}
+					}
 				}
 
-				float sigL = aL * p.oscALevel * morphGainA + bL * p.oscBLevel * morphGainB + subSample + noiseSample;
-				float sigR = aR * p.oscALevel * morphGainA + bR * p.oscBLevel * morphGainB + subSample + noiseSample;
+				// Route each source to Filter Bus vs Direct (Filter Bypass) Bus
+				float filtL = 0.0f, filtR = 0.0f;
+				float dirL = 0.0f, dirR = 0.0f;
 
-				// ZDF Filter (cutoff modulated by Keytrack + Mod Env + 2D Morph + Wave Seq)
-				const float keyOct = std::log2(std::max(20.0f, v.baseFreqHz) / 261.63f) * p.filterKeytrack;
-				const float envOct = v.modLevel * p.filterEnvAmt * 5.5f;
+				const float scaledAL = aL * p.oscALevel * morph.gainA;
+				const float scaledAR = aR * p.oscALevel * morph.gainA;
+				if (p.oscABypassFilter) { dirL += scaledAL; dirR += scaledAR; }
+				else { filtL += scaledAL; filtR += scaledAR; }
+
+				const float scaledBL = bL * p.oscBLevel * morph.gainB;
+				const float scaledBR = bR * p.oscBLevel * morph.gainB;
+				if (p.oscBBypassFilter) { dirL += scaledBL; dirR += scaledBR; }
+				else { filtL += scaledBL; filtR += scaledBR; }
+
+				if (p.subBypassFilter) { dirL += subSample; dirR += subSample; }
+				else { filtL += subSample; filtR += subSample; }
+
+				if (p.noiseBypassFilter) { dirL += noiseSample; dirR += noiseSample; }
+				else { filtL += noiseSample; filtR += noiseSample; }
+
+				// ZDF / Formant / Comb Filter + Pre/Post Soft/Tube/Fold Drive
+				const float keyOct = voiceKeyOct * p.filterKeytrack;
+				const float envOct = v.modEnv.level * p.filterEnvAmt * 5.5f;
 				const float effCutHz = std::clamp(
-					baseCutHz * std::pow(2.0f, keyOct + envOct + morphCutOct + seqCutOct),
+					baseCutHz * std::pow(2.0f, keyOct + envOct + morph.cutOct + seqCutOct + mCutOct),
 					24.0f,
 					srF * 0.44f);
+				const float effRes = std::clamp(baseRes + mRes, 0.0f, 0.97f);
+				const float effDriveLin = (std::abs(mDriveDb) > 0.05f)
+					? std::pow(10.0f, std::clamp(baseDriveDb + mDriveDb, 0.0f, 24.0f) / 20.0f)
+					: baseDriveLin;
 
-				if (filterDrive > 1.01f)
+				if (!p.filterDrivePost && effDriveLin > 1.01f)
 				{
-					sigL = std::tanh(sigL * filterDrive) / std::sqrt(filterDrive);
-					sigR = std::tanh(sigR * filterDrive) / std::sqrt(filterDrive);
+					filtL = applyDrive(filtL, effDriveLin, p.filterDriveMode);
+					filtR = applyDrive(filtR, effDriveLin, p.filterDriveMode);
 				}
 
-				processVoiceFilter(v, sigL, sigR, effCutHz, filterRes, srF, p.filterMode);
+				processVoiceFilter(v, filtL, filtR, effCutHz, effRes, srF, p.filterMode);
 
-				const float gain = v.ampLevel * v.velocity;
-				const float pL = (v.pan > 0.0f) ? (1.0f - v.pan * 0.5f) : 1.0f;
-				const float pR = (v.pan < 0.0f) ? (1.0f + v.pan * 0.5f) : 1.0f;
+				if (p.filterDrivePost && effDriveLin > 1.01f)
+				{
+					filtL = applyDrive(filtL, effDriveLin, p.filterDriveMode);
+					filtR = applyDrive(filtR, effDriveLin, p.filterDriveMode);
+				}
+
+				const float sigL = filtL + dirL;
+				const float sigR = filtR + dirR;
+
+				const float gain = v.ampEnv.level * v.velocity * std::clamp(1.0f + mLevel, 0.0f, 2.0f);
+				const float effPan = std::clamp(v.pan + mPan, -1.0f, 1.0f);
+				const float pL = (effPan > 0.0f) ? (1.0f - effPan * 0.5f) : 1.0f;
+				const float pR = (effPan < 0.0f) ? (1.0f + effPan * 0.5f) : 1.0f;
 				mixL += sigL * gain * pL;
 				mixR += sigR * gain * pR;
 			}
@@ -1056,6 +1448,57 @@ public:
 private:
 	enum class EnvStage : int { Attack = 0, Decay = 1, Release = 2 };
 
+	struct EnvCoeffs
+	{
+		float atkInc = 0.01f;
+		float decInc = 0.001f;
+		float sustain = 0.7f;
+		float relInc = 0.001f;
+		float atkK = 0.3f;
+		bool atkConvex = false;
+		float decK = 3.0f;
+	};
+
+	struct EnvState
+	{
+		EnvStage stage = EnvStage::Release;
+		float pos = 0.0f;
+		float startVal = 0.0f;
+		float level = 0.0f;
+
+		void trigger() noexcept LMMS_NONBLOCKING
+		{
+			stage = EnvStage::Attack;
+			pos = 0.0f;
+			startVal = level;
+		}
+		void release() noexcept LMMS_NONBLOCKING
+		{
+			stage = EnvStage::Release;
+			pos = 0.0f;
+			startVal = level;
+		}
+	};
+
+	struct LfoState
+	{
+		float phase = 0.0f;
+		float freeOffset = 0.0f;
+		float shVal = 0.0f;
+		float lastFreeWrap = 0.0f;
+	};
+
+	struct MorphOffsets
+	{
+		float posAOff = 0.0f;
+		float posBOff = 0.0f;
+		float gainA = 1.0f;
+		float gainB = 1.0f;
+		float subScale = 1.0f;
+		float warpOff = 0.0f;
+		float cutOct = 0.0f;
+	};
+
 	struct Svf2
 	{
 		float ic1 = 0.0f;
@@ -1092,24 +1535,177 @@ private:
 		std::array<float, kMaxUnison> phaseB{};
 		float subPhase = 0.0f;
 		float noiseLp = 0.0f;
+		float pink0 = 0.0f;
+		float pink1 = 0.0f;
+		float pink2 = 0.0f;
+		double transientPos = 0.0;
 
-		EnvStage ampStage = EnvStage::Release;
-		EnvStage modStage = EnvStage::Release;
-		float ampLevel = 0.0f;
-		float modLevel = 0.0f;
+		EnvState ampEnv{};
+		EnvState modEnv{};
+		EnvState env3{};
+		std::array<LfoState, 2> lfo{};
 
 		Svf2 svfL1{}, svfL2{};
 		Svf2 svfR1{}, svfR2{};
+
+		// Per-voice fixed-size Comb filter delay lines (zero allocations)
+		std::array<float, kCombMaxDelay> combL{};
+		std::array<float, kCombMaxDelay> combR{};
+		int combWrite = 0;
+		float combLpL = 0.0f;
+		float combLpR = 0.0f;
 	};
 
+	static EnvCoeffs makeEnvCoeffs(
+		float atkSec, float decSec, float sustain, float relSec, float curve, float srF) noexcept LMMS_NONBLOCKING
+	{
+		EnvCoeffs c;
+		c.atkInc = 1.0f / std::max(1.0f, srF * std::clamp(atkSec, 0.001f, 5.0f));
+		c.decInc = 1.0f / std::max(1.0f, srF * std::clamp(decSec, 0.005f, 8.0f));
+		c.sustain = std::clamp(sustain, 0.0f, 1.0f);
+		c.relInc = 1.0f / std::max(1.0f, srF * std::clamp(relSec, 0.005f, 10.0f));
+		const float cv = std::clamp(std::isfinite(curve) ? curve : 0.0f, -1.0f, 1.0f);
+		// Decay/Release curve: cv=0 -> smooth exponential (k=3), cv=+1 -> snappy pluck (k=12), cv=-1 -> linear-ish (k=0.25)
+		c.decK = 3.0f * std::pow(4.0f, cv);
+		// Attack curve: cv<0 -> fast punchy concave rise, cv>0 -> slow convex swell
+		c.atkConvex = (cv > 0.05f);
+		c.atkK = std::abs(cv) * 4.5f;
+		return c;
+	}
+
+	static inline float rationalCurve(float t, float k) noexcept LMMS_NONBLOCKING
+	{
+		return (t * (1.0f + k)) / (1.0f + k * t);
+	}
+
+	static inline void stepEnv(EnvState& e, const EnvCoeffs& c) noexcept LMMS_NONBLOCKING
+	{
+		switch (e.stage)
+		{
+			case EnvStage::Attack:
+			{
+				e.pos += c.atkInc;
+				if (e.pos >= 1.0f)
+				{
+					e.level = 1.0f;
+					e.stage = EnvStage::Decay;
+					e.pos = 0.0f;
+					e.startVal = 1.0f;
+				}
+				else
+				{
+					const float shaped = c.atkConvex
+						? (1.0f - rationalCurve(1.0f - e.pos, c.atkK))
+						: rationalCurve(e.pos, c.atkK);
+					e.level = e.startVal + (1.0f - e.startVal) * shaped;
+				}
+				break;
+			}
+			case EnvStage::Decay:
+			{
+				if (e.pos < 1.0f)
+				{
+					e.pos = std::min(1.0f, e.pos + c.decInc);
+					const float shaped = rationalCurve(e.pos, c.decK);
+					e.level = c.sustain + (e.startVal - c.sustain) * (1.0f - shaped);
+				}
+				else
+				{
+					e.level = c.sustain;
+				}
+				break;
+			}
+			case EnvStage::Release:
+			{
+				e.pos = std::min(1.0f, e.pos + c.relInc);
+				const float shaped = rationalCurve(e.pos, c.decK);
+				e.level = e.startVal * (1.0f - shaped);
+				break;
+			}
+		}
+	}
+
+	static inline float evalLfoWave(float ph, WaveForgeLfoShape shape, float shVal) noexcept LMMS_NONBLOCKING
+	{
+		switch (shape)
+		{
+			case WaveForgeLfoShape::Sine:
+				return std::sin(ph * 2.0f * std::numbers::pi_v<float>);
+			case WaveForgeLfoShape::Triangle:
+				return 1.0f - 4.0f * std::abs(ph - 0.5f);
+			case WaveForgeLfoShape::SawUp:
+				return 2.0f * ph - 1.0f;
+			case WaveForgeLfoShape::SawDown:
+				return 1.0f - 2.0f * ph;
+			case WaveForgeLfoShape::Square:
+				return (ph < 0.5f) ? 1.0f : -1.0f;
+			case WaveForgeLfoShape::SampleHold:
+				return shVal;
+		}
+		return 0.0f;
+	}
+
+	static inline MorphOffsets evalMorphOffsets(float mx, float my, WaveForgeMorphMode mode) noexcept LMMS_NONBLOCKING
+	{
+		MorphOffsets m;
+		switch (mode)
+		{
+			case WaveForgeMorphMode::Vector4Corner:
+			{
+				const float dx = (mx - 0.5f) * 2.0f;
+				const float dy = (my - 0.5f) * 2.0f;
+				m.posAOff = dx * 0.35f - dy * 0.30f;
+				m.posBOff = -dx * 0.25f - dy * 0.35f;
+				m.gainA = std::clamp(1.0f - std::max(0.0f, dx) * 0.65f, 0.25f, 1.25f);
+				m.gainB = std::clamp(1.0f + std::min(0.0f, dx) * 0.65f + std::max(0.0f, dx) * 0.35f, 0.25f, 1.35f);
+				m.subScale = std::clamp(1.0f + dy * 0.65f, 0.3f, 1.65f);
+				m.warpOff = std::max(0.0f, dx * 0.3f - dy * 0.25f);
+				m.cutOct = -dy * 1.8f;
+				break;
+			}
+			case WaveForgeMorphMode::WaveAxWaveB:
+				m.posAOff = (mx - 0.5f);
+				m.posBOff = (0.5f - my);
+				break;
+			case WaveForgeMorphMode::WarpXFilter:
+				m.warpOff = (mx - 0.5f) * 0.9f;
+				m.cutOct = (0.5f - my) * 5.0f;
+				break;
+		}
+		return m;
+	}
+
+	static inline float applyDrive(float x, float driveLin, WaveForgeDriveMode mode) noexcept LMMS_NONBLOCKING
+	{
+		switch (mode)
+		{
+			case WaveForgeDriveMode::Soft:
+				return std::tanh(x * driveLin) / std::sqrt(driveLin);
+			case WaveForgeDriveMode::Tube:
+			{
+				// Asymmetric warm triode saturation (adds rich 2nd harmonics)
+				const float d = x * driveLin;
+				const float shaped = (d >= 0.0f) ? std::tanh(d * 1.18f) : std::tanh(d * 0.82f);
+				return shaped / std::pow(driveLin, 0.48f);
+			}
+			case WaveForgeDriveMode::Fold:
+			{
+				// Aggressive wavefolder for Tearout / Riddim / Acid grit
+				return std::sin(std::clamp(x * driveLin * 1.15f, -18.0f, 18.0f)) * 0.92f;
+			}
+		}
+		return x;
+	}
+
 	static void buildUnisonTable(
-		int count, float detune, float spread,
+		int count, float detune, float spread, float blend,
 		std::array<float, kMaxUnison>& detRatio,
 		std::array<float, kMaxUnison>& panL,
 		std::array<float, kMaxUnison>& panR) noexcept LMMS_NONBLOCKING
 	{
 		const float detSemi = std::clamp(detune, 0.0f, 1.0f) * 0.55f; // up to +-55 cents
 		const float sp = std::clamp(spread, 0.0f, 1.0f);
+		const float bl = std::clamp(std::isfinite(blend) ? blend : 0.75f, 0.0f, 1.0f);
 		if (count <= 1)
 		{
 			detRatio[0] = 1.0f;
@@ -1117,25 +1713,36 @@ private:
 			panR[0] = 1.0f;
 			return;
 		}
+		float energySq = 0.0f;
+		std::array<float, kMaxUnison> weights{};
 		for (int u = 0; u < count; ++u)
 		{
 			const float norm = (2.0f * static_cast<float>(u) / static_cast<float>(count - 1)) - 1.0f; // -1..+1
 			detRatio[static_cast<size_t>(u)] = std::pow(2.0f, (norm * detSemi) / 12.0f);
+			// Blend controls outer detuned voices vs center voice weight
+			const float edge = std::abs(norm);
+			const float w = (1.0f - edge * (1.0f - bl)) * 0.85f + 0.15f * bl;
+			weights[static_cast<size_t>(u)] = w;
+			energySq += w * w;
+		}
+		const float invNorm = 1.0f / std::sqrt(std::max(0.1f, energySq));
+		for (int u = 0; u < count; ++u)
+		{
+			const float norm = (2.0f * static_cast<float>(u) / static_cast<float>(count - 1)) - 1.0f;
 			const float p = norm * sp;
-			panL[static_cast<size_t>(u)] = std::cos((p + 1.0f) * 0.25f * std::numbers::pi_v<float>) * 1.41421356f;
-			panR[static_cast<size_t>(u)] = std::sin((p + 1.0f) * 0.25f * std::numbers::pi_v<float>) * 1.41421356f;
+			const float w = weights[static_cast<size_t>(u)] * invNorm;
+			panL[static_cast<size_t>(u)] = std::cos((p + 1.0f) * 0.25f * std::numbers::pi_v<float>) * 1.41421356f * w;
+			panR[static_cast<size_t>(u)] = std::sin((p + 1.0f) * 0.25f * std::numbers::pi_v<float>) * 1.41421356f * w;
 		}
 	}
 
 	static float sampleBankMip(
 		const WaveForgeWavetableBank& bank, float phase01, float phaseInc, float framePos01) noexcept LMMS_NONBLOCKING
 	{
-		// Choose mipmap octave so highest harmonic stays below Nyquist (0.45 * sr)
 		const float maxHarmonics = 0.45f / std::max(1e-6f, phaseInc);
 		int mip = 0;
 		if (maxHarmonics < 255.0f)
 		{
-			// Mip thresholds: 255, 127, 63, 31, 15, 7, 3, 1
 			const float ratio = 256.0f / std::max(1.0f, maxHarmonics);
 			mip = std::clamp(static_cast<int>(std::ceil(std::log2(ratio))), 0, WaveForgeWavetableBank::kNumMips - 1);
 		}
@@ -1179,7 +1786,7 @@ private:
 				break;
 			case WaveForgeWarpMode::Pwm:
 			{
-				const float split = 0.5f - amt * 0.42f; // 0.5 -> 0.08
+				const float split = 0.5f - amt * 0.42f;
 				wp = (phase < split)
 					? (0.5f * phase / std::max(0.02f, split))
 					: (0.5f + 0.5f * (phase - split) / std::max(0.02f, 1.0f - split));
@@ -1198,7 +1805,6 @@ private:
 				const float ratio = 1.0f + amt * 4.5f;
 				wp = std::fmod(phase * ratio, 1.0f);
 				effInc *= ratio;
-				// Smooth window to prevent hard-sync jump click
 				envWindow = std::min(1.0f, std::min(phase * 16.0f, (1.0f - phase) * 16.0f));
 				break;
 			}
@@ -1214,6 +1820,23 @@ private:
 			{
 				wp = phase + oscBMod * amt * 0.45f;
 				effInc *= (1.0f + amt * 2.0f);
+				break;
+			}
+			case WaveForgeWarpMode::Asym:
+			{
+				// Asymmetric phase skew: compresses one half-cycle and expands the other
+				const float skew = amt * 0.38f;
+				wp = phase + skew * std::sin(phase * 2.0f * std::numbers::pi_v<float>) * 0.35f;
+				wp = std::clamp(wp - std::floor(wp), 0.0f, 0.9999f);
+				effInc *= (1.0f + amt * 2.2f);
+				break;
+			}
+			case WaveForgeWarpMode::Quantize:
+			{
+				// Phase staircase quantization (32 -> 4 steps for chiptune / riddim digital grit)
+				const float steps = std::max(4.0f, 36.0f - amt * 32.0f);
+				wp = std::floor(phase * steps) / steps;
+				effInc *= (1.0f + amt * 1.5f);
 				break;
 			}
 			case WaveForgeWarpMode::Fold:
@@ -1232,18 +1855,59 @@ private:
 			const float ring = s * oscBMod;
 			s = s * (1.0f - amt) + ring * amt * 1.35f;
 		}
+		else if (mode == WaveForgeWarpMode::Quantize && amt > 0.02f)
+		{
+			const float levels = std::max(3.0f, 24.0f - amt * 20.0f);
+			s = std::round(s * levels) / levels;
+		}
 		return s;
 	}
 
 	static void processVoiceFilter(
 		Voice& v, float& l, float& r, float cutHz, float res01, float srF, WaveForgeFilterMode mode) noexcept LMMS_NONBLOCKING
 	{
+		if (mode == WaveForgeFilterMode::CombPos || mode == WaveForgeFilterMode::CombNeg)
+		{
+			const float delaySamples = std::clamp(
+				srF / std::max(25.0f, cutHz),
+				2.0f,
+				static_cast<float>(kCombMaxDelay - 3));
+			const int dInt = static_cast<int>(delaySamples);
+			const float dFrac = delaySamples - static_cast<float>(dInt);
+			const int mask = kCombMaxDelay - 1;
+			const int r0 = (v.combWrite - dInt) & mask;
+			const int r1 = (r0 - 1) & mask;
+
+			const float delL = v.combL[static_cast<size_t>(r0)]
+				+ (v.combL[static_cast<size_t>(r1)] - v.combL[static_cast<size_t>(r0)]) * dFrac;
+			const float delR = v.combR[static_cast<size_t>(r0)]
+				+ (v.combR[static_cast<size_t>(r1)] - v.combR[static_cast<size_t>(r0)]) * dFrac;
+
+			// Gentle HF damping inside feedback loop for realistic physical/metallic ringing
+			v.combLpL = delL * 0.72f + v.combLpL * 0.28f;
+			v.combLpR = delR * 0.72f + v.combLpR * 0.28f;
+			if (std::abs(v.combLpL) < 1e-18f) { v.combLpL = 0.0f; }
+			if (std::abs(v.combLpR) < 1e-18f) { v.combLpR = 0.0f; }
+
+			const float fbSign = (mode == WaveForgeFilterMode::CombPos) ? 1.0f : -1.0f;
+			const float fb = fbSign * std::clamp(0.25f + res01 * 0.70f, 0.25f, 0.94f);
+			const float inL = std::tanh((l + v.combLpL * fb) * 0.92f) / 0.92f;
+			const float inR = std::tanh((r + v.combLpR * fb) * 0.92f) / 0.92f;
+
+			v.combL[static_cast<size_t>(v.combWrite)] = std::isfinite(inL) ? inL : 0.0f;
+			v.combR[static_cast<size_t>(v.combWrite)] = std::isfinite(inR) ? inR : 0.0f;
+			v.combWrite = (v.combWrite + 1) & mask;
+
+			l = inL * 0.72f;
+			r = inR * 0.72f;
+			return;
+		}
+
 		const float g = std::tan(std::numbers::pi_v<float> * std::clamp(cutHz, 24.0f, srF * 0.44f) / srF);
 		const float k = 2.0f - 1.92f * res01;
 
 		if (mode == WaveForgeFilterMode::Formant)
 		{
-			// Dual-peak vocal formant bandpass (F1 ~ cutHz * 0.55, F2 ~ cutHz * 1.65)
 			const float g1 = std::tan(std::numbers::pi_v<float> * std::clamp(cutHz * 0.55f, 120.0f, srF * 0.42f) / srF);
 			const float g2 = std::tan(std::numbers::pi_v<float> * std::clamp(cutHz * 1.65f, 300.0f, srF * 0.44f) / srF);
 			const float kf = 0.55f - 0.35f * res01;
@@ -1295,6 +1959,8 @@ private:
 				l = lpL + hpL; r = lpR + hpR;
 				break;
 			case WaveForgeFilterMode::Formant:
+			case WaveForgeFilterMode::CombPos:
+			case WaveForgeFilterMode::CombNeg:
 				break;
 		}
 	}
@@ -1310,7 +1976,11 @@ private:
 	}
 
 	std::array<Voice, kMaxVoices> m_voices{};
+	WaveForgeTransientSample m_defaultTransient{};
 	double m_seqPhase = 0.0;
+	std::array<float, 2> m_freeLfoPhase{0.0f, 0.25f};
+	float m_phaseRandA = 0.85f;
+	float m_phaseRandB = 0.85f;
 	uint64_t m_voiceAgeCounter = 0;
 	uint32_t m_rng = 0x7A41C39Du;
 	int m_scopeWrite = 0;

@@ -232,12 +232,187 @@ private slots:
 		QVERIFY(rmsOf(out, 64) > 0.03);
 	}
 
+	void v2PerVoiceModMatrixCombFilterBypassAndHarmonicBuilder()
+	{
+		constexpr double sr = 48000.0;
+		WaveForgeWavetableBank bankA{};
+		WaveForgeWavetableBank bankB{};
+		WaveForgeTableBuilder::buildFactoryBank(0, bankA);
+		WaveForgeTableBuilder::buildFactoryBank(4, bankB);
+
+		// 1. All 10 warp modes (including Asym & Quantize) + Comb+/Comb- + Tube/Fold Pre/Post Drive + 8-voice unison
+		for (int wm : {8, 9})
+		{
+			for (int fm : {7, 8})
+			{
+				WaveForgeDsp dsp;
+				WaveForgeDsp::Params p;
+				p.bankA = &bankA;
+				p.bankB = &bankB;
+				p.oscAWarpMode = static_cast<WaveForgeWarpMode>(wm);
+				p.oscAWarpAmt = 0.6f;
+				p.oscAUnison = 8;
+				p.oscADetune = 0.3f;
+				p.oscABlend = 0.8f;
+				p.oscAPhaseRand = 0.5f;
+				p.filterMode = static_cast<WaveForgeFilterMode>(fm);
+				p.filterCutoffHz = 220.0f;
+				p.filterRes = 0.78f;
+				p.filterDriveDb = 9.0f;
+				p.filterDriveMode = (fm == 7) ? WaveForgeDriveMode::Tube : WaveForgeDriveMode::Fold;
+				p.filterDrivePost = (wm == 9);
+				dsp.noteOn(1, 220.0f, 0.9f, 0.0f);
+				std::vector<SampleFrame> out(2048);
+				dsp.render(out.data(), 2048, sr, 128.0, p);
+				for (const auto& f : out)
+				{
+					QVERIFY(std::isfinite(f[0]) && std::isfinite(f[1]));
+				}
+				QVERIFY2(rmsOf(out, 128) > 0.02,
+					qPrintable(QStringLiteral("Comb/Warp v2 silent: wm=%1 fm=%2").arg(wm).arg(fm)));
+			}
+		}
+
+		// 2. Phase Random = 0% produces identical phase-locked bass attacks across separate notes
+		{
+			auto renderPhaseLocked = [&]() {
+				WaveForgeDsp dsp;
+				dsp.setUnisonPhaseRandom(0.0f, 0.0f);
+				WaveForgeDsp::Params p;
+				p.bankA = &bankA;
+				p.oscAUnison = 4;
+				p.oscADetune = 0.25f;
+				p.oscAPhaseRand = 0.0f;
+				p.oscBLevel = 0.0f;
+				p.subLevel = 0.0f;
+				dsp.noteOn(1, 110.0f, 0.9f, 0.0f);
+				std::vector<SampleFrame> out(512);
+				dsp.render(out.data(), 512, sr, 140.0, p);
+				return out;
+			};
+			const auto a = renderPhaseLocked();
+			const auto b = renderPhaseLocked();
+			double maxDelta = 0.0;
+			for (size_t i = 0; i < a.size(); ++i)
+			{
+				maxDelta = std::max(maxDelta, static_cast<double>(std::abs(a[i][0] - b[i][0])));
+			}
+			QVERIFY2(maxDelta < 1e-6, qPrintable(QStringLiteral("Phase Random=0 not deterministic: %1").arg(maxDelta)));
+		}
+
+		// 3. Sub Direct Out (subBypassFilter) bypasses heavily closed LP24 filter
+		{
+			auto renderSub = [&](bool bypass) {
+				WaveForgeDsp dsp;
+				WaveForgeDsp::Params p;
+				p.bankA = &bankA;
+				p.oscALevel = 0.0f;
+				p.oscBLevel = 0.0f;
+				p.subLevel = 0.9f;
+				p.subOctave = -1;
+				p.subBypassFilter = bypass;
+				p.filterMode = WaveForgeFilterMode::Lp24;
+				p.filterCutoffHz = 30.0f;
+				p.filterKeytrack = 0.0f;
+				p.filterEnvAmt = 0.0f;
+				dsp.noteOn(1, 220.0f, 1.0f, 0.0f);
+				std::vector<SampleFrame> out(2048);
+				dsp.render(out.data(), 2048, sr, 120.0, p);
+				return rmsOf(out, 256);
+			};
+			const double filteredRms = renderSub(false);
+			const double directRms = renderSub(true);
+			QVERIFY2(directRms > filteredRms * 5.0 && directRms > 0.15,
+				qPrintable(QStringLiteral("Sub Direct Out failed: direct=%1 vs filtered=%2").arg(directRms).arg(filteredRms)));
+		}
+
+		// 4. Per-Voice Mod Matrix (Velocity -> Cutoff, LFO1 -> Cutoff, ENV3 -> PitchAll) + Noise/Transient modes
+		{
+			auto renderWithVel = [&](float vel) {
+				WaveForgeDsp dsp;
+				WaveForgeDsp::Params p;
+				p.bankA = &bankA;
+				p.oscAPos = 0.5f;
+				p.oscBLevel = 0.0f;
+				p.subLevel = 0.0f;
+				p.filterMode = WaveForgeFilterMode::Lp24;
+				p.filterCutoffHz = 180.0f;
+				p.filterEnvAmt = 0.0f;
+				p.modMatrix[0] = {WaveForgeModSource::Velocity, WaveForgeModDest::FilterCutoff, 0.85f};
+				p.modMatrix[1] = {WaveForgeModSource::Lfo1, WaveForgeModDest::OscAPos, 0.35f};
+				p.modMatrix[2] = {WaveForgeModSource::Env3, WaveForgeModDest::PitchAll, 0.5f};
+				p.lfo[0].shape = WaveForgeLfoShape::SampleHold;
+				p.lfo[0].sync = true;
+				p.lfo[0].rateSyncIdx = 6;
+				dsp.noteOn(1, 220.0f, vel, 0.0f);
+				std::vector<SampleFrame> out(2048);
+				dsp.render(out.data(), 2048, sr, 140.0, p);
+				return out;
+			};
+			const auto soft = renderWithVel(0.25f);
+			const auto hard = renderWithVel(1.0f);
+			// Measure high-frequency energy via first-difference RMS (normalized by overall RMS)
+			auto brightness = [](const std::vector<SampleFrame>& buf) {
+				double diffSq = 0.0, sigSq = 1e-12;
+				for (size_t i = 256; i < buf.size(); ++i)
+				{
+					const double d = buf[i][0] - buf[i - 1][0];
+					diffSq += d * d;
+					sigSq += static_cast<double>(buf[i][0]) * buf[i][0];
+				}
+				return std::sqrt(diffSq / sigSq);
+			};
+			QVERIFY2(brightness(hard) > brightness(soft) * 1.4,
+				qPrintable(QStringLiteral("Vel->Cutoff Mod Matrix failed: hard=%1 soft=%2").arg(brightness(hard)).arg(brightness(soft))));
+
+			// Noise modes: Colored, White, Pink, Transient
+			for (int nm = 0; nm <= 3; ++nm)
+			{
+				WaveForgeDsp dsp;
+				WaveForgeDsp::Params p;
+				p.bankA = &bankA;
+				p.oscALevel = 0.0f;
+				p.oscBLevel = 0.0f;
+				p.subLevel = 0.0f;
+				p.noiseLevel = 0.85f;
+				p.noiseMode = static_cast<WaveForgeNoiseMode>(nm);
+				p.noiseBypassFilter = true;
+				dsp.noteOn(1, 220.0f, 1.0f, 0.0f);
+				std::vector<SampleFrame> out(1024);
+				dsp.render(out.data(), 1024, sr, 120.0, p);
+				QVERIFY2(rmsOf(out, 16) > 0.01, qPrintable(QStringLiteral("Noise mode %1 silent").arg(nm)));
+			}
+		}
+
+		// 5. 32-Partial Additive Harmonic Builder
+		{
+			std::array<float, WaveForgeDsp::kHarmonicCount> partials{};
+			partials[0] = 1.0f;
+			partials[2] = 0.6f;
+			partials[4] = 0.35f;
+			partials[7] = 0.25f;
+			WaveForgeWavetableBank harmBank{};
+			QVERIFY(WaveForgeTableBuilder::buildBankFromHarmonics(partials.data(), static_cast<int>(partials.size()), harmBank));
+			WaveForgeDsp dsp;
+			WaveForgeDsp::Params p;
+			p.bankA = &harmBank;
+			p.oscAPos = 0.5f;
+			p.oscALevel = 0.9f;
+			p.oscBLevel = 0.0f;
+			p.subLevel = 0.0f;
+			dsp.noteOn(1, 220.0f, 0.9f, 0.0f);
+			std::vector<SampleFrame> out(1024);
+			dsp.render(out.data(), 1024, sr, 120.0, p);
+			QVERIFY(rmsOf(out, 64) > 0.05);
+		}
+	}
+
 	void factoryXpfPresetsLoadWaveForgeModulatorsMidiFxAndAudioFx()
 	{
-		// Verify discovery of all 12 curated WaveForge .xpf factory presets
+		// Verify discovery of all 24 curated WaveForge .xpf factory presets (01-12 + 13-24 DnB/Psytrance/Dubstep)
 		const auto presets = InstrumentTrack::findPresetsForInstrument(QStringLiteral("waveforge"));
-		QVERIFY2(presets.size() >= 12,
-			qPrintable(QStringLiteral("Expected >= 12 WaveForge .xpf presets, found %1").arg(presets.size())));
+		QVERIFY2(presets.size() >= 24,
+			qPrintable(QStringLiteral("Expected >= 24 WaveForge .xpf presets, found %1").arg(presets.size())));
 
 		auto findPresetPath = [&](const QString& substr) -> QString {
 			for (const auto& pair : presets)
@@ -250,22 +425,27 @@ private slots:
 		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
 		QVERIFY(track != nullptr);
 
+		// Verify EVERY discovered factory preset loads cleanly with all ModulatorRack routes bound
+		for (const auto& pair : presets)
+		{
+			QVERIFY2(track->loadPresetFile(pair.second, true),
+				qPrintable(QStringLiteral("Failed to load preset: %1").arg(pair.first)));
+			QVERIFY(track->instrument() != nullptr);
+			QCOMPARE(QString::fromUtf8(track->instrument()->descriptor()->name), QStringLiteral("waveforge"));
+			for (const auto& r : track->modulatorRack()->routes())
+			{
+				QVERIFY2(r.target != nullptr,
+					qPrintable(QStringLiteral("Preset '%1': modulator route '%2' failed to bind!")
+						.arg(pair.first, r.savedTargetParam)));
+			}
+		}
+
 		// 1. Neon Vector Pad -> WaveForge + 2 resolved ModulatorRack LFOs (morph_x, morph_y) + 2 FX (Chorus, ReverbSC)
 		const QString padPath = findPresetPath(QStringLiteral("Neon Vector Pad"));
 		QVERIFY2(!padPath.isEmpty(), "Missing 02 Neon Vector Pad.xpf");
 		QVERIFY(track->loadPresetFile(padPath, true));
-		QVERIFY(track->instrument() != nullptr);
-		QCOMPARE(QString::fromUtf8(track->instrument()->descriptor()->name), QStringLiteral("waveforge"));
-
-		const auto& mods = track->modulatorRack()->modulators();
-		const auto& routes = track->modulatorRack()->routes();
-		QCOMPARE(static_cast<int>(mods.size()), 2);
-		QCOMPARE(static_cast<int>(routes.size()), 2);
-		for (const auto& r : routes)
-		{
-			QVERIFY2(r.target != nullptr,
-				qPrintable(QStringLiteral("Modulator route '%1' failed to bind on preset load!").arg(r.savedTargetParam)));
-		}
+		QCOMPARE(static_cast<int>(track->modulatorRack()->modulators().size()), 2);
+		QCOMPARE(static_cast<int>(track->modulatorRack()->routes().size()), 2);
 		QCOMPARE(static_cast<int>(track->audioBusHandle()->effects()->effects().size()), 2);
 
 		// Verify Smart Mutate + Revert via Q_INVOKABLE on loaded WaveForge instrument
@@ -286,6 +466,7 @@ private slots:
 		const QDomElement preEl = saveWaveForgeXml();
 		QVERIFY(!readXmlParam(preEl, QStringLiteral("morph_x")).isEmpty());
 		QVERIFY(!readXmlParam(preEl, QStringLiteral("wseq_wave_0")).isEmpty());
+		QVERIFY(!readXmlParam(preEl, QStringLiteral("mod_src_0")).isEmpty());
 		const QString beforePosA = readXmlParam(preEl, QStringLiteral("osc_a_pos"));
 		const QString beforeCutoff = readXmlParam(preEl, QStringLiteral("filter_cutoff"));
 
@@ -296,7 +477,6 @@ private slots:
 		const QString mutCutoff = readXmlParam(mutEl, QStringLiteral("filter_cutoff"));
 		const QString mutOscALvl = readXmlParam(mutEl, QStringLiteral("osc_a_level"));
 		QVERIFY(mutPosA != beforePosA || mutCutoff != beforeCutoff);
-		// Musical guardrail: filter cutoff remains >= 240 Hz and osc A level >= 0.45
 		QVERIFY(mutCutoff.toFloat() >= 240.0f);
 		QVERIFY(mutOscALvl.toFloat() >= 0.45f);
 
@@ -321,7 +501,7 @@ private slots:
 		const QString arpPath = findPresetPath(QStringLiteral("Cyber Wave Arp"));
 		QVERIFY2(!arpPath.isEmpty(), "Missing 03 Cyber Wave Arp.xpf");
 		QVERIFY(track->loadPresetFile(arpPath, true));
-		QVERIFY(track->modulatorRack()->isEmpty()); // Old modulators cleanly cleared!
+		QVERIFY(track->modulatorRack()->isEmpty());
 		QCOMPARE(static_cast<int>(track->midiFxChain()->devices().size()), 1);
 		QCOMPARE(track->midiFxChain()->devices()[0].type, MidiFxType::Arpeggiator);
 		QCOMPARE(static_cast<int>(track->audioBusHandle()->effects()->effects().size()), 1);
@@ -334,6 +514,16 @@ private slots:
 		QCOMPARE(static_cast<int>(track->audioBusHandle()->effects()->effects().size()), 1);
 		QCOMPARE(QString::fromUtf8(track->audioBusHandle()->effects()->effects()[0]->descriptor()->name),
 			QStringLiteral("vocoder"));
+
+		// 4. Verify contemporary DnB / Psytrance / Dubstep v2 presets exist & load their v2 features
+		const QString riddimPath = findPresetPath(QStringLiteral("Riddim Metallic Comb Bass"));
+		QVERIFY2(!riddimPath.isEmpty(), "Missing 21 Riddim Metallic Comb Bass.xpf");
+		QVERIFY(track->loadPresetFile(riddimPath, true));
+		const QDomElement ridEl = saveWaveForgeXml();
+		QCOMPARE(readXmlParam(ridEl, QStringLiteral("filter_mode")), QStringLiteral("7"));     // Comb+
+		QCOMPARE(readXmlParam(ridEl, QStringLiteral("sub_bypass_flt")), QStringLiteral("1"));  // Sub Direct Out
+		QCOMPARE(readXmlParam(ridEl, QStringLiteral("filter_drive_mode")), QStringLiteral("2"));// Fold Drive
+		QCOMPARE(readXmlParam(ridEl, QStringLiteral("filter_drive_post")), QStringLiteral("1"));// Post-Filter
 
 		delete track;
 	}

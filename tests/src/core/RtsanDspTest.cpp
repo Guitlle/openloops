@@ -326,12 +326,17 @@ bool runWaveForgeRt(
 	p.bankB = &bankB;
 	p.oscAPos = 0.4f;
 	p.oscBPos = 0.65f;
-	p.oscAWarpMode = WaveForgeWarpMode::FmBtoA;
+	p.oscAWarpMode = WaveForgeWarpMode::Asym;
 	p.oscAWarpAmt = 0.45f;
-	p.oscBWarpMode = WaveForgeWarpMode::Fold;
+	p.oscBWarpMode = WaveForgeWarpMode::Quantize;
 	p.oscBWarpAmt = 0.35f;
-	p.oscAUnison = 5;
-	p.oscBUnison = 3;
+	p.oscAUnison = 8;
+	p.oscBUnison = 4;
+	p.oscABlend = 0.8f;
+	p.oscAPhaseRand = 0.0f;
+	p.subBypassFilter = true;
+	p.noiseLevel = 0.35f;
+	p.noiseMode = WaveForgeNoiseMode::Transient;
 	p.morphX = 0.35f;
 	p.morphY = 0.65f;
 	p.morphMode = WaveForgeMorphMode::Vector4Corner;
@@ -339,11 +344,23 @@ bool runWaveForgeRt(
 	p.wseqSteps = 8;
 	p.wseqRateIdx = 5;
 	p.wseqGlide = 0.3f;
-	p.filterMode = WaveForgeFilterMode::Formant;
-	p.filterCutoffHz = 1800.0f;
-	p.filterRes = 0.45f;
-	p.filterDriveDb = 4.0f;
+	p.filterMode = WaveForgeFilterMode::CombPos;
+	p.filterCutoffHz = 320.0f;
+	p.filterRes = 0.78f;
+	p.filterDriveDb = 7.0f;
+	p.filterDriveMode = WaveForgeDriveMode::Fold;
+	p.filterDrivePost = true;
+	p.ampCurve = 0.4f;
+	p.modCurve = 0.5f;
+	p.env3Curve = 0.75f;
+	p.lfo[0] = {WaveForgeLfoShape::SampleHold, true, 3.0f, 6, true};
+	p.lfo[1] = {WaveForgeLfoShape::Triangle, false, 0.8f, 2, false};
+	p.modMatrix[0] = {WaveForgeModSource::Lfo1, WaveForgeModDest::FilterCutoff, 0.45f};
+	p.modMatrix[1] = {WaveForgeModSource::Env3, WaveForgeModDest::PitchAll, 0.25f};
+	p.modMatrix[2] = {WaveForgeModSource::Lfo2, WaveForgeModDest::UnisonDetune, 0.35f};
+	p.modMatrix[3] = {WaveForgeModSource::Velocity, WaveForgeModDest::MorphX, 0.30f};
 
+	dsp.setUnisonPhaseRandom(0.0f, 0.5f);
 	dsp.noteOn(1, 220.0f, 0.9f, -0.2f);
 	dsp.noteOn(2, 277.18f, 0.85f, 0.2f);
 	dsp.noteOn(3, 329.63f, 0.8f, 0.0f);
@@ -351,7 +368,10 @@ bool runWaveForgeRt(
 	{
 		if (block == 6) { dsp.setVoiceFrequency(1, 246.94f); }
 		if (block == 10) { dsp.noteOff(1); dsp.noteOff(2); dsp.noteOff(3); }
-		p.filterMode = (block < 8) ? WaveForgeFilterMode::Lp24 : WaveForgeFilterMode::Formant;
+		p.filterMode = (block < 4) ? WaveForgeFilterMode::Lp24
+			: ((block < 8) ? WaveForgeFilterMode::Formant
+			: ((block < 12) ? WaveForgeFilterMode::CombPos : WaveForgeFilterMode::CombNeg));
+		p.noiseMode = (block < 8) ? WaveForgeNoiseMode::Transient : WaveForgeNoiseMode::Pink;
 		dsp.render(buf, kBlockSize, kSampleRate, 128.0, p);
 		if (!allFinite(buf, kBlockSize)) { return false; }
 	}

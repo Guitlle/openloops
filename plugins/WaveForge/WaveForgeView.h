@@ -1,7 +1,8 @@
 /*
- * WaveForgeView.h - Modern Dark Qt 6 Studio UI for WaveForge Wavetable Synth
- *                   2.5D Wavetable Waterfalls, 2D X/Y Vector Morph Pad,
- *                   Interactive 8-Step Wave Sequencer, Smart Mutate & Live Mic Forge.
+ * WaveForgeView.h - Modern Dark Qt 6 Studio UI for WaveForge v2 Wavetable Synth
+ *                   2.5D Drag-and-Drop Waterfalls, 2D X/Y Vector Morph Pad,
+ *                   3 Curved Envelopes, 2 Per-Voice LFOs, 8-Slot Mod Matrix,
+ *                   Comb/Formant/ZDF Filter, Wave Sequencer, & 32-Partial Harmonic Editor.
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -16,6 +17,8 @@
 #ifndef OPENLOOPS_WAVEFORGE_VIEW_H
 #define OPENLOOPS_WAVEFORGE_VIEW_H
 
+#include <array>
+
 #include <QColor>
 #include <QPointer>
 #include <QTimer>
@@ -25,8 +28,12 @@
 #include "WaveForge.h"
 
 class QComboBox;
+class QDragEnterEvent;
+class QDragLeaveEvent;
+class QDropEvent;
 class QLabel;
 class QPushButton;
+class QSlider;
 class QStackedWidget;
 
 namespace lmms
@@ -47,6 +54,9 @@ protected:
 	void mousePressEvent(QMouseEvent* event) override;
 	void mouseMoveEvent(QMouseEvent* event) override;
 	void mouseReleaseEvent(QMouseEvent* event) override;
+	void dragEnterEvent(QDragEnterEvent* event) override;
+	void dragLeaveEvent(QDragLeaveEvent* event) override;
+	void dropEvent(QDropEvent* event) override;
 
 private:
 	void scrubPosition(double yPos);
@@ -55,6 +65,7 @@ private:
 	int m_oscSlot = 0;
 	QColor m_accent;
 	bool m_dragging = false;
+	bool m_dragHover = false;
 };
 
 class WaveForgeMorphPadWidget : public QWidget
@@ -98,6 +109,33 @@ private:
 	int m_hoverStep = -1;
 };
 
+class WaveForgeHarmonicEditorWidget : public QWidget
+{
+	Q_OBJECT
+public:
+	explicit WaveForgeHarmonicEditorWidget(WaveForgeInstrument* inst, QWidget* parent = nullptr);
+
+	void setTargetOsc(int oscSlot);
+	int targetOsc() const { return m_targetOsc; }
+	void applyPreset(int presetIdx);
+	void syncFromInstrument();
+
+protected:
+	void paintEvent(QPaintEvent* event) override;
+	void mousePressEvent(QMouseEvent* event) override;
+	void mouseMoveEvent(QMouseEvent* event) override;
+	void mouseReleaseEvent(QMouseEvent* event) override;
+
+private:
+	void paintPartialAt(const QPointF& pt, bool rightClick);
+
+	QPointer<WaveForgeInstrument> m_inst;
+	int m_targetOsc = 0;
+	bool m_dragging = false;
+	bool m_erasing = false;
+	std::array<float, WaveForgeInstrument::kHarmonics> m_bars{};
+};
+
 class WaveForgeView : public InstrumentView
 {
 	Q_OBJECT
@@ -105,13 +143,14 @@ public:
 	WaveForgeView(WaveForgeInstrument* inst, QWidget* parent);
 	~WaveForgeView() override;
 
-	QSize sizeHint() const override { return QSize(780, 352); }
-	QSize minimumSizeHint() const override { return QSize(780, 352); }
+	QSize sizeHint() const override { return QSize(840, 412); }
+	QSize minimumSizeHint() const override { return QSize(840, 412); }
 
 private slots:
 	void syncFromModels();
 	void updateTelemetry();
 	void openWavFileDialog(int oscSlot);
+	void openTransientFileDialog();
 	void openBundledShapesMenu(int oscSlot, QWidget* anchor);
 
 private:
@@ -128,29 +167,58 @@ private:
 	// OSC A & B controls
 	QComboBox* m_bankACombo = nullptr;
 	QComboBox* m_warpACombo = nullptr;
+	QPushButton* m_bypassABtn = nullptr;
 	WaveForgeWaterfallWidget* m_waterfallA = nullptr;
 
 	QComboBox* m_bankBCombo = nullptr;
 	QComboBox* m_warpBCombo = nullptr;
+	QPushButton* m_bypassBBtn = nullptr;
 	WaveForgeWaterfallWidget* m_waterfallB = nullptr;
 
 	// 2D Morph Pad
 	QComboBox* m_morphModeCombo = nullptr;
 	WaveForgeMorphPadWidget* m_morphPad = nullptr;
 
-	// Filter/Env deck
-	QPushButton* m_tabFilterBtn = nullptr;
-	QPushButton* m_tabModBtn = nullptr;
+	// Lower-Left Deck: Filter | Envs 1-3 | LFOs 1-2 | Sub & Unison
+	std::array<QPushButton*, 4> m_leftTabBtns{};
 	QStackedWidget* m_lowerLeftStack = nullptr;
 	QComboBox* m_filterModeCombo = nullptr;
-	QComboBox* m_subOctCombo = nullptr;
+	QComboBox* m_driveModeCombo = nullptr;
+	QPushButton* m_drivePostBtn = nullptr;
 
-	// Wave Sequencer
+	std::array<QPushButton*, 3> m_envSelBtns{};
+	QStackedWidget* m_envStack = nullptr;
+
+	std::array<QComboBox*, 2> m_lfoShapeCombos{};
+	std::array<QPushButton*, 2> m_lfoSyncBtns{};
+	std::array<QPushButton*, 2> m_lfoRetrigBtns{};
+	std::array<QComboBox*, 2> m_lfoSyncRateCombos{};
+	std::array<Knob*, 2> m_lfoHzKnobs{};
+
+	QComboBox* m_subOctCombo = nullptr;
+	QPushButton* m_subDirectBtn = nullptr;
+	QComboBox* m_noiseModeCombo = nullptr;
+	QPushButton* m_noiseBypBtn = nullptr;
+	QPushButton* m_loadTransBtn = nullptr;
+
+	// Lower-Right Deck: Wave Seq | Mod Matrix | Harmonic Editor
+	std::array<QPushButton*, 3> m_rightTabBtns{};
+	QStackedWidget* m_lowerRightStack = nullptr;
+
 	QPushButton* m_seqOnBtn = nullptr;
 	QComboBox* m_seqRateCombo = nullptr;
 	QComboBox* m_seqStepsCombo = nullptr;
 	QComboBox* m_seqTargetCombo = nullptr;
 	WaveForgeWaveSeqWidget* m_seqWidget = nullptr;
+
+	std::array<QComboBox*, WaveForgeInstrument::kModSlots> m_modSrcCombos{};
+	std::array<QComboBox*, WaveForgeInstrument::kModSlots> m_modDstCombos{};
+	std::array<QSlider*, WaveForgeInstrument::kModSlots> m_modAmtSliders{};
+	std::array<QLabel*, WaveForgeInstrument::kModSlots> m_modAmtLabels{};
+
+	QPushButton* m_harmOscABtn = nullptr;
+	QPushButton* m_harmOscBBtn = nullptr;
+	WaveForgeHarmonicEditorWidget* m_harmonicEditor = nullptr;
 
 	QTimer m_timer;
 };

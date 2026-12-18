@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<!DOCTYPE lmms-project>
+<lmms-project creator="OpenLoops Studio" creatorversion="0.4.0" type="instrumenttracksettings" version="20">
+  <head/>
+  <instrumenttracksettings muted="0" type="0" name="Psy Zaps &amp; Laser FX" solo="0">
+    <instrumenttrack pan="0" mixch="0" pitchrange="2" pitch="0" basenote="57" vol="85" usemasterpitch="1">
+      <instrument name="waveforge">
+        <waveforge osc_a_bank="3" osc_a_pos="0.35" osc_a_warp_mode="6" osc_a_warp="0.55" osc_a_oct="0" osc_a_semi="0" osc_a_unison="3" osc_a_detune="0.25" osc_a_spread="0.78" osc_a_blend="0.75" osc_a_phase_rand="0.1" osc_a_bypass_flt="0" osc_a_level="0.9" osc_b_bank="0" osc_b_pos="0.7" osc_b_warp_mode="3" osc_b_warp="0.45" osc_b_oct="1" osc_b_semi="0" osc_b_unison="1" osc_b_detune="0.25" osc_b_spread="0.65" osc_b_blend="0.75" osc_b_phase_rand="0" osc_b_bypass_flt="0" osc_b_level="0.42" sub_level="0" sub_oct="-1" sub_bypass_flt="0" noise_level="0" noise_mode="0" noise_bypass_flt="0" morph_x="0.5" morph_y="0.5" morph_mode="0" wseq_on="0" wseq_steps="8" wseq_rate="3" wseq_glide="0.25" wseq_target="0" wseq_wave_0="0.1" wseq_wave_1="0.35" wseq_wave_2="0.72" wseq_wave_3="0.45" wseq_wave_4="0.92" wseq_wave_5="0.62" wseq_wave_6="0.28" wseq_wave_7="0.8" wseq_pitch_0="0" wseq_pitch_1="0" wseq_pitch_2="0" wseq_pitch_3="0" wseq_pitch_4="0" wseq_pitch_5="0" wseq_pitch_6="0" wseq_pitch_7="0" filter_mode="4" filter_cutoff="1800" filter_res="0.72" filter_drive="5.5" filter_drive_mode="2" filter_drive_post="0" filter_keytrack="0.35" filter_env_amt="0.65" amp_attack="0.002" amp_decay="0.45" amp_sustain="0.4" amp_release="0.28" amp_curve="0.45" mod_attack="0.002" mod_decay="0.28" mod_sustain="0.05" mod_release="0.2" mod_curve="0.7" mod_to_pos_a="0" env3_attack="0.001" env3_decay="0.14" env3_sustain="0" env3_release="0.1" env3_curve="0.8" lfo1_shape="3" lfo1_sync="1" lfo1_rate_hz="2.5" lfo1_rate_sync="7" lfo1_retrig="1" lfo2_shape="5" lfo2_sync="1" lfo2_rate_hz="0.6" lfo2_rate_sync="6" lfo2_retrig="1" mod_src_0="3" mod_dst_0="5" mod_amt_0="0.95" mod_src_1="4" mod_dst_1="5" mod_amt_1="0.25" mod_src_2="5" mod_dst_2="8" mod_amt_2="0.45" mod_src_3="5" mod_dst_3="14" mod_amt_3="0.65" mod_src_4="0" mod_dst_4="0" mod_amt_4="0" mod_src_5="0" mod_dst_5="0" mod_amt_5="0" mod_src_6="0" mod_dst_6="0" mod_amt_6="0" mod_src_7="0" mod_dst_7="0" mod_amt_7="0" master_gain="0"/>
+      </instrument>
+      <fxchain numofeffects="2" enabled="1">
+        <effect name="chorusflanger" on="1" wet="0.40" autoquit="1">
+          <chorusflangercontrols mode="1" rate="0.7" depth="0.65" feedback="0.55" spread="0.90" tone="0.72" mix="0.55"/>
+          <key/>
+        </effect>
+        <effect name="delay" on="1" wet="0.42" autoquit="1">
+          <Delay DelayTimeSamples="0.3125" FeebackAmount="0.52" LfoFrequency="0.9" LfoAmount="0.08" PingPong="1" HpFreq="350" LpFreq="8500"/>
+          <key/>
+        </effect>
+      </fxchain>
+    </instrumenttrack>
+  </instrumenttracksettings>
+</lmms-project>

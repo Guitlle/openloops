@@ -44,6 +44,8 @@ class WaveForgeInstrument : public Instrument
 public:
 	static constexpr int kFactoryBankCount = WaveForgeTableBuilder::kFactoryBankCount;
 	static constexpr int kSeqSteps = WaveForgeDsp::kSeqMaxSteps;
+	static constexpr int kModSlots = WaveForgeDsp::kModMatrixSlots;
+	static constexpr int kHarmonics = WaveForgeDsp::kHarmonicCount;
 
 	explicit WaveForgeInstrument(InstrumentTrack* instrumentTrack);
 	~WaveForgeInstrument() override;
@@ -51,6 +53,7 @@ public:
 	void play(SampleFrame* workingBuffer) override;
 	void playNote(NotePlayHandle* n, SampleFrame* workingBuffer) override;
 	void deleteNotePluginData(NotePlayHandle* n) override;
+	bool handleMidiEvent(const MidiEvent& event, const TimePos& time = TimePos(), f_cnt_t offset = 0) override;
 
 	void saveSettings(QDomDocument& doc, QDomElement& element) override;
 	void loadSettings(const QDomElement& element) override;
@@ -59,15 +62,22 @@ public:
 	QString nodeName() const override { return QStringLiteral("waveforge"); }
 	gui::PluginView* instantiateView(QWidget* parent) override;
 
-	// Wavetable bank & Audio-to-Wavetable Forge (GUI/main thread)
+	// Wavetable bank, Harmonic Additive Forge, Transient Loader & Audio-to-Wavetable Forge (GUI/main thread)
 	static QStringList factoryBankNames();
 	static QStringList bundledShapePaths();
 	Q_INVOKABLE void selectFactoryBank(int oscSlot, int bankIndex);
 	Q_INVOKABLE bool loadWavetableFile(int oscSlot, const QString& filePath);
+	Q_INVOKABLE bool loadTransientFile(const QString& filePath);
 	Q_INVOKABLE bool captureFromLiveInput(int oscSlot);
 	bool captureFromMonoBuffer(int oscSlot, const float* samples, size_t count, double sampleRate, const QString& label);
+	bool applyHarmonics(int oscSlot, const std::array<float, kHarmonics>& partials);
+	const std::array<float, kHarmonics>& harmonics(int oscSlot) const noexcept
+	{
+		return (oscSlot == 0) ? m_harmonicsA : m_harmonicsB;
+	}
 	QString customLabel(int oscSlot) const { return (oscSlot == 0) ? m_customLabelA : m_customLabelB; }
 	QString customPath(int oscSlot) const { return (oscSlot == 0) ? m_customPathA : m_customPathB; }
+	QString transientLabel() const { return m_transientLabel; }
 
 	const WaveForgeWavetableBank* activeBank(int oscSlot) const noexcept
 	{
@@ -95,6 +105,9 @@ public:
 	FloatModel& oscAUnisonModel() { return m_oscAUnison; }
 	FloatModel& oscADetuneModel() { return m_oscADetune; }
 	FloatModel& oscASpreadModel() { return m_oscASpread; }
+	FloatModel& oscABlendModel() { return m_oscABlend; }
+	FloatModel& oscAPhaseRandModel() { return m_oscAPhaseRand; }
+	BoolModel& oscABypassFilterModel() { return m_oscABypassFilter; }
 	FloatModel& oscALevelModel() { return m_oscALevel; }
 
 	IntModel& oscBBankModel() { return m_oscBBank; }
@@ -106,11 +119,17 @@ public:
 	FloatModel& oscBUnisonModel() { return m_oscBUnison; }
 	FloatModel& oscBDetuneModel() { return m_oscBDetune; }
 	FloatModel& oscBSpreadModel() { return m_oscBSpread; }
+	FloatModel& oscBBlendModel() { return m_oscBBlend; }
+	FloatModel& oscBPhaseRandModel() { return m_oscBPhaseRand; }
+	BoolModel& oscBBypassFilterModel() { return m_oscBBypassFilter; }
 	FloatModel& oscBLevelModel() { return m_oscBLevel; }
 
 	FloatModel& subLevelModel() { return m_subLevel; }
 	IntModel& subOctaveModel() { return m_subOctave; }
+	BoolModel& subBypassFilterModel() { return m_subBypassFilter; }
 	FloatModel& noiseLevelModel() { return m_noiseLevel; }
+	IntModel& noiseModeModel() { return m_noiseMode; }
+	BoolModel& noiseBypassFilterModel() { return m_noiseBypassFilter; }
 
 	FloatModel& morphXModel() { return m_morphX; }
 	FloatModel& morphYModel() { return m_morphY; }
@@ -128,6 +147,8 @@ public:
 	FloatModel& filterCutoffModel() { return m_filterCutoff; }
 	FloatModel& filterResModel() { return m_filterRes; }
 	FloatModel& filterDriveModel() { return m_filterDrive; }
+	IntModel& filterDriveModeModel() { return m_filterDriveMode; }
+	BoolModel& filterDrivePostModel() { return m_filterDrivePost; }
 	FloatModel& filterKeytrackModel() { return m_filterKeytrack; }
 	FloatModel& filterEnvAmtModel() { return m_filterEnvAmt; }
 
@@ -135,12 +156,30 @@ public:
 	FloatModel& ampDecayModel() { return m_ampDecay; }
 	FloatModel& ampSustainModel() { return m_ampSustain; }
 	FloatModel& ampReleaseModel() { return m_ampRelease; }
+	FloatModel& ampCurveModel() { return m_ampCurve; }
 
 	FloatModel& modAttackModel() { return m_modAttack; }
 	FloatModel& modDecayModel() { return m_modDecay; }
 	FloatModel& modSustainModel() { return m_modSustain; }
 	FloatModel& modReleaseModel() { return m_modRelease; }
+	FloatModel& modCurveModel() { return m_modCurve; }
 	FloatModel& modToPosAModel() { return m_modToPosA; }
+
+	FloatModel& env3AttackModel() { return m_env3Attack; }
+	FloatModel& env3DecayModel() { return m_env3Decay; }
+	FloatModel& env3SustainModel() { return m_env3Sustain; }
+	FloatModel& env3ReleaseModel() { return m_env3Release; }
+	FloatModel& env3CurveModel() { return m_env3Curve; }
+
+	IntModel& lfoShapeModel(int idx);
+	BoolModel& lfoSyncModel(int idx);
+	FloatModel& lfoRateHzModel(int idx);
+	IntModel& lfoRateSyncModel(int idx);
+	BoolModel& lfoRetrigModel(int idx);
+
+	IntModel& modSrcModel(int slot);
+	IntModel& modDstModel(int slot);
+	FloatModel& modAmtModel(int slot);
 
 	FloatModel& masterGainModel() { return m_masterGain; }
 
@@ -179,6 +218,9 @@ private:
 	FloatModel m_oscAUnison;
 	FloatModel m_oscADetune;
 	FloatModel m_oscASpread;
+	FloatModel m_oscABlend;
+	FloatModel m_oscAPhaseRand;
+	BoolModel m_oscABypassFilter;
 	FloatModel m_oscALevel;
 
 	// OSC B models
@@ -191,12 +233,18 @@ private:
 	FloatModel m_oscBUnison;
 	FloatModel m_oscBDetune;
 	FloatModel m_oscBSpread;
+	FloatModel m_oscBBlend;
+	FloatModel m_oscBPhaseRand;
+	BoolModel m_oscBBypassFilter;
 	FloatModel m_oscBLevel;
 
-	// Sub & Noise
+	// Sub & Noise / Transient
 	FloatModel m_subLevel;
 	IntModel m_subOctave;
+	BoolModel m_subBypassFilter;
 	FloatModel m_noiseLevel;
+	IntModel m_noiseMode;
+	BoolModel m_noiseBypassFilter;
 
 	// 2D Morph Pad
 	FloatModel m_morphX;
@@ -212,39 +260,74 @@ private:
 	std::array<std::unique_ptr<FloatModel>, kSeqSteps> m_wseqWave;
 	std::array<std::unique_ptr<FloatModel>, kSeqSteps> m_wseqPitch;
 
-	// ZDF Filter
+	// ZDF / Formant / Comb Filter & Drive
 	IntModel m_filterMode;
 	FloatModel m_filterCutoff;
 	FloatModel m_filterRes;
 	FloatModel m_filterDrive;
+	IntModel m_filterDriveMode;
+	BoolModel m_filterDrivePost;
 	FloatModel m_filterKeytrack;
 	FloatModel m_filterEnvAmt;
 
-	// Envelopes
+	// 3 Per-Voice Envelopes (with curve)
 	FloatModel m_ampAttack;
 	FloatModel m_ampDecay;
 	FloatModel m_ampSustain;
 	FloatModel m_ampRelease;
+	FloatModel m_ampCurve;
 
 	FloatModel m_modAttack;
 	FloatModel m_modDecay;
 	FloatModel m_modSustain;
 	FloatModel m_modRelease;
+	FloatModel m_modCurve;
 	FloatModel m_modToPosA;
+
+	FloatModel m_env3Attack;
+	FloatModel m_env3Decay;
+	FloatModel m_env3Sustain;
+	FloatModel m_env3Release;
+	FloatModel m_env3Curve;
+
+	// 2 Per-Voice LFOs
+	std::array<std::unique_ptr<IntModel>, 2> m_lfoShape;
+	std::array<std::unique_ptr<BoolModel>, 2> m_lfoSync;
+	std::array<std::unique_ptr<FloatModel>, 2> m_lfoRateHz;
+	std::array<std::unique_ptr<IntModel>, 2> m_lfoRateSync;
+	std::array<std::unique_ptr<BoolModel>, 2> m_lfoRetrig;
+
+	// 8-Slot Compact Per-Voice Mod Matrix
+	std::array<std::unique_ptr<IntModel>, kModSlots> m_modSrc;
+	std::array<std::unique_ptr<IntModel>, kModSlots> m_modDst;
+	std::array<std::unique_ptr<FloatModel>, kModSlots> m_modAmt;
 
 	FloatModel m_masterGain;
 
-	// Lock-free wavetable pointers + custom bank lifetime retention
+	// Lock-free wavetable & transient pointers + custom bank lifetime retention
 	std::atomic<const WaveForgeWavetableBank*> m_activeBankA{nullptr};
 	std::atomic<const WaveForgeWavetableBank*> m_activeBankB{nullptr};
+	std::atomic<const WaveForgeTransientSample*> m_activeTransient{nullptr};
 	std::shared_ptr<WaveForgeWavetableBank> m_customBankA;
 	std::shared_ptr<WaveForgeWavetableBank> m_customBankB;
+	std::shared_ptr<WaveForgeTransientSample> m_customTransient;
 	QString m_customLabelA;
 	QString m_customLabelB;
 	QString m_customPathA;
 	QString m_customPathB;
+	QString m_transientLabel;
+	QString m_transientPath;
+	std::array<float, kHarmonics> m_harmonicsA{};
+	std::array<float, kHarmonics> m_harmonicsB{};
+	bool m_hasCustomHarmonicsA = false;
+	bool m_hasCustomHarmonicsB = false;
 	QMutex m_retainMutex;
 	std::vector<std::shared_ptr<WaveForgeWavetableBank>> m_retainedBanks;
+	std::vector<std::shared_ptr<WaveForgeTransientSample>> m_retainedTransients;
+
+	// Expressive MIDI CC1 / Aftertouch atomics (RT-safe)
+	std::atomic<float> m_midiModWheel{0.0f};
+	std::atomic<float> m_midiAftertouch{0.0f};
 
 	// Lock-free note event queue
 	std::array<NoteEvent, kQueueCap> m_eventQueue{};
