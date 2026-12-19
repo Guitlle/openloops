@@ -1741,78 +1741,137 @@ private slots:
 			ab.allocateInterleavedBuffer();
 			EffectChain* fx = track->audioBusHandle()->effects();
 
-			for (int blk = 0; blk < totalBlocks; ++blk)
 			{
-				const double tStart = static_cast<double>(blk * fpp) / sr;
-				const double tEnd = static_cast<double>((blk + 1) * fpp) / sr;
-
-				for (const auto& ne : def.notes)
+				// Pause AudioDummy background thread so it cannot race on inst->play() or fx->processAudioBuffer()
+				struct ModelChangeGuard
 				{
-					if (ne.startSec >= tStart && ne.startSec < tEnd)
+					ModelChangeGuard() { Engine::audioEngine()->requestChangeInModel(); }
+					~ModelChangeGuard() { Engine::audioEngine()->doneChangeInModel(); }
+				} guard;
+
+				for (int blk = 0; blk < totalBlocks; ++blk)
+				{
+					const double tStart = static_cast<double>(blk * fpp) / sr;
+					const double tEnd = static_cast<double>((blk + 1) * fpp) / sr;
+
+					for (const auto& ne : def.notes)
 					{
-						Note n(TimePos(192), TimePos(0), ne.midiKey, ne.vol, DefaultPanning);
-						const int durFrames = std::max<int>(fpp, static_cast<int>(ne.durSec * sr));
-						auto* nph = NotePlayHandleManager::acquire(track, 0, durFrames, n);
-						inst->playNote(nph, blockBuf.data());
-						active.push_back({nph, blk + std::max(1, static_cast<int>(ne.durSec * sr / static_cast<double>(fpp)))});
+						if (ne.startSec >= tStart && ne.startSec < tEnd)
+						{
+							Note n(TimePos(192), TimePos(0), ne.midiKey, ne.vol, DefaultPanning);
+							const int durFrames = std::max<int>(fpp, static_cast<int>(ne.durSec * sr));
+							auto* nph = NotePlayHandleManager::acquire(track, 0, durFrames, n);
+							inst->playNote(nph, blockBuf.data());
+							active.push_back({nph, blk + std::max(1, static_cast<int>(ne.durSec * sr / static_cast<double>(fpp)))});
+						}
+					}
+
+					for (auto it = active.begin(); it != active.end();)
+					{
+						if (blk >= it->offBlock)
+						{
+							inst->deleteNotePluginData(it->h);
+							NotePlayHandleManager::release(it->h);
+							it = active.erase(it);
+						}
+						else
+						{
+							++it;
+						}
+					}
+
+					std::fill(blockBuf.begin(), blockBuf.end(), SampleFrame{0.0f, 0.0f});
+					inst->play(blockBuf.data());
+
+					if (fx && fx->isEnabled() && !fx->effects().empty())
+					{
+						auto sf = ab.interleavedBuffer().asSampleFrames();
+						for (f_cnt_t i = 0; i < fpp; ++i)
+						{
+							sf[i] = blockBuf[static_cast<size_t>(i)];
+						}
+						toPlanar(ab.interleavedBuffer(), ab.groupBuffers(0));
+						ab.updateAllSilenceFlags();
+						fx->processAudioBuffer(ab);
+						const auto grp = ab.groupBuffers(0);
+						for (f_cnt_t i = 0; i < fpp; ++i)
+						{
+							blockBuf[static_cast<size_t>(i)] = SampleFrame{grp.buffer(0)[i], grp.buffer(1)[i]};
+						}
+					}
+
+					for (const auto& fr : blockBuf)
+					{
+						QVERIFY(std::isfinite(fr[0]) && std::isfinite(fr[1]));
+						rendered.push_back(fr);
 					}
 				}
 
-				for (auto it = active.begin(); it != active.end();)
+				for (auto& ah : active)
 				{
-					if (blk >= it->offBlock)
-					{
-						inst->deleteNotePluginData(it->h);
-						NotePlayHandleManager::release(it->h);
-						it = active.erase(it);
-					}
-					else
-					{
-						++it;
-					}
+					inst->deleteNotePluginData(ah.h);
+					NotePlayHandleManager::release(ah.h);
 				}
-
-				std::fill(blockBuf.begin(), blockBuf.end(), SampleFrame{0.0f, 0.0f});
-				inst->play(blockBuf.data());
-
-				if (fx && fx->isEnabled() && !fx->effects().empty())
-				{
-					auto sf = ab.interleavedBuffer().asSampleFrames();
-					for (f_cnt_t i = 0; i < fpp; ++i)
-					{
-						sf[i] = blockBuf[static_cast<size_t>(i)];
-					}
-					toPlanar(ab.interleavedBuffer(), ab.groupBuffers(0));
-					ab.updateAllSilenceFlags();
-					fx->processAudioBuffer(ab);
-					const auto grp = ab.groupBuffers(0);
-					for (f_cnt_t i = 0; i < fpp; ++i)
-					{
-						blockBuf[static_cast<size_t>(i)] = SampleFrame{grp.buffer(0)[i], grp.buffer(1)[i]};
-					}
-				}
-
-				for (const auto& fr : blockBuf)
-				{
-					QVERIFY(std::isfinite(fr[0]) && std::isfinite(fr[1]));
-					rendered.push_back(fr);
-				}
+				active.clear();
 			}
-
-			for (auto& ah : active)
-			{
-				inst->deleteNotePluginData(ah.h);
-				NotePlayHandleManager::release(ah.h);
-			}
-			active.clear();
 
 			const double rawRms = rmsOf(rendered, 0);
 			QVERIFY2(rawRms > 0.015,
 				qPrintable(QStringLiteral("Preset '%1' rendered too quietly (RMS=%2)").arg(def.title).arg(rawRms)));
 
+			// Regression check: smooth ambient presets must have zero block-boundary step clicks
+			const QString slugStr = QString::fromUtf8(def.slug);
+			if (slugStr.startsWith(QStringLiteral("43_")) || slugStr.startsWith(QStringLiteral("44_"))
+				|| slugStr.startsWith(QStringLiteral("45_")) || slugStr.startsWith(QStringLiteral("47_")))
+			{
+				float prePeak = 0.0f;
+				for (const auto& fr : rendered)
+				{
+					prePeak = std::max(prePeak, std::max(std::abs(fr[0]), std::abs(fr[1])));
+				}
+				const float jumpThresh = (prePeak > 1e-5f) ? (0.18f * (prePeak / 0.80f)) : 0.18f;
+				const size_t startIdx = static_cast<size_t>(sr * 0.01);
+				int blockBoundaryJumps = 0;
+				int interiorJumps = 0;
+				int boundarySamples = 0;
+				int interiorSamples = 0;
+				for (size_t i = std::max<size_t>(1, startIdx); i < rendered.size(); ++i)
+				{
+					const float dL = std::abs(rendered[i][0] - rendered[i - 1][0]);
+					const float dR = std::abs(rendered[i][1] - rendered[i - 1][1]);
+					const bool jumped = (dL > jumpThresh || dR > jumpThresh);
+					if ((i % static_cast<size_t>(fpp)) == 0)
+					{
+						++boundarySamples;
+						if (jumped) { ++blockBoundaryJumps; }
+					}
+					else
+					{
+						++interiorSamples;
+						if (jumped) { ++interiorJumps; }
+					}
+				}
+				if (slugStr.startsWith(QStringLiteral("45_")))
+				{
+					// Unfiltered breath01.ogg naturally has high-frequency air transients throughout;
+					// verify block boundaries have no excess click rate vs interior samples.
+					const double bRate = static_cast<double>(blockBoundaryJumps) / std::max(1, boundarySamples);
+					const double iRate = static_cast<double>(interiorJumps) / std::max(1, interiorSamples);
+					QVERIFY2(blockBoundaryJumps == 0 || bRate <= iRate * 3.0 + 0.002,
+						qPrintable(QStringLiteral("Preset '%1' showed block-boundary spike (%2/%3 vs interior %4/%5)")
+							.arg(def.title).arg(blockBoundaryJumps).arg(boundarySamples).arg(interiorJumps).arg(interiorSamples)));
+				}
+				else
+				{
+					QVERIFY2(blockBoundaryJumps == 0,
+						qPrintable(QStringLiteral("Preset '%1' had %2 block-boundary clicks (>0.18 normalized)")
+							.arg(def.title).arg(blockBoundaryJumps)));
+				}
+			}
+
 			if (!previewDir.isEmpty())
 			{
-				// Smooth 250 ms cosine fade-out + normalize peak to -1.0 dBFS (0.89f)
+				// Smooth 250 ms cosine fade-out + normalize peak to -2.0 dBFS (0.80f) for MP3 inter-sample headroom
 				const size_t nFrames = rendered.size();
 				const size_t fadeLen = std::min<size_t>(nFrames, static_cast<size_t>(sr * 0.25));
 				for (size_t i = 0; i < fadeLen; ++i)
@@ -1828,7 +1887,7 @@ private slots:
 				}
 				if (peak > 1e-5f)
 				{
-					const float norm = 0.89f / peak;
+					const float norm = 0.80f / peak;
 					for (auto& fr : rendered)
 					{
 						fr[0] *= norm;

@@ -3321,11 +3321,8 @@ private:
 			const float w1 = m_hannTable[static_cast<size_t>(hIdx + 1)];
 			const float win = (w0 + (w1 - w0) * hFrac) * g.gain;
 
-			// Wrap sample position cleanly inside [0, maxIdx)
-			double sp = g.samplePos;
-			if (sp < 0.0) { sp += maxIdx; }
-			if (sp >= maxIdx) { sp -= maxIdx; }
-			sp = std::clamp(sp, 0.0, maxIdx - 1e-4);
+			// Keep sample position cleanly inside [0, maxIdx) with C0-continuous ping-pong reflection
+			const double sp = std::clamp(g.samplePos, 0.0, maxIdx - 1e-4);
 
 			const size_t i0 = std::min(static_cast<size_t>(sp), len - 2);
 			const float frac = static_cast<float>(sp - static_cast<double>(i0));
@@ -3338,8 +3335,17 @@ private:
 			sumR += sR * win * g.panR;
 
 			g.samplePos += g.sampleStep;
-			if (g.samplePos < 0.0) { g.samplePos += maxIdx; }
-			else if (g.samplePos >= maxIdx) { g.samplePos -= maxIdx; }
+			if (g.samplePos < 0.0)
+			{
+				g.samplePos = -g.samplePos;
+				g.sampleStep = -g.sampleStep;
+			}
+			else if (g.samplePos >= maxIdx)
+			{
+				g.samplePos = 2.0 * maxIdx - g.samplePos;
+				g.sampleStep = -g.sampleStep;
+			}
+			g.samplePos = std::clamp(g.samplePos, 0.0, maxIdx - 1e-4);
 
 			g.envPhase += g.envInc;
 			if (g.envPhase >= 1.0f) { g.active = false; }
