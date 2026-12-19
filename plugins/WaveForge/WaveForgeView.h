@@ -93,20 +93,42 @@ class WaveForgeWaveSeqWidget : public QWidget
 public:
 	explicit WaveForgeWaveSeqWidget(WaveForgeInstrument* inst, QWidget* parent = nullptr);
 
+	void refreshTooltip();
+
 protected:
 	void paintEvent(QPaintEvent* event) override;
 	void mousePressEvent(QMouseEvent* event) override;
+	void mouseDoubleClickEvent(QMouseEvent* event) override;
 	void mouseMoveEvent(QMouseEvent* event) override;
 	void mouseReleaseEvent(QMouseEvent* event) override;
+	void leaveEvent(QEvent* event) override;
 	void wheelEvent(QWheelEvent* event) override;
 
 private:
+	enum class CurveDragMode { None, Node, Tension };
+
+	bool isCurveMode() const;
+	QRectF curveCanvasRect() const;
+	QPointF normToCanvas(float x, float y) const;
+	QPointF canvasToNorm(const QPointF& pt) const;
+	int hitTestNode(const QPointF& pt, const WaveForgeSeqCurve& curve) const;
+	int hitTestTension(const QPointF& pt, const WaveForgeSeqCurve& curve) const;
+	void openCurveContextMenu(const QPoint& globalPos);
+
 	int stepAtX(double x) const;
 	void paintStepAt(const QPointF& pt);
 
 	QPointer<WaveForgeInstrument> m_inst;
 	bool m_dragging = false;
 	int m_hoverStep = -1;
+
+	// Curve (MSEG) editor interaction state
+	CurveDragMode m_curveDrag = CurveDragMode::None;
+	int m_dragIndex = -1;
+	int m_hoverNode = -1;
+	int m_hoverTension = -1;
+	double m_dragStartY = 0.0;
+	float m_dragStartTension = 0.0f;
 };
 
 class WaveForgeHarmonicEditorWidget : public QWidget
@@ -173,6 +195,7 @@ private:
 	float m_lastMorphX = -1.0f;
 	float m_lastMorphY = -1.0f;
 	int m_lastSeqStep = -1;
+	float m_lastSeqPhaseNorm = -1.0f;
 	QComboBox* m_mutateAmtCombo = nullptr;
 	QPushButton* m_revertBtn = nullptr;
 
@@ -218,6 +241,8 @@ private:
 	QStackedWidget* m_lowerRightStack = nullptr;
 
 	QPushButton* m_seqOnBtn = nullptr;
+	QPushButton* m_seqBarsBtn = nullptr;
+	QPushButton* m_seqCurveBtn = nullptr;
 	QComboBox* m_seqRateCombo = nullptr;
 	QComboBox* m_seqStepsCombo = nullptr;
 	QComboBox* m_seqTargetCombo = nullptr;

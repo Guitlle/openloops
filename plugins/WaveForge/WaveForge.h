@@ -101,6 +101,14 @@ public:
 	{
 		return m_activeTuning.load(std::memory_order_acquire);
 	}
+	const WaveForgeSeqCurve* activeSeqCurve() const noexcept
+	{
+		return m_activeSeqCurve.load(std::memory_order_acquire);
+	}
+	WaveForgeSeqCurve seqCurve() const;
+	void setSeqCurve(const WaveForgeSeqCurve& curve);
+	Q_INVOKABLE void applySeqCurvePreset(int presetIdx);
+	Q_INVOKABLE void convertSeqBarsToCurve();
 
 	// Smart Mutate (musical guardrails + instant revert)
 	Q_INVOKABLE void smartMutate(float amount01, uint32_t seedOverride = 0);
@@ -152,6 +160,7 @@ public:
 	IntModel& morphModeModel() { return m_morphMode; }
 
 	BoolModel& wseqEnabledModel() { return m_wseqEnabled; }
+	BoolModel& wseqCurveModeModel() { return m_wseqCurveMode; }
 	IntModel& wseqStepsModel() { return m_wseqSteps; }
 	IntModel& wseqRateModel() { return m_wseqRate; }
 	FloatModel& wseqGlideModel() { return m_wseqGlide; }
@@ -212,6 +221,7 @@ signals:
 	void patchMutated();
 	void macroNamesChanged();
 	void tuningChanged();
+	void seqCurveChanged();
 
 private:
 	enum class EventType : uint8_t { NoteOn = 0, NoteOff = 1, Pitch = 2, AllNotesOff = 3, AllSoundOff = 4 };
@@ -295,6 +305,7 @@ private:
 
 	// Wave Sequencer
 	BoolModel m_wseqEnabled;
+	BoolModel m_wseqCurveMode;
 	IntModel m_wseqSteps;
 	IntModel m_wseqRate;
 	FloatModel m_wseqGlide;
@@ -356,15 +367,17 @@ private:
 
 	FloatModel m_masterGain;
 
-	// Lock-free wavetable, transient & microtuning pointers + lifetime retention
+	// Lock-free wavetable, transient, microtuning & wave-seq curve pointers + lifetime retention
 	std::atomic<const WaveForgeWavetableBank*> m_activeBankA{nullptr};
 	std::atomic<const WaveForgeWavetableBank*> m_activeBankB{nullptr};
 	std::atomic<const WaveForgeTransientSample*> m_activeTransient{nullptr};
 	std::atomic<const WaveForgeTuningTable*> m_activeTuning{nullptr};
+	std::atomic<const WaveForgeSeqCurve*> m_activeSeqCurve{nullptr};
 	std::shared_ptr<WaveForgeWavetableBank> m_customBankA;
 	std::shared_ptr<WaveForgeWavetableBank> m_customBankB;
 	std::shared_ptr<WaveForgeTransientSample> m_customTransient;
 	std::shared_ptr<WaveForgeTuningTable> m_currentTuning;
+	std::shared_ptr<WaveForgeSeqCurve> m_seqCurve;
 	QString m_customLabelA;
 	QString m_customLabelB;
 	QString m_customPathA;
@@ -382,6 +395,7 @@ private:
 	std::vector<RetiredItem<WaveForgeWavetableBank>> m_retiredBanks;
 	std::vector<RetiredItem<WaveForgeTransientSample>> m_retiredTransients;
 	std::vector<RetiredItem<WaveForgeTuningTable>> m_retiredTunings;
+	std::vector<RetiredItem<WaveForgeSeqCurve>> m_retiredSeqCurves;
 	std::atomic<uint64_t> m_rtRenderEpoch{0};
 
 	// Expressive MIDI CC1 / Aftertouch atomics (RT-safe)

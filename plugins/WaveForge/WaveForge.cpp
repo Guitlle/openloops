@@ -205,6 +205,7 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	, m_morphY(0.5f, 0.0f, 1.0f, 0.005f, this, tr("Morph Y"))
 	, m_morphMode(0, 0, 2, this, tr("Morph Mode"))
 	, m_wseqEnabled(false, this, tr("Wave Seq On"))
+	, m_wseqCurveMode(false, this, tr("Wave Seq Curve Mode"))
 	, m_wseqSteps(8, 2, kSeqSteps, this, tr("Wave Seq Steps"))
 	, m_wseqRate(3, 0, 6, this, tr("Wave Seq Rate"))
 	, m_wseqGlide(0.25f, 0.0f, 1.0f, 0.005f, this, tr("Wave Seq Glide"))
@@ -301,6 +302,7 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	m_morphMode.setObjectName(QStringLiteral("morph_mode"));
 
 	m_wseqEnabled.setObjectName(QStringLiteral("wseq_on"));
+	m_wseqCurveMode.setObjectName(QStringLiteral("wseq_curve_mode"));
 	m_wseqSteps.setObjectName(QStringLiteral("wseq_steps"));
 	m_wseqRate.setObjectName(QStringLiteral("wseq_rate"));
 	m_wseqGlide.setObjectName(QStringLiteral("wseq_glide"));
@@ -408,6 +410,9 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 		m_eventQueue[i].seq.store(i, std::memory_order_relaxed);
 	}
 
+	m_seqCurve = std::make_shared<WaveForgeSeqCurve>(WaveForgeSeqCurve::defaultCurve());
+	m_activeSeqCurve.store(m_seqCurve.get(), std::memory_order_release);
+
 	refreshBankPointer(0);
 	refreshBankPointer(1);
 	refreshTuningTable();
@@ -514,6 +519,51 @@ void WaveForgeInstrument::reclaimRetiredResources()
 	prune(m_retiredBanks);
 	prune(m_retiredTransients);
 	prune(m_retiredTunings);
+	prune(m_retiredSeqCurves);
+}
+
+WaveForgeSeqCurve WaveForgeInstrument::seqCurve() const
+{
+	if (const auto* cur = m_activeSeqCurve.load(std::memory_order_acquire))
+	{
+		return *cur;
+	}
+	return WaveForgeSeqCurve::defaultCurve();
+}
+
+void WaveForgeInstrument::setSeqCurve(const WaveForgeSeqCurve& curve)
+{
+	auto next = std::make_shared<WaveForgeSeqCurve>(curve);
+	next->sanitize();
+	const WaveForgeSeqCurve* rawPtr = next.get();
+	auto oldCurve = std::move(m_seqCurve);
+	m_seqCurve = std::move(next);
+	m_activeSeqCurve.store(rawPtr, std::memory_order_release);
+	if (oldCurve)
+	{
+		const uint64_t safeEpoch = m_rtRenderEpoch.load(std::memory_order_acquire) + 2u;
+		QMutexLocker lock(&m_retainMutex);
+		m_retiredSeqCurves.push_back(RetiredItem<WaveForgeSeqCurve>{std::move(oldCurve), safeEpoch});
+	}
+	reclaimRetiredResources();
+	emit seqCurveChanged();
+}
+
+void WaveForgeInstrument::applySeqCurvePreset(int presetIdx)
+{
+	setSeqCurve(WaveForgeSeqCurve::makePreset(presetIdx));
+}
+
+void WaveForgeInstrument::convertSeqBarsToCurve()
+{
+	const int steps = std::clamp(m_wseqSteps.value(), 2, kSeqSteps);
+	std::array<float, kSeqSteps> bars{};
+	for (int s = 0; s < steps; ++s)
+	{
+		bars[static_cast<size_t>(s)] = m_wseqWave[static_cast<size_t>(s)]->value();
+	}
+	setSeqCurve(WaveForgeSeqCurve::fromBars(bars.data(), steps));
+	m_wseqCurveMode.setValue(true);
 }
 
 void WaveForgeInstrument::refreshTuningTable()
@@ -897,6 +947,20 @@ void WaveForgeInstrument::smartMutate(float amount01, uint32_t seedOverride)
 			m_wseqPitch[static_cast<size_t>(s)]->setValue(kPentatonic[xorshift32(rng) % 6u]);
 		}
 	}
+	if (m_wseqEnabled.value() && m_wseqCurveMode.value())
+	{
+		WaveForgeSeqCurve mutated = seqCurve();
+		for (int i = 0; i < mutated.count; ++i)
+		{
+			auto& pt = mutated.points[static_cast<size_t>(i)];
+			pt.y = std::clamp(pt.y + (rand01(rng) * 2.0f - 1.0f) * 0.45f * amt, 0.04f, 0.96f);
+			if (i < mutated.count - 1)
+			{
+				pt.tension = std::clamp(pt.tension + (rand01(rng) * 2.0f - 1.0f) * 0.7f * amt, -0.85f, 0.85f);
+			}
+		}
+		setSeqCurve(mutated);
+	}
 
 	emit patchMutated();
 }
@@ -1155,8 +1219,10 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 		idleP.morphY = m_morphY.value();
 		idleP.morphMode = static_cast<WaveForgeMorphMode>(std::clamp(m_morphMode.value(), 0, 2));
 		idleP.wseqEnabled = m_wseqEnabled.value();
+		idleP.wseqCurveMode = m_wseqCurveMode.value();
 		idleP.wseqSteps = m_wseqSteps.value();
 		idleP.wseqRateIdx = m_wseqRate.value();
+		idleP.wseqCurve = m_activeSeqCurve.load(std::memory_order_acquire);
 		idleP.filterMode = static_cast<WaveForgeFilterMode>(std::clamp(m_filterMode.value(), 0, 8));
 		idleP.filterCutoffHz = m_filterCutoff.value();
 		idleP.filterRes = m_filterRes.value();
@@ -1230,10 +1296,12 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	p.morphMode = static_cast<WaveForgeMorphMode>(std::clamp(m_morphMode.value(), 0, 2));
 
 	p.wseqEnabled = m_wseqEnabled.value();
+	p.wseqCurveMode = m_wseqCurveMode.value();
 	p.wseqSteps = m_wseqSteps.value();
 	p.wseqRateIdx = m_wseqRate.value();
 	p.wseqGlide = m_wseqGlide.value();
 	p.wseqTarget = static_cast<WaveForgeSeqTarget>(std::clamp(m_wseqTarget.value(), 0, 3));
+	p.wseqCurve = m_activeSeqCurve.load(std::memory_order_acquire);
 	for (int s = 0; s < kSeqSteps; ++s)
 	{
 		p.wseqWave[static_cast<size_t>(s)] = m_wseqWave[static_cast<size_t>(s)]->value();
@@ -1381,6 +1449,54 @@ static bool decodeHarmonicsCsv(const QString& csv, std::array<float, WaveForgeIn
 	return any;
 }
 
+static QString encodeSeqCurve(const WaveForgeSeqCurve& c)
+{
+	QStringList items;
+	const int n = std::clamp(c.count, 2, WaveForgeSeqCurve::kMaxPoints);
+	items.reserve(n);
+	for (int i = 0; i < n; ++i)
+	{
+		const auto& pt = c.points[static_cast<size_t>(i)];
+		items << QStringLiteral("%1,%2,%3")
+			.arg(std::clamp(pt.x, 0.0f, 1.0f), 0, 'f', 4)
+			.arg(std::clamp(pt.y, 0.0f, 1.0f), 0, 'f', 4)
+			.arg(std::clamp(pt.tension, -0.98f, 0.98f), 0, 'f', 4);
+	}
+	return items.join(QLatin1Char(';'));
+}
+
+static bool decodeSeqCurve(const QString& text, WaveForgeSeqCurve& out)
+{
+	if (text.trimmed().isEmpty()) { return false; }
+	const QStringList segs = text.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+	if (segs.size() < 2) { return false; }
+	WaveForgeSeqCurve parsed;
+	parsed.count = 0;
+	for (const QString& seg : segs)
+	{
+		if (parsed.count >= WaveForgeSeqCurve::kMaxPoints) { break; }
+		const QStringList nums = seg.split(QLatin1Char(','));
+		if (nums.size() < 2) { continue; }
+		bool okX = false;
+		bool okY = false;
+		const float x = nums[0].toFloat(&okX);
+		const float y = nums[1].toFloat(&okY);
+		if (!okX || !okY || !std::isfinite(x) || !std::isfinite(y)) { continue; }
+		float t = 0.0f;
+		if (nums.size() >= 3)
+		{
+			bool okT = false;
+			const float tv = nums[2].toFloat(&okT);
+			if (okT && std::isfinite(tv)) { t = tv; }
+		}
+		parsed.points[static_cast<size_t>(parsed.count++)] = {x, y, t};
+	}
+	if (parsed.count < 2) { return false; }
+	parsed.sanitize();
+	out = parsed;
+	return true;
+}
+
 void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 {
 	m_oscABank.saveSettings(doc, el, "osc_a_bank");
@@ -1423,6 +1539,7 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 	m_morphMode.saveSettings(doc, el, "morph_mode");
 
 	m_wseqEnabled.saveSettings(doc, el, "wseq_on");
+	m_wseqCurveMode.saveSettings(doc, el, "wseq_curve_mode");
 	m_wseqSteps.saveSettings(doc, el, "wseq_steps");
 	m_wseqRate.saveSettings(doc, el, "wseq_rate");
 	m_wseqGlide.saveSettings(doc, el, "wseq_glide");
@@ -1432,6 +1549,7 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 		m_wseqWave[static_cast<size_t>(s)]->saveSettings(doc, el, QStringLiteral("wseq_wave_%1").arg(s));
 		m_wseqPitch[static_cast<size_t>(s)]->saveSettings(doc, el, QStringLiteral("wseq_pitch_%1").arg(s));
 	}
+	el.setAttribute(QStringLiteral("wseq_curve_pts"), encodeSeqCurve(seqCurve()));
 
 	m_filterMode.saveSettings(doc, el, "filter_mode");
 	m_filterCutoff.saveSettings(doc, el, "filter_cutoff");
@@ -1557,6 +1675,7 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 	m_morphMode.loadSettings(el, "morph_mode");
 
 	m_wseqEnabled.loadSettings(el, "wseq_on");
+	loadOpt(m_wseqCurveMode, QStringLiteral("wseq_curve_mode"), false);
 	m_wseqSteps.loadSettings(el, "wseq_steps");
 	m_wseqRate.loadSettings(el, "wseq_rate");
 	m_wseqGlide.loadSettings(el, "wseq_glide");
@@ -1565,6 +1684,15 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 	{
 		m_wseqWave[static_cast<size_t>(s)]->loadSettings(el, QStringLiteral("wseq_wave_%1").arg(s));
 		m_wseqPitch[static_cast<size_t>(s)]->loadSettings(el, QStringLiteral("wseq_pitch_%1").arg(s));
+	}
+	WaveForgeSeqCurve loadedCurve;
+	if (decodeSeqCurve(el.attribute(QStringLiteral("wseq_curve_pts")), loadedCurve))
+	{
+		setSeqCurve(loadedCurve);
+	}
+	else
+	{
+		setSeqCurve(WaveForgeSeqCurve::defaultCurve());
 	}
 
 	m_filterMode.loadSettings(el, "filter_mode");

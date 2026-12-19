@@ -506,7 +506,7 @@ void WaveForgeMorphPadWidget::paintEvent(QPaintEvent*)
 }
 
 // ============================================================================
-// WaveForgeWaveSeqWidget (Interactive 8-Step Wave Sequencer Strip)
+// WaveForgeWaveSeqWidget (Interactive 8-Step Bars & Breakpoint Curve MSEG)
 // ============================================================================
 
 WaveForgeWaveSeqWidget::WaveForgeWaveSeqWidget(WaveForgeInstrument* inst, QWidget* parent)
@@ -515,7 +515,146 @@ WaveForgeWaveSeqWidget::WaveForgeWaveSeqWidget(WaveForgeInstrument* inst, QWidge
 {
 	setFixedHeight(96);
 	setMouseTracking(true);
-	setToolTip(tr("Drag bars to paint Step Wave Position · Scroll wheel or Right-click to step Pitch Offset"));
+	refreshTooltip();
+}
+
+void WaveForgeWaveSeqWidget::refreshTooltip()
+{
+	if (isCurveMode())
+	{
+		setToolTip(tr(
+			"Drag points (Shift snaps X · Alt links ends) · Drag mid-dots to bend tension · "
+			"Double-click empty to add point · Double-click/Right-click point to delete · "
+			"Right-click empty for Curve Presets"));
+	}
+	else
+	{
+		setToolTip(tr("Drag bars to paint Step Wave Position · Scroll wheel or Right-click to step Pitch Offset"));
+	}
+}
+
+bool WaveForgeWaveSeqWidget::isCurveMode() const
+{
+	return m_inst && m_inst->wseqCurveModeModel().value();
+}
+
+QRectF WaveForgeWaveSeqWidget::curveCanvasRect() const
+{
+	return rect().adjusted(9.0, 12.0, -9.0, -15.0);
+}
+
+QPointF WaveForgeWaveSeqWidget::normToCanvas(float x, float y) const
+{
+	const QRectF area = curveCanvasRect();
+	const double cx = area.left() + static_cast<double>(std::clamp(x, 0.0f, 1.0f)) * area.width();
+	const double cy = area.bottom() - static_cast<double>(std::clamp(y, 0.0f, 1.0f)) * area.height();
+	return QPointF(cx, cy);
+}
+
+QPointF WaveForgeWaveSeqWidget::canvasToNorm(const QPointF& pt) const
+{
+	const QRectF area = curveCanvasRect();
+	const double nx = std::clamp((pt.x() - area.left()) / std::max(1.0, area.width()), 0.0, 1.0);
+	const double ny = std::clamp(1.0 - (pt.y() - area.top()) / std::max(1.0, area.height()), 0.0, 1.0);
+	return QPointF(nx, ny);
+}
+
+int WaveForgeWaveSeqWidget::hitTestNode(const QPointF& pt, const WaveForgeSeqCurve& curve) const
+{
+	const int n = std::clamp(curve.count, 2, WaveForgeSeqCurve::kMaxPoints);
+	int best = -1;
+	double bestDist = 9.5;
+	for (int i = 0; i < n; ++i)
+	{
+		const auto& cp = curve.points[static_cast<size_t>(i)];
+		const QPointF pos = normToCanvas(cp.x, cp.y);
+		const double d = std::hypot(pt.x() - pos.x(), pt.y() - pos.y());
+		if (d < bestDist)
+		{
+			bestDist = d;
+			best = i;
+		}
+	}
+	return best;
+}
+
+int WaveForgeWaveSeqWidget::hitTestTension(const QPointF& pt, const WaveForgeSeqCurve& curve) const
+{
+	const int n = std::clamp(curve.count, 2, WaveForgeSeqCurve::kMaxPoints);
+	int best = -1;
+	double bestDist = 8.5;
+	for (int i = 0; i < n - 1; ++i)
+	{
+		const auto& p0 = curve.points[static_cast<size_t>(i)];
+		const auto& p1 = curve.points[static_cast<size_t>(i + 1)];
+		if ((p1.x - p0.x) < 0.045f || std::abs(p1.y - p0.y) < 0.015f) { continue; }
+		const float midX = 0.5f * (p0.x + p1.x);
+		const float midY = curve.evaluate(midX);
+		const QPointF pos = normToCanvas(midX, midY);
+		const double d = std::hypot(pt.x() - pos.x(), pt.y() - pos.y());
+		if (d < bestDist)
+		{
+			bestDist = d;
+			best = i;
+		}
+	}
+	return best;
+}
+
+void WaveForgeWaveSeqWidget::openCurveContextMenu(const QPoint& globalPos)
+{
+	if (!m_inst) { return; }
+	QMenu menu(this);
+	static const char* kPresetNames[WaveForgeSeqCurve::kPresetCount] = {
+		"Swell / Arch",
+		"Ramp Up",
+		"Pluck / Decay",
+		"Wobble / Dub",
+		"Bounce / Rhythm",
+		"Triangle"
+	};
+	for (int idx = 0; idx < WaveForgeSeqCurve::kPresetCount; ++idx)
+	{
+		QAction* act = menu.addAction(tr("Preset: %1").arg(tr(kPresetNames[idx])));
+		connect(act, &QAction::triggered, this, [this, idx]() {
+			if (m_inst)
+			{
+				m_inst->applySeqCurvePreset(idx);
+				update();
+			}
+		});
+	}
+	menu.addSeparator();
+	QAction* fromBarsAct = menu.addAction(tr("Convert Bars → Curve"));
+	connect(fromBarsAct, &QAction::triggered, this, [this]() {
+		if (m_inst)
+		{
+			m_inst->convertSeqBarsToCurve();
+			update();
+		}
+	});
+	QAction* linearAct = menu.addAction(tr("Reset All Tensions (Linear)"));
+	connect(linearAct, &QAction::triggered, this, [this]() {
+		if (!m_inst) { return; }
+		WaveForgeSeqCurve c = m_inst->seqCurve();
+		for (int i = 0; i < c.count; ++i)
+		{
+			c.points[static_cast<size_t>(i)].tension = 0.0f;
+		}
+		m_inst->setSeqCurve(c);
+		update();
+	});
+	QAction* clearAct = menu.addAction(tr("Reset to 2-Point Ramp"));
+	connect(clearAct, &QAction::triggered, this, [this]() {
+		if (!m_inst) { return; }
+		WaveForgeSeqCurve c;
+		c.count = 2;
+		c.points[0] = {0.0f, 0.10f, 0.0f};
+		c.points[1] = {1.0f, 0.90f, 0.0f};
+		m_inst->setSeqCurve(c);
+		update();
+	});
+	menu.exec(globalPos);
 }
 
 int WaveForgeWaveSeqWidget::stepAtX(double x) const
@@ -540,6 +679,63 @@ void WaveForgeWaveSeqWidget::paintStepAt(const QPointF& pt)
 void WaveForgeWaveSeqWidget::mousePressEvent(QMouseEvent* event)
 {
 	if (!m_inst) { return; }
+
+	if (isCurveMode())
+	{
+		WaveForgeSeqCurve curve = m_inst->seqCurve();
+		if (event->button() == Qt::LeftButton)
+		{
+			const int nodeIdx = hitTestNode(event->position(), curve);
+			if (nodeIdx >= 0)
+			{
+				m_curveDrag = CurveDragMode::Node;
+				m_dragIndex = nodeIdx;
+				m_hoverNode = nodeIdx;
+				m_hoverTension = -1;
+				update();
+				event->accept();
+				return;
+			}
+			const int tenIdx = hitTestTension(event->position(), curve);
+			if (tenIdx >= 0)
+			{
+				m_curveDrag = CurveDragMode::Tension;
+				m_dragIndex = tenIdx;
+				m_hoverTension = tenIdx;
+				m_hoverNode = -1;
+				m_dragStartY = event->position().y();
+				m_dragStartTension = curve.points[static_cast<size_t>(tenIdx)].tension;
+				update();
+				event->accept();
+				return;
+			}
+			event->accept();
+			return;
+		}
+		if (event->button() == Qt::RightButton)
+		{
+			const int nodeIdx = hitTestNode(event->position(), curve);
+			if (nodeIdx > 0 && nodeIdx < curve.count - 1 && curve.count > 2)
+			{
+				for (int i = nodeIdx; i < curve.count - 1; ++i)
+				{
+					curve.points[static_cast<size_t>(i)] = curve.points[static_cast<size_t>(i + 1)];
+				}
+				--curve.count;
+				m_hoverNode = -1;
+				m_inst->setSeqCurve(curve);
+				update();
+				event->accept();
+				return;
+			}
+			openCurveContextMenu(event->globalPosition().toPoint());
+			event->accept();
+			return;
+		}
+		QWidget::mousePressEvent(event);
+		return;
+	}
+
 	if (event->button() == Qt::LeftButton)
 	{
 		m_dragging = true;
@@ -565,8 +761,153 @@ void WaveForgeWaveSeqWidget::mousePressEvent(QMouseEvent* event)
 	QWidget::mousePressEvent(event);
 }
 
+void WaveForgeWaveSeqWidget::mouseDoubleClickEvent(QMouseEvent* event)
+{
+	if (!m_inst || !isCurveMode() || event->button() != Qt::LeftButton)
+	{
+		QWidget::mouseDoubleClickEvent(event);
+		return;
+	}
+
+	WaveForgeSeqCurve curve = m_inst->seqCurve();
+	const int nodeIdx = hitTestNode(event->position(), curve);
+	if (nodeIdx > 0 && nodeIdx < curve.count - 1 && curve.count > 2)
+	{
+		for (int i = nodeIdx; i < curve.count - 1; ++i)
+		{
+			curve.points[static_cast<size_t>(i)] = curve.points[static_cast<size_t>(i + 1)];
+		}
+		--curve.count;
+		m_curveDrag = CurveDragMode::None;
+		m_dragIndex = -1;
+		m_hoverNode = -1;
+		m_inst->setSeqCurve(curve);
+		update();
+		event->accept();
+		return;
+	}
+
+	const int tenIdx = hitTestTension(event->position(), curve);
+	if (tenIdx >= 0)
+	{
+		curve.points[static_cast<size_t>(tenIdx)].tension = 0.0f;
+		m_curveDrag = CurveDragMode::None;
+		m_dragIndex = -1;
+		m_inst->setSeqCurve(curve);
+		update();
+		event->accept();
+		return;
+	}
+
+	if (curve.count < WaveForgeSeqCurve::kMaxPoints)
+	{
+		const QPointF npt = canvasToNorm(event->position());
+		float nx = std::clamp(static_cast<float>(npt.x()), 0.01f, 0.99f);
+		const float ny = std::clamp(static_cast<float>(npt.y()), 0.0f, 1.0f);
+		if (event->modifiers() & Qt::ShiftModifier)
+		{
+			const int grid = std::clamp(m_inst->wseqStepsModel().value(), 2, WaveForgeInstrument::kSeqSteps) * 2;
+			nx = std::clamp(std::round(nx * static_cast<float>(grid)) / static_cast<float>(grid), 0.01f, 0.99f);
+		}
+		// Find insertion slot so points stay sorted by x
+		int ins = curve.count - 1;
+		for (int i = 1; i < curve.count; ++i)
+		{
+			if (nx < curve.points[static_cast<size_t>(i)].x)
+			{
+				ins = i;
+				break;
+			}
+		}
+		for (int i = curve.count; i > ins; --i)
+		{
+			curve.points[static_cast<size_t>(i)] = curve.points[static_cast<size_t>(i - 1)];
+		}
+		curve.points[static_cast<size_t>(ins)] = {nx, ny, 0.0f};
+		++curve.count;
+		m_inst->setSeqCurve(curve);
+		m_curveDrag = CurveDragMode::Node;
+		m_dragIndex = ins;
+		m_hoverNode = ins;
+		update();
+		event->accept();
+		return;
+	}
+	event->accept();
+}
+
 void WaveForgeWaveSeqWidget::mouseMoveEvent(QMouseEvent* event)
 {
+	if (!m_inst) { return; }
+
+	if (isCurveMode())
+	{
+		WaveForgeSeqCurve curve = m_inst->seqCurve();
+		if (m_curveDrag == CurveDragMode::Node && m_dragIndex >= 0 && m_dragIndex < curve.count)
+		{
+			const QPointF npt = canvasToNorm(event->position());
+			const float ny = std::clamp(static_cast<float>(npt.y()), 0.0f, 1.0f);
+			auto& pt = curve.points[static_cast<size_t>(m_dragIndex)];
+			pt.y = ny;
+
+			if (m_dragIndex == 0 || m_dragIndex == curve.count - 1)
+			{
+				pt.x = (m_dragIndex == 0) ? 0.0f : 1.0f;
+				if (event->modifiers() & Qt::AltModifier)
+				{
+					// Link start and end Y for seamless looping
+					curve.points[0].y = ny;
+					curve.points[static_cast<size_t>(curve.count - 1)].y = ny;
+				}
+			}
+			else
+			{
+				float nx = static_cast<float>(npt.x());
+				if (event->modifiers() & Qt::ShiftModifier)
+				{
+					const int grid = std::clamp(m_inst->wseqStepsModel().value(), 2, WaveForgeInstrument::kSeqSteps) * 2;
+					nx = std::round(nx * static_cast<float>(grid)) / static_cast<float>(grid);
+				}
+				const float minX = curve.points[static_cast<size_t>(m_dragIndex - 1)].x + 0.002f;
+				const float maxX = curve.points[static_cast<size_t>(m_dragIndex + 1)].x - 0.002f;
+				pt.x = (minX <= maxX) ? std::clamp(nx, minX, maxX) : 0.5f * (minX + maxX);
+			}
+			m_inst->setSeqCurve(curve);
+			update();
+			event->accept();
+			return;
+		}
+		if (m_curveDrag == CurveDragMode::Tension && m_dragIndex >= 0 && m_dragIndex < curve.count - 1)
+		{
+			const QRectF area = curveCanvasRect();
+			const float dy = static_cast<float>((m_dragStartY - event->position().y()) / std::max(1.0, area.height()));
+			const auto& p0 = curve.points[static_cast<size_t>(m_dragIndex)];
+			const auto& p1 = curve.points[static_cast<size_t>(m_dragIndex + 1)];
+			const float dir = (p1.y >= p0.y) ? 1.0f : -1.0f;
+			curve.points[static_cast<size_t>(m_dragIndex)].tension =
+				std::clamp(m_dragStartTension + dy * dir * 2.8f, -0.95f, 0.95f);
+			m_inst->setSeqCurve(curve);
+			update();
+			event->accept();
+			return;
+		}
+
+		const int nextNode = hitTestNode(event->position(), curve);
+		const int nextTen = (nextNode < 0) ? hitTestTension(event->position(), curve) : -1;
+		if (nextNode != m_hoverNode || nextTen != m_hoverTension)
+		{
+			m_hoverNode = nextNode;
+			m_hoverTension = nextTen;
+			if (nextNode >= 0) { setCursor(Qt::SizeAllCursor); }
+			else if (nextTen >= 0) { setCursor(Qt::SizeVerCursor); }
+			else { setCursor(Qt::CrossCursor); }
+			update();
+		}
+		event->accept();
+		return;
+	}
+
+	setCursor(Qt::ArrowCursor);
 	m_hoverStep = stepAtX(event->position().x());
 	if (m_dragging)
 	{
@@ -579,13 +920,65 @@ void WaveForgeWaveSeqWidget::mouseMoveEvent(QMouseEvent* event)
 
 void WaveForgeWaveSeqWidget::mouseReleaseEvent(QMouseEvent* event)
 {
-	if (event->button() == Qt::LeftButton) { m_dragging = false; }
+	if (event->button() == Qt::LeftButton)
+	{
+		m_dragging = false;
+		m_curveDrag = CurveDragMode::None;
+		m_dragIndex = -1;
+		update();
+	}
 	QWidget::mouseReleaseEvent(event);
+}
+
+void WaveForgeWaveSeqWidget::leaveEvent(QEvent* event)
+{
+	m_hoverStep = -1;
+	if (m_curveDrag == CurveDragMode::None)
+	{
+		m_hoverNode = -1;
+		m_hoverTension = -1;
+		update();
+	}
+	QWidget::leaveEvent(event);
 }
 
 void WaveForgeWaveSeqWidget::wheelEvent(QWheelEvent* event)
 {
 	if (!m_inst) { return; }
+	if (isCurveMode())
+	{
+		// Scroll wheel over a tension handle or segment gently bends tension
+		WaveForgeSeqCurve curve = m_inst->seqCurve();
+		int seg = hitTestTension(event->position(), curve);
+		if (seg < 0)
+		{
+			const float nx = static_cast<float>(canvasToNorm(event->position()).x());
+			for (int i = 0; i < curve.count - 1; ++i)
+			{
+				if (nx >= curve.points[static_cast<size_t>(i)].x && nx <= curve.points[static_cast<size_t>(i + 1)].x)
+				{
+					seg = i;
+					break;
+				}
+			}
+		}
+		if (seg >= 0 && seg < curve.count - 1)
+		{
+			const auto& p0 = curve.points[static_cast<size_t>(seg)];
+			const auto& p1 = curve.points[static_cast<size_t>(seg + 1)];
+			const float dir = (p1.y >= p0.y) ? 1.0f : -1.0f;
+			const float step = (event->angleDelta().y() > 0) ? 0.12f : -0.12f;
+			curve.points[static_cast<size_t>(seg)].tension =
+				std::clamp(curve.points[static_cast<size_t>(seg)].tension + step * dir, -0.95f, 0.95f);
+			m_inst->setSeqCurve(curve);
+			update();
+			event->accept();
+			return;
+		}
+		event->accept();
+		return;
+	}
+
 	const int s = stepAtX(event->position().x());
 	const float delta = (event->angleDelta().y() > 0) ? 1.0f : -1.0f;
 	const float next = std::clamp(m_inst->wseqPitchModel(s).value() + delta, -12.0f, 12.0f);
@@ -607,16 +1000,162 @@ void WaveForgeWaveSeqWidget::paintEvent(QPaintEvent*)
 	if (!m_inst) { return; }
 	const bool on = m_inst->wseqEnabledModel().value();
 	const int steps = std::clamp(m_inst->wseqStepsModel().value(), 2, WaveForgeInstrument::kSeqSteps);
-	const int activeStep = m_inst->dsp().activeSeqStep() % steps;
-
-	const QRectF area = box.adjusted(6.0, 15.0, -6.0, -14.0);
-	const double colW = area.width() / static_cast<double>(steps);
-	const double gap = 3.0;
-	const double barW = std::max(8.0, colW - gap);
 
 	QFont f = p.font();
 	f.setPointSize(7);
 	p.setFont(f);
+
+	if (isCurveMode())
+	{
+		const QRectF area = curveCanvasRect();
+		const WaveForgeSeqCurve curve = m_inst->seqCurve();
+		const int n = std::clamp(curve.count, 2, WaveForgeSeqCurve::kMaxPoints);
+
+		// Subtle horizontal guides (25%, 50%, 75%)
+		for (int g = 1; g <= 3; ++g)
+		{
+			const double gy = area.top() + area.height() * (static_cast<double>(g) * 0.25);
+			p.setPen(QPen(QColor(30, 41, 59, g == 2 ? 190 : 120), 0.8, g == 2 ? Qt::DashLine : Qt::SolidLine));
+			p.drawLine(QPointF(area.left(), gy), QPointF(area.right(), gy));
+		}
+
+		// Vertical step grid lines + step labels at bottom
+		const double colW = area.width() / static_cast<double>(steps);
+		for (int s = 0; s <= steps; ++s)
+		{
+			const double gx = area.left() + static_cast<double>(s) * colW;
+			p.setPen(QPen(QColor(30, 41, 59, (s == 0 || s == steps) ? 200 : 150), 0.8));
+			p.drawLine(QPointF(gx, area.top()), QPointF(gx, area.bottom()));
+			if (s < steps)
+			{
+				p.setPen(QColor(100, 116, 139, 190));
+				p.drawText(QRectF(gx, area.bottom() + 1.0, colW, 13.0), Qt::AlignCenter, QString::number(s + 1));
+			}
+		}
+
+		// Sample exact evaluated spline curve (100% DSP/UI parity)
+		constexpr int kSamples = 160;
+		QPainterPath strokePath;
+		QPainterPath fillPath;
+		const QPointF firstPt = normToCanvas(0.0f, curve.evaluate(0.0f));
+		strokePath.moveTo(firstPt);
+		fillPath.moveTo(QPointF(area.left(), area.bottom()));
+		fillPath.lineTo(firstPt);
+		for (int k = 1; k <= kSamples; ++k)
+		{
+			const float t = static_cast<float>(k) / static_cast<float>(kSamples);
+			const QPointF pt = normToCanvas(t, curve.evaluate(t));
+			strokePath.lineTo(pt);
+			fillPath.lineTo(pt);
+		}
+		fillPath.lineTo(QPointF(area.right(), area.bottom()));
+		fillPath.closeSubpath();
+
+		QLinearGradient fillGrad(area.left(), area.top(), area.left(), area.bottom());
+		if (on)
+		{
+			fillGrad.setColorAt(0.0, QColor(245, 158, 11, 105));
+			fillGrad.setColorAt(0.65, QColor(217, 119, 6, 42));
+			fillGrad.setColorAt(1.0, QColor(180, 83, 9, 8));
+		}
+		else
+		{
+			fillGrad.setColorAt(0.0, QColor(100, 116, 139, 65));
+			fillGrad.setColorAt(1.0, QColor(51, 65, 85, 8));
+		}
+		p.setPen(Qt::NoPen);
+		p.setBrush(fillGrad);
+		p.drawPath(fillPath);
+
+		// Soft outer glow + crisp foreground curve line
+		if (on)
+		{
+			p.setBrush(Qt::NoBrush);
+			p.setPen(QPen(QColor(245, 158, 11, 55), 5.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p.drawPath(strokePath);
+			p.setPen(QPen(QColor(251, 191, 36, 245), 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p.drawPath(strokePath);
+		}
+		else
+		{
+			p.setBrush(Qt::NoBrush);
+			p.setPen(QPen(QColor(148, 163, 184, 175), 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p.drawPath(strokePath);
+		}
+
+		// Live glowing cyan playhead surfing the curve when enabled
+		if (on)
+		{
+			const float pNorm = std::clamp(m_inst->dsp().activeSeqPhaseNorm(), 0.0f, 1.0f);
+			const float pVal = curve.evaluate(pNorm);
+			const QPointF ph = normToCanvas(pNorm, pVal);
+			p.setPen(QPen(QColor(56, 189, 248, 135), 1.2));
+			p.drawLine(QPointF(ph.x(), area.top()), QPointF(ph.x(), area.bottom()));
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(56, 189, 248, 70));
+			p.drawEllipse(ph, 7.5, 7.5);
+			p.setBrush(QColor(56, 189, 248, 245));
+			p.drawEllipse(ph, 3.6, 3.6);
+			p.setBrush(QColor(255, 255, 255));
+			p.drawEllipse(ph, 1.4, 1.4);
+		}
+
+		// Segment midpoint tension handles
+		for (int i = 0; i < n - 1; ++i)
+		{
+			const auto& p0 = curve.points[static_cast<size_t>(i)];
+			const auto& p1 = curve.points[static_cast<size_t>(i + 1)];
+			if ((p1.x - p0.x) < 0.045f || std::abs(p1.y - p0.y) < 0.015f) { continue; }
+			const float midX = 0.5f * (p0.x + p1.x);
+			const float midY = curve.evaluate(midX);
+			const QPointF mp = normToCanvas(midX, midY);
+			const bool active = (m_hoverTension == i)
+				|| (m_curveDrag == CurveDragMode::Tension && m_dragIndex == i);
+			const double r = active ? 4.0 : 2.8;
+			p.setPen(QPen(active ? QColor(125, 211, 252) : QColor(148, 163, 184, 195), 1.2));
+			p.setBrush(active ? QColor(14, 165, 233) : QColor(15, 23, 42, 225));
+			p.drawEllipse(mp, r, r);
+		}
+
+		// Breakpoint node handles
+		for (int i = 0; i < n; ++i)
+		{
+			const auto& cp = curve.points[static_cast<size_t>(i)];
+			const QPointF np = normToCanvas(cp.x, cp.y);
+			const bool isEnd = (i == 0 || i == n - 1);
+			const bool active = (m_hoverNode == i)
+				|| (m_curveDrag == CurveDragMode::Node && m_dragIndex == i);
+			const double r = active ? 5.6 : 4.4;
+			p.setPen(QPen(
+				active ? QColor(224, 242, 254)
+					: (on ? QColor(254, 243, 199) : QColor(148, 163, 184)),
+				1.6));
+			p.setBrush(active
+				? QColor(14, 165, 233)
+				: (on ? QColor(217, 119, 6, 220) : QColor(51, 65, 85, 220)));
+			p.drawEllipse(np, r, r);
+			if (isEnd || active)
+			{
+				p.setPen(Qt::NoPen);
+				p.setBrush(QColor(255, 255, 255, 235));
+				p.drawEllipse(np, 1.5, 1.5);
+			}
+		}
+
+		// Subtle top-right discoverability hint
+		p.setPen(QColor(100, 116, 139, 155));
+		p.drawText(QRectF(box.left() + 6.0, box.top() + 1.0, box.width() - 12.0, 11.0),
+			Qt::AlignRight | Qt::AlignVCenter,
+			tr("Dbl-click: +Pt · RMB: Presets"));
+		return;
+	}
+
+	// ---- Discrete 8-Step Bars Mode ----
+	const int activeStep = m_inst->dsp().activeSeqStep() % steps;
+	const QRectF area = box.adjusted(6.0, 15.0, -6.0, -14.0);
+	const double colW = area.width() / static_cast<double>(steps);
+	const double gap = 3.0;
+	const double barW = std::max(8.0, colW - gap);
 
 	for (int s = 0; s < steps; ++s)
 	{
@@ -1491,17 +2030,50 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		seqHdr->setSpacing(4);
 		m_seqOnBtn = new QPushButton(tr("ON"), page);
 		m_seqOnBtn->setCheckable(true);
-		m_seqOnBtn->setFixedSize(36, 19);
+		m_seqOnBtn->setFixedSize(34, 19);
 		connect(m_seqOnBtn, &QPushButton::toggled, this, [this](bool on) {
 			if (m_inst) { m_inst->wseqEnabledModel().setValue(on); }
 			if (m_seqWidget) { m_seqWidget->update(); }
 		});
 		seqHdr->addWidget(m_seqOnBtn);
 
+		m_seqBarsBtn = new QPushButton(tr("Bars"), page);
+		m_seqBarsBtn->setCheckable(true);
+		m_seqBarsBtn->setChecked(true);
+		m_seqBarsBtn->setFixedSize(38, 19);
+		m_seqBarsBtn->setToolTip(tr("Discrete Step Bars mode (wave height + pitch offsets)"));
+		connect(m_seqBarsBtn, &QPushButton::clicked, this, [this]() {
+			if (m_inst) { m_inst->wseqCurveModeModel().setValue(false); }
+			if (m_seqBarsBtn) { m_seqBarsBtn->setChecked(true); }
+			if (m_seqCurveBtn) { m_seqCurveBtn->setChecked(false); }
+			if (m_seqWidget)
+			{
+				m_seqWidget->refreshTooltip();
+				m_seqWidget->update();
+			}
+		});
+		seqHdr->addWidget(m_seqBarsBtn);
+
+		m_seqCurveBtn = new QPushButton(tr("Curve"), page);
+		m_seqCurveBtn->setCheckable(true);
+		m_seqCurveBtn->setFixedSize(44, 19);
+		m_seqCurveBtn->setToolTip(tr("Breakpoint Spline Curve (MSEG) mode — draw points & bend segment tensions"));
+		connect(m_seqCurveBtn, &QPushButton::clicked, this, [this]() {
+			if (m_inst) { m_inst->wseqCurveModeModel().setValue(true); }
+			if (m_seqBarsBtn) { m_seqBarsBtn->setChecked(false); }
+			if (m_seqCurveBtn) { m_seqCurveBtn->setChecked(true); }
+			if (m_seqWidget)
+			{
+				m_seqWidget->refreshTooltip();
+				m_seqWidget->update();
+			}
+		});
+		seqHdr->addWidget(m_seqCurveBtn);
+
 		m_seqRateCombo = new QComboBox(page);
 		configureComboNoScroll(m_seqRateCombo);
 		m_seqRateCombo->addItems({"1/1", "1/2", "1/4", "1/8", "1/8T", "1/16", "1/32"});
-		m_seqRateCombo->setFixedWidth(54);
+		m_seqRateCombo->setFixedWidth(50);
 		connect(m_seqRateCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
 			if (m_inst) { m_inst->wseqRateModel().setValue(idx); }
 		});
@@ -1510,7 +2082,7 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		m_seqStepsCombo = new QComboBox(page);
 		configureComboNoScroll(m_seqStepsCombo);
 		m_seqStepsCombo->addItems({tr("4 Stp"), tr("6 Stp"), tr("8 Stp")});
-		m_seqStepsCombo->setFixedWidth(56);
+		m_seqStepsCombo->setFixedWidth(54);
 		connect(m_seqStepsCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
 			if (!m_inst) { return; }
 			static constexpr int kMap[3] = {4, 6, 8};
@@ -1842,10 +2414,11 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 
 	if (m_inst)
 	{
-		connect(m_inst, &WaveForgeInstrument::wavetableChanged, this, &WaveForgeView::syncFromModels);
-		connect(m_inst, &WaveForgeInstrument::patchMutated, this, &WaveForgeView::syncFromModels);
-		connect(m_inst, &WaveForgeInstrument::macroNamesChanged, this, &WaveForgeView::syncFromModels);
-		connect(m_inst, &WaveForgeInstrument::tuningChanged, this, &WaveForgeView::syncFromModels);
+		connect(m_inst, &WaveForgeInstrument::wavetableChanged, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
+		connect(m_inst, &WaveForgeInstrument::patchMutated, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
+		connect(m_inst, &WaveForgeInstrument::macroNamesChanged, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
+		connect(m_inst, &WaveForgeInstrument::tuningChanged, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
+		connect(m_inst, &WaveForgeInstrument::seqCurveChanged, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
 	}
 	syncFromModels();
 
@@ -1862,6 +2435,14 @@ WaveForgeView::~WaveForgeView()
 void WaveForgeView::modelChanged()
 {
 	m_inst = castModel<WaveForgeInstrument>();
+	if (m_inst)
+	{
+		connect(m_inst, &WaveForgeInstrument::wavetableChanged, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
+		connect(m_inst, &WaveForgeInstrument::patchMutated, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
+		connect(m_inst, &WaveForgeInstrument::macroNamesChanged, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
+		connect(m_inst, &WaveForgeInstrument::tuningChanged, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
+		connect(m_inst, &WaveForgeInstrument::seqCurveChanged, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
+	}
 	syncFromModels();
 }
 
@@ -2092,12 +2673,19 @@ void WaveForgeView::syncFromModels()
 		syncCombo(m_seqStepsCombo, (st <= 4) ? 0 : ((st <= 6) ? 1 : 2));
 	}
 	syncBtn(m_seqOnBtn, m_inst->wseqEnabledModel().value());
+	const bool curveMode = m_inst->wseqCurveModeModel().value();
+	syncBtn(m_seqBarsBtn, !curveMode);
+	syncBtn(m_seqCurveBtn, curveMode);
 	if (m_revertBtn) { m_revertBtn->setEnabled(m_inst->canRevertMutation()); }
 	if (m_harmonicEditor) { m_harmonicEditor->syncFromInstrument(); }
 	if (m_waterfallA) { m_waterfallA->update(); }
 	if (m_waterfallB) { m_waterfallB->update(); }
 	if (m_morphPad) { m_morphPad->update(); }
-	if (m_seqWidget) { m_seqWidget->update(); }
+	if (m_seqWidget)
+	{
+		m_seqWidget->refreshTooltip();
+		m_seqWidget->update();
+	}
 }
 
 void WaveForgeView::updateTelemetry()
@@ -2129,11 +2717,26 @@ void WaveForgeView::updateTelemetry()
 		m_morphPad->update();
 	}
 
-	const int seqStep = m_inst->dsp().activeSeqStep();
-	if (m_seqWidget && m_seqWidget->isVisible() && seqStep != m_lastSeqStep)
+	if (m_seqWidget && m_seqWidget->isVisible())
 	{
-		m_lastSeqStep = seqStep;
-		m_seqWidget->update();
+		if (m_inst->wseqCurveModeModel().value())
+		{
+			const float phaseNorm = m_inst->dsp().activeSeqPhaseNorm();
+			if (m_inst->wseqEnabledModel().value() && std::abs(phaseNorm - m_lastSeqPhaseNorm) > 0.003f)
+			{
+				m_lastSeqPhaseNorm = phaseNorm;
+				m_seqWidget->update();
+			}
+		}
+		else
+		{
+			const int seqStep = m_inst->dsp().activeSeqStep();
+			if (seqStep != m_lastSeqStep)
+			{
+				m_lastSeqStep = seqStep;
+				m_seqWidget->update();
+			}
+		}
 	}
 
 	const int voices = m_inst->dsp().activeVoices();

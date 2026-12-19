@@ -371,6 +371,7 @@ bool runWaveForgeRt(
 	WaveForgeDsp& dsp,
 	const WaveForgeWavetableBank& bankA,
 	const WaveForgeWavetableBank& bankB,
+	const WaveForgeSeqCurve& seqCurve,
 	SampleFrame* buf) noexcept LMMS_NONBLOCKING
 {
 	WaveForgeDsp::Params p;
@@ -393,9 +394,11 @@ bool runWaveForgeRt(
 	p.morphY = 0.65f;
 	p.morphMode = WaveForgeMorphMode::Vector4Corner;
 	p.wseqEnabled = true;
+	p.wseqCurveMode = false;
 	p.wseqSteps = 8;
 	p.wseqRateIdx = 5;
 	p.wseqGlide = 0.3f;
+	p.wseqCurve = &seqCurve;
 	p.filterMode = WaveForgeFilterMode::CombPos;
 	p.filterCutoffHz = 320.0f;
 	p.filterRes = 0.78f;
@@ -427,6 +430,7 @@ bool runWaveForgeRt(
 		if (block == 4) { dsp.noteOff(3); } // Last-note-priority legato return
 		if (block == 6) { dsp.setVoiceFrequency(2, 246.94f); p.pitchBendSemis = 2.0f; }
 		if (block == 10) { dsp.noteOff(1); dsp.noteOff(2); p.pitchBendSemis = 0.0f; }
+		p.wseqCurveMode = (block >= 8);
 		p.filterMode = (block < 4) ? WaveForgeFilterMode::Lp24
 			: ((block < 8) ? WaveForgeFilterMode::Formant
 			: ((block < 12) ? WaveForgeFilterMode::CombPos : WaveForgeFilterMode::CombNeg));
@@ -583,9 +587,10 @@ private slots:
 			auto bankB = std::make_unique<WaveForgeWavetableBank>();
 			WaveForgeTableBuilder::buildFactoryBank(2, *bankA);
 			WaveForgeTableBuilder::buildFactoryBank(4, *bankB);
+			const WaveForgeSeqCurve seqCurve = WaveForgeSeqCurve::makePreset(4);
 			WaveForgeDsp wf;
 			SampleFrame outBuf[kBlockSize]{};
-			QVERIFY(runWaveForgeRt(wf, *bankA, *bankB, outBuf));
+			QVERIFY(runWaveForgeRt(wf, *bankA, *bankB, seqCurve, outBuf));
 		}
 	}
 };

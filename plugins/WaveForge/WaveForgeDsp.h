@@ -854,6 +854,177 @@ public:
 };
 
 // ============================================================================
+// Breakpoint Spline Curve (MSEG) for Wave Sequencer Curve Mode
+// ============================================================================
+struct WaveForgeCurvePoint
+{
+	float x = 0.0f;       // Normalized cycle position in [0, 1] (sorted ascending; first=0, last=1)
+	float y = 0.5f;       // Normalized modulation value in [0, 1]
+	float tension = 0.0f; // Curve bend in [-0.98, +0.98] for segment [i -> i+1]
+};
+
+struct WaveForgeSeqCurve
+{
+	static constexpr int kMaxPoints = 16;
+	static constexpr int kPresetCount = 6;
+
+	int count = 4;
+	std::array<WaveForgeCurvePoint, kMaxPoints> points{};
+
+	// Fast rational curve shaping (zero pow/exp, 100% RTSan-safe, exact DSP/UI parity)
+	static inline float shapeUnit(float t, float tension) noexcept LMMS_NONBLOCKING
+	{
+		const float u = std::clamp(t, 0.0f, 1.0f);
+		const float tn = std::clamp(std::isfinite(tension) ? tension : 0.0f, -0.98f, 0.98f);
+		if (std::abs(tn) < 1e-4f) { return u; }
+		const float k = std::abs(tn) * 6.0f;
+		if (tn > 0.0f)
+		{
+			return (u * (1.0f + k)) / (1.0f + k * u);
+		}
+		const float inv = 1.0f - u;
+		return 1.0f - (inv * (1.0f + k)) / (1.0f + k * inv);
+	}
+
+	void sanitize() noexcept LMMS_NONBLOCKING
+	{
+		count = std::clamp(count, 2, kMaxPoints);
+		for (int i = 0; i < count; ++i)
+		{
+			auto& pt = points[static_cast<size_t>(i)];
+			pt.x = std::clamp(std::isfinite(pt.x) ? pt.x : 0.0f, 0.0f, 1.0f);
+			pt.y = std::clamp(std::isfinite(pt.y) ? pt.y : 0.5f, 0.0f, 1.0f);
+			pt.tension = std::clamp(std::isfinite(pt.tension) ? pt.tension : 0.0f, -0.98f, 0.98f);
+		}
+		// Stable insertion sort by x ascending (zero allocation)
+		for (int i = 1; i < count; ++i)
+		{
+			const WaveForgeCurvePoint key = points[static_cast<size_t>(i)];
+			int j = i;
+			while (j > 0 && points[static_cast<size_t>(j - 1)].x > key.x)
+			{
+				points[static_cast<size_t>(j)] = points[static_cast<size_t>(j - 1)];
+				--j;
+			}
+			points[static_cast<size_t>(j)] = key;
+		}
+		points[0].x = 0.0f;
+		points[static_cast<size_t>(count - 1)].x = 1.0f;
+		points[static_cast<size_t>(count - 1)].tension = 0.0f;
+	}
+
+	float evaluate(float phase01) const noexcept LMMS_NONBLOCKING
+	{
+		const int n = std::clamp(count, 2, kMaxPoints);
+		const float x = std::clamp(std::isfinite(phase01) ? phase01 : 0.0f, 0.0f, 1.0f);
+		if (x <= points[0].x) { return std::clamp(points[0].y, 0.0f, 1.0f); }
+		if (x >= points[static_cast<size_t>(n - 1)].x)
+		{
+			return std::clamp(points[static_cast<size_t>(n - 1)].y, 0.0f, 1.0f);
+		}
+
+		int seg = 0;
+		for (int i = 0; i < n - 1; ++i)
+		{
+			if (x <= points[static_cast<size_t>(i + 1)].x)
+			{
+				seg = i;
+				break;
+			}
+		}
+		const auto& p0 = points[static_cast<size_t>(seg)];
+		const auto& p1 = points[static_cast<size_t>(seg + 1)];
+		const float dx = p1.x - p0.x;
+		if (dx < 1e-5f)
+		{
+			return std::clamp(p1.y, 0.0f, 1.0f);
+		}
+		const float u = std::clamp((x - p0.x) / dx, 0.0f, 1.0f);
+		const float s = shapeUnit(u, p0.tension);
+		return std::clamp(p0.y + (p1.y - p0.y) * s, 0.0f, 1.0f);
+	}
+
+	static WaveForgeSeqCurve makePreset(int presetIdx) noexcept
+	{
+		WaveForgeSeqCurve c;
+		switch (presetIdx)
+		{
+			case 1: // Ramp Up
+				c.count = 3;
+				c.points[0] = {0.0f, 0.02f, -0.35f};
+				c.points[1] = {0.98f, 0.98f, 0.0f};
+				c.points[2] = {1.0f, 0.02f, 0.0f};
+				break;
+			case 2: // Pluck / Decay
+				c.count = 3;
+				c.points[0] = {0.0f, 1.0f, 0.55f};
+				c.points[1] = {0.55f, 0.16f, 0.35f};
+				c.points[2] = {1.0f, 0.02f, 0.0f};
+				break;
+			case 3: // Wobble / Dub
+				c.count = 5;
+				c.points[0] = {0.0f, 0.06f, 0.45f};
+				c.points[1] = {0.25f, 0.94f, -0.45f};
+				c.points[2] = {0.50f, 0.10f, 0.45f};
+				c.points[3] = {0.75f, 0.94f, -0.45f};
+				c.points[4] = {1.0f, 0.06f, 0.0f};
+				break;
+			case 4: // Bounce / Rhythm
+				c.count = 6;
+				c.points[0] = {0.0f, 1.0f, 0.60f};
+				c.points[1] = {0.34f, 0.08f, 0.0f};
+				c.points[2] = {0.36f, 0.78f, 0.55f};
+				c.points[3] = {0.67f, 0.08f, 0.0f};
+				c.points[4] = {0.69f, 0.55f, 0.50f};
+				c.points[5] = {1.0f, 0.06f, 0.0f};
+				break;
+			case 5: // Triangle
+				c.count = 3;
+				c.points[0] = {0.0f, 0.0f, 0.0f};
+				c.points[1] = {0.5f, 1.0f, 0.0f};
+				c.points[2] = {1.0f, 0.0f, 0.0f};
+				break;
+			case 0: // Swell / Arch (default)
+			default:
+				c.count = 4;
+				c.points[0] = {0.0f, 0.12f, 0.35f};
+				c.points[1] = {0.28f, 0.92f, -0.30f};
+				c.points[2] = {0.68f, 0.24f, 0.35f};
+				c.points[3] = {1.0f, 0.12f, 0.0f};
+				break;
+		}
+		c.sanitize();
+		return c;
+	}
+
+	static WaveForgeSeqCurve defaultCurve() noexcept { return makePreset(0); }
+
+	static WaveForgeSeqCurve fromBars(const float* barVals, int steps) noexcept
+	{
+		WaveForgeSeqCurve c;
+		if (!barVals || steps < 2)
+		{
+			return defaultCurve();
+		}
+		const int st = std::clamp(steps, 2, 8);
+		c.count = st + 1;
+		for (int i = 0; i < st; ++i)
+		{
+			const float x = static_cast<float>(i) / static_cast<float>(st);
+			const float y = std::clamp(std::isfinite(barVals[i]) ? barVals[i] : 0.5f, 0.0f, 1.0f);
+			c.points[static_cast<size_t>(i)] = {x, y, 0.0f};
+		}
+		c.points[static_cast<size_t>(st)] = {
+			1.0f,
+			std::clamp(std::isfinite(barVals[0]) ? barVals[0] : 0.5f, 0.0f, 1.0f),
+			0.0f
+		};
+		c.sanitize();
+		return c;
+	}
+};
+
+// ============================================================================
 // Pure RT-safe Polyphonic / Mono / Legato Wavetable Synth DSP Engine
 // ============================================================================
 class WaveForgeDsp
@@ -930,14 +1101,16 @@ public:
 		float morphY = 0.5f;        // 0..1
 		WaveForgeMorphMode morphMode = WaveForgeMorphMode::Vector4Corner;
 
-		// Tempo-Synced 8-Step Wave Sequencer
+		// Tempo-Synced 8-Step Wave Sequencer (Bars or Breakpoint Curve MSEG mode)
 		bool wseqEnabled = false;
+		bool wseqCurveMode = false;
 		int wseqSteps = 8;          // 2..8
 		int wseqRateIdx = 3;        // 0=1/1, 1=1/2, 2=1/4, 3=1/8, 4=1/8T, 5=1/16, 6=1/32
 		float wseqGlide = 0.25f;    // 0..1
 		WaveForgeSeqTarget wseqTarget = WaveForgeSeqTarget::OscABPos;
 		std::array<float, kSeqMaxSteps> wseqWave = {0.1f, 0.35f, 0.7f, 0.45f, 0.9f, 0.6f, 0.25f, 0.8f};
 		std::array<float, kSeqMaxSteps> wseqPitch = {0.0f, 0.0f, 7.0f, 0.0f, 12.0f, 7.0f, 0.0f, 5.0f};
+		const WaveForgeSeqCurve* wseqCurve = nullptr;
 
 		// ZDF Multi-Mode / Formant / Comb Filter & Drive
 		WaveForgeFilterMode filterMode = WaveForgeFilterMode::Lp24;
@@ -1019,6 +1192,8 @@ public:
 		m_smoothInit = false;
 		m_lastFilterMode = WaveForgeFilterMode::Lp24;
 		m_seqPhase = 0.0;
+		m_seqCurveSmooth = 0.5f;
+		m_seqCurveSmoothInit = false;
 		m_freeLfoPhase = {0.0f, 0.25f};
 		m_phaseRandA = 0.85f;
 		m_phaseRandB = 0.85f;
@@ -1027,6 +1202,7 @@ public:
 		m_scopeWrite = 0;
 		m_activeVoices.store(0, std::memory_order_relaxed);
 		m_activeSeqStep.store(0, std::memory_order_relaxed);
+		m_activeSeqPhaseNorm.store(0.0f, std::memory_order_relaxed);
 		m_livePosA.store(0.2f, std::memory_order_relaxed);
 		m_livePosB.store(0.5f, std::memory_order_relaxed);
 		m_outputPeak.store(0.0f, std::memory_order_relaxed);
@@ -1340,6 +1516,14 @@ public:
 			{
 				m_seqPhase = std::fmod(m_seqPhase + seqIncPerSample * static_cast<double>(frames), static_cast<double>(seqLen));
 				m_activeSeqStep.store(static_cast<int>(m_seqPhase) % seqLen, std::memory_order_relaxed);
+				const float phaseNorm = std::clamp(
+					static_cast<float>(m_seqPhase / static_cast<double>(seqLen)), 0.0f, 1.0f);
+				m_activeSeqPhaseNorm.store(phaseNorm, std::memory_order_relaxed);
+				if (p.wseqCurveMode && p.wseqCurve)
+				{
+					m_seqCurveSmooth = p.wseqCurve->evaluate(phaseNorm);
+					m_seqCurveSmoothInit = true;
+				}
 			}
 			m_livePosA.store(std::clamp(p.oscAPos + baseMorph.posAOff, 0.0f, 1.0f), std::memory_order_relaxed);
 			m_livePosB.store(std::clamp(p.oscBPos + baseMorph.posBOff, 0.0f, 1.0f), std::memory_order_relaxed);
@@ -1383,6 +1567,10 @@ public:
 		}
 
 		const float seqGlide = std::clamp(std::isfinite(p.wseqGlide) ? p.wseqGlide : 0.25f, 0.0f, 1.0f);
+		const double invSeqLen = 1.0 / static_cast<double>(seqLen);
+		const float seqCurveSmoothCoeff = (seqGlide > 0.005f)
+			? (1.0f - std::exp(-1.0f / std::max(1.0f, (seqGlide * seqGlide * 0.055f) * srF)))
+			: 1.0f;
 
 		// Pack active Mod Matrix slots so unused slots have zero per-sample overhead
 		ModSlot activeMods[kModMatrixSlots]{};
@@ -1457,6 +1645,7 @@ public:
 		float lastLivePosA = p.oscAPos;
 		float lastLivePosB = p.oscBPos;
 		int lastStep = 0;
+		float lastPhaseNorm = 0.0f;
 
 		for (int i = 0; i < frames; ++i)
 		{
@@ -1487,35 +1676,56 @@ public:
 				m_freeLfoPhase[static_cast<size_t>(l)] = fp;
 			}
 
-			// Evaluate Wave Sequencer at sample i
+			// Evaluate Wave Sequencer at sample i (Bars mode or Breakpoint Curve MSEG mode)
 			float seqWaveVal = 0.0f;
 			float seqPitchMul = 1.0f;
 			if (p.wseqEnabled)
 			{
 				const int s0 = static_cast<int>(m_seqPhase) % seqLen;
-				const int s1 = (s0 + 1) % seqLen;
-				const float frac = static_cast<float>(m_seqPhase - std::floor(m_seqPhase));
 				lastStep = s0;
+				const float phaseNorm = std::clamp(static_cast<float>(m_seqPhase * invSeqLen), 0.0f, 1.0f);
+				lastPhaseNorm = phaseNorm;
 
-				float xfade = 0.0f;
-				if (seqGlide > 0.005f)
+				if (p.wseqCurveMode && p.wseqCurve)
 				{
-					const float startX = 1.0f - seqGlide;
-					if (frac > startX)
+					const float rawVal = p.wseqCurve->evaluate(phaseNorm);
+					if (!m_seqCurveSmoothInit || seqCurveSmoothCoeff >= 0.9999f)
 					{
-						xfade = (frac - startX) / std::max(0.001f, seqGlide);
+						m_seqCurveSmooth = rawVal;
+						m_seqCurveSmoothInit = true;
 					}
+					else
+					{
+						m_seqCurveSmooth += (rawVal - m_seqCurveSmooth) * seqCurveSmoothCoeff;
+					}
+					seqWaveVal = m_seqCurveSmooth;
+					seqPitchMul = 1.0f;
 				}
-				const float w0 = std::clamp(p.wseqWave[static_cast<size_t>(s0)], 0.0f, 1.0f);
-				const float w1 = std::clamp(p.wseqWave[static_cast<size_t>(s1)], 0.0f, 1.0f);
-				seqWaveVal = w0 + (w1 - w0) * xfade;
-
-				const float p0 = std::clamp(p.wseqPitch[static_cast<size_t>(s0)], -12.0f, 12.0f);
-				const float p1 = std::clamp(p.wseqPitch[static_cast<size_t>(s1)], -12.0f, 12.0f);
-				const float semi = p0 + (p1 - p0) * (seqGlide > 0.5f ? xfade : 0.0f);
-				if (std::abs(semi) > 0.01f)
+				else
 				{
-					seqPitchMul = std::exp2(semi / 12.0f);
+					const int s1 = (s0 + 1) % seqLen;
+					const float frac = static_cast<float>(m_seqPhase - std::floor(m_seqPhase));
+
+					float xfade = 0.0f;
+					if (seqGlide > 0.005f)
+					{
+						const float startX = 1.0f - seqGlide;
+						if (frac > startX)
+						{
+							xfade = (frac - startX) / std::max(0.001f, seqGlide);
+						}
+					}
+					const float w0 = std::clamp(p.wseqWave[static_cast<size_t>(s0)], 0.0f, 1.0f);
+					const float w1 = std::clamp(p.wseqWave[static_cast<size_t>(s1)], 0.0f, 1.0f);
+					seqWaveVal = w0 + (w1 - w0) * xfade;
+
+					const float p0 = std::clamp(p.wseqPitch[static_cast<size_t>(s0)], -12.0f, 12.0f);
+					const float p1 = std::clamp(p.wseqPitch[static_cast<size_t>(s1)], -12.0f, 12.0f);
+					const float semi = p0 + (p1 - p0) * (seqGlide > 0.5f ? xfade : 0.0f);
+					if (std::abs(semi) > 0.01f)
+					{
+						seqPitchMul = std::exp2(semi / 12.0f);
+					}
 				}
 
 				m_seqPhase += seqIncPerSample;
@@ -1915,7 +2125,11 @@ public:
 		int remaining = 0;
 		for (const auto& v : m_voices) { if (v.active) { ++remaining; } }
 		m_activeVoices.store(remaining, std::memory_order_relaxed);
-		if (p.wseqEnabled) { m_activeSeqStep.store(lastStep, std::memory_order_relaxed); }
+		if (p.wseqEnabled)
+		{
+			m_activeSeqStep.store(lastStep, std::memory_order_relaxed);
+			m_activeSeqPhaseNorm.store(lastPhaseNorm, std::memory_order_relaxed);
+		}
 		m_livePosA.store(lastLivePosA, std::memory_order_relaxed);
 		m_livePosB.store(lastLivePosB, std::memory_order_relaxed);
 		const float prevPeak = m_outputPeak.load(std::memory_order_relaxed);
@@ -1925,6 +2139,7 @@ public:
 	// Lock-free UI telemetry accessors
 	int activeVoices() const noexcept { return m_activeVoices.load(std::memory_order_relaxed); }
 	int activeSeqStep() const noexcept { return m_activeSeqStep.load(std::memory_order_relaxed); }
+	float activeSeqPhaseNorm() const noexcept { return m_activeSeqPhaseNorm.load(std::memory_order_relaxed); }
 	float livePosA() const noexcept { return m_livePosA.load(std::memory_order_relaxed); }
 	float livePosB() const noexcept { return m_livePosB.load(std::memory_order_relaxed); }
 	float outputPeak() const noexcept { return m_outputPeak.load(std::memory_order_relaxed); }
@@ -2630,6 +2845,8 @@ private:
 
 	WaveForgeTransientSample m_defaultTransient{};
 	double m_seqPhase = 0.0;
+	float m_seqCurveSmooth = 0.5f;
+	bool m_seqCurveSmoothInit = false;
 	std::array<float, 2> m_freeLfoPhase{0.0f, 0.25f};
 	float m_phaseRandA = 0.85f;
 	float m_phaseRandB = 0.85f;
@@ -2639,6 +2856,7 @@ private:
 
 	std::atomic<int> m_activeVoices{0};
 	std::atomic<int> m_activeSeqStep{0};
+	std::atomic<float> m_activeSeqPhaseNorm{0.0f};
 	std::atomic<float> m_livePosA{0.2f};
 	std::atomic<float> m_livePosB{0.5f};
 	std::atomic<float> m_outputPeak{0.0f};

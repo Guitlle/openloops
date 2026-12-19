@@ -13,10 +13,13 @@
  * version 2 of the License, or (at your option) any later version.
  */
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDomDocument>
 #include <QFileInfo>
+#include <QMouseEvent>
+#include <QPushButton>
 #include <QTest>
 
 #include <cmath>
@@ -35,6 +38,7 @@
 #include "MidiFx.h"
 #include "ModulatorRack.h"
 #include "PluginFactory.h"
+#include "PluginView.h"
 #include "Song.h"
 #include "Track.h"
 #include "plugins/WaveForge/WaveForgeDsp.h"
@@ -824,7 +828,285 @@ private slots:
 				qPrintable(QStringLiteral("192 kHz CombPos 55 Hz peak out of range: %1").arg(peak)));
 		}
 	}
+
+	void waveSeqBreakpointCurveDspAndPersistence()
+	{
+		// 1. Breakpoint curve evaluation: linear, convex/concave tension, sanitization, vertical drop (zero NaN)
+		{
+			WaveForgeSeqCurve lin;
+			lin.count = 3;
+			lin.points[0] = {0.0f, 0.0f, 0.0f};
+			lin.points[1] = {0.5f, 1.0f, 0.0f};
+			lin.points[2] = {1.0f, 0.0f, 0.0f};
+			lin.sanitize();
+			QVERIFY(std::abs(lin.evaluate(0.0f) - 0.0f) < 1e-4f);
+			QVERIFY(std::abs(lin.evaluate(0.25f) - 0.5f) < 1e-4f);
+			QVERIFY(std::abs(lin.evaluate(0.5f) - 1.0f) < 1e-4f);
+			QVERIFY(std::abs(lin.evaluate(0.75f) - 0.5f) < 1e-4f);
+
+			WaveForgeSeqCurve convex = lin;
+			convex.points[0].tension = 0.65f;
+			WaveForgeSeqCurve concave = lin;
+			concave.points[0].tension = -0.65f;
+			QVERIFY(convex.evaluate(0.25f) > 0.65f);
+			QVERIFY(concave.evaluate(0.25f) < 0.35f);
+
+			// Crisp vertical drop (coincident X) + unsorted points sanitization
+			WaveForgeSeqCurve step;
+			step.count = 4;
+			step.points[0] = {0.5f, 0.0f, 0.0f};
+			step.points[1] = {0.0f, 1.0f, 0.0f};
+			step.points[2] = {1.0f, 0.0f, 0.0f};
+			step.points[3] = {0.5f, 1.0f, 0.0f};
+			step.sanitize();
+			for (int i = 0; i <= 100; ++i)
+			{
+				const float v = step.evaluate(static_cast<float>(i) * 0.01f);
+				QVERIFY(std::isfinite(v) && v >= 0.0f && v <= 1.0f);
+			}
+
+			// All 6 factory curve presets evaluate cleanly in [0, 1]
+			for (int pr = 0; pr < WaveForgeSeqCurve::kPresetCount; ++pr)
+			{
+				const WaveForgeSeqCurve pc = WaveForgeSeqCurve::makePreset(pr);
+				QVERIFY(pc.count >= 2 && pc.count <= WaveForgeSeqCurve::kMaxPoints);
+				for (int i = 0; i <= 50; ++i)
+				{
+					const float v = pc.evaluate(static_cast<float>(i) / 50.0f);
+					QVERIFY(std::isfinite(v) && v >= 0.0f && v <= 1.0f);
+				}
+			}
+
+			// Convert Bars -> Curve preserves exact step heights and wraps seamlessly
+			const float bars[4] = {0.1f, 0.85f, 0.3f, 0.95f};
+			const WaveForgeSeqCurve fromB = WaveForgeSeqCurve::fromBars(bars, 4);
+			QCOMPARE(fromB.count, 5);
+			QVERIFY(std::abs(fromB.evaluate(0.0f) - 0.1f) < 1e-4f);
+			QVERIFY(std::abs(fromB.evaluate(0.25f) - 0.85f) < 1e-4f);
+			QVERIFY(std::abs(fromB.evaluate(0.50f) - 0.3f) < 1e-4f);
+			QVERIFY(std::abs(fromB.evaluate(0.75f) - 0.95f) < 1e-4f);
+			QVERIFY(std::abs(fromB.evaluate(1.0f) - 0.1f) < 1e-4f);
+		}
+
+		// 2. DSP modulation in Curve mode: low curve vs high curve targeting FilterCutoff produces distinct brightness
+		{
+			WaveForgeWavetableBank bankA{};
+			WaveForgeTableBuilder::buildFactoryBank(0, bankA);
+			constexpr double sr = 48000.0;
+
+			auto renderWithFlatCurve = [&](float level, float& outPhaseNorm) {
+				WaveForgeSeqCurve flat;
+				flat.count = 2;
+				flat.points[0] = {0.0f, level, 0.0f};
+				flat.points[1] = {1.0f, level, 0.0f};
+				flat.sanitize();
+
+				WaveForgeDsp dsp;
+				WaveForgeDsp::Params p{};
+				p.bankA = &bankA;
+				p.bankB = &bankA;
+				p.oscAPos = 0.90f;
+				p.oscALevel = 0.9f;
+				p.oscBLevel = 0.0f;
+				p.subLevel = 0.0f;
+				p.filterMode = WaveForgeFilterMode::Lp24;
+				p.filterCutoffHz = 450.0f;
+				p.filterKeytrack = 0.0f;
+				p.filterEnvAmt = 0.0f;
+				p.ampAttackSec = 0.001f;
+				p.wseqEnabled = true;
+				p.wseqCurveMode = true;
+				p.wseqSteps = 4;
+				p.wseqRateIdx = 5; // 1/16
+				p.wseqGlide = 0.0f;
+				p.wseqTarget = WaveForgeSeqTarget::FilterCutoff;
+				p.wseqCurve = &flat;
+
+				dsp.noteOn(1u, 110.0f, 0.9f, 0.0f);
+				std::vector<SampleFrame> out(2048);
+				dsp.render(out.data(), 2048, sr, 120.0, p);
+				outPhaseNorm = dsp.activeSeqPhaseNorm();
+				return out;
+			};
+
+			float phaseLow = 0.0f;
+			float phaseHigh = 0.0f;
+			const auto lowBuf = renderWithFlatCurve(0.05f, phaseLow);
+			const auto highBuf = renderWithFlatCurve(0.95f, phaseHigh);
+			QVERIFY2(phaseHigh > 0.02f && phaseHigh < 1.0f,
+				qPrintable(QStringLiteral("Expected activeSeqPhaseNorm to advance smoothly, got %1").arg(phaseHigh)));
+
+			auto brightness = [](const std::vector<SampleFrame>& buf) {
+				double e = 0.0;
+				for (size_t i = 257; i < buf.size(); ++i) { e += std::abs(buf[i][0] - buf[i - 1][0]); }
+				return e;
+			};
+			QVERIFY2(brightness(highBuf) > brightness(lowBuf) * 2.5,
+				qPrintable(QStringLiteral("Curve mode did not modulate FilterCutoff: high=%1 low=%2")
+					.arg(brightness(highBuf)).arg(brightness(lowBuf))));
+
+			// Also verify OscAPos tracks exact evaluated breakpoint curve value
+			WaveForgeSeqCurve ramp = WaveForgeSeqCurve::makePreset(5); // Triangle (0->1->0)
+			WaveForgeDsp posDsp;
+			WaveForgeDsp::Params pp{};
+			pp.bankA = &bankA;
+			pp.bankB = &bankA;
+			pp.wseqEnabled = true;
+			pp.wseqCurveMode = true;
+			pp.wseqSteps = 4;
+			pp.wseqRateIdx = 5;
+			pp.wseqGlide = 0.0f;
+			pp.wseqTarget = WaveForgeSeqTarget::OscAPos;
+			pp.wseqCurve = &ramp;
+			posDsp.noteOn(2u, 220.0f, 0.9f, 0.0f);
+			std::vector<SampleFrame> pOut(1024);
+			posDsp.render(pOut.data(), 1024, sr, 120.0, pp);
+			const float expectedPos = ramp.evaluate(posDsp.activeSeqPhaseNorm());
+			QVERIFY2(std::abs(posDsp.livePosA() - expectedPos) < 0.02f,
+				qPrintable(QStringLiteral("livePosA=%1 did not match curve.evaluate(phase)=%2")
+					.arg(posDsp.livePosA()).arg(expectedPos)));
+		}
+
+		// 3. WaveForgeInstrument XML persistence round-trip & Q_INVOKABLE presets/conversion
+		{
+			auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
+			QVERIFY(track != nullptr);
+			Instrument* inst = track->loadInstrument(QStringLiteral("waveforge"));
+			QVERIFY(inst != nullptr);
+
+			auto saveXml = [&]() {
+				QDomDocument d(QStringLiteral("wf-curve"));
+				QDomElement parent = d.createElement(QStringLiteral("instrument"));
+				return inst->saveState(d, parent);
+			};
+			auto readAttr = [](const QDomElement& el, const QString& name) -> QString {
+				if (el.hasAttribute(name)) { return el.attribute(name); }
+				const QDomElement ch = el.firstChildElement(name);
+				return (!ch.isNull() && ch.hasAttribute(QStringLiteral("value")))
+					? ch.attribute(QStringLiteral("value"))
+					: QString();
+			};
+
+			// Default is Bars mode (wseq_curve_mode = 0)
+			QCOMPARE(readAttr(saveXml(), QStringLiteral("wseq_curve_mode")), QStringLiteral("0"));
+
+			// Convert Bars -> Curve switches to Curve mode and persists 9 points (8 steps + wrap)
+			QVERIFY(QMetaObject::invokeMethod(inst, "convertSeqBarsToCurve"));
+			const QDomElement convertedEl = saveXml();
+			QCOMPARE(readAttr(convertedEl, QStringLiteral("wseq_curve_mode")), QStringLiteral("1"));
+			const QString convertedPts = convertedEl.attribute(QStringLiteral("wseq_curve_pts"));
+			QCOMPARE(convertedPts.split(QLatin1Char(';'), Qt::SkipEmptyParts).size(), 9);
+
+			// Apply preset 4 (Bounce / Rhythm -> 6 points) and round-trip through saveState / loadState
+			QVERIFY(QMetaObject::invokeMethod(inst, "applySeqCurvePreset", Q_ARG(int, 4)));
+			const QDomElement savedEl = saveXml();
+			const QString bouncePts = savedEl.attribute(QStringLiteral("wseq_curve_pts"));
+			QCOMPARE(bouncePts.split(QLatin1Char(';'), Qt::SkipEmptyParts).size(), 6);
+
+			// Load into a fresh instrument instance and verify exact restoration
+			auto* track2 = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
+			QVERIFY(track2 != nullptr);
+			Instrument* inst2 = track2->loadInstrument(QStringLiteral("waveforge"));
+			QVERIFY(inst2 != nullptr);
+			inst2->restoreState(savedEl);
+
+			QDomDocument d2(QStringLiteral("wf-curve-2"));
+			QDomElement p2 = d2.createElement(QStringLiteral("instrument"));
+			const QDomElement reloadedEl = inst2->saveState(d2, p2);
+			QCOMPARE(readAttr(reloadedEl, QStringLiteral("wseq_curve_mode")), QStringLiteral("1"));
+			QCOMPARE(reloadedEl.attribute(QStringLiteral("wseq_curve_pts")), bouncePts);
+
+			// 4. Interactive Qt 6 GUI verification (Bars/Curve toggle, add/delete point, live playhead & screenshot)
+			{
+				std::unique_ptr<gui::PluginView> view(inst2->createView(nullptr));
+				QVERIFY(view != nullptr);
+				view->show();
+				QApplication::processEvents();
+
+				QPushButton* onBtn = nullptr;
+				QPushButton* barsBtn = nullptr;
+				QPushButton* curveBtn = nullptr;
+				for (auto* btn : view->findChildren<QPushButton*>())
+				{
+					if (btn->text() == QStringLiteral("ON") && btn->isCheckable()) { onBtn = btn; }
+					else if (btn->text() == QStringLiteral("Bars")) { barsBtn = btn; }
+					else if (btn->text() == QStringLiteral("Curve")) { curveBtn = btn; }
+				}
+				QVERIFY2(onBtn && barsBtn && curveBtn, "Expected ON, Bars, and Curve buttons in WaveForgeView");
+				QVERIFY(curveBtn->isChecked());
+				QVERIFY(!barsBtn->isChecked());
+
+				QWidget* seqWidget = nullptr;
+				for (auto* w : view->findChildren<QWidget*>())
+				{
+					if (w->metaObject()->className() == QByteArray("lmms::gui::WaveForgeWaveSeqWidget"))
+					{
+						seqWidget = w;
+						break;
+					}
+				}
+				QVERIFY2(seqWidget != nullptr, "WaveForgeWaveSeqWidget not found in WaveForgeView");
+
+				// Switch to Swell preset (4 points), then double-click empty canvas at x=0.50, y=0.55 to insert a 5th node
+				QVERIFY(QMetaObject::invokeMethod(inst2, "applySeqCurvePreset", Q_ARG(int, 0)));
+				QApplication::processEvents();
+				auto countPts = [&]() {
+					QDomDocument dd(QStringLiteral("c"));
+					QDomElement pp = dd.createElement(QStringLiteral("i"));
+					return inst2->saveState(dd, pp)
+						.attribute(QStringLiteral("wseq_curve_pts"))
+						.split(QLatin1Char(';'), Qt::SkipEmptyParts)
+						.size();
+				};
+				QCOMPARE(countPts(), 4);
+
+				const QPointF addPt(seqWidget->width() * 0.50, seqWidget->height() * 0.45);
+				QMouseEvent dblEv(QEvent::MouseButtonDblClick, addPt, seqWidget->mapToGlobal(addPt.toPoint()),
+					Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+				QCoreApplication::sendEvent(seqWidget, &dblEv);
+				QMouseEvent relEv(QEvent::MouseButtonRelease, addPt, seqWidget->mapToGlobal(addPt.toPoint()),
+					Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+				QCoreApplication::sendEvent(seqWidget, &relEv);
+				QApplication::processEvents();
+				QCOMPARE(countPts(), 5);
+
+				// Right-click that newly added interior node to delete it -> back to 4 points
+				QMouseEvent rmEv(QEvent::MouseButtonPress, addPt, seqWidget->mapToGlobal(addPt.toPoint()),
+					Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+				QCoreApplication::sendEvent(seqWidget, &rmEv);
+				QApplication::processEvents();
+				QCOMPARE(countPts(), 4);
+
+				// Turn Wave Seq ON, advance a few audio blocks so playhead rides along curve, capture optional previews
+				onBtn->setChecked(true);
+				QApplication::processEvents();
+				const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+				std::vector<SampleFrame> outBuf(static_cast<size_t>(fpp));
+				for (int b = 0; b < 60; ++b) { inst2->play(outBuf.data()); }
+				seqWidget->update();
+				QApplication::processEvents();
+
+				const QString shotDir = qEnvironmentVariable("OPENLOOPS_WF_SCREENSHOT_DIR");
+				if (!shotDir.isEmpty())
+				{
+					QDir().mkpath(shotDir);
+					view->grab().save(shotDir + QStringLiteral("/waveforge_seq_curve_preview.png"));
+					seqWidget->grab().save(shotDir + QStringLiteral("/waveforge_seq_curve_closeup.png"));
+
+					// Also capture Bars mode to confirm zero regressions
+					barsBtn->click();
+					QApplication::processEvents();
+					view->grab().save(shotDir + QStringLiteral("/waveforge_seq_bars_preview.png"));
+				}
+
+				view.reset();
+			}
+
+			delete track2;
+			delete track;
+		}
+	}
 };
 
-QTEST_GUILESS_MAIN(WaveForgeTest)
+QTEST_MAIN(WaveForgeTest)
 #include "WaveForgeTest.moc"
