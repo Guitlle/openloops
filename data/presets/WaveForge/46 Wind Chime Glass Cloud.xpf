@@ -1,0 +1,21 @@
+<?xml version='1.0' encoding='utf-8'?>
+<lmms-project creator="OpenLoops Studio" creatorversion="0.4.0" type="instrumenttracksettings" version="20">
+  <head />
+  <instrumenttracksettings muted="0" type="0" name="Wind Chime Glass Cloud" solo="0">
+    <instrumenttrack pan="0" mixch="0" pitchrange="2" pitch="0" basenote="57" vol="85" usemasterpitch="1">
+      <instrument name="waveforge">
+        <waveforge osc_a_engine="0" osc_a_gran_mode="0" osc_a_bank="3" osc_a_pos="0.26" osc_a_warp_mode="4" osc_a_warp="0.14" osc_a_oct="0" osc_a_semi="0" osc_a_unison="3" osc_a_detune="0.14" osc_a_spread="0.72" osc_a_blend="0.7" osc_a_phase_rand="0.6" osc_a_bypass_flt="0" osc_a_level="0.78" osc_b_engine="1" osc_b_gran_mode="4" osc_b_bank="3" osc_b_pos="0.35" osc_b_warp_mode="0" osc_b_warp="0.36" osc_b_oct="0" osc_b_semi="0" osc_b_unison="6" osc_b_detune="0.72" osc_b_spread="1.0" osc_b_blend="0.88" osc_b_phase_rand="0.22" osc_b_bypass_flt="1" osc_b_level="0.72" sub_level="0.0" sub_oct="-1" sub_bypass_flt="0" noise_level="0.0" noise_mode="0" noise_bypass_flt="0" morph_x="0.5" morph_y="0.5" morph_mode="0" wseq_on="0" wseq_curve_mode="0" wseq_steps="8" wseq_rate="3" wseq_glide="0.25" wseq_target="0" wseq_wave_0="0.1" wseq_wave_1="0.35" wseq_wave_2="0.6" wseq_wave_3="0.8" wseq_wave_4="0.5" wseq_wave_5="0.25" wseq_wave_6="0.7" wseq_wave_7="0.4" wseq_pitch_0="0" wseq_pitch_1="0" wseq_pitch_2="0" wseq_pitch_3="0" wseq_pitch_4="0" wseq_pitch_5="0" wseq_pitch_6="0" wseq_pitch_7="0" filter_mode="0" filter_cutoff="4200" filter_res="0.22" filter_drive="0.8" filter_drive_mode="0" filter_drive_post="0" filter_keytrack="0.55" filter_env_amt="0.35" amp_attack="0.008" amp_decay="1.45" amp_sustain="0.48" amp_release="1.65" amp_curve="0.45" mod_attack="0.16" mod_decay="1.2" mod_sustain="0.5" mod_release="1.4" mod_curve="0.3" mod_to_pos_a="0.18" env3_attack="0.004" env3_decay="0.45" env3_sustain="0.0" env3_release="0.3" env3_curve="0.35" lfo1_shape="0" lfo1_sync="0" lfo1_rate_hz="0.28" lfo1_rate_sync="1" lfo1_retrig="0" lfo2_shape="5" lfo2_sync="0" lfo2_rate_hz="1.4" lfo2_rate_sync="4" lfo2_retrig="0" mod_src_0="2" mod_dst_0="2" mod_amt_0="0.42" mod_src_1="5" mod_dst_1="14" mod_amt_1="0.4" mod_src_2="6" mod_dst_2="8" mod_amt_2="0.32" mod_src_3="10" mod_dst_3="15" mod_amt_3="0.35" mod_src_4="11" mod_dst_4="11" mod_amt_4="0.5" mod_src_5="12" mod_dst_5="8" mod_amt_5="0.48" mod_src_6="13" mod_dst_6="4" mod_amt_6="0.4" mod_src_7="0" mod_dst_7="0" mod_amt_7="0" master_gain="0" voice_mode="0" glide_ms="0" glide_always="0" pitch_bend_range="2" macro_name_0="RAIN" macro_0="0.35" macro_name_1="SCATTER" macro_1="0.5" macro_name_2="SPARKLE" macro_2="0.25" macro_name_3="GLOW" macro_3="0.2" granular_path_b="factorysample:effects/wind_chimes01.ogg" />
+      </instrument>
+      <fxchain numofeffects="2" enabled="1">
+        <effect name="delay" on="1" wet="0.34" autoquit="1">
+          <Delay DelayTimeSamples="0.375" FeebackAmount="0.44" LfoFrequency="0.8" LfoAmount="0.001" PingPong="1" HpFreq="320" LpFreq="8200" />
+          <key />
+        </effect>
+        <effect name="reverbsc" on="1" wet="0.52" autoquit="1">
+          <ReverbSCControls mode="1" input_gain="0" size="0.91" color="10500" output_gain="0" pre_delay="24" low_cut="220" width="1.0" ducking="0.08" />
+          <key />
+        </effect>
+      </fxchain>
+    </instrumenttrack>
+  </instrumenttracksettings>
+</lmms-project>

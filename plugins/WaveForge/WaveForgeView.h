@@ -182,6 +182,7 @@ private slots:
 	void openTransientFileDialog();
 	void openScalaFileDialog();
 	void openBundledShapesMenu(int oscSlot, QWidget* anchor);
+	void openGranularSampleMenu(int oscSlot, QWidget* anchor);
 	void renameMacro(int idx);
 
 private:

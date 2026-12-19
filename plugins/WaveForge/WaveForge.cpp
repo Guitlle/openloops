@@ -24,6 +24,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMutexLocker>
+#include <QRandomGenerator>
 
 #include "AudioEngine.h"
 #include "AudioRecorder.h"
@@ -175,6 +176,64 @@ QStringList WaveForgeInstrument::bundledShapePaths()
 		}
 	}
 	return result;
+}
+
+QList<QPair<QString, QStringList>> WaveForgeInstrument::bundledGranularCategories()
+{
+	QStringList roots;
+	if (auto* cfg = ConfigManager::inst())
+	{
+		const QString fsd = cfg->factorySamplesDir();
+		if (!fsd.isEmpty()) { roots << fsd; }
+	}
+	const QString appDir = QCoreApplication::applicationDirPath();
+	roots << QDir(appDir).filePath(QStringLiteral("../data/samples"));
+	roots << QDir::current().filePath(QStringLiteral("data/samples"));
+
+	struct CatDef
+	{
+		const char* title;
+		std::initializer_list<const char*> subdirs;
+	};
+	static const CatDef kCats[] = {
+		{"Pads & Choirs", {"stringsnpads"}},
+		{"Instruments", {"instruments"}},
+		{"FX & Air", {"effects", "misc"}},
+		{"Basses", {"basses", "bassloops"}},
+		{"Loops & Beats", {"beats", "latin"}}
+	};
+
+	QList<QPair<QString, QStringList>> categories;
+	for (const auto& cat : kCats)
+	{
+		QStringList paths;
+		QStringList seen;
+		for (const char* sub : cat.subdirs)
+		{
+			const QString subName = QString::fromLatin1(sub);
+			for (const QString& root : roots)
+			{
+				QDir d(QDir(root).filePath(subName));
+				if (!d.exists()) { continue; }
+				const QFileInfoList files = d.entryInfoList(
+					{QStringLiteral("*.ogg"), QStringLiteral("*.wav"), QStringLiteral("*.flac"), QStringLiteral("*.mp3")},
+					QDir::Files | QDir::Readable,
+					QDir::Name | QDir::IgnoreCase);
+				for (const QFileInfo& fi : files)
+				{
+					const QString key = (subName + QLatin1Char('/') + fi.fileName()).toLower();
+					if (seen.contains(key)) { continue; }
+					seen << key;
+					paths << fi.absoluteFilePath();
+				}
+			}
+		}
+		if (!paths.isEmpty())
+		{
+			categories.append({QString::fromUtf8(cat.title), paths});
+		}
+	}
+	return categories;
 }
 
 WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
@@ -823,17 +882,36 @@ void WaveForgeInstrument::publishGranularSample(
 bool WaveForgeInstrument::loadGranularFile(int oscSlot, const QString& filePath)
 {
 	if (filePath.isEmpty()) { return false; }
-	const QString absPath = PathUtil::toAbsolute(filePath);
+	QString absPath = PathUtil::toAbsolute(filePath);
+	const bool isFactoryPrefix = filePath.startsWith(QStringLiteral("factorysample:"));
+	if (!QFileInfo::exists(absPath) && isFactoryPrefix)
+	{
+		const QString rel = filePath.mid(QStringLiteral("factorysample:").size());
+		QStringList candidates;
+		if (auto* cfg = ConfigManager::inst())
+		{
+			candidates << QDir(cfg->factorySamplesDir()).filePath(rel);
+		}
+		candidates << QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../data/samples/") + rel);
+		candidates << QDir::current().filePath(QStringLiteral("data/samples/") + rel);
+		for (const QString& cand : candidates)
+		{
+			if (QFileInfo::exists(cand))
+			{
+				absPath = QFileInfo(cand).absoluteFilePath();
+				break;
+			}
+		}
+	}
 	if (!QFileInfo::exists(absPath)) { return false; }
 
-	auto decoded = SampleBuffer::fromFile(filePath);
+	auto decoded = SampleBuffer::fromFile(absPath);
 	if (!decoded || decoded->empty()) { return false; }
 
 	const size_t nFrames = std::min<size_t>(static_cast<size_t>(decoded->size()),
 		static_cast<size_t>(WaveForgeGranularSample::kMaxFrames));
 	auto sample = std::make_shared<WaveForgeGranularSample>();
 	sample->sampleRate = (decoded->sampleRate() > 0) ? static_cast<double>(decoded->sampleRate()) : 44100.0;
-	sample->rootFreqHz = 261.6256f;
 	sample->frames.resize(nFrames);
 
 	const SampleFrame* src = decoded->data();
@@ -854,14 +932,28 @@ bool WaveForgeInstrument::loadGranularFile(int oscSlot, const QString& filePath)
 			f[1] *= inv;
 		}
 	}
+	sample->rootFreqHz = WaveForgeTableBuilder::estimateGranularRootFreq(sample->frames, sample->sampleRate);
 	sample->rebuildOverview();
 
 	const QString label = QFileInfo(absPath).completeBaseName();
-	const QString stored = PathUtil::toShortestRelative(filePath);
+	const QString stored = isFactoryPrefix ? filePath : PathUtil::toShortestRelative(filePath);
 	if (oscSlot == 0) { m_oscAEngine.setValue(static_cast<int>(WaveForgeOscEngine::Granular)); }
 	else { m_oscBEngine.setValue(static_cast<int>(WaveForgeOscEngine::Granular)); }
 	publishGranularSample(oscSlot, std::move(sample), label, stored);
 	return true;
+}
+
+bool WaveForgeInstrument::loadRandomGranularSample(int oscSlot)
+{
+	QStringList allPaths;
+	const auto cats = bundledGranularCategories();
+	for (const auto& pair : cats)
+	{
+		allPaths.append(pair.second);
+	}
+	if (allPaths.isEmpty()) { return false; }
+	const int idx = QRandomGenerator::global()->bounded(static_cast<int>(allPaths.size()));
+	return loadGranularFile(oscSlot, allPaths.at(idx));
 }
 
 void WaveForgeInstrument::resetGranularDefault(int oscSlot)
@@ -1985,6 +2077,11 @@ void WaveForgeInstrument::loadFile(const QString& file)
 	if (QFileInfo(file).suffix().compare(QStringLiteral("scl"), Qt::CaseInsensitive) == 0)
 	{
 		loadScalaFile(file);
+		return;
+	}
+	if (m_oscAEngine.value() == static_cast<int>(WaveForgeOscEngine::Granular))
+	{
+		loadGranularFile(0, file);
 		return;
 	}
 	loadWavetableFile(0, file);

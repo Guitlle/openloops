@@ -19,10 +19,15 @@
 #include <QDomDocument>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTest>
+
+#include <sndfile.h>
 
 #include <cmath>
 #include <cstdint>
@@ -30,6 +35,7 @@
 #include <numbers>
 #include <vector>
 
+#include "AudioBuffer.h"
 #include "AudioEngine.h"
 #include "ConfigManager.h"
 #include "Effect.h"
@@ -547,10 +553,10 @@ private slots:
 
 	void factoryXpfPresetsLoadWaveForgeModulatorsMidiFxAndAudioFx()
 	{
-		// Verify discovery of all 42 curated WaveForge .xpf factory presets
+		// Verify discovery of all 50 curated WaveForge .xpf factory presets (42 WT + 8 Granular)
 		const auto presets = InstrumentTrack::findPresetsForInstrument(QStringLiteral("waveforge"));
-		QVERIFY2(presets.size() >= 42,
-			qPrintable(QStringLiteral("Expected >= 42 WaveForge .xpf presets, found %1").arg(presets.size())));
+		QVERIFY2(presets.size() >= 50,
+			qPrintable(QStringLiteral("Expected >= 50 WaveForge .xpf presets, found %1").arg(presets.size())));
 
 		auto findPresetPath = [&](const QString& substr) -> QString {
 			for (const auto& pair : presets)
@@ -1529,6 +1535,390 @@ private slots:
 		delete trackGui;
 		delete track2;
 		delete track;
+	}
+
+	void granularFactorySamplesPitchAndPresetAudioPreviews()
+	{
+		// 1. Offline YIN root pitch estimation accuracy + noise fallback
+		{
+			auto makeHarmonic = [](double freqHz, double sr, int len) {
+				std::vector<SampleFrame> fr(static_cast<size_t>(len));
+				for (int i = 0; i < len; ++i)
+				{
+					const double t = static_cast<double>(i) / sr;
+					const float s = static_cast<float>(
+						0.55 * std::sin(2.0 * std::numbers::pi * freqHz * t)
+						+ 0.25 * std::sin(2.0 * std::numbers::pi * 2.0 * freqHz * t)
+						+ 0.12 * std::sin(2.0 * std::numbers::pi * 3.0 * freqHz * t));
+					fr[static_cast<size_t>(i)] = {s, s};
+				}
+				return fr;
+			};
+
+			const float est440 = WaveForgeTableBuilder::estimateGranularRootFreq(makeHarmonic(440.0, 44100.0, 8192), 44100.0);
+			QVERIFY2(std::abs(est440 - 440.0f) < 440.0f * 0.03f,
+				qPrintable(QStringLiteral("Expected ~440 Hz, got %1 Hz").arg(est440)));
+
+			const float estC3 = WaveForgeTableBuilder::estimateGranularRootFreq(makeHarmonic(130.8128, 44100.0, 16384), 44100.0);
+			QVERIFY2(std::abs(estC3 - 130.8128f) < 130.8128f * 0.03f,
+				qPrintable(QStringLiteral("Expected ~130.81 Hz, got %1 Hz").arg(estC3)));
+
+			std::vector<SampleFrame> noise(8192);
+			uint32_t rng = 0x12345678u;
+			for (auto& fr : noise)
+			{
+				rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+				const float v = (static_cast<float>(rng & 0xFFFFu) / 32768.0f - 1.0f) * 0.6f;
+				fr = {v, v};
+			}
+			const float estNoise = WaveForgeTableBuilder::estimateGranularRootFreq(noise, 44100.0);
+			QVERIFY2(std::abs(estNoise - 261.6256f) < 0.01f,
+				qPrintable(QStringLiteral("Expected C4 fallback on white noise, got %1 Hz").arg(estNoise)));
+		}
+
+		// 2. Verify all 8 factory granular presets (43..50) load cleanly and render rich musical preview phrases
+		struct NoteEventDef
+		{
+			double startSec;
+			double durSec;
+			int midiKey;
+			int vol; // 0..200 (100 = DefaultVolume)
+		};
+		struct PresetPreviewDef
+		{
+			const char* matchName;
+			const char* slug;
+			const char* title;
+			const char* engineBadge;
+			const char* samplesLabel;
+			const char* vibe;
+			const char* macros[4];
+			std::vector<NoteEventDef> notes;
+		};
+
+		const std::vector<PresetPreviewDef> defs = {
+			{
+				"43 Celestial Bell Shimmer", "43_celestial_bell_shimmer", "43 Celestial Bell Shimmer",
+				"WT + GRN (Shimmer)", "Analog WT · bell_choir01",
+				"Warm analog bed haloed by floating +12 st choir bell grains (Sigur Rós / Pigments shimmer).",
+				{"SHIMMER", "CLOUD", "BLOOM", "SPRAY"},
+				{
+					{0.05, 2.55, 60, 95}, {0.08, 2.52, 64, 90}, {0.11, 2.49, 67, 88}, {0.14, 2.46, 71, 86}, {0.18, 2.42, 74, 84},
+					{2.65, 2.45, 57, 96}, {2.68, 2.42, 64, 90}, {2.71, 2.39, 67, 88}, {2.74, 2.36, 71, 86}, {2.78, 2.32, 72, 84}
+				}
+			},
+			{
+				"44 Frozen Cello Cathedral", "44_frozen_cello_cathedral", "44 Frozen Cello Cathedral",
+				"GRN (Freeze) + GRN (SubCloud)", "cello01 · church_organ01",
+				"Breathless bowed cello frozen mid-stroke over a cavernous -12 st pipe organ sub-cloud.",
+				{"BOW POS", "ORGAN SUB", "DARKNESS", "SPRAY"},
+				{
+					{0.05, 2.60, 50, 102}, {0.10, 2.55, 57, 94}, {0.20, 2.45, 65, 88},
+					{2.70, 2.45, 46, 102}, {2.75, 2.40, 53, 94}, {2.82, 2.33, 62, 88}, {3.15, 2.00, 69, 82}
+				}
+			},
+			{
+				"45 Breathed Acoustic Strings", "45_breathed_acoustic_strings", "45 Breathed Acoustic Strings",
+				"GRN (Smooth) + GRN (Air)", "violin_fingered01 · breath01",
+				"Fragile lo-fi chamber strings wrapped in an intimate human-breath halo (LABS / Bon Iver feel).",
+				{"AIR", "WARBLE", "FRAGILE", "SWELL"},
+				{
+					{0.05, 1.75, 53, 96}, {0.08, 1.72, 60, 90}, {0.11, 1.69, 64, 88}, {0.14, 1.66, 69, 84},
+					{1.85, 1.70, 52, 96}, {1.88, 1.67, 59, 90}, {1.91, 1.64, 62, 88}, {1.94, 1.61, 67, 84},
+					{3.60, 1.55, 57, 98}, {3.63, 1.52, 60, 92}, {3.66, 1.49, 64, 88}, {3.69, 1.46, 71, 84}
+				}
+			},
+			{
+				"46 Wind Chime Glass Cloud", "46_wind_chime_glass_cloud", "46 Wind Chime Glass Cloud",
+				"WT (FM/Bell) + GRN (Chaos)", "FM/Bell WT · wind_chimes01",
+				"Crystalline mallet pluck attack blooming into a scattered stereo rainstorm of wind chimes.",
+				{"RAIN", "SCATTER", "SPARKLE", "GLOW"},
+				{
+					{0.05, 2.2, 67, 96}, {0.32, 2.0, 69, 92}, {0.58, 2.0, 74, 92}, {0.86, 2.0, 76, 90}, {1.18, 2.1, 83, 86},
+					{2.45, 2.4, 64, 94}, {2.72, 2.2, 71, 90}, {3.00, 2.1, 74, 88}, {3.32, 1.9, 79, 86}
+				}
+			},
+			{
+				"47 Reverse Guitar Tape Clouds", "47_reverse_guitar_tape_clouds", "47 Reverse Guitar Tape Clouds",
+				"GRN (Reverse) + GRN (Smooth)", "steel_guitar01 · e_piano_accord01",
+				"Backwards-swelling guitar clouds floating over warm electric piano chords (Mood / NightSky pedal vibe).",
+				{"REV SWELL", "DRIFT", "TAPE", "WASH"},
+				{
+					{0.05, 2.55, 51, 96}, {0.14, 2.46, 58, 92}, {0.23, 2.37, 62, 88}, {0.32, 2.28, 67, 86},
+					{2.65, 2.45, 48, 98}, {2.74, 2.36, 55, 92}, {2.83, 2.27, 58, 88}, {2.92, 2.18, 62, 86}
+				}
+			},
+			{
+				"48 Granular FM Neuro Monster", "48_granular_fm_neuro_monster", "48 Granular FM Neuro Monster",
+				"WT (FM B→A) + GRN (SubCloud)", "Digital WT · horror_bass01",
+				"Tearing mono-legato DnB/Psy bass where a granular cloud FM-modulates the wavetable carrier + clean sub.",
+				{"FM TEAR", "SCRUB", "GRIT", "WOBBLE"},
+				{
+					{0.05, 1.05, 41, 112}, {0.95, 0.75, 44, 112}, {1.62, 0.85, 48, 112},
+					{2.48, 1.00, 41, 114}, {3.42, 0.72, 39, 112}, {4.08, 1.10, 36, 114}
+				}
+			},
+			{
+				"49 Glitch Break Scrubber", "49_glitch_break_scrubber", "49 Glitch Break Scrubber",
+				"GRN (Smooth) + GRN (Reverse)", "jungle01 · metalish_dong01",
+				"Tempo-synced Wave Seq Curve scrubbing pitched slices of a classic jungle breakbeat + reverse metal.",
+				{"SLICE", "OFFSET", "CHAOS", "FILTER"},
+				{
+					{0.05, 1.25, 60, 108}, {1.35, 1.25, 63, 108}, {2.65, 1.25, 67, 108}, {3.95, 1.20, 65, 108}
+				}
+			},
+			{
+				"50 Dusty Baroque Glitch Harp", "50_dusty_baroque_glitch_harp", "50 Dusty Baroque Glitch Harp",
+				"GRN (Smooth) + GRN (Shimmer)", "harpsichord01 · flute01",
+				"Crisp harpsichord plucks fracturing into granular echoes under an airy +12 st flute shimmer halo.",
+				{"FRACTURE", "FLUTE", "COMB", "SPACE"},
+				{
+					{0.05, 1.1, 57, 102}, {0.32, 1.0, 64, 96}, {0.60, 1.0, 69, 98}, {0.88, 1.0, 72, 96},
+					{1.30, 0.9, 71, 96}, {1.58, 0.9, 68, 94}, {1.88, 1.0, 64, 94},
+					{2.45, 2.5, 57, 100}, {2.52, 2.43, 60, 96}, {2.59, 2.36, 64, 94}, {2.66, 2.29, 69, 92}
+				}
+			}
+		};
+
+		const auto allPresets = InstrumentTrack::findPresetsForInstrument(QStringLiteral("waveforge"));
+		auto findPresetPath = [&](const char* substr) -> QString {
+			const QString key = QString::fromUtf8(substr);
+			for (const auto& pair : allPresets)
+			{
+				if (pair.first.contains(key, Qt::CaseInsensitive)) { return pair.second; }
+			}
+			return QString();
+		};
+
+		const double sr = static_cast<double>(Engine::audioEngine()->outputSampleRate());
+		const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+		const double durationSec = 5.5;
+		const int totalBlocks = std::max(1, static_cast<int>(std::ceil(durationSec * sr / static_cast<double>(fpp))));
+		const QString previewDir = qEnvironmentVariable("OPENLOOPS_WF_AUDIO_PREVIEW_DIR");
+		if (!previewDir.isEmpty())
+		{
+			QDir().mkpath(previewDir);
+		}
+		QJsonArray manifest;
+
+		for (const auto& def : defs)
+		{
+			const QString path = findPresetPath(def.matchName);
+			QVERIFY2(!path.isEmpty(), qPrintable(QStringLiteral("Missing granular preset: %1").arg(def.matchName)));
+
+			auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
+			QVERIFY(track != nullptr);
+			QVERIFY2(track->loadPresetFile(path, true), qPrintable(QStringLiteral("Failed to load %1").arg(path)));
+			Instrument* inst = track->instrument();
+			QVERIFY(inst != nullptr);
+
+			QDomDocument d(QStringLiteral("wf-gran-check"));
+			QDomElement parent = d.createElement(QStringLiteral("instrument"));
+			const QDomElement savedEl = inst->saveState(d, parent);
+			auto readAttr = [](const QDomElement& el, const QString& name) -> QString {
+				if (el.hasAttribute(name)) { return el.attribute(name); }
+				const QDomElement ch = el.firstChildElement(name);
+				return (!ch.isNull() && ch.hasAttribute(QStringLiteral("value"))) ? ch.attribute(QStringLiteral("value")) : QString();
+			};
+			const bool hasGranA = (readAttr(savedEl, QStringLiteral("osc_a_engine")) == QStringLiteral("1"))
+				&& !savedEl.attribute(QStringLiteral("granular_path_a")).isEmpty();
+			const bool hasGranB = (readAttr(savedEl, QStringLiteral("osc_b_engine")) == QStringLiteral("1"))
+				&& !savedEl.attribute(QStringLiteral("granular_path_b")).isEmpty();
+			QVERIFY2(hasGranA || hasGranB,
+				qPrintable(QStringLiteral("Preset '%1' has no active granular factory sample").arg(def.title)));
+
+			struct ActiveHandle
+			{
+				NotePlayHandle* h = nullptr;
+				int offBlock = 0;
+			};
+			std::vector<ActiveHandle> active;
+			std::vector<SampleFrame> blockBuf(static_cast<size_t>(fpp));
+			std::vector<SampleFrame> rendered;
+			rendered.reserve(static_cast<size_t>(totalBlocks * fpp));
+
+			AudioBuffer ab(fpp, 2);
+			ab.allocateInterleavedBuffer();
+			EffectChain* fx = track->audioBusHandle()->effects();
+
+			for (int blk = 0; blk < totalBlocks; ++blk)
+			{
+				const double tStart = static_cast<double>(blk * fpp) / sr;
+				const double tEnd = static_cast<double>((blk + 1) * fpp) / sr;
+
+				for (const auto& ne : def.notes)
+				{
+					if (ne.startSec >= tStart && ne.startSec < tEnd)
+					{
+						Note n(TimePos(192), TimePos(0), ne.midiKey, ne.vol, DefaultPanning);
+						const int durFrames = std::max<int>(fpp, static_cast<int>(ne.durSec * sr));
+						auto* nph = NotePlayHandleManager::acquire(track, 0, durFrames, n);
+						inst->playNote(nph, blockBuf.data());
+						active.push_back({nph, blk + std::max(1, static_cast<int>(ne.durSec * sr / static_cast<double>(fpp)))});
+					}
+				}
+
+				for (auto it = active.begin(); it != active.end();)
+				{
+					if (blk >= it->offBlock)
+					{
+						inst->deleteNotePluginData(it->h);
+						NotePlayHandleManager::release(it->h);
+						it = active.erase(it);
+					}
+					else
+					{
+						++it;
+					}
+				}
+
+				std::fill(blockBuf.begin(), blockBuf.end(), SampleFrame{0.0f, 0.0f});
+				inst->play(blockBuf.data());
+
+				if (fx && fx->isEnabled() && !fx->effects().empty())
+				{
+					auto sf = ab.interleavedBuffer().asSampleFrames();
+					for (f_cnt_t i = 0; i < fpp; ++i)
+					{
+						sf[i] = blockBuf[static_cast<size_t>(i)];
+					}
+					toPlanar(ab.interleavedBuffer(), ab.groupBuffers(0));
+					ab.updateAllSilenceFlags();
+					fx->processAudioBuffer(ab);
+					const auto grp = ab.groupBuffers(0);
+					for (f_cnt_t i = 0; i < fpp; ++i)
+					{
+						blockBuf[static_cast<size_t>(i)] = SampleFrame{grp.buffer(0)[i], grp.buffer(1)[i]};
+					}
+				}
+
+				for (const auto& fr : blockBuf)
+				{
+					QVERIFY(std::isfinite(fr[0]) && std::isfinite(fr[1]));
+					rendered.push_back(fr);
+				}
+			}
+
+			for (auto& ah : active)
+			{
+				inst->deleteNotePluginData(ah.h);
+				NotePlayHandleManager::release(ah.h);
+			}
+			active.clear();
+
+			const double rawRms = rmsOf(rendered, 0);
+			QVERIFY2(rawRms > 0.015,
+				qPrintable(QStringLiteral("Preset '%1' rendered too quietly (RMS=%2)").arg(def.title).arg(rawRms)));
+
+			if (!previewDir.isEmpty())
+			{
+				// Smooth 250 ms cosine fade-out + normalize peak to -1.0 dBFS (0.89f)
+				const size_t nFrames = rendered.size();
+				const size_t fadeLen = std::min<size_t>(nFrames, static_cast<size_t>(sr * 0.25));
+				for (size_t i = 0; i < fadeLen; ++i)
+				{
+					const float g = static_cast<float>(0.5 * (1.0 + std::cos(std::numbers::pi * static_cast<double>(i) / static_cast<double>(fadeLen))));
+					rendered[nFrames - fadeLen + i][0] *= g;
+					rendered[nFrames - fadeLen + i][1] *= g;
+				}
+				float peak = 0.0f;
+				for (const auto& fr : rendered)
+				{
+					peak = std::max(peak, std::max(std::abs(fr[0]), std::abs(fr[1])));
+				}
+				if (peak > 1e-5f)
+				{
+					const float norm = 0.89f / peak;
+					for (auto& fr : rendered)
+					{
+						fr[0] *= norm;
+						fr[1] *= norm;
+					}
+				}
+
+				const double normRms = rmsOf(rendered, 0);
+				const double rmsDb = (normRms > 1e-6) ? 20.0 * std::log10(normRms) : -60.0;
+
+				// Compute 96-bin peak waveform overview
+				QJsonArray peaks;
+				constexpr int kBins = 96;
+				const size_t binSize = std::max<size_t>(1, nFrames / kBins);
+				for (int b = 0; b < kBins; ++b)
+				{
+					const size_t s0 = static_cast<size_t>(b) * binSize;
+					const size_t s1 = std::min<size_t>(nFrames, s0 + binSize);
+					float bp = 0.0f;
+					for (size_t i = s0; i < s1; ++i)
+					{
+						bp = std::max(bp, std::max(std::abs(rendered[i][0]), std::abs(rendered[i][1])));
+					}
+					peaks.append(std::round(bp * 1000.0) / 1000.0);
+				}
+
+				std::vector<float> interleaved(nFrames * 2);
+				for (size_t i = 0; i < nFrames; ++i)
+				{
+					interleaved[i * 2] = rendered[i][0];
+					interleaved[i * 2 + 1] = rendered[i][1];
+				}
+
+				// Encode MP3 via libsndfile (fallback to OGG/Vorbis if needed)
+				QString ext = QStringLiteral(".mp3");
+				QString mime = QStringLiteral("audio/mpeg");
+				QString outPath = previewDir + QLatin1Char('/') + QString::fromUtf8(def.slug) + ext;
+
+				SF_INFO info{};
+				info.samplerate = static_cast<int>(std::lround(sr));
+				info.channels = 2;
+				info.format = SF_FORMAT_MPEG | SF_FORMAT_MPEG_LAYER_III;
+				SNDFILE* sf = sf_open(outPath.toUtf8().constData(), SFM_WRITE, &info);
+				if (sf)
+				{
+					double quality = 0.6;
+					sf_command(sf, SFC_SET_COMPRESSION_LEVEL, &quality, sizeof(quality));
+				}
+				else
+				{
+					ext = QStringLiteral(".ogg");
+					mime = QStringLiteral("audio/ogg");
+					outPath = previewDir + QLatin1Char('/') + QString::fromUtf8(def.slug) + ext;
+					info = {};
+					info.samplerate = static_cast<int>(std::lround(sr));
+					info.channels = 2;
+					info.format = SF_FORMAT_OGG | SF_FORMAT_VORBIS;
+					sf = sf_open(outPath.toUtf8().constData(), SFM_WRITE, &info);
+				}
+				QVERIFY2(sf != nullptr, qPrintable(QStringLiteral("Failed to encode preview: %1").arg(outPath)));
+				const sf_count_t written = sf_writef_float(sf, interleaved.data(), static_cast<sf_count_t>(nFrames));
+				sf_close(sf);
+				QCOMPARE(written, static_cast<sf_count_t>(nFrames));
+
+				QJsonArray macroArr;
+				for (int m = 0; m < 4; ++m) { macroArr.append(QString::fromUtf8(def.macros[m])); }
+				QJsonObject obj;
+				obj[QStringLiteral("slug")] = QString::fromUtf8(def.slug);
+				obj[QStringLiteral("title")] = QString::fromUtf8(def.title);
+				obj[QStringLiteral("file")] = QString::fromUtf8(def.slug) + ext;
+				obj[QStringLiteral("mime")] = mime;
+				obj[QStringLiteral("engine")] = QString::fromUtf8(def.engineBadge);
+				obj[QStringLiteral("samples")] = QString::fromUtf8(def.samplesLabel);
+				obj[QStringLiteral("vibe")] = QString::fromUtf8(def.vibe);
+				obj[QStringLiteral("macros")] = macroArr;
+				obj[QStringLiteral("duration")] = std::round((static_cast<double>(nFrames) / sr) * 100.0) / 100.0;
+				obj[QStringLiteral("rmsDb")] = std::round(rmsDb * 10.0) / 10.0;
+				obj[QStringLiteral("peaks")] = peaks;
+				manifest.append(obj);
+			}
+
+			delete track;
+		}
+
+		if (!previewDir.isEmpty())
+		{
+			QFile mf(previewDir + QStringLiteral("/previews.json"));
+			QVERIFY(mf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+			mf.write(QJsonDocument(manifest).toJson(QJsonDocument::Indented));
+		}
 	}
 };
 

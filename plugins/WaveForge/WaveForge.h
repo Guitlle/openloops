@@ -68,10 +68,12 @@ public:
 	// Wavetable bank, Harmonic Additive Forge, Transient Loader, Audio Forge & Scala Microtuning (GUI/main thread)
 	static QStringList factoryBankNames();
 	static QStringList bundledShapePaths();
+	static QList<QPair<QString, QStringList>> bundledGranularCategories();
 	static QStringList tuningPresetNames();
 	Q_INVOKABLE void selectFactoryBank(int oscSlot, int bankIndex);
 	Q_INVOKABLE bool loadWavetableFile(int oscSlot, const QString& filePath);
 	Q_INVOKABLE bool loadGranularFile(int oscSlot, const QString& filePath);
+	Q_INVOKABLE bool loadRandomGranularSample(int oscSlot);
 	Q_INVOKABLE void resetGranularDefault(int oscSlot);
 	Q_INVOKABLE bool loadTransientFile(const QString& filePath);
 	Q_INVOKABLE bool captureFromLiveInput(int oscSlot);

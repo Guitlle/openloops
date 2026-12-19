@@ -44,6 +44,7 @@
 #include <QWheelEvent>
 
 #include "Knob.h"
+#include "StringPairDrag.h"
 
 namespace lmms::gui
 {
@@ -246,7 +247,8 @@ void WaveForgeWaterfallWidget::mouseReleaseEvent(QMouseEvent* event)
 void WaveForgeWaterfallWidget::dragEnterEvent(QDragEnterEvent* event)
 {
 	QString path;
-	if (isSupportedAudioDrop(event->mimeData(), path))
+	if (isSupportedAudioDrop(event->mimeData(), path)
+		|| StringPairDrag::processDragEnterEvent(event, QStringLiteral("samplefile")))
 	{
 		m_dragHover = true;
 		event->acceptProposedAction();
@@ -267,7 +269,13 @@ void WaveForgeWaterfallWidget::dropEvent(QDropEvent* event)
 {
 	m_dragHover = false;
 	QString path;
-	if (m_inst && isSupportedAudioDrop(event->mimeData(), path))
+	bool accepted = isSupportedAudioDrop(event->mimeData(), path);
+	if (!accepted && StringPairDrag::decodeKey(event) == QLatin1String("samplefile"))
+	{
+		path = StringPairDrag::decodeValue(event);
+		accepted = !path.isEmpty();
+	}
+	if (m_inst && accepted)
 	{
 		if (isGranular()) { m_inst->loadGranularFile(m_oscSlot, path); }
 		else { m_inst->loadWavetableFile(m_oscSlot, path); }
@@ -1733,25 +1741,12 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		granLoadBtn->setStyleSheet(QStringLiteral(
 			"QPushButton { padding: 0px 4px; font-size: 9px; text-align: left; }"));
 		granLoadBtn->setContextMenuPolicy(Qt::CustomContextMenu);
-		granLoadBtn->setToolTip(tr("Click to load a granular sample (.wav/.flac/.ogg/.mp3) · Right-click to reset to Built-in Pad"));
-		connect(granLoadBtn, &QPushButton::clicked, this, [this, slot]() {
-			openGranularFileDialog(slot);
+		granLoadBtn->setToolTip(tr("Click to pick a Factory Sample or load custom audio (.wav/.flac/.ogg/.mp3)"));
+		connect(granLoadBtn, &QPushButton::clicked, this, [this, slot, granLoadBtn]() {
+			openGranularSampleMenu(slot, granLoadBtn);
 		});
-		connect(granLoadBtn, &QPushButton::customContextMenuRequested, this, [this, slot, granLoadBtn](const QPoint& pos) {
-			if (!m_inst) { return; }
-			QMenu menu(this);
-			QAction* loadAct = menu.addAction(tr("Load Audio File…"));
-			QAction* resetAct = menu.addAction(tr("Reset to Built-in Pad"));
-			QAction* chosen = menu.exec(granLoadBtn->mapToGlobal(pos));
-			if (chosen == loadAct)
-			{
-				openGranularFileDialog(slot);
-			}
-			else if (chosen == resetAct)
-			{
-				m_inst->resetGranularDefault(slot);
-				syncFromModels();
-			}
+		connect(granLoadBtn, &QPushButton::customContextMenuRequested, this, [this, slot, granLoadBtn](const QPoint&) {
+			openGranularSampleMenu(slot, granLoadBtn);
 		});
 		granLoadBtn->setVisible(false);
 		topRow->addWidget(granLoadBtn, 1);
@@ -2789,6 +2784,66 @@ void WaveForgeView::openBundledShapesMenu(int oscSlot, QWidget* anchor)
 			});
 		}
 	}
+	menu.exec(anchor->mapToGlobal(QPoint(0, anchor->height())));
+}
+
+void WaveForgeView::openGranularSampleMenu(int oscSlot, QWidget* anchor)
+{
+	if (!m_inst || !anchor) { return; }
+	QMenu menu(this);
+
+	QAction* browseAct = menu.addAction(tr("Browse Custom Audio…"));
+	connect(browseAct, &QAction::triggered, this, [this, oscSlot]() { openGranularFileDialog(oscSlot); });
+
+	QAction* randAct = menu.addAction(tr("Random Factory Sample"));
+	connect(randAct, &QAction::triggered, this, [this, oscSlot]() {
+		if (m_inst)
+		{
+			m_inst->loadRandomGranularSample(oscSlot);
+			syncFromModels();
+		}
+	});
+
+	QAction* resetAct = menu.addAction(tr("Reset to Built-in Pad"));
+	connect(resetAct, &QAction::triggered, this, [this, oscSlot]() {
+		if (m_inst)
+		{
+			m_inst->resetGranularDefault(oscSlot);
+			syncFromModels();
+		}
+	});
+
+	menu.addSeparator();
+
+	const auto categories = WaveForgeInstrument::bundledGranularCategories();
+	if (categories.isEmpty())
+	{
+		QAction* none = menu.addAction(tr("(No factory samples found)"));
+		none->setEnabled(false);
+	}
+	else
+	{
+		for (const auto& cat : categories)
+		{
+			QMenu* sub = menu.addMenu(cat.first);
+			for (const QString& absPath : cat.second)
+			{
+				const QFileInfo fi(absPath);
+				const QString portable = QStringLiteral("factorysample:%1/%2")
+					.arg(fi.dir().dirName(), fi.fileName());
+				QAction* act = sub->addAction(fi.completeBaseName());
+				connect(act, &QAction::triggered, this, [this, oscSlot, portable, absPath]() {
+					if (!m_inst) { return; }
+					if (!m_inst->loadGranularFile(oscSlot, portable))
+					{
+						m_inst->loadGranularFile(oscSlot, absPath);
+					}
+					syncFromModels();
+				});
+			}
+		}
+	}
+
 	menu.exec(anchor->mapToGlobal(QPoint(0, anchor->height())));
 }
 

@@ -682,6 +682,117 @@ public:
 		out.rebuildOverview();
 	}
 
+	// Offline (non-RT) YIN fundamental pitch estimator for loaded granular samples.
+	// Falls back to C4 (261.6256 Hz) for unpitched FX, noise, breath, chimes, or percussion loops.
+	static float estimateGranularRootFreq(const std::vector<SampleFrame>& frames, double sampleRate)
+	{
+		constexpr float kFallbackHz = 261.6256f; // C4
+		if (frames.size() < 1024 || !std::isfinite(sampleRate) || sampleRate < 8000.0)
+		{
+			return kFallbackHz;
+		}
+
+		// Locate the loudest 1024-frame segment within the first 1.5 s
+		const size_t searchLimit = std::min<size_t>(frames.size(), static_cast<size_t>(sampleRate * 1.5));
+		constexpr size_t kBlockLen = 1024;
+		constexpr size_t kHop = 512;
+		size_t bestStart = 0;
+		double bestRmsSq = -1.0;
+		for (size_t s = 0; s + kBlockLen <= searchLimit; s += kHop)
+		{
+			double sumSq = 0.0;
+			for (size_t i = 0; i < kBlockLen; ++i)
+			{
+				const float m = 0.5f * (frames[s + i][0] + frames[s + i][1]);
+				sumSq += static_cast<double>(m) * m;
+			}
+			if (sumSq > bestRmsSq)
+			{
+				bestRmsSq = sumSq;
+				bestStart = s;
+			}
+		}
+
+		const size_t winLen = std::min<size_t>(4096, frames.size() - bestStart);
+		if (winLen < 512) { return kFallbackHz; }
+
+		std::vector<float> win(winLen);
+		float peak = 0.0f;
+		double mean = 0.0;
+		for (size_t i = 0; i < winLen; ++i)
+		{
+			const float m = 0.5f * (frames[bestStart + i][0] + frames[bestStart + i][1]);
+			const float clean = std::isfinite(m) ? m : 0.0f;
+			win[i] = clean;
+			mean += static_cast<double>(clean);
+			peak = std::max(peak, std::abs(clean));
+		}
+		if (peak < 0.01f) { return kFallbackHz; }
+
+		const float meanF = static_cast<float>(mean / static_cast<double>(winLen));
+		for (float& s : win) { s -= meanF; }
+
+		const int tauMin = std::max(16, static_cast<int>(sampleRate / 1100.0));
+		const int tauMax = std::min(static_cast<int>(winLen / 2), static_cast<int>(sampleRate / 65.0));
+		if (tauMax <= tauMin + 2) { return kFallbackHz; }
+
+		const size_t W = std::min<size_t>(2048, winLen - static_cast<size_t>(tauMax));
+		if (W < 64) { return kFallbackHz; }
+
+		std::vector<float> cmndf(static_cast<size_t>(tauMax + 1), 1.0f);
+		double runningSum = 0.0;
+		for (int tau = 1; tau <= tauMax; ++tau)
+		{
+			double diffSum = 0.0;
+			const size_t tIdx = static_cast<size_t>(tau);
+			for (size_t i = 0; i < W; ++i)
+			{
+				const float d = win[i] - win[i + tIdx];
+				diffSum += static_cast<double>(d) * d;
+			}
+			runningSum += diffSum;
+			cmndf[tIdx] = (runningSum > 1e-12)
+				? static_cast<float>((diffSum * static_cast<double>(tau)) / runningSum)
+				: 1.0f;
+		}
+
+		// Find first dip below YIN threshold (0.15) and descend to its local minimum
+		int bestTau = -1;
+		for (int tau = tauMin; tau < tauMax; ++tau)
+		{
+			if (cmndf[static_cast<size_t>(tau)] < 0.15f)
+			{
+				while (tau + 1 < tauMax && cmndf[static_cast<size_t>(tau + 1)] < cmndf[static_cast<size_t>(tau)])
+				{
+					++tau;
+				}
+				bestTau = tau;
+				break;
+			}
+		}
+		if (bestTau < tauMin || bestTau >= tauMax) { return kFallbackHz; }
+
+		// Parabolic interpolation around bestTau
+		double refinedTau = static_cast<double>(bestTau);
+		if (bestTau > 1 && bestTau < tauMax)
+		{
+			const double s0 = cmndf[static_cast<size_t>(bestTau - 1)];
+			const double s1 = cmndf[static_cast<size_t>(bestTau)];
+			const double s2 = cmndf[static_cast<size_t>(bestTau + 1)];
+			const double denom = 2.0 * (2.0 * s1 - s2 - s0);
+			if (std::abs(denom) > 1e-9)
+			{
+				const double delta = std::clamp((s2 - s0) / denom, -0.5, 0.5);
+				refinedTau += delta;
+			}
+		}
+		if (refinedTau <= 0.0 || !std::isfinite(refinedTau)) { return kFallbackHz; }
+
+		const float hz = static_cast<float>(sampleRate / refinedTau);
+		if (!std::isfinite(hz) || hz < 65.0f || hz > 1100.0f) { return kFallbackHz; }
+		return hz;
+	}
+
 private:
 	static void fft(float* re, float* im, int n, bool inverse) noexcept
 	{
