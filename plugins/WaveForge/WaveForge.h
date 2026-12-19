@@ -71,6 +71,8 @@ public:
 	static QStringList tuningPresetNames();
 	Q_INVOKABLE void selectFactoryBank(int oscSlot, int bankIndex);
 	Q_INVOKABLE bool loadWavetableFile(int oscSlot, const QString& filePath);
+	Q_INVOKABLE bool loadGranularFile(int oscSlot, const QString& filePath);
+	Q_INVOKABLE void resetGranularDefault(int oscSlot);
 	Q_INVOKABLE bool loadTransientFile(const QString& filePath);
 	Q_INVOKABLE bool captureFromLiveInput(int oscSlot);
 	Q_INVOKABLE bool loadScalaFile(const QString& filePath);
@@ -84,6 +86,8 @@ public:
 	}
 	QString customLabel(int oscSlot) const { return (oscSlot == 0) ? m_customLabelA : m_customLabelB; }
 	QString customPath(int oscSlot) const { return (oscSlot == 0) ? m_customPathA : m_customPathB; }
+	QString granularLabel(int oscSlot) const { return (oscSlot == 0) ? m_granLabelA : m_granLabelB; }
+	QString granularPath(int oscSlot) const { return (oscSlot == 0) ? m_granPathA : m_granPathB; }
 	QString transientLabel() const { return m_transientLabel; }
 	QString customScalaName() const { return m_customSclName; }
 	QString customScalaDesc() const { return m_customSclDesc; }
@@ -96,6 +100,12 @@ public:
 		return (oscSlot == 0)
 			? m_activeBankA.load(std::memory_order_acquire)
 			: m_activeBankB.load(std::memory_order_acquire);
+	}
+	const WaveForgeGranularSample* activeGranular(int oscSlot) const noexcept
+	{
+		return (oscSlot == 0)
+			? m_activeGranularA.load(std::memory_order_acquire)
+			: m_activeGranularB.load(std::memory_order_acquire);
 	}
 	const WaveForgeTuningTable* activeTuning() const noexcept
 	{
@@ -120,6 +130,8 @@ public:
 	WaveForgeDsp& dsp() noexcept { return m_dsp; }
 
 	// Parameter model accessors (all automatable & ModulatorRack-targetable)
+	IntModel& oscAEngineModel() { return m_oscAEngine; }
+	IntModel& oscAGranModeModel() { return m_oscAGranMode; }
 	IntModel& oscABankModel() { return m_oscABank; }
 	FloatModel& oscAPosModel() { return m_oscAPos; }
 	IntModel& oscAWarpModeModel() { return m_oscAWarpMode; }
@@ -134,6 +146,8 @@ public:
 	BoolModel& oscABypassFilterModel() { return m_oscABypassFilter; }
 	FloatModel& oscALevelModel() { return m_oscALevel; }
 
+	IntModel& oscBEngineModel() { return m_oscBEngine; }
+	IntModel& oscBGranModeModel() { return m_oscBGranMode; }
 	IntModel& oscBBankModel() { return m_oscBBank; }
 	FloatModel& oscBPosModel() { return m_oscBPos; }
 	IntModel& oscBWarpModeModel() { return m_oscBWarpMode; }
@@ -253,14 +267,19 @@ private:
 	static constexpr size_t kMicRingSize = 16384;
 
 	static const std::array<WaveForgeWavetableBank, kFactoryBankCount>& factoryBanks();
+	static const std::shared_ptr<WaveForgeGranularSample>& defaultGranularSample();
 	void pushEvent(const NoteEvent& ev) noexcept;
 	void applyCustomBank(int oscSlot, std::shared_ptr<WaveForgeWavetableBank> bank,
+		const QString& label, const QString& storedPath);
+	void publishGranularSample(int oscSlot, std::shared_ptr<WaveForgeGranularSample> sample,
 		const QString& label, const QString& storedPath);
 	void refreshBankPointer(int oscSlot);
 	void refreshTuningTable();
 	float resolveNoteFrequency(NotePlayHandle* n) const noexcept;
 
 	// OSC A models
+	IntModel m_oscAEngine;
+	IntModel m_oscAGranMode;
 	IntModel m_oscABank;
 	FloatModel m_oscAPos;
 	IntModel m_oscAWarpMode;
@@ -276,6 +295,8 @@ private:
 	FloatModel m_oscALevel;
 
 	// OSC B models
+	IntModel m_oscBEngine;
+	IntModel m_oscBGranMode;
 	IntModel m_oscBBank;
 	FloatModel m_oscBPos;
 	IntModel m_oscBWarpMode;
@@ -370,11 +391,15 @@ private:
 	// Lock-free wavetable, transient, microtuning & wave-seq curve pointers + lifetime retention
 	std::atomic<const WaveForgeWavetableBank*> m_activeBankA{nullptr};
 	std::atomic<const WaveForgeWavetableBank*> m_activeBankB{nullptr};
+	std::atomic<const WaveForgeGranularSample*> m_activeGranularA{nullptr};
+	std::atomic<const WaveForgeGranularSample*> m_activeGranularB{nullptr};
 	std::atomic<const WaveForgeTransientSample*> m_activeTransient{nullptr};
 	std::atomic<const WaveForgeTuningTable*> m_activeTuning{nullptr};
 	std::atomic<const WaveForgeSeqCurve*> m_activeSeqCurve{nullptr};
 	std::shared_ptr<WaveForgeWavetableBank> m_customBankA;
 	std::shared_ptr<WaveForgeWavetableBank> m_customBankB;
+	std::shared_ptr<WaveForgeGranularSample> m_granularA;
+	std::shared_ptr<WaveForgeGranularSample> m_granularB;
 	std::shared_ptr<WaveForgeTransientSample> m_customTransient;
 	std::shared_ptr<WaveForgeTuningTable> m_currentTuning;
 	std::shared_ptr<WaveForgeSeqCurve> m_seqCurve;
@@ -382,6 +407,10 @@ private:
 	QString m_customLabelB;
 	QString m_customPathA;
 	QString m_customPathB;
+	QString m_granLabelA;
+	QString m_granLabelB;
+	QString m_granPathA;
+	QString m_granPathB;
 	QString m_transientLabel;
 	QString m_transientPath;
 	QString m_customSclText;
@@ -393,6 +422,7 @@ private:
 	bool m_hasCustomHarmonicsB = false;
 	QMutex m_retainMutex;
 	std::vector<RetiredItem<WaveForgeWavetableBank>> m_retiredBanks;
+	std::vector<RetiredItem<WaveForgeGranularSample>> m_retiredGranulars;
 	std::vector<RetiredItem<WaveForgeTransientSample>> m_retiredTransients;
 	std::vector<RetiredItem<WaveForgeTuningTable>> m_retiredTunings;
 	std::vector<RetiredItem<WaveForgeSeqCurve>> m_retiredSeqCurves;

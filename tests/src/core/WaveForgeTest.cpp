@@ -17,12 +17,15 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QDomDocument>
+#include <QFile>
 #include <QFileInfo>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QTemporaryDir>
 #include <QTest>
 
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <numbers>
 #include <vector>
@@ -37,6 +40,8 @@
 #include "InstrumentTrack.h"
 #include "MidiFx.h"
 #include "ModulatorRack.h"
+#include "NotePlayHandle.h"
+#include "PathUtil.h"
 #include "PluginFactory.h"
 #include "PluginView.h"
 #include "Song.h"
@@ -1105,6 +1110,425 @@ private slots:
 			delete track2;
 			delete track;
 		}
+	}
+
+	void dualEngineGranularSynthDspAndPersistence()
+	{
+		// 1. Default granular pad builder check
+		auto defaultSample = std::make_unique<WaveForgeGranularSample>();
+		WaveForgeTableBuilder::buildDefaultGranularSample(*defaultSample, 44100.0);
+		QVERIFY(defaultSample->frames.size() >= 44100);
+		QCOMPARE(defaultSample->sampleRate, 44100.0);
+		bool hasNonZeroOverview = false;
+		for (float p : defaultSample->peakOverview)
+		{
+			QVERIFY(std::isfinite(p));
+			if (p > 0.05f) { hasNonZeroOverview = true; }
+		}
+		QVERIFY(hasNonZeroOverview);
+
+		// Helper for spectral brightness (mean |dx/dn|)
+		auto meanSlope = [](const std::vector<SampleFrame>& buf, int start) {
+			double sum = 0.0;
+			int count = 0;
+			for (size_t i = static_cast<size_t>(std::max(1, start)); i < buf.size(); ++i)
+			{
+				sum += std::abs(static_cast<double>(buf[i][0]) - static_cast<double>(buf[i - 1][0]));
+				++count;
+			}
+			return count > 0 ? sum / static_cast<double>(count) : 0.0;
+		};
+
+		// 2. All 6 granular modes produce finite, audible output & publish active grain vis data
+		auto bankA = std::make_unique<WaveForgeWavetableBank>();
+		auto bankB = std::make_unique<WaveForgeWavetableBank>();
+		WaveForgeTableBuilder::buildFactoryBank(0, *bankA);
+		WaveForgeTableBuilder::buildFactoryBank(1, *bankB);
+
+		for (int m = 0; m < 6; ++m)
+		{
+			WaveForgeDsp dsp;
+			WaveForgeDsp::Params p;
+			p.bankA = bankA.get();
+			p.bankB = bankB.get();
+			p.granularA = defaultSample.get();
+			p.granularB = defaultSample.get();
+			p.oscAEngine = WaveForgeOscEngine::Granular;
+			p.oscAGranMode = static_cast<WaveForgeGranularMode>(m);
+			p.oscAPos = 0.45f;
+			p.oscAWarpAmt = 0.45f;
+			p.oscAUnison = 5;
+			p.oscADetune = 0.25f;
+			p.oscALevel = 0.85f;
+			p.oscBLevel = 0.0f;
+			p.filterCutoffHz = 12000.0f;
+			p.ampAttackSec = 0.002f;
+			p.ampSustain = 1.0f;
+
+			dsp.noteOn(10 + m, 261.6256f, 0.9f, 0.0f);
+			std::vector<SampleFrame> out(4096);
+			dsp.render(out.data(), static_cast<int>(out.size()), 44100.0, 120.0, p);
+
+			float maxPeak = 0.0f;
+			for (const auto& fr : out)
+			{
+				QVERIFY(std::isfinite(fr[0]) && std::isfinite(fr[1]));
+				maxPeak = std::max(maxPeak, std::max(std::abs(fr[0]), std::abs(fr[1])));
+			}
+			const double rms = rmsOf(out, 256);
+			QVERIFY2(rms > 0.01, qPrintable(QStringLiteral("Granular mode %1 produced too-quiet RMS %2").arg(m).arg(rms)));
+			QVERIFY2(maxPeak < 8.0f, qPrintable(QStringLiteral("Granular mode %1 peaked too high: %2").arg(m).arg(maxPeak)));
+
+			bool sawActiveGrain = false;
+			for (int g = 0; g < WaveForgeDsp::kVisGrains; ++g)
+			{
+				if (dsp.visGrainEnv(0, g) > 0.0f) { sawActiveGrain = true; break; }
+			}
+			QVERIFY2(sawActiveGrain, qPrintable(QStringLiteral("Granular mode %1 did not publish active grain telemetry").arg(m)));
+		}
+
+		// 3. Hybrid WT (OSC A with FM B->A) + GRN (OSC B) proves granular OSC B feeds bMono
+		{
+			auto renderHybrid = [&](WaveForgeWarpMode warpA) {
+				WaveForgeDsp dsp;
+				WaveForgeDsp::Params p;
+				p.bankA = bankA.get();
+				p.bankB = bankB.get();
+				p.granularB = defaultSample.get();
+				p.oscAEngine = WaveForgeOscEngine::Wavetable;
+				p.oscBEngine = WaveForgeOscEngine::Granular;
+				p.oscBGranMode = WaveForgeGranularMode::Smooth;
+				p.oscAWarpMode = warpA;
+				p.oscAWarpAmt = 0.85f;
+				p.oscALevel = 0.8f;
+				p.oscBLevel = 0.7f;
+				p.oscBWarpAmt = 0.45f;
+				p.oscBUnison = 4;
+				p.oscBPos = 0.4f;
+				p.filterCutoffHz = 16000.0f;
+				p.ampAttackSec = 0.002f;
+				p.ampSustain = 1.0f;
+				dsp.noteOn(1, 220.0f, 0.9f, 0.0f);
+				std::vector<SampleFrame> out(4096);
+				dsp.render(out.data(), static_cast<int>(out.size()), 44100.0, 120.0, p);
+				return out;
+			};
+
+			const auto outNone = renderHybrid(WaveForgeWarpMode::Off);
+			const auto outFm = renderHybrid(WaveForgeWarpMode::FmBtoA);
+			double diffSum = 0.0;
+			for (size_t i = 512; i < outNone.size(); ++i)
+			{
+				const double d = static_cast<double>(outFm[i][0]) - static_cast<double>(outNone[i][0]);
+				diffSum += d * d;
+			}
+			const double diffRms = std::sqrt(diffSum / static_cast<double>(outNone.size() - 512));
+			QVERIFY2(diffRms > 0.02, qPrintable(QStringLiteral("Granular OSC B did not modulate OSC A FM (diffRms=%1)").arg(diffRms)));
+		}
+
+		// 4. Dual GRN + GRN at 44100 Hz and 192000 Hz stability
+		for (double sr : {44100.0, 192000.0})
+		{
+			WaveForgeDsp dsp;
+			WaveForgeDsp::Params p;
+			p.bankA = bankA.get();
+			p.bankB = bankB.get();
+			p.granularA = defaultSample.get();
+			p.granularB = defaultSample.get();
+			p.oscAEngine = WaveForgeOscEngine::Granular;
+			p.oscBEngine = WaveForgeOscEngine::Granular;
+			p.oscAGranMode = WaveForgeGranularMode::Shimmer;
+			p.oscBGranMode = WaveForgeGranularMode::SubCloud;
+			p.oscAWarpAmt = 0.5f;
+			p.oscBWarpAmt = 0.6f;
+			p.oscAUnison = 6;
+			p.oscBUnison = 6;
+			p.oscADetune = 0.4f;
+			p.oscBDetune = 0.35f;
+			p.oscALevel = 0.7f;
+			p.oscBLevel = 0.7f;
+			p.filterCutoffHz = 14000.0f;
+			dsp.noteOn(1, 220.0f, 0.9f, -0.25f);
+			dsp.noteOn(2, 329.63f, 0.85f, 0.25f);
+			std::vector<SampleFrame> out(4096);
+			dsp.render(out.data(), static_cast<int>(out.size()), sr, 120.0, p);
+			float peak = 0.0f;
+			for (const auto& fr : out)
+			{
+				QVERIFY(std::isfinite(fr[0]) && std::isfinite(fr[1]));
+				peak = std::max(peak, std::max(std::abs(fr[0]), std::abs(fr[1])));
+			}
+			QVERIFY(rmsOf(out, 256) > 0.01);
+			QVERIFY(peak < 8.0f);
+		}
+
+		// 5. Position scrubbing spectral contrast on 2-zone sample (110 Hz vs 2200 Hz)
+		{
+			auto twoZone = std::make_unique<WaveForgeGranularSample>();
+			twoZone->sampleRate = 44100.0;
+			twoZone->rootFreqHz = 261.6256f;
+			const int totalFrames = 44100;
+			twoZone->frames.resize(static_cast<size_t>(totalFrames));
+			for (int i = 0; i < totalFrames; ++i)
+			{
+				const double t = static_cast<double>(i) / 44100.0;
+				const double freq = (i < totalFrames / 2) ? 110.0 : 2200.0;
+				const float s = static_cast<float>(0.8 * std::sin(2.0 * std::numbers::pi * freq * t));
+				twoZone->frames[static_cast<size_t>(i)] = {s, s};
+			}
+			twoZone->rebuildOverview();
+
+			auto renderAtPos = [&](float pos) {
+				WaveForgeDsp dsp;
+				WaveForgeDsp::Params p;
+				p.bankA = bankA.get();
+				p.bankB = bankB.get();
+				p.granularA = twoZone.get();
+				p.oscAEngine = WaveForgeOscEngine::Granular;
+				p.oscAGranMode = WaveForgeGranularMode::Smooth;
+				p.oscAPos = pos;
+				p.oscAWarpAmt = 0.4f;
+				p.oscAUnison = 3;
+				p.oscADetune = 0.0f; // zero spray
+				p.oscALevel = 0.9f;
+				p.oscBLevel = 0.0f;
+				p.filterCutoffHz = 18000.0f;
+				p.ampAttackSec = 0.002f;
+				p.ampSustain = 1.0f;
+				dsp.noteOn(1, 261.6256f, 0.9f, 0.0f);
+				std::vector<SampleFrame> out(4096);
+				dsp.render(out.data(), static_cast<int>(out.size()), 44100.0, 120.0, p);
+				return out;
+			};
+
+			const double lowSlope = meanSlope(renderAtPos(0.15f), 256);
+			const double highSlope = meanSlope(renderAtPos(0.85f), 256);
+			QVERIFY2(highSlope > 4.0 * lowSlope,
+				qPrintable(QStringLiteral("Expected >4x spectral contrast (low=%1, high=%2)").arg(lowSlope).arg(highSlope)));
+		}
+
+		// 6. loadGranularFile() + XML persistence + osc_a_engine=0 preserved even with granular_path_a
+		QTemporaryDir tmpDir;
+		QVERIFY(tmpDir.isValid());
+		const QString wavPath = tmpDir.filePath(QStringLiteral("ambient_cloud.wav"));
+		{
+			constexpr uint32_t sampleRate = 44100;
+			constexpr uint16_t channels = 2;
+			constexpr uint16_t bitsPerSample = 16;
+			constexpr uint32_t numFrames = 22050;
+			const uint32_t dataBytes = numFrames * channels * (bitsPerSample / 8);
+			const uint32_t riffSize = 36 + dataBytes;
+			const uint32_t byteRate = sampleRate * channels * (bitsPerSample / 8);
+			const uint16_t blockAlign = channels * (bitsPerSample / 8);
+
+			QFile f(wavPath);
+			QVERIFY(f.open(QIODevice::WriteOnly));
+			auto writeU32 = [&](uint32_t v) {
+				const char b[4] = {static_cast<char>(v & 0xFFu), static_cast<char>((v >> 8) & 0xFFu),
+					static_cast<char>((v >> 16) & 0xFFu), static_cast<char>((v >> 24) & 0xFFu)};
+				f.write(b, 4);
+			};
+			auto writeU16 = [&](uint16_t v) {
+				const char b[2] = {static_cast<char>(v & 0xFFu), static_cast<char>((v >> 8) & 0xFFu)};
+				f.write(b, 2);
+			};
+			f.write("RIFF", 4); writeU32(riffSize); f.write("WAVE", 4);
+			f.write("fmt ", 4); writeU32(16); writeU16(1); writeU16(channels);
+			writeU32(sampleRate); writeU32(byteRate); writeU16(blockAlign); writeU16(bitsPerSample);
+			f.write("data", 4); writeU32(dataBytes);
+			for (uint32_t i = 0; i < numFrames; ++i)
+			{
+				const double t = static_cast<double>(i) / static_cast<double>(sampleRate);
+				const double env = 0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(i) / numFrames);
+				const double sL = env * (0.55 * std::sin(2.0 * std::numbers::pi * 220.0 * t)
+					+ 0.30 * std::sin(2.0 * std::numbers::pi * 329.63 * t));
+				const double sR = env * (0.55 * std::sin(2.0 * std::numbers::pi * 220.5 * t)
+					+ 0.30 * std::sin(2.0 * std::numbers::pi * 440.0 * t));
+				writeU16(static_cast<uint16_t>(static_cast<int16_t>(std::clamp(sL, -1.0, 1.0) * 32767.0)));
+				writeU16(static_cast<uint16_t>(static_cast<int16_t>(std::clamp(sR, -1.0, 1.0) * 32767.0)));
+			}
+		}
+
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
+		QVERIFY(track != nullptr);
+		Instrument* inst = track->loadInstrument(QStringLiteral("waveforge"));
+		QVERIFY(inst != nullptr);
+
+		auto saveXml = [](Instrument* i) {
+			QDomDocument d(QStringLiteral("wf-gran"));
+			QDomElement parent = d.createElement(QStringLiteral("instrument"));
+			return i->saveState(d, parent);
+		};
+		auto readAttr = [](const QDomElement& el, const QString& name) -> QString {
+			if (el.hasAttribute(name)) { return el.attribute(name); }
+			const QDomElement ch = el.firstChildElement(name);
+			return (!ch.isNull() && ch.hasAttribute(QStringLiteral("value")))
+				? ch.attribute(QStringLiteral("value"))
+				: QString();
+		};
+
+		bool loadOk = false;
+		QVERIFY(QMetaObject::invokeMethod(inst, "loadGranularFile",
+			Q_RETURN_ARG(bool, loadOk), Q_ARG(int, 0), Q_ARG(QString, wavPath)));
+		QVERIFY(loadOk);
+
+		const QDomElement savedEl = saveXml(inst);
+		QCOMPARE(readAttr(savedEl, QStringLiteral("osc_a_engine")), QStringLiteral("1"));
+		const QString savedGranPathA = savedEl.attribute(QStringLiteral("granular_path_a"));
+		QCOMPARE(PathUtil::toAbsolute(savedGranPathA), QFileInfo(wavPath).absoluteFilePath());
+
+		auto* track2 = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
+		QVERIFY(track2 != nullptr);
+		Instrument* inst2 = track2->loadInstrument(QStringLiteral("waveforge"));
+		QVERIFY(inst2 != nullptr);
+		inst2->restoreState(savedEl);
+		const QDomElement reloadedEl = saveXml(inst2);
+		QCOMPARE(readAttr(reloadedEl, QStringLiteral("osc_a_engine")), QStringLiteral("1"));
+		QCOMPARE(reloadedEl.attribute(QStringLiteral("granular_path_a")), savedGranPathA);
+
+		// Verify saved osc_a_engine="0" is NEVER overridden even when granular_path_a is present
+		QDomDocument dWt(QStringLiteral("wf-gran-wt"));
+		QDomElement pWt = dWt.createElement(QStringLiteral("instrument"));
+		QDomElement wtEl = inst2->saveState(dWt, pWt);
+		wtEl.setAttribute(QStringLiteral("osc_a_engine"), QStringLiteral("0"));
+		QDomElement childEng = wtEl.firstChildElement(QStringLiteral("osc_a_engine"));
+		if (!childEng.isNull()) { childEng.setAttribute(QStringLiteral("value"), QStringLiteral("0")); }
+		inst2->restoreState(wtEl);
+		const QDomElement wtReloaded = saveXml(inst2);
+		QCOMPARE(readAttr(wtReloaded, QStringLiteral("osc_a_engine")), QStringLiteral("0"));
+		QCOMPARE(wtReloaded.attribute(QStringLiteral("granular_path_a")), savedGranPathA);
+
+		// 7. Interactive Qt 6 GUI verification & screenshot capture
+		auto* trackGui = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
+		QVERIFY(trackGui != nullptr);
+		Instrument* instGui = trackGui->loadInstrument(QStringLiteral("waveforge"));
+		QVERIFY(instGui != nullptr);
+		{
+			std::unique_ptr<gui::PluginView> view(instGui->createView(nullptr));
+			QVERIFY(view != nullptr);
+			view->show();
+			QApplication::processEvents();
+
+			QList<QPushButton*> engBtns;
+			for (auto* btn : view->findChildren<QPushButton*>())
+			{
+				if (btn->isCheckable() && btn->text() == QStringLiteral("WT"))
+				{
+					engBtns.append(btn);
+				}
+			}
+			QCOMPARE(engBtns.size(), 2);
+			std::sort(engBtns.begin(), engBtns.end(), [&](QPushButton* a, QPushButton* b) {
+				return a->mapTo(view.get(), QPoint(0, 0)).x() < b->mapTo(view.get(), QPoint(0, 0)).x();
+			});
+			QPushButton* engABtn = engBtns[0];
+			QPushButton* engBBtn = engBtns[1];
+
+			QList<QWidget*> waterfalls;
+			for (auto* w : view->findChildren<QWidget*>())
+			{
+				if (w->metaObject()->className() == QByteArray("lmms::gui::WaveForgeWaterfallWidget"))
+				{
+					waterfalls.append(w);
+				}
+			}
+			QCOMPARE(waterfalls.size(), 2);
+			std::sort(waterfalls.begin(), waterfalls.end(), [&](QWidget* a, QWidget* b) {
+				return a->mapTo(view.get(), QPoint(0, 0)).x() < b->mapTo(view.get(), QPoint(0, 0)).x();
+			});
+			QWidget* wfA = waterfalls[0];
+			QWidget* wfB = waterfalls[1];
+
+			auto hasAccessibleKnob = [&](const QString& label) {
+				for (auto* w : view->findChildren<QWidget*>())
+				{
+					if (w->accessibleName() == label) { return true; }
+				}
+				return false;
+			};
+
+			// Switch OSC B -> GRN (Hybrid WT + GRN)
+			engBBtn->click();
+			QApplication::processEvents();
+			QVERIFY(engBBtn->isChecked());
+			QCOMPARE(engBBtn->text(), QStringLiteral("GRN"));
+			QVERIFY(hasAccessibleKnob(QStringLiteral("SIZE")));
+			QVERIFY(hasAccessibleKnob(QStringLiteral("DENS")));
+			QVERIFY(hasAccessibleKnob(QStringLiteral("SPRAY")));
+
+			// Play a chord so live grain clouds populate the visualizer
+			const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+			std::vector<SampleFrame> outBuf(static_cast<size_t>(fpp));
+			Note n1(TimePos(192), TimePos(0), 60, DefaultVolume, DefaultPanning);
+			Note n2(TimePos(192), TimePos(0), 64, DefaultVolume, DefaultPanning);
+			Note n3(TimePos(192), TimePos(0), 67, DefaultVolume, DefaultPanning);
+			auto* h1 = NotePlayHandleManager::acquire(trackGui, 0, fpp * 40, n1);
+			auto* h2 = NotePlayHandleManager::acquire(trackGui, 0, fpp * 40, n2);
+			auto* h3 = NotePlayHandleManager::acquire(trackGui, 0, fpp * 40, n3);
+			instGui->playNote(h1, outBuf.data());
+			instGui->playNote(h2, outBuf.data());
+			instGui->playNote(h3, outBuf.data());
+			for (int b = 0; b < 12; ++b) { instGui->play(outBuf.data()); }
+			wfB->update();
+			QApplication::processEvents();
+
+			const QString shotDir = qEnvironmentVariable("OPENLOOPS_WF_SCREENSHOT_DIR");
+			if (!shotDir.isEmpty())
+			{
+				QDir().mkpath(shotDir);
+				view->grab().save(shotDir + QStringLiteral("/waveforge_granular_wt_grn.png"));
+			}
+
+			// Switch OSC A -> GRN (Dual GRN + GRN) and load our temp WAV into OSC A
+			engABtn->click();
+			QApplication::processEvents();
+			QVERIFY(engABtn->isChecked());
+			QCOMPARE(engABtn->text(), QStringLiteral("GRN"));
+			QVERIFY(hasAccessibleKnob(QStringLiteral("JIT")));
+
+			bool guiLoadOk = false;
+			QVERIFY(QMetaObject::invokeMethod(instGui, "loadGranularFile",
+				Q_RETURN_ARG(bool, guiLoadOk), Q_ARG(int, 0), Q_ARG(QString, wavPath)));
+			QVERIFY(guiLoadOk);
+			QApplication::processEvents();
+
+			// Horizontal drag across OSC A granular waveform to scrub osc_a_pos
+			const QPointF pStart(wfA->width() * 0.20, wfA->height() * 0.50);
+			const QPointF pEnd(wfA->width() * 0.75, wfA->height() * 0.50);
+			QMouseEvent pressEv(QEvent::MouseButtonPress, pStart, wfA->mapToGlobal(pStart.toPoint()),
+				Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+			QMouseEvent moveEv(QEvent::MouseMove, pEnd, wfA->mapToGlobal(pEnd.toPoint()),
+				Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+			QMouseEvent relEv(QEvent::MouseButtonRelease, pEnd, wfA->mapToGlobal(pEnd.toPoint()),
+				Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+			QCoreApplication::sendEvent(wfA, &pressEv);
+			QCoreApplication::sendEvent(wfA, &moveEv);
+			QCoreApplication::sendEvent(wfA, &relEv);
+			QApplication::processEvents();
+
+			const double scrubbedPos = readAttr(saveXml(instGui), QStringLiteral("osc_a_pos")).toDouble();
+			QVERIFY2(scrubbedPos > 0.60,
+				qPrintable(QStringLiteral("Expected horizontal scrub to move osc_a_pos > 0.60, got %1").arg(scrubbedPos)));
+
+			for (int b = 0; b < 10; ++b) { instGui->play(outBuf.data()); }
+			wfA->update();
+			wfB->update();
+			QApplication::processEvents();
+
+			if (!shotDir.isEmpty())
+			{
+				view->grab().save(shotDir + QStringLiteral("/waveforge_granular_dual.png"));
+			}
+
+			instGui->deleteNotePluginData(h1); NotePlayHandleManager::release(h1);
+			instGui->deleteNotePluginData(h2); NotePlayHandleManager::release(h2);
+			instGui->deleteNotePluginData(h3); NotePlayHandleManager::release(h3);
+			view.reset();
+		}
+
+		delete trackGui;
+		delete track2;
+		delete track;
 	}
 };
 

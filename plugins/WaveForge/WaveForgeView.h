@@ -49,6 +49,8 @@ class WaveForgeWaterfallWidget : public QWidget
 public:
 	WaveForgeWaterfallWidget(WaveForgeInstrument* inst, int oscSlot, const QColor& accent, QWidget* parent = nullptr);
 
+	void refreshTooltip();
+
 protected:
 	void paintEvent(QPaintEvent* event) override;
 	void mousePressEvent(QMouseEvent* event) override;
@@ -59,7 +61,8 @@ protected:
 	void dropEvent(QDropEvent* event) override;
 
 private:
-	void scrubPosition(double yPos);
+	bool isGranular() const;
+	void scrubPosition(const QPointF& pt);
 
 	QPointer<WaveForgeInstrument> m_inst;
 	int m_oscSlot = 0;
@@ -175,6 +178,7 @@ private slots:
 	void syncFromModels();
 	void updateTelemetry();
 	void openWavFileDialog(int oscSlot);
+	void openGranularFileDialog(int oscSlot);
 	void openTransientFileDialog();
 	void openScalaFileDialog();
 	void openBundledShapesMenu(int oscSlot, QWidget* anchor);
@@ -199,16 +203,29 @@ private:
 	QComboBox* m_mutateAmtCombo = nullptr;
 	QPushButton* m_revertBtn = nullptr;
 
-	// OSC A & B controls
+	// OSC A & B controls (dual WT / GRN engines)
+	QPushButton* m_engineABtn = nullptr;
 	QComboBox* m_bankACombo = nullptr;
+	QPushButton* m_granLoadABtn = nullptr;
 	QComboBox* m_warpACombo = nullptr;
+	QComboBox* m_granModeACombo = nullptr;
 	QPushButton* m_bypassABtn = nullptr;
 	WaveForgeWaterfallWidget* m_waterfallA = nullptr;
+	Knob* m_oscAWarpKnob = nullptr;
+	Knob* m_oscAUniKnob = nullptr;
+	Knob* m_oscADetKnob = nullptr;
+	Knob* m_oscAPhaseKnob = nullptr;
 
+	QPushButton* m_engineBBtn = nullptr;
 	QComboBox* m_bankBCombo = nullptr;
+	QPushButton* m_granLoadBBtn = nullptr;
 	QComboBox* m_warpBCombo = nullptr;
+	QComboBox* m_granModeBCombo = nullptr;
 	QPushButton* m_bypassBBtn = nullptr;
 	WaveForgeWaterfallWidget* m_waterfallB = nullptr;
+	Knob* m_oscBWarpKnob = nullptr;
+	Knob* m_oscBUniKnob = nullptr;
+	Knob* m_oscBDetKnob = nullptr;
 
 	// 2D Morph Pad
 	QComboBox* m_morphModeCombo = nullptr;

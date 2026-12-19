@@ -105,6 +105,16 @@ const std::array<WaveForgeWavetableBank, WaveForgeInstrument::kFactoryBankCount>
 	return s_banks;
 }
 
+const std::shared_ptr<WaveForgeGranularSample>& WaveForgeInstrument::defaultGranularSample()
+{
+	static const auto s_defaultGran = []() {
+		auto sample = std::make_shared<WaveForgeGranularSample>();
+		WaveForgeTableBuilder::buildDefaultGranularSample(*sample, 44100.0);
+		return sample;
+	}();
+	return s_defaultGran;
+}
+
 QStringList WaveForgeInstrument::factoryBankNames()
 {
 	return {
@@ -169,6 +179,8 @@ QStringList WaveForgeInstrument::bundledShapePaths()
 
 WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	: Instrument(instrumentTrack, &waveforge_plugin_descriptor, nullptr, Flag::IsSingleStreamed)
+	, m_oscAEngine(0, 0, 1, this, tr("OSC A Engine"))
+	, m_oscAGranMode(0, 0, 5, this, tr("OSC A Granular Mode"))
 	, m_oscABank(0, 0, kFactoryBankCount, this, tr("OSC A Bank"))
 	, m_oscAPos(0.25f, 0.0f, 1.0f, 0.005f, this, tr("OSC A Position"))
 	, m_oscAWarpMode(0, 0, 9, this, tr("OSC A Warp Mode"))
@@ -182,6 +194,8 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	, m_oscAPhaseRand(0.85f, 0.0f, 1.0f, 0.005f, this, tr("OSC A Phase Rand"))
 	, m_oscABypassFilter(false, this, tr("OSC A Bypass Filter"))
 	, m_oscALevel(0.85f, 0.0f, 1.0f, 0.005f, this, tr("OSC A Level"))
+	, m_oscBEngine(0, 0, 1, this, tr("OSC B Engine"))
+	, m_oscBGranMode(0, 0, 5, this, tr("OSC B Granular Mode"))
 	, m_oscBBank(1, 0, kFactoryBankCount, this, tr("OSC B Bank"))
 	, m_oscBPos(0.45f, 0.0f, 1.0f, 0.005f, this, tr("OSC B Position"))
 	, m_oscBWarpMode(0, 0, 9, this, tr("OSC B Warp Mode"))
@@ -262,6 +276,8 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	}
 
 	// Portable symbolic objectNames for ModulatorRack .xpf preset binding
+	m_oscAEngine.setObjectName(QStringLiteral("osc_a_engine"));
+	m_oscAGranMode.setObjectName(QStringLiteral("osc_a_gran_mode"));
 	m_oscABank.setObjectName(QStringLiteral("osc_a_bank"));
 	m_oscAPos.setObjectName(QStringLiteral("osc_a_pos"));
 	m_oscAWarpMode.setObjectName(QStringLiteral("osc_a_warp_mode"));
@@ -276,6 +292,8 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	m_oscABypassFilter.setObjectName(QStringLiteral("osc_a_bypass_flt"));
 	m_oscALevel.setObjectName(QStringLiteral("osc_a_level"));
 
+	m_oscBEngine.setObjectName(QStringLiteral("osc_b_engine"));
+	m_oscBGranMode.setObjectName(QStringLiteral("osc_b_gran_mode"));
 	m_oscBBank.setObjectName(QStringLiteral("osc_b_bank"));
 	m_oscBPos.setObjectName(QStringLiteral("osc_b_pos"));
 	m_oscBWarpMode.setObjectName(QStringLiteral("osc_b_warp_mode"));
@@ -400,6 +418,8 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 		m_macros[static_cast<size_t>(k)]->setObjectName(QStringLiteral("macro_%1").arg(k));
 	}
 
+	connect(&m_oscAEngine, &IntModel::dataChanged, this, [this]() { emit wavetableChanged(0); });
+	connect(&m_oscBEngine, &IntModel::dataChanged, this, [this]() { emit wavetableChanged(1); });
 	connect(&m_oscABank, &IntModel::dataChanged, this, [this]() { refreshBankPointer(0); });
 	connect(&m_oscBBank, &IntModel::dataChanged, this, [this]() { refreshBankPointer(1); });
 	connect(&m_tuningMode, &IntModel::dataChanged, this, [this]() { refreshTuningTable(); });
@@ -409,6 +429,11 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	{
 		m_eventQueue[i].seq.store(i, std::memory_order_relaxed);
 	}
+
+	m_granularA = defaultGranularSample();
+	m_granularB = defaultGranularSample();
+	m_activeGranularA.store(m_granularA.get(), std::memory_order_release);
+	m_activeGranularB.store(m_granularB.get(), std::memory_order_release);
 
 	m_seqCurve = std::make_shared<WaveForgeSeqCurve>(WaveForgeSeqCurve::defaultCurve());
 	m_activeSeqCurve.store(m_seqCurve.get(), std::memory_order_release);
@@ -517,6 +542,7 @@ void WaveForgeInstrument::reclaimRetiredResources()
 			vec.end());
 	};
 	prune(m_retiredBanks);
+	prune(m_retiredGranulars);
 	prune(m_retiredTransients);
 	prune(m_retiredTunings);
 	prune(m_retiredSeqCurves);
@@ -762,6 +788,87 @@ bool WaveForgeInstrument::loadWavetableFile(int oscSlot, const QString& filePath
 	return true;
 }
 
+void WaveForgeInstrument::publishGranularSample(
+	int oscSlot, std::shared_ptr<WaveForgeGranularSample> sample, const QString& label, const QString& storedPath)
+{
+	if (!sample) { return; }
+	const WaveForgeGranularSample* rawPtr = sample.get();
+	std::shared_ptr<WaveForgeGranularSample> oldSample;
+	if (oscSlot == 0)
+	{
+		oldSample = std::move(m_granularA);
+		m_granularA = std::move(sample);
+		m_granLabelA = label;
+		m_granPathA = storedPath;
+		m_activeGranularA.store(rawPtr, std::memory_order_release);
+	}
+	else
+	{
+		oldSample = std::move(m_granularB);
+		m_granularB = std::move(sample);
+		m_granLabelB = label;
+		m_granPathB = storedPath;
+		m_activeGranularB.store(rawPtr, std::memory_order_release);
+	}
+	if (oldSample)
+	{
+		const uint64_t safeEpoch = m_rtRenderEpoch.load(std::memory_order_acquire) + 2u;
+		QMutexLocker lock(&m_retainMutex);
+		m_retiredGranulars.push_back(RetiredItem<WaveForgeGranularSample>{std::move(oldSample), safeEpoch});
+	}
+	reclaimRetiredResources();
+	emit wavetableChanged(oscSlot);
+}
+
+bool WaveForgeInstrument::loadGranularFile(int oscSlot, const QString& filePath)
+{
+	if (filePath.isEmpty()) { return false; }
+	const QString absPath = PathUtil::toAbsolute(filePath);
+	if (!QFileInfo::exists(absPath)) { return false; }
+
+	auto decoded = SampleBuffer::fromFile(filePath);
+	if (!decoded || decoded->empty()) { return false; }
+
+	const size_t nFrames = std::min<size_t>(static_cast<size_t>(decoded->size()),
+		static_cast<size_t>(WaveForgeGranularSample::kMaxFrames));
+	auto sample = std::make_shared<WaveForgeGranularSample>();
+	sample->sampleRate = (decoded->sampleRate() > 0) ? static_cast<double>(decoded->sampleRate()) : 44100.0;
+	sample->rootFreqHz = 261.6256f;
+	sample->frames.resize(nFrames);
+
+	const SampleFrame* src = decoded->data();
+	float peak = 0.0f;
+	for (size_t i = 0; i < nFrames; ++i)
+	{
+		const float l = std::isfinite(src[i][0]) ? src[i][0] : 0.0f;
+		const float r = std::isfinite(src[i][1]) ? src[i][1] : 0.0f;
+		sample->frames[i] = SampleFrame(l, r);
+		peak = std::max(peak, std::max(std::abs(l), std::abs(r)));
+	}
+	if (peak > 1.0f)
+	{
+		const float inv = 0.96f / peak;
+		for (auto& f : sample->frames)
+		{
+			f[0] *= inv;
+			f[1] *= inv;
+		}
+	}
+	sample->rebuildOverview();
+
+	const QString label = QFileInfo(absPath).completeBaseName();
+	const QString stored = PathUtil::toShortestRelative(filePath);
+	if (oscSlot == 0) { m_oscAEngine.setValue(static_cast<int>(WaveForgeOscEngine::Granular)); }
+	else { m_oscBEngine.setValue(static_cast<int>(WaveForgeOscEngine::Granular)); }
+	publishGranularSample(oscSlot, std::move(sample), label, stored);
+	return true;
+}
+
+void WaveForgeInstrument::resetGranularDefault(int oscSlot)
+{
+	publishGranularSample(oscSlot, defaultGranularSample(), QString(), QString());
+}
+
 bool WaveForgeInstrument::loadTransientFile(const QString& filePath)
 {
 	if (filePath.isEmpty()) { return false; }
@@ -831,6 +938,37 @@ bool WaveForgeInstrument::captureFromMonoBuffer(
 	int oscSlot, const float* samples, size_t count, double sampleRate, const QString& label)
 {
 	if (!samples || count < 16) { return false; }
+
+	const bool isGran = ((oscSlot == 0) ? m_oscAEngine.value() : m_oscBEngine.value())
+		== static_cast<int>(WaveForgeOscEngine::Granular);
+	if (isGran)
+	{
+		const size_t nFrames = std::min<size_t>(count, static_cast<size_t>(WaveForgeGranularSample::kMaxFrames));
+		auto sample = std::make_shared<WaveForgeGranularSample>();
+		sample->sampleRate = (sampleRate > 1000.0 && std::isfinite(sampleRate)) ? sampleRate : 44100.0;
+		sample->rootFreqHz = 261.6256f;
+		sample->frames.resize(nFrames);
+		float peak = 0.0f;
+		for (size_t i = 0; i < nFrames; ++i)
+		{
+			const float s = std::isfinite(samples[i]) ? samples[i] : 0.0f;
+			sample->frames[i] = SampleFrame(s, s);
+			peak = std::max(peak, std::abs(s));
+		}
+		if (peak > 1e-5f)
+		{
+			const float inv = 0.90f / peak;
+			for (auto& f : sample->frames)
+			{
+				f[0] *= inv;
+				f[1] *= inv;
+			}
+		}
+		sample->rebuildOverview();
+		publishGranularSample(oscSlot, std::move(sample), label.isEmpty() ? tr("Mic Cloud") : label, QString());
+		return true;
+	}
+
 	auto bank = std::make_shared<WaveForgeWavetableBank>();
 	if (!WaveForgeTableBuilder::buildBankFromAudio(samples, count, sampleRate, *bank))
 	{
@@ -872,25 +1010,36 @@ void WaveForgeInstrument::smartMutate(float amount01, uint32_t seedOverride)
 	if (seedOverride != 0) { m_mutateRng = seedOverride; }
 	uint32_t& rng = m_mutateRng;
 
-	if (rand01(rng) < amt * 0.65f)
+	const bool aGran = (m_oscAEngine.value() == static_cast<int>(WaveForgeOscEngine::Granular));
+	const bool bGran = (m_oscBEngine.value() == static_cast<int>(WaveForgeOscEngine::Granular));
+
+	if (!aGran && rand01(rng) < amt * 0.65f)
 	{
 		selectFactoryBank(0, static_cast<int>(xorshift32(rng) % static_cast<uint32_t>(kFactoryBankCount)));
 	}
-	if (rand01(rng) < amt * 0.70f)
+	if (!bGran && rand01(rng) < amt * 0.70f)
 	{
 		selectFactoryBank(1, static_cast<int>(xorshift32(rng) % static_cast<uint32_t>(kFactoryBankCount)));
 	}
 
 	perturbFloat(m_oscAPos, amt, rng, 0.0f, 1.0f);
 	perturbFloat(m_oscBPos, amt, rng, 0.0f, 1.0f);
-	perturbFloat(m_oscAWarpAmt, amt * 0.85f, rng, 0.0f, 0.82f);
-	perturbFloat(m_oscBWarpAmt, amt * 0.85f, rng, 0.0f, 0.78f);
+	perturbFloat(m_oscAWarpAmt, amt * 0.85f, rng, aGran ? 0.15f : 0.0f, aGran ? 0.85f : 0.82f);
+	perturbFloat(m_oscBWarpAmt, amt * 0.85f, rng, bGran ? 0.15f : 0.0f, bGran ? 0.85f : 0.78f);
 
-	if (rand01(rng) < amt * 0.55f)
+	if (aGran)
+	{
+		if (rand01(rng) < amt * 0.5f) { m_oscAGranMode.setValue(static_cast<int>(xorshift32(rng) % 6u)); }
+	}
+	else if (rand01(rng) < amt * 0.55f)
 	{
 		m_oscAWarpMode.setValue(static_cast<int>(xorshift32(rng) % 10u));
 	}
-	if (rand01(rng) < amt * 0.45f)
+	if (bGran)
+	{
+		if (rand01(rng) < amt * 0.5f) { m_oscBGranMode.setValue(static_cast<int>(xorshift32(rng) % 6u)); }
+	}
+	else if (rand01(rng) < amt * 0.45f)
 	{
 		static constexpr int kOscBWarpModes[8] = {0, 1, 2, 3, 4, 5, 8, 9};
 		m_oscBWarpMode.setValue(kOscBWarpModes[xorshift32(rng) % 8u]);
@@ -1213,6 +1362,10 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	if (count == 0 && m_dsp.activeVoices() == 0)
 	{
 		WaveForgeDsp::Params idleP;
+		idleP.oscAEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscAEngine.value(), 0, 1));
+		idleP.oscBEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscBEngine.value(), 0, 1));
+		idleP.granularA = m_activeGranularA.load(std::memory_order_acquire);
+		idleP.granularB = m_activeGranularB.load(std::memory_order_acquire);
 		idleP.oscAPos = m_oscAPos.value();
 		idleP.oscBPos = m_oscBPos.value();
 		idleP.morphX = m_morphX.value();
@@ -1255,7 +1408,10 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	}
 
 	WaveForgeDsp::Params p;
+	p.oscAEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscAEngine.value(), 0, 1));
+	p.oscAGranMode = static_cast<WaveForgeGranularMode>(std::clamp(m_oscAGranMode.value(), 0, 5));
 	p.bankA = m_activeBankA.load(std::memory_order_acquire);
+	p.granularA = m_activeGranularA.load(std::memory_order_acquire);
 	p.oscAPos = m_oscAPos.value();
 	p.oscAWarpMode = static_cast<WaveForgeWarpMode>(std::clamp(m_oscAWarpMode.value(), 0, 9));
 	p.oscAWarpAmt = m_oscAWarpAmt.value();
@@ -1269,7 +1425,10 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	p.oscABypassFilter = m_oscABypassFilter.value();
 	p.oscALevel = m_oscALevel.value();
 
+	p.oscBEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscBEngine.value(), 0, 1));
+	p.oscBGranMode = static_cast<WaveForgeGranularMode>(std::clamp(m_oscBGranMode.value(), 0, 5));
 	p.bankB = m_activeBankB.load(std::memory_order_acquire);
+	p.granularB = m_activeGranularB.load(std::memory_order_acquire);
 	p.oscBPos = m_oscBPos.value();
 	p.oscBWarpMode = static_cast<WaveForgeWarpMode>(std::clamp(m_oscBWarpMode.value(), 0, 9));
 	p.oscBWarpAmt = m_oscBWarpAmt.value();
@@ -1499,6 +1658,8 @@ static bool decodeSeqCurve(const QString& text, WaveForgeSeqCurve& out)
 
 void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 {
+	m_oscAEngine.saveSettings(doc, el, "osc_a_engine");
+	m_oscAGranMode.saveSettings(doc, el, "osc_a_gran_mode");
 	m_oscABank.saveSettings(doc, el, "osc_a_bank");
 	m_oscAPos.saveSettings(doc, el, "osc_a_pos");
 	m_oscAWarpMode.saveSettings(doc, el, "osc_a_warp_mode");
@@ -1513,6 +1674,8 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 	m_oscABypassFilter.saveSettings(doc, el, "osc_a_bypass_flt");
 	m_oscALevel.saveSettings(doc, el, "osc_a_level");
 
+	m_oscBEngine.saveSettings(doc, el, "osc_b_engine");
+	m_oscBGranMode.saveSettings(doc, el, "osc_b_gran_mode");
 	m_oscBBank.saveSettings(doc, el, "osc_b_bank");
 	m_oscBPos.saveSettings(doc, el, "osc_b_pos");
 	m_oscBWarpMode.saveSettings(doc, el, "osc_b_warp_mode");
@@ -1612,6 +1775,8 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 
 	if (!m_customPathA.isEmpty()) { el.setAttribute(QStringLiteral("custom_path_a"), m_customPathA); }
 	if (!m_customPathB.isEmpty()) { el.setAttribute(QStringLiteral("custom_path_b"), m_customPathB); }
+	if (!m_granPathA.isEmpty()) { el.setAttribute(QStringLiteral("granular_path_a"), m_granPathA); }
+	if (!m_granPathB.isEmpty()) { el.setAttribute(QStringLiteral("granular_path_b"), m_granPathB); }
 	if (!m_transientPath.isEmpty()) { el.setAttribute(QStringLiteral("custom_transient_path"), m_transientPath); }
 	if (m_hasCustomHarmonicsA) { el.setAttribute(QStringLiteral("custom_harmonics_a"), encodeHarmonicsCsv(m_harmonicsA)); }
 	if (m_hasCustomHarmonicsB) { el.setAttribute(QStringLiteral("custom_harmonics_b"), encodeHarmonicsCsv(m_harmonicsB)); }
@@ -1635,6 +1800,7 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 		}
 	};
 
+	loadOpt(m_oscAGranMode, QStringLiteral("osc_a_gran_mode"), 0);
 	m_oscABank.loadSettings(el, "osc_a_bank");
 	m_oscAPos.loadSettings(el, "osc_a_pos");
 	m_oscAWarpMode.loadSettings(el, "osc_a_warp_mode");
@@ -1649,6 +1815,7 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 	loadOpt(m_oscABypassFilter, QStringLiteral("osc_a_bypass_flt"), false);
 	m_oscALevel.loadSettings(el, "osc_a_level");
 
+	loadOpt(m_oscBGranMode, QStringLiteral("osc_b_gran_mode"), 0);
 	m_oscBBank.loadSettings(el, "osc_b_bank");
 	m_oscBPos.loadSettings(el, "osc_b_pos");
 	m_oscBWarpMode.loadSettings(el, "osc_b_warp_mode");
@@ -1797,6 +1964,20 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 		m_transientLabel.clear();
 		m_activeTransient.store(nullptr, std::memory_order_release);
 	}
+
+	const QString granPathA = el.attribute(QStringLiteral("granular_path_a"));
+	if (!granPathA.isEmpty() && loadGranularFile(0, granPathA)) {}
+	else { resetGranularDefault(0); }
+
+	const QString granPathB = el.attribute(QStringLiteral("granular_path_b"));
+	if (!granPathB.isEmpty() && loadGranularFile(1, granPathB)) {}
+	else { resetGranularDefault(1); }
+
+	// Load engine modes AFTER loadGranularFile() so a saved Wavetable (0) mode is never overridden
+	loadOpt(m_oscAEngine, QStringLiteral("osc_a_engine"), 0);
+	loadOpt(m_oscBEngine, QStringLiteral("osc_b_engine"), 0);
+	emit wavetableChanged(0);
+	emit wavetableChanged(1);
 }
 
 void WaveForgeInstrument::loadFile(const QString& file)
