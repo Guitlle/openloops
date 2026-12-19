@@ -125,7 +125,9 @@ enum class WaveForgeModSource : int
 	Macro1 = 10,
 	Macro2 = 11,
 	Macro3 = 12,
-	Macro4 = 13
+	Macro4 = 13,
+	ModWheelLfo1 = 14,
+	AftertouchLfo1 = 15
 };
 
 enum class WaveForgeModDest : int
@@ -2098,7 +2100,9 @@ public:
 							case WaveForgeModSource::Macro1:     srcVal = m_smoothMacros[0]; break;
 							case WaveForgeModSource::Macro2:     srcVal = m_smoothMacros[1]; break;
 							case WaveForgeModSource::Macro3:     srcVal = m_smoothMacros[2]; break;
-							case WaveForgeModSource::Macro4:     srcVal = m_smoothMacros[3]; break;
+							case WaveForgeModSource::Macro4:         srcVal = m_smoothMacros[3]; break;
+							case WaveForgeModSource::ModWheelLfo1:   srcVal = m_smoothModWheel * lfoVal[0]; break;
+							case WaveForgeModSource::AftertouchLfo1: srcVal = m_smoothAftertouch * lfoVal[0]; break;
 						}
 						const float delta = srcVal * activeMods[m].amount;
 						switch (activeMods[m].dest)

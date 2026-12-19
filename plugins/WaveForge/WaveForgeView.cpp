@@ -103,7 +103,9 @@ QStringList modSourceNames()
 		QStringLiteral("Mac 1"),
 		QStringLiteral("Mac 2"),
 		QStringLiteral("Mac 3"),
-		QStringLiteral("Mac 4")
+		QStringLiteral("Mac 4"),
+		QStringLiteral("MW×LFO1"),
+		QStringLiteral("AT×LFO1")
 	};
 }
 
