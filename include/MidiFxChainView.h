@@ -23,6 +23,7 @@
 class QLabel;
 class QPushButton;
 class QScrollArea;
+class QTimer;
 class QVBoxLayout;
 
 namespace lmms
@@ -50,8 +51,15 @@ public slots:
 	void bakeTrackClips();
 
 private:
+	struct LivePatternBadgeEntry
+	{
+		size_t index = 0;
+		QPointer<QLabel> badge;
+	};
+
 	QWidget* createDeviceCard(size_t index, const MidiFxDeviceConfig& cfg);
 	void updateToolbarState();
+	void pollLivePatternStatus();
 
 	QPointer<InstrumentTrack> m_track;
 	QPointer<MidiFxChain> m_chain;
@@ -65,6 +73,8 @@ private:
 	QScrollArea* m_scrollArea = nullptr;
 	QWidget* m_cardsContainer = nullptr;
 	QVBoxLayout* m_cardsLayout = nullptr;
+	QTimer* m_liveStatusTimer = nullptr;
+	std::vector<LivePatternBadgeEntry> m_patternBadges;
 };
 
 } // namespace gui

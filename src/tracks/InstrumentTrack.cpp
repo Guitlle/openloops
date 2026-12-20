@@ -1037,6 +1037,25 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 		const tick_t clipEndTick = isPatternBeatClip
 			? std::max<tick_t>(1, c->stepLoopTicks())
 			: static_cast<tick_t>(c->length() - c->startTimeOffset());
+		const tick_t blockRelTick = isPatternBeatClip
+			? cur_start.getTicks()
+			: (cur_start.getTicks() + c->startTimeOffset().getTicks());
+		const tick_t blockLenTicks = isPatternBeatClip
+			? clipEndTick
+			: std::max<tick_t>(1, c->length().getTicks());
+		if (m_midiFxChain.hasEnabledPatternGenerator()
+			&& blockRelTick >= 0 && blockRelTick < blockLenTicks)
+		{
+			m_midiFxPatternTrack = pattern_track;
+			m_midiFxChain.pushClipTickSpan(
+				blockRelTick,
+				blockLenTicks,
+				_offset,
+				std::max<f_cnt_t>(1, static_cast<f_cnt_t>(std::lround(frames_per_tick))),
+				reinterpret_cast<uintptr_t>(c));
+			played_a_note = true;
+		}
+
 		const float swingPct = isPatternBeatClip ? Engine::patternStore()->swingPercent() : 0.0f;
 		const tick_t stepSpan = isPatternBeatClip ? c->stepSpanTicks() : 0;
 		const tick_t swingDelayTicks = (swingPct > 0.0f && stepSpan > 1)

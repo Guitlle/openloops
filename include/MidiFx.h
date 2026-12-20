@@ -49,6 +49,7 @@ enum class MidiFxType : int
 	NoteEcho = 4,
 	Stutter = 5,
 	Follow = 6,
+	Pattern = 7,
 	Count
 };
 
@@ -146,6 +147,19 @@ struct LMMS_EXPORT MidiFxDeviceConfig
 	uint32_t followTrackUid = 0; //!< Resolved runtime UID in MidiLivePitchBus
 	int followMode = 0;        //!< 0=FollowRoot (transpose by pitch class), 1=FollowChord (replace with held chord), 2=FollowScale (snap to held pitch classes)
 	int followTranspose = 0;   //!< -24..+24 semitones
+
+	// Live Pattern params (FoxDot / Tidal / Strudel mini-notation)
+	QString patternNotes = QStringLiteral("0 2 4 <7 5>"); //!< Scale-degree / mini-notation melody expression
+	QString patternDur = QStringLiteral("1");             //!< FoxDot-style step duration multipliers
+	QString patternOct = QStringLiteral("0");             //!< Per-note octave offsets (-4..+4)
+	QString patternVel = QStringLiteral("100");           //!< Per-note velocity (1..200)
+	int patternRate = 1;       //!< 0=1/16, 1=1/8, 2=1/8T, 3=1/4, 4=1/32, 5=1 Bar, 6=2 Bars, 7=1/2 Bar
+	int patternRoot = 0;       //!< 0=C .. 11=B
+	int patternScale = 2;      //!< 0=Upstream Scale Lock, 1..12=Major..WholeTone, 13=Chromatic (12-st)
+	int patternBaseOctave = 4; //!< 0..7 (4 = C4 = MIDI 60)
+	float patternGate = 80.0f; //!< 10..150%
+	float patternSwing = 0.0f; //!< 0..75%
+	int patternInputMode = 0;  //!< 0=Auto (Transpose from input), 1=Fixed Root, 2=Layer (Thru)
 };
 
 struct MidiFxEvent
@@ -190,6 +204,25 @@ public:
 	static constexpr size_t kMaxEventsPerBlock = 512;
 	static constexpr size_t kMaxScheduledEvents = 512;
 	static constexpr size_t kMaxTrackedNotes = 128;
+	static constexpr size_t kMaxPatternNodes = 128;
+	static constexpr size_t kMaxScalarPatternNodes = 48;
+	static constexpr size_t kMaxClipSpansPerBlock = 64;
+
+	struct PatternDiagnostics
+	{
+		bool valid = true;
+		int topSteps = 0;
+		int cyclePasses = 1;
+		QString summary;
+		QString error;
+	};
+
+	struct PatternLiveStatus
+	{
+		bool active = false;
+		int passIndex = 0;
+		int lastKey = -1;
+	};
 
 	explicit MidiFxChain(QObject* parent = nullptr);
 	~MidiFxChain() override = default;
@@ -208,14 +241,20 @@ public:
 	static QStringList echoDivisionNames();
 	static QStringList stutterDivisionNames();
 	static QStringList followModeNames();
+	static QStringList patternRateNames();
+	static QStringList patternScaleNames();
+	static QStringList patternInputModeNames();
 	static QStringList conditionModeNames();
 	static QStringList noteRootNames();
+	static PatternDiagnostics validatePatternConfig(const MidiFxDeviceConfig& cfg);
 
 	// Main-thread chain management
 	const std::vector<MidiFxDeviceConfig>& devices() const { return m_devices; }
 	size_t deviceCount() const { return m_devices.size(); }
 	bool isEmpty() const { return m_devices.empty(); }
 	bool hasEnabledDevices() const { return m_hasEnabledDevices.load(std::memory_order_acquire); }
+	bool hasEnabledPatternGenerator() const { return m_hasEnabledPatternGen.load(std::memory_order_acquire); }
+	PatternLiveStatus patternLiveStatus(size_t deviceIndex) const;
 
 	uint32_t addDevice(MidiFxType type);
 	uint32_t addDevice(const MidiFxDeviceConfig& config);
@@ -233,6 +272,9 @@ public:
 	//! Push a timed sequenced note (with known lengthFrames; schedules NoteOff automatically).
 	void pushSequencedNote(
 		int key, int volume, int panning, f_cnt_t frameOffset, f_cnt_t lengthFrames, bool isStep = false);
+	//! Push an active clip/pattern tick presence window so Live Pattern devices play during the block/pattern.
+	void pushClipTickSpan(
+		tick_t clipRelTick, tick_t clipEndTick, f_cnt_t frameOffset, f_cnt_t framesPerTick, uintptr_t clipId = 0);
 	//! Push live keyboard / PianoView NoteOn or NoteOff from any thread (lock-free).
 	void pushLiveMidiEvent(MidiFxEvent::Type type, int key, int volume, int panning, f_cnt_t frameOffset = 0);
 	//! Reset all RT state (held arp notes, pending strum/echo schedules, cycle counters) on stop/silence.
@@ -291,6 +333,66 @@ private:
 		uint64_t order = 0;
 	};
 
+	struct ClipTickSpan
+	{
+		tick_t clipRelTick = 0;
+		tick_t clipEndTick = DefaultTicksPerBar;
+		f_cnt_t frameOffset = 0;
+		f_cnt_t framesPerTick = 1;
+		uintptr_t clipId = 0;
+	};
+
+	enum class PatternNodeKind : uint8_t
+	{
+		Atom = 0,
+		Rest = 1,
+		Tie = 2,
+		Seq = 3,
+		Alt = 4,
+		Chord = 5,
+		Euclid = 6
+	};
+
+	struct PatternNode
+	{
+		PatternNodeKind kind = PatternNodeKind::Rest;
+		bool isLiteralMidi = false;
+		bool literalHasOctave = false;
+		uint8_t repeatCount = 1;
+		uint8_t euclidPulses = 0;
+		uint8_t euclidSteps = 0;
+		int8_t euclidRot = 0;
+		uint16_t childCount = 0;
+		int16_t firstChild = -1;
+		int16_t nextSibling = -1;
+		uint16_t altStride = 1;
+		float value = 0.0f;
+		float weight = 1.0f;
+	};
+
+	template <size_t MaxNodes>
+	struct CompiledPatternTree
+	{
+		std::array<PatternNode, MaxNodes> nodes{};
+		uint16_t nodeCount = 0;
+		int16_t rootIdx = -1;
+		uint16_t topStepCount = 0;
+		uint16_t cyclePasses = 1;
+		bool valid = false;
+		bool empty = true;
+	};
+
+	struct CompiledMidiPattern
+	{
+		CompiledPatternTree<kMaxPatternNodes> notes;
+		CompiledPatternTree<kMaxScalarPatternNodes> dur;
+		CompiledPatternTree<kMaxScalarPatternNodes> oct;
+		CompiledPatternTree<kMaxScalarPatternNodes> vel;
+		bool valid = false;
+	};
+
+	struct PatternEngine;
+
 	struct DeviceRuntime
 	{
 		MidiFxDeviceConfig config;
@@ -313,6 +415,23 @@ private:
 		int arpCurrentKey = -1;
 		uint64_t arpCurrentTag = 0;
 
+		// Live Pattern runtime state (100% POD / allocation-free)
+		CompiledMidiPattern compiledPattern{};
+		int64_t patLoopOffsetTicks = 0;
+		tick_t patPrevClipTick = -1;
+		uintptr_t patPrevClipId = 0;
+		int64_t patLastSpanBlockFrame = -1000000;
+		int64_t patCursorPass = 0;
+		double patCursorPassStartTick = 0.0;
+		uint64_t patCursorNoteOrdinal = 0;
+		std::array<uint64_t, 6> patLastOpenTags{};
+		uint8_t patLastOpenTagCount = 0;
+		int patLastEmittedPass = 0;
+		int patLastEmittedKey = -1;
+		int64_t patLastActiveBlockFrame = -1000000;
+		double patLiveAuditionTick = 0.0;
+		bool patLiveAuditionWasHeld = false;
+
 		void resetState();
 		bool shouldTriggerOnNote(int currentBar);
 		bool scheduleEvent(int64_t dueFrame, const MidiFxEvent& ev);
@@ -332,7 +451,8 @@ private:
 		const MidiFxEvent* inBuf, size_t inCount,
 		MidiFxEvent* outBuf, size_t& outCount, size_t outCap,
 		int64_t blockStartFrame, f_cnt_t frames, double bpm, double sampleRate,
-		int currentBar, ScaleContext& scaleCtx);
+		int currentBar, ScaleContext& scaleCtx,
+		const ClipTickSpan* clipSpans, size_t clipSpanCount);
 
 	void processScaleLock(DeviceRuntime& dev, const MidiFxEvent* inBuf, size_t inCount,
 		MidiFxEvent* outBuf, size_t& outCount, size_t outCap,
@@ -360,11 +480,17 @@ private:
 	void processFollow(DeviceRuntime& dev, const MidiFxEvent* inBuf, size_t inCount,
 		MidiFxEvent* outBuf, size_t& outCount, size_t outCap,
 		int currentBar);
+	void processPattern(DeviceRuntime& dev, const MidiFxEvent* inBuf, size_t inCount,
+		MidiFxEvent* outBuf, size_t& outCount, size_t outCap,
+		int64_t blockStartFrame, f_cnt_t frames, double bpm, double sampleRate,
+		int currentBar, ScaleContext& scaleCtx,
+		const ClipTickSpan* clipSpans, size_t clipSpanCount);
 
 	// Main-thread authoritative device list
 	std::vector<MidiFxDeviceConfig> m_devices;
 	uint32_t m_nextDeviceId = 1;
 	std::atomic<bool> m_hasEnabledDevices{false};
+	std::atomic<bool> m_hasEnabledPatternGen{false};
 
 	// Audio-thread runtime state (guarded by try_to_lock on audio thread)
 	mutable std::mutex m_rtMutex;
@@ -374,9 +500,11 @@ private:
 	uint64_t m_nextInputTag = 1;
 	std::array<uint64_t, NumKeys> m_liveKeyTags{};
 
-	// Input staging for current block (sequenced notes + auto-scheduled NoteOffs + live queue)
+	// Input staging for current block (sequenced notes + clip tick spans + auto-scheduled NoteOffs + live queue)
 	std::array<MidiFxEvent, kMaxEventsPerBlock> m_stagedInput{};
 	size_t m_stagedInputCount = 0;
+	std::array<ClipTickSpan, kMaxClipSpansPerBlock> m_stagedClipSpans{};
+	size_t m_stagedClipSpanCount = 0;
 	std::array<ScheduledEvent, kMaxScheduledEvents> m_inputNoteOffs{};
 	LockFreeRingQueue<MidiFxEvent, 256> m_liveInputQueue;
 

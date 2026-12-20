@@ -2917,6 +2917,48 @@ void applyMidiFxParams(MidiFxDeviceConfig& cfg, const QJsonObject& obj)
 			}
 			if (obj.contains("transpose")) { cfg.followTranspose = obj["transpose"].toInt(cfg.followTranspose); }
 			break;
+		case MidiFxType::Pattern:
+			if (obj.contains("notes") || obj.contains("degrees") || obj.contains("pattern"))
+			{
+				const QJsonValue v = obj.contains("notes") ? obj["notes"]
+					: (obj.contains("degrees") ? obj["degrees"] : obj["pattern"]);
+				cfg.patternNotes = v.toString(cfg.patternNotes);
+			}
+			if (obj.contains("dur")) { cfg.patternDur = obj["dur"].toString(cfg.patternDur); }
+			if (obj.contains("oct")) { cfg.patternOct = obj["oct"].toString(cfg.patternOct); }
+			if (obj.contains("vel")) { cfg.patternVel = obj["vel"].toString(cfg.patternVel); }
+			if (obj.contains("rate"))
+			{
+				const QString s = normalizeParamName(obj["rate"].toString());
+				if (s == "1 bar" || s == "bar" || s == "cycle") { cfg.patternRate = 5; }
+				else if (s == "2 bars" || s == "2 bar") { cfg.patternRate = 6; }
+				else if (s == "1/2 bar" || s == "half bar") { cfg.patternRate = 7; }
+				else { cfg.patternRate = parseEnumValue(obj["rate"], MidiFxChain::patternRateNames(), cfg.patternRate); }
+			}
+			if (obj.contains("root")) { cfg.patternRoot = parseNoteRoot(obj["root"], cfg.patternRoot); }
+			if (obj.contains("scale"))
+			{
+				const QString s = normalizeParamName(obj["scale"].toString());
+				if (s == "upstream" || s == "inherit") { cfg.patternScale = 0; }
+				else if (s == "chromatic") { cfg.patternScale = 13; }
+				else if (s == "phrygian dom") { cfg.patternScale = 6; }
+				else if (s == "pent min") { cfg.patternScale = 9; }
+				else if (s == "pent maj") { cfg.patternScale = 10; }
+				else { cfg.patternScale = parseEnumValue(obj["scale"], MidiFxChain::patternScaleNames(), cfg.patternScale); }
+			}
+			if (obj.contains("base_oct") || obj.contains("octave"))
+			{
+				const QJsonValue v = obj.contains("base_oct") ? obj["base_oct"] : obj["octave"];
+				cfg.patternBaseOctave = v.toInt(cfg.patternBaseOctave);
+			}
+			if (obj.contains("gate")) { cfg.patternGate = static_cast<float>(obj["gate"].toDouble(cfg.patternGate)); }
+			if (obj.contains("swing")) { cfg.patternSwing = static_cast<float>(obj["swing"].toDouble(cfg.patternSwing)); }
+			if (obj.contains("input") || obj.contains("input_mode"))
+			{
+				const QJsonValue v = obj.contains("input") ? obj["input"] : obj["input_mode"];
+				cfg.patternInputMode = parseEnumValue(v, {"auto", "fixed", "layer"}, cfg.patternInputMode);
+			}
+			break;
 		default:
 			break;
 	}
@@ -2989,6 +3031,24 @@ QJsonObject serializeMidiFxDevice(size_t index, const MidiFxDeviceConfig& cfg)
 			d["mode"] = MidiFxChain::followModeNames().value(cfg.followMode);
 			d["transpose"] = cfg.followTranspose;
 			break;
+		case MidiFxType::Pattern:
+		{
+			const auto diag = MidiFxChain::validatePatternConfig(cfg);
+			d["notes"] = cfg.patternNotes;
+			d["dur"] = cfg.patternDur;
+			d["oct"] = cfg.patternOct;
+			d["vel"] = cfg.patternVel;
+			d["rate"] = MidiFxChain::patternRateNames().value(cfg.patternRate);
+			d["root"] = MidiFxChain::noteRootNames().value(cfg.patternRoot);
+			d["scale"] = MidiFxChain::patternScaleNames().value(cfg.patternScale);
+			d["base_oct"] = cfg.patternBaseOctave;
+			d["gate"] = static_cast<double>(cfg.patternGate);
+			d["swing"] = static_cast<double>(cfg.patternSwing);
+			d["input_mode"] = MidiFxChain::patternInputModeNames().value(cfg.patternInputMode);
+			d["valid"] = diag.valid;
+			d["summary"] = diag.summary;
+			break;
+		}
 		default:
 			break;
 	}
@@ -3115,6 +3175,12 @@ QJsonObject OpenLoopsRpcServer::handleBakeMidiFx(const QJsonObject& params)
 	if (!track) { return QJsonObject{{"_error", QStringLiteral("Track not found")}}; }
 
 	const bool bypass = params.value("bypass").toBool(true);
+	const bool hasPatternGen = track->midiFxChain()->hasEnabledPatternGenerator();
+	const bool isPatternTrack = (track->trackContainer() == Engine::patternStore());
+	const int curPat = params.contains("pattern")
+		? params.value("pattern").toInt(0)
+		: (isPatternTrack && Engine::patternStore() ? Engine::patternStore()->currentPattern() : -1);
+
 	int totalNotes = 0;
 	int bakedClips = 0;
 	{
@@ -3122,10 +3188,15 @@ QJsonObject OpenLoopsRpcServer::handleBakeMidiFx(const QJsonObject& params)
 			Engine::projectJournal(),
 			tr("Bake MIDI FX — %1").arg(track->name()),
 			QStringLiteral("MIDI FX"));
-		for (Clip* clip : track->getClips())
+		const auto& clips = track->getClips();
+		for (size_t ci = 0; ci < clips.size(); ++ci)
 		{
-			auto* mc = dynamic_cast<MidiClip*>(clip);
-			if (mc && !mc->notes().empty())
+			auto* mc = dynamic_cast<MidiClip*>(clips[ci]);
+			if (!mc) { continue; }
+			const bool hasNotes = !mc->notes().empty();
+			const bool canBakeEmpty = hasPatternGen && !mc->isMuted()
+				&& (!isPatternTrack || static_cast<int>(ci) == curPat);
+			if (hasNotes || canBakeEmpty)
 			{
 				totalNotes += track->bakeMidiFxToClip(mc, false);
 				++bakedClips;

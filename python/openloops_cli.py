@@ -448,15 +448,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_cons.add_argument("--output-dir", default="", help="Optional WAV directory")
 
     # midifx (stackable FoxDot-inspired MIDI FX rack)
-    p_mfx = sub.add_parser("midifx", help="Manage stackable MIDI FX rack (scale, chord, arp, humanize, echo, stutter, follow, bake)")
+    p_mfx = sub.add_parser("midifx", help="Manage stackable MIDI FX rack (pattern, scale, chord, arp, humanize, echo, stutter, follow, bake)")
     mfx_sub = p_mfx.add_subparsers(dest="mfx_cmd", required=True)
 
     p_mfx_list = mfx_sub.add_parser("list", help="List MIDI FX devices on a track")
     p_mfx_list.add_argument("track", help="Instrument track name")
 
-    p_mfx_add = mfx_sub.add_parser("add", help="Add a MIDI FX device (scale, chord, arp, humanize, echo, stutter, follow)")
+    p_mfx_add = mfx_sub.add_parser("add", help="Add a MIDI FX device (pattern, scale, chord, arp, humanize, echo, stutter, follow)")
     p_mfx_add.add_argument("track", help="Instrument track name")
-    p_mfx_add.add_argument("type", help="Device type (scale, chord, arp, humanize, echo, stutter, follow)")
+    p_mfx_add.add_argument("type", help="Device type (pattern, scale, chord, arp, humanize, echo, stutter, follow)")
     p_mfx_add.add_argument("params", nargs="*", help="Inline key=value parameters (e.g. root=D scale=phrygian_dom when=bar every=4)")
 
     p_mfx_set = mfx_sub.add_parser("set", help="Modify parameters on a MIDI FX device")

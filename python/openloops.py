@@ -518,6 +518,39 @@ class MidiFxChainProxy:
         src_name = source.name if isinstance(source, TrackProxy) else str(source)
         return self.add("follow", source=src_name, mode=mode, transpose=transpose, **kwargs)
 
+    def pattern(
+        self,
+        notes: str = "0 2 4 <7 5>",
+        *,
+        dur: str = "1",
+        oct: str = "0",
+        vel: str = "100",
+        rate: str = "1/8",
+        root: str = "C",
+        scale: str = "minor",
+        base_oct: int = 4,
+        gate: float = 80.0,
+        swing: float = 0.0,
+        input_mode: str = "auto",
+        **kwargs,
+    ) -> "MidiFxChainProxy":
+        """Add a stackable Live Pattern mini-notation MIDI FX device."""
+        return self.add(
+            "pattern",
+            notes=str(notes),
+            dur=str(dur),
+            oct=str(oct),
+            vel=str(vel),
+            rate=rate,
+            root=root,
+            scale=scale,
+            base_oct=int(base_oct),
+            gate=float(gate),
+            swing=float(swing),
+            input_mode=input_mode,
+            **kwargs,
+        )
+
     def every(
         self,
         interval: int,

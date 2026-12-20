@@ -771,11 +771,339 @@ private slots:
 		server.stop();
 	}
 
+	void testLivePatternMiniNotationAlternationSubdivChordsEuclidAndTies()
+	{
+		// Helper to simulate N ticks of a clip block through MidiFxChain at 120 BPM, 48 kHz (500 frames/tick)
+		auto simulateClipTicks = [](MidiFxChain& chain, tick_t startRelTick, tick_t tickCount, tick_t clipEndTick, uintptr_t clipId) {
+			constexpr double bpm = 120.0;
+			constexpr double sr = 48000.0;
+			constexpr f_cnt_t fpt = 500; // (48000 * 60 / 120) / 48 = 500 exact frames/tick
+			std::vector<TimedMidiEvent> out;
+			std::array<MidiFxEvent, MidiFxChain::kMaxEventsPerBlock> buf{};
+			int64_t absBase = 0;
+			for (tick_t t = 0; t < tickCount; ++t)
+			{
+				const tick_t relTick = startRelTick + t;
+				if (relTick >= 0 && relTick < clipEndTick)
+				{
+					chain.pushClipTickSpan(relTick, clipEndTick, 0, fpt, clipId);
+				}
+				const int curBar = static_cast<int>(std::max<tick_t>(0, relTick) / DefaultTicksPerBar);
+				const size_t n = chain.processBlock(fpt, bpm, sr, buf.data(), buf.size(), curBar);
+				for (size_t i = 0; i < n; ++i)
+				{
+					out.push_back(TimedMidiEvent{absBase + static_cast<int64_t>(buf[i].frameOffset), buf[i]});
+				}
+				absBase += fpt;
+			}
+			return out;
+		};
+
+		// 1. Scale degrees + `< >` per-pass alternation: C Minor (C=60, D=62, Eb=63, F=65, G=67, Ab=68, Bb=70, C5=72)
+		{
+			MidiFxChain chain;
+			MidiFxDeviceConfig pat;
+			pat.type = MidiFxType::Pattern;
+			pat.patternNotes = QStringLiteral("0 2 4 <7 5>");
+			pat.patternRate = 3; // 1/4 (48 ticks/step -> 4 steps = 192 ticks = 1 bar)
+			pat.patternRoot = 0; // C
+			pat.patternScale = 2; // Minor (index 2 in patternScaleNames)
+			pat.patternBaseOctave = 4; // C4 = 60
+			pat.patternGate = 80.0f;
+			chain.addDevice(pat);
+
+			const auto diag = MidiFxChain::validatePatternConfig(pat);
+			QVERIFY(diag.valid);
+			QCOMPARE(diag.topSteps, 4);
+			QCOMPARE(diag.cyclePasses, 2);
+
+			// Run a 2-bar block (384 ticks) + 4 extra drain ticks
+			const auto evs = simulateClipTicks(chain, 0, 388, 384, 1u);
+			std::vector<int> noteOns;
+			int noteOffCount = 0;
+			for (const auto& e : evs)
+			{
+				if (e.ev.type == MidiFxEvent::Type::NoteOn) { noteOns.push_back(e.ev.key); }
+				else { ++noteOffCount; }
+			}
+			// Pass 0: 0, 2, 4, 7 -> 60, 63, 67, 72; Pass 1: 0, 2, 4, 5 -> 60, 63, 67, 68
+			const std::vector<int> expected = {60, 63, 67, 72, 60, 63, 67, 68};
+			QCOMPARE(noteOns, expected);
+			QCOMPARE(noteOffCount, 8);
+
+			// Live-coding mid-keystroke resilience: unclosed '<' keeps playing previous valid pattern!
+			pat.patternNotes = QStringLiteral("0 2 4 <7 ");
+			QVERIFY(!MidiFxChain::validatePatternConfig(pat).valid);
+			chain.setDeviceConfig(0, pat);
+			const auto liveEvs = simulateClipTicks(chain, 0, 194, 192, 2u);
+			int liveOnCount = 0;
+			for (const auto& e : liveEvs)
+			{
+				if (e.ev.type == MidiFxEvent::Type::NoteOn) { ++liveOnCount; }
+			}
+			QCOMPARE(liveOnCount, 4);
+		}
+
+		// 2. Ties (`_`), Rests (`~`), Subdivisions (`[2 3]`), Chords `(0, 2, 4)`, and Polymetric Dur / Oct / Vel
+		{
+			MidiFxChain chain;
+			MidiFxDeviceConfig pat;
+			pat.type = MidiFxType::Pattern;
+			pat.patternNotes = QStringLiteral("0 _ ~ [2 3] (0, 2, 4)");
+			pat.patternDur = QStringLiteral("1 1 1 1 2"); // 6 beats total at 1/4 = 288 ticks
+			pat.patternOct = QStringLiteral("0 1 0 0");
+			pat.patternVel = QStringLiteral("120 80 95 110");
+			pat.patternRate = 3; // 1/4 (48 ticks)
+			pat.patternRoot = 0; // C
+			pat.patternScale = 1; // Major (C=60, D=62, E=64, F=65, G=67)
+			pat.patternBaseOctave = 4;
+			pat.patternGate = 100.0f;
+			chain.addDevice(pat);
+
+			const auto evs = simulateClipTicks(chain, 0, 292, 288, 10u);
+			std::vector<TimedMidiEvent> ons;
+			std::vector<TimedMidiEvent> offs;
+			for (const auto& e : evs)
+			{
+				if (e.ev.type == MidiFxEvent::Type::NoteOn) { ons.push_back(e); }
+				else { offs.push_back(e); }
+			}
+			// Step 0 (`0 _` = 2 beats = 96 ticks * 500 = 48000 frames): 1 NoteOn (C4=60, vel=120)
+			// Step 2 (`~` = rest): 0 notes
+			// Step 3 (`[2 3]`): 2 NoteOns -> E5 (76, oct=+1, vel=80) at beat 3 (72000) & F4 (65, oct=0, vel=95) at beat 3.5 (84000)
+			// Step 4 (`(0,2,4)`): 3 chord NoteOns -> C4 (60), E4 (64), G4 (67) with vel=110 at beat 4 (96000)
+			QCOMPARE(static_cast<int>(ons.size()), 6);
+			QCOMPARE(ons[0].ev.key, 60);
+			QCOMPARE(ons[0].ev.volume, 120);
+			QCOMPARE(ons[0].absFrame, int64_t{0});
+			// Verify `0 _` tied across 2 beats (48000 frames)
+			int64_t firstOffFrame = -1;
+			for (const auto& o : offs)
+			{
+				if (o.ev.tag == ons[0].ev.tag) { firstOffFrame = o.absFrame; break; }
+			}
+			QCOMPARE(firstOffFrame, int64_t{48000});
+
+			QCOMPARE(ons[1].ev.key, 76); // E5 (oct +1)
+			QCOMPARE(ons[1].ev.volume, 80);
+			QCOMPARE(ons[1].absFrame, int64_t{72000});
+
+			QCOMPARE(ons[2].ev.key, 65); // F4
+			QCOMPARE(ons[2].ev.volume, 95);
+			QCOMPARE(ons[2].absFrame, int64_t{84000});
+
+			std::set<int> chordKeys = {ons[3].ev.key, ons[4].ev.key, ons[5].ev.key};
+			QCOMPARE(chordKeys, (std::set<int>{60, 64, 67}));
+			QCOMPARE(ons[3].ev.volume, 110);
+			QCOMPARE(ons[3].absFrame, int64_t{96000});
+		}
+
+		// 3. Euclidean 3-over-8 rhythm (`0(3,8)` in 1 Bar Cycle = 192 ticks -> hits at steps 0, 3, 6 -> ticks 0, 72, 144)
+		{
+			MidiFxChain chain;
+			MidiFxDeviceConfig pat;
+			pat.type = MidiFxType::Pattern;
+			pat.patternNotes = QStringLiteral("0(3,8)");
+			pat.patternRate = 5; // 1 Bar (Cycle)
+			chain.addDevice(pat);
+
+			const auto evs = simulateClipTicks(chain, 0, 194, 192, 20u);
+			std::vector<int64_t> hitTicks;
+			for (const auto& e : evs)
+			{
+				if (e.ev.type == MidiFxEvent::Type::NoteOn)
+				{
+					hitTicks.push_back(e.absFrame / 500);
+				}
+			}
+			const std::vector<int64_t> expectedTicks = {0, 72, 144};
+			QCOMPARE(hitTicks, expectedTicks);
+		}
+	}
+
+	void testLivePatternSongBlocksGapRestartAndPatternLoopAdvance()
+	{
+		constexpr double bpm = 120.0;
+		constexpr double sr = 48000.0;
+		constexpr f_cnt_t fpt = 500;
+
+		MidiFxChain chain;
+		MidiFxDeviceConfig pat;
+		pat.type = MidiFxType::Pattern;
+		pat.patternNotes = QStringLiteral("0 2 4 <7 5 9>"); // 3-pass alternation: 72, 68, 75 in C Minor
+		pat.patternRate = 3; // 1/4 (4 notes = 1 bar)
+		pat.patternRoot = 0;
+		pat.patternScale = 2; // C Minor
+		pat.patternBaseOctave = 4;
+		pat.patternGate = 90.0f;
+		chain.addDevice(pat);
+
+		std::array<MidiFxEvent, MidiFxChain::kMaxEventsPerBlock> buf{};
+		auto runTick = [&](bool hasClip, tick_t relTick, tick_t endTick, uintptr_t clipId) {
+			std::vector<int> ons;
+			if (hasClip)
+			{
+				chain.pushClipTickSpan(relTick, endTick, 0, fpt, clipId);
+			}
+			const size_t n = chain.processBlock(fpt, bpm, sr, buf.data(), buf.size(), 0);
+			for (size_t i = 0; i < n; ++i)
+			{
+				if (buf[i].type == MidiFxEvent::Type::NoteOn) { ons.push_back(buf[i].key); }
+			}
+			return ons;
+		};
+
+		// A) Global Song Block 1 (1 bar, clipId=101): plays Pass 0 (60, 63, 67, 72)
+		std::vector<int> block1Ons;
+		for (tick_t t = 0; t < 192; ++t)
+		{
+			for (int k : runTick(true, t, 192, 101u)) { block1Ons.push_back(k); }
+		}
+		QCOMPARE(block1Ons, (std::vector<int>{60, 63, 67, 72}));
+
+		// B) 1-Bar Silent Gap on Song Timeline (no clip present): MUST emit 0 NoteOns!
+		std::vector<int> gapOns;
+		for (tick_t t = 0; t < 192; ++t)
+		{
+			for (int k : runTick(false, 0, 192, 0u)) { gapOns.push_back(k); }
+		}
+		QVERIFY(gapOns.empty());
+
+		// C) Global Song Block 2 (2 bars, clipId=102): MUST restart at Pass 0 (72), then advance to Pass 1 (68)!
+		std::vector<int> block2Ons;
+		for (tick_t t = 0; t < 384; ++t)
+		{
+			for (int k : runTick(true, t, 384, 102u)) { block2Ons.push_back(k); }
+		}
+		QCOMPARE(block2Ons, (std::vector<int>{60, 63, 67, 72, 60, 63, 67, 68}));
+
+		// D) Seamless 1-bar looping Pattern (clipId=303 wrapping 191 -> 0 three times):
+		//    MUST advance `<7 5 9>` across contiguous repeats (72 -> 68 -> 75)!
+		chain.reset();
+		std::vector<int> loopFourthNotes;
+		for (int rep = 0; rep < 3; ++rep)
+		{
+			std::vector<int> repOns;
+			for (tick_t t = 0; t < 192; ++t)
+			{
+				for (int k : runTick(true, t, 192, 303u)) { repOns.push_back(k); }
+			}
+			QCOMPARE(static_cast<int>(repOns.size()), 4);
+			loopFourthNotes.push_back(repOns.back());
+		}
+		QCOMPARE(loopFourthNotes, (std::vector<int>{72, 68, 75}));
+	}
+
+	void testStackedLivePatternsBakeEmptyClipXmlAndLiveAudition()
+	{
+		auto* song = Engine::getSong();
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		track->setName(QStringLiteral("LiveCodeLead"));
+
+		// Stack 2 Live Pattern devices:
+		//   Device 1 (Harmonic Root Progression): 2-Bar Cycle playing `0 5` in C Minor -> Bar 1 = C4 (60), Bar 2 = Ab4 (68)
+		//   Device 2 (Diatonic Riff following Device 1): 1/4 rate playing `0 2 4 7` in Upstream Scale
+		MidiFxDeviceConfig chordRoots;
+		chordRoots.type = MidiFxType::Pattern;
+		chordRoots.patternNotes = QStringLiteral("0 5");
+		chordRoots.patternRate = 6; // 2 Bars (Cycle) -> 1 bar per chord root
+		chordRoots.patternRoot = 0; // C
+		chordRoots.patternScale = 2; // C Minor
+		chordRoots.patternBaseOctave = 4;
+		chordRoots.patternGate = 100.0f;
+		track->midiFxChain()->addDevice(chordRoots);
+
+		MidiFxDeviceConfig riff;
+		riff.type = MidiFxType::Pattern;
+		riff.patternNotes = QStringLiteral("0 2 4 7");
+		riff.patternRate = 3; // 1/4
+		riff.patternScale = 0; // Inherit Upstream Scale (C Minor from Device 1!)
+		riff.patternBaseOctave = 4;
+		riff.patternInputMode = 0; // Auto (Transpose from Device 1's root!)
+		riff.patternGate = 80.0f;
+		track->midiFxChain()->addDevice(riff);
+
+		QVERIFY(track->midiFxChain()->hasEnabledPatternGenerator());
+
+		// XML persistence round-trip check
+		{
+			QDomDocument doc;
+			QDomElement root = doc.createElement(QStringLiteral("test"));
+			doc.appendChild(root);
+			track->midiFxChain()->saveSettings(doc, root);
+
+			MidiFxChain restored;
+			const QDomElement chainEl = root.firstChildElement(QStringLiteral("midifxchain"));
+			QVERIFY(!chainEl.isNull());
+			restored.loadSettings(chainEl);
+			QCOMPARE(static_cast<int>(restored.deviceCount()), 2);
+			QCOMPARE(restored.devices()[0].type, MidiFxType::Pattern);
+			QCOMPARE(restored.devices()[0].patternNotes, QStringLiteral("0 5"));
+			QCOMPARE(restored.devices()[1].patternScale, 0);
+		}
+
+		// Create a completely EMPTY 2-bar MidiClip block on the Song timeline and Bake it via MidiFxChainView!
+		auto* emptyBlock = dynamic_cast<MidiClip*>(track->createClip(TimePos(0)));
+		QVERIFY(emptyBlock != nullptr);
+		emptyBlock->setAutoResize(false);
+		emptyBlock->changeLength(TimePos(2, 0)); // 2 bars (384 ticks), 0 notes inside
+		QVERIFY(emptyBlock->notes().empty());
+
+		gui::MidiFxChainView view(track);
+		view.bakeTrackClips();
+
+		// Baked notes should now populate the empty 2-bar block:
+		//   Bar 1 (C minor triad + oct): 60, 63, 67, 72
+		//   Bar 2 (Ab major triad + oct in C Minor): 68, 72, 75, 80
+		const auto& bakedNotes = emptyBlock->notes();
+		QCOMPARE(static_cast<int>(bakedNotes.size()), 8);
+		std::vector<int> bakedKeys;
+		for (const Note* n : bakedNotes) { bakedKeys.push_back(n->key()); }
+		const std::vector<int> expectedKeys = {60, 63, 67, 72, 68, 72, 75, 80};
+		QCOMPARE(bakedKeys, expectedKeys);
+		QVERIFY(!track->midiFxChain()->hasEnabledDevices()); // Bypassed after bake
+
+		// Re-enable Device 2 alone and verify live keyboard hold-to-audition when transport is stopped
+		track->midiFxChain()->removeDevice(0);
+		track->midiFxChain()->setDeviceEnabled(0, true);
+		track->midiFxChain()->reset();
+		// Press F4 (65) live -> degree 0 in C Minor at F4 = 65
+		track->midiFxChain()->pushLiveMidiEvent(MidiFxEvent::Type::NoteOn, 65, 100, 0, 0);
+		auto liveOnEvs = runBlocks(*track->midiFxChain(), 4, 256, 120.0, 48000.0);
+		QVERIFY(!liveOnEvs.empty());
+		QCOMPARE(liveOnEvs[0].ev.type, MidiFxEvent::Type::NoteOn);
+		QCOMPARE(liveOnEvs[0].ev.key, 65);
+		// Release F4 -> emits immediate NoteOff so nothing hangs
+		track->midiFxChain()->pushLiveMidiEvent(MidiFxEvent::Type::NoteOff, 65, 100, 0, 10);
+		auto liveOffEvs = runBlocks(*track->midiFxChain(), 1, 256, 120.0, 48000.0);
+		bool gotOff = false;
+		for (const auto& e : liveOffEvs)
+		{
+			if (e.ev.type == MidiFxEvent::Type::NoteOff && e.ev.key == 65) { gotOff = true; }
+		}
+		QVERIFY(gotOff);
+
+		song->removeTrack(track);
+		delete track;
+	}
+
 	void testMidiFxChainViewLayoutNoClipping()
 	{
 		auto* song = Engine::getSong();
 		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
 		QVERIFY(track != nullptr);
+
+		MidiFxDeviceConfig livePat;
+		livePat.type = MidiFxType::Pattern;
+		livePat.patternNotes = QStringLiteral("0 [2 4] <7 [6 5]> (0, 2, 4)");
+		livePat.patternDur = QStringLiteral("1 0.5 0.5 <2 1>");
+		livePat.patternOct = QStringLiteral("0 0 1 <0 -1>");
+		livePat.patternVel = QStringLiteral("110 80 95 75");
+		livePat.patternRate = 5; // 1 Bar (Cycle)
+		livePat.patternRoot = 0; // C
+		livePat.patternScale = 2; // Minor
+		track->midiFxChain()->addDevice(livePat);
 
 		MidiFxDeviceConfig scale;
 		scale.type = MidiFxType::ScaleLock;
@@ -826,7 +1154,7 @@ private slots:
 
 		// Verify every device card uses scoped QFrame#midiFxCard and zero children clip horizontally
 		const auto cards = view.findChildren<QFrame*>(QStringLiteral("midiFxCard"));
-		QCOMPARE(cards.size(), 3);
+		QCOMPARE(cards.size(), 4);
 		for (QFrame* card : cards)
 		{
 			QVERIFY2(card->styleSheet().contains(QStringLiteral("QFrame#midiFxCard")),
@@ -850,7 +1178,7 @@ private slots:
 		const QByteArray dumpPath = qgetenv("OPENLOOPS_DUMP_UI_PNG");
 		if (!dumpPath.isEmpty())
 		{
-			view.resize(296, 480);
+			view.resize(420, 520);
 			QCoreApplication::processEvents();
 			view.grab().save(QString::fromUtf8(dumpPath));
 		}
