@@ -79,12 +79,15 @@ TrackContentWidget::TrackContentWidget( TrackView * parent ) :
 	setMouseTracking(true);
 
 	// Update background if snap size changes
-	connect(getGUI()->songEditor()->m_editor->snappingModel(), &Model::dataChanged,
-			this, &TrackContentWidget::updateBackground);
+	if (getGUI() && getGUI()->songEditor() && getGUI()->songEditor()->m_editor)
+	{
+		connect(getGUI()->songEditor()->m_editor->snappingModel(), &Model::dataChanged,
+				this, &TrackContentWidget::updateBackground);
 
-	// Also update background if proportional snap is enabled/disabled
-	connect(getGUI()->songEditor()->m_editor, &SongEditor::proportionalSnapChanged,
-			this, &TrackContentWidget::updateBackground);
+		// Also update background if proportional snap is enabled/disabled
+		connect(getGUI()->songEditor()->m_editor, &SongEditor::proportionalSnapChanged,
+				this, &TrackContentWidget::updateBackground);
+	}
 
 	setStyle( QApplication::style() );
 
@@ -97,7 +100,9 @@ TrackContentWidget::TrackContentWidget( TrackView * parent ) :
 void TrackContentWidget::updateBackground()
 {
 	// use snapSize to determine number of lines to draw
-	const float rawSnapSize = getGUI()->songEditor()->m_editor->getSnapSize();
+	const float rawSnapSize = (getGUI() && getGUI()->songEditor() && getGUI()->songEditor()->m_editor)
+		? getGUI()->songEditor()->m_editor->getSnapSize()
+		: 0.25f;
 	const bool freeSnap = rawSnapSize <= 0.0f;
 	const float snapSize = freeSnap ? 0.25f : rawSnapSize;
 
@@ -273,7 +278,7 @@ void TrackContentWidget::update()
 
 void TrackContentWidget::changePosition( const TimePos & newPos )
 {
-	if (m_trackView->trackContainerView() == getGUI()->patternEditor()->m_editor)
+	if (m_trackView->trackContainerView()->fixedClips())
 	{
 		const int curPattern = Engine::patternStore()->currentPattern();
 		setUpdatesEnabled( false );
@@ -656,7 +661,7 @@ void TrackContentWidget::paintEvent( QPaintEvent * pe )
 	int ppb = static_cast<int>( tcv->pixelsPerBar() );
 	QPainter p( this );
 	// Don't draw background on Pattern Editor
-	if (m_trackView->trackContainerView() != getGUI()->patternEditor()->m_editor)
+	if (!tcv->fixedClips())
 	{
 		p.drawTiledPixmap(rect(), m_background, QPoint(
 				tcv->currentPosition().getTicks() * ppb / TimePos::ticksPerBar(), 0));

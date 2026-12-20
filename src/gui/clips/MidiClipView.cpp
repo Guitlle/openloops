@@ -35,12 +35,14 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSpinBox>
 #include <QVBoxLayout>
 #include <set>
@@ -55,10 +57,12 @@
 #include "MidiClip.h"
 #include "MidiRouter.h"
 #include "PatternEditor.h"
+#include "PatternStore.h"
 #include "PianoRoll.h"
 #include "RenameDialog.h"
 #include "SongEditor.h"
 #include "TrackContainerView.h"
+#include "TrackContentWidget.h"
 #include "TrackView.h"
 
 namespace lmms::gui
@@ -81,6 +85,15 @@ MidiClipView::MidiClipView( MidiClip* clip, TrackView* parent ) :
 		connect( getGUI()->pianoRoll(), SIGNAL(currentMidiClipChanged()),
 				this, SLOT(update()));
 	}
+	if (m_clip)
+	{
+		connect(m_clip, &MidiClip::codeChanged, this, [this]() {
+			syncCodeEditorState();
+			updateLength();
+			update();
+		});
+	}
+	syncCodeEditorState();
 	update();
 
 	setStyle( QApplication::style() );
@@ -101,7 +114,25 @@ QRect MidiClipView::stepPillRect() const
 {
 	const int gridRight = BORDER_WIDTH + stepGridWidth();
 	const int pillH = std::max(16, height() - 8);
-	return QRect(gridRight + 4, (height() - pillH) / 2, StepPillWidth - 8, pillH);
+	return QRect(gridRight + 4, (height() - pillH) / 2, 54, pillH);
+}
+
+
+QRect MidiClipView::codeToggleRect() const
+{
+	const int gridRight = BORDER_WIDTH + stepGridWidth();
+	const int pillH = std::max(16, height() - 8);
+	return QRect(gridRight + 62, (height() - pillH) / 2, 26, pillH);
+}
+
+
+QRect MidiClipView::codeScaleRect() const
+{
+	const int gridW = stepGridWidth();
+	const int badgeW = std::clamp(64, 48, std::max(48, gridW / 4));
+	const int badgeH = std::max(16, height() - 12);
+	const int rightEdge = BORDER_WIDTH + gridW - 4;
+	return QRect(std::max(BORDER_WIDTH + 4, rightEdge - badgeW), 2, badgeW, badgeH);
 }
 
 
@@ -115,6 +146,183 @@ int MidiClipView::stepAtX(int x) const
 	}
 	const int step = static_cast<int>((static_cast<int64_t>(x - BORDER_WIDTH) * steps) / gridW);
 	return std::clamp(step, 0, steps - 1);
+}
+
+
+void MidiClipView::syncCodeEditorState()
+{
+	const bool showInlineCode = fixedClips() && m_clip && m_clip->isCodeMode();
+	if (!showInlineCode)
+	{
+		if (m_codeEdit)
+		{
+			m_codeEdit->hide();
+		}
+		return;
+	}
+
+	if (!m_codeEdit)
+	{
+		m_codeEdit = new QLineEdit(this);
+		m_codeEdit->setFrame(false);
+		m_codeEdit->setPlaceholderText(tr("bd ~ sd ~ | hh*8  or  0 2 4 <7 5>"));
+		m_codeEdit->setToolTip(tr(
+			"Live-Code Mini-Notation\n"
+			"Drums: bd sd hh oh cp rim lt mt ht cr rd | X (accent) x (hit) o (ghost)\n"
+			"Parallel layers: layer1 | layer2 | layer3\n"
+			"Melody: 0 2 4 <7 5>  [subdiv]  (0,2,4) chord  0(3,8) Euclid  ~ rest  _ tie  *N repeat\n"
+			"Up/Down arrows jump between Live-Code rows."));
+		m_codeEdit->installEventFilter(this);
+
+		connect(m_codeEdit, &QLineEdit::textEdited, this, [this](const QString& text) {
+			if (m_syncingCodeEdit || !m_clip) { return; }
+			const bool recordFirst = !m_codeEditedSinceFocus;
+			m_codeEditedSinceFocus = true;
+			m_clip->setCodeNotesText(text, recordFirst);
+			Engine::getSong()->setModified();
+			notifyPatternEditorActiveClip();
+			update();
+		});
+	}
+
+	const bool valid = m_clip->codeDiagnostics().valid;
+	const QString style = valid
+		? QStringLiteral(
+			"QLineEdit { background: #0E131B; color: #E2E8F0; border: 1px solid #2A3548; "
+			"border-radius: 3px; padding: 0px 6px; font-family: monospace; font-size: 11px; "
+			"selection-background-color: #0284C7; selection-color: #FFFFFF; }"
+			"QLineEdit:focus { border: 1px solid #38BDF8; background: #0B111A; }")
+		: QStringLiteral(
+			"QLineEdit { background: #1F1215; color: #FCA5A5; border: 1px solid #EF4444; "
+			"border-radius: 3px; padding: 0px 6px; font-family: monospace; font-size: 11px; "
+			"selection-background-color: #DC2626; selection-color: #FFFFFF; }");
+	if (m_codeEdit->styleSheet() != style)
+	{
+		m_codeEdit->setStyleSheet(style);
+	}
+
+	const QString desired = m_clip->codeConfig().patternNotes;
+	if (m_codeEdit->text() != desired)
+	{
+		m_syncingCodeEdit = true;
+		const int cursorPos = m_codeEdit->cursorPosition();
+		m_codeEdit->setText(desired);
+		m_codeEdit->setCursorPosition(std::min(cursorPos, static_cast<int>(desired.size())));
+		m_syncingCodeEdit = false;
+	}
+
+	syncCodeEditorGeometry();
+	if (!m_codeEdit->isVisible())
+	{
+		m_codeEdit->show();
+	}
+}
+
+
+void MidiClipView::syncCodeEditorGeometry()
+{
+	if (!m_codeEdit || !m_clip || !m_clip->isCodeMode() || !fixedClips())
+	{
+		return;
+	}
+	const QRect scaleRect = codeScaleRect();
+	const int left = BORDER_WIDTH + 3;
+	const int right = std::max(left + 40, scaleRect.left() - 4);
+	const int h = std::max(16, height() - 10);
+	m_codeEdit->setGeometry(left, 2, right - left, h);
+}
+
+
+void MidiClipView::focusCodeEditor()
+{
+	syncCodeEditorState();
+	if (m_codeEdit && m_codeEdit->isVisible())
+	{
+		m_codeEdit->setFocus(Qt::MouseFocusReason);
+		m_codeEdit->selectAll();
+	}
+}
+
+
+void MidiClipView::focusAdjacentCodeRow(int direction)
+{
+	if (!m_trackView || !m_trackView->trackContainerView()) { return; }
+	const auto& views = m_trackView->trackContainerView()->trackViews();
+	int curIdx = -1;
+	for (int i = 0; i < static_cast<int>(views.size()); ++i)
+	{
+		if (views[static_cast<size_t>(i)] == m_trackView)
+		{
+			curIdx = i;
+			break;
+		}
+	}
+	if (curIdx < 0) { return; }
+
+	const int curPattern = Engine::patternStore()->currentPattern();
+	for (int i = curIdx + direction; i >= 0 && i < static_cast<int>(views.size()); i += direction)
+	{
+		TrackView* tv = views[static_cast<size_t>(i)];
+		if (!tv || !tv->getTrackContentWidget()) { continue; }
+		for (QObject* child : tv->getTrackContentWidget()->children())
+		{
+			if (auto* mcv = qobject_cast<MidiClipView*>(child))
+			{
+				if (mcv->getMidiClip()
+					&& mcv->getMidiClip()->startPosition().getBar() == curPattern
+					&& mcv->getMidiClip()->isCodeMode())
+				{
+					mcv->notifyPatternEditorActiveClip();
+					mcv->focusCodeEditor();
+					return;
+				}
+			}
+		}
+	}
+}
+
+
+bool MidiClipView::eventFilter(QObject* watched, QEvent* event)
+{
+	if (watched == m_codeEdit && m_codeEdit != nullptr)
+	{
+		if (event->type() == QEvent::FocusIn)
+		{
+			m_codeEditedSinceFocus = false;
+			if (m_clip)
+			{
+				MidiRouter::instance()->setFocusedTrack(m_clip->instrumentTrack());
+			}
+			notifyPatternEditorActiveClip();
+		}
+		else if (event->type() == QEvent::KeyPress)
+		{
+			auto* ke = static_cast<QKeyEvent*>(event);
+			if (ke->key() == Qt::Key_Up)
+			{
+				focusAdjacentCodeRow(-1);
+				return true;
+			}
+			if (ke->key() == Qt::Key_Down)
+			{
+				focusAdjacentCodeRow(1);
+				return true;
+			}
+			if (ke->key() == Qt::Key_Escape)
+			{
+				m_codeEdit->clearFocus();
+				return true;
+			}
+		}
+	}
+	return ClipView::eventFilter(watched, event);
+}
+
+
+void MidiClipView::resizeEvent(QResizeEvent* re)
+{
+	ClipView::resizeEvent(re);
+	syncCodeEditorGeometry();
 }
 
 
@@ -139,7 +347,18 @@ MidiClip* MidiClipView::getMidiClip()
 
 void MidiClipView::update()
 {
-	setToolTip(m_clip->name());
+	syncCodeEditorState();
+	if (m_clip && m_clip->isCodeMode())
+	{
+		const auto& diag = m_clip->codeDiagnostics();
+		setToolTip(diag.valid
+			? tr("%1 — Live Code (%2)").arg(m_clip->name(), diag.summary)
+			: tr("%1 — Syntax error: %2").arg(m_clip->name(), diag.error));
+	}
+	else
+	{
+		setToolTip(m_clip->name());
+	}
 
 	ClipView::update();
 }
@@ -505,6 +724,187 @@ void MidiClipView::showStepConfigPopup(const QPoint& globalPos)
 }
 
 
+void MidiClipView::showCodeRatePopup(const QPoint& globalPos)
+{
+	if (!m_clip) { return; }
+	QMenu menu(this);
+	const QStringList rateNames = MidiFxChain::patternRateNames();
+	const int curRate = m_clip->codeConfig().patternRate;
+
+	// Cycle-fit rates first (most intuitive for pattern bars)
+	const int orderedRates[] = {7, 5, 6, 8, -1, 0, 1, 2, 3, 4};
+	for (int r : orderedRates)
+	{
+		if (r < 0)
+		{
+			menu.addSeparator();
+			continue;
+		}
+		if (r >= rateNames.size()) { continue; }
+		QAction* act = menu.addAction(rateNames[r], this, [this, r]() {
+			MidiFxDeviceConfig cfg = m_clip->codeConfig();
+			cfg.patternRate = r;
+			m_clip->setCodeConfig(cfg, true);
+			Engine::getSong()->setModified();
+			if (getGUI() && getGUI()->patternEditor() && getGUI()->patternEditor()->m_editor)
+			{
+				getGUI()->patternEditor()->m_editor->updateMaxSteps();
+			}
+			update();
+		});
+		act->setCheckable(true);
+		act->setChecked(curRate == r);
+	}
+
+	menu.addSeparator();
+	menu.addAction(tr("Convert Code to Piano Roll / Notes"), this, [this]() {
+		m_clip->bakeCodeToNotes(true);
+		Engine::getSong()->setModified();
+		if (getGUI() && getGUI()->patternEditor() && getGUI()->patternEditor()->m_editor)
+		{
+			getGUI()->patternEditor()->m_editor->updateMaxSteps();
+		}
+		update();
+	});
+	menu.addAction(tr("Switch Row Back to Step Grid"), this, [this]() {
+		m_clip->setCodeMode(false, true);
+		Engine::getSong()->setModified();
+		if (getGUI() && getGUI()->patternEditor() && getGUI()->patternEditor()->m_editor)
+		{
+			getGUI()->patternEditor()->m_editor->updateMaxSteps();
+		}
+		update();
+	});
+
+	menu.exec(globalPos);
+}
+
+
+void MidiClipView::showCodeScalePopup(const QPoint& globalPos)
+{
+	if (!m_clip) { return; }
+	QMenu menu(this);
+	const MidiFxDeviceConfig cur = m_clip->codeConfig();
+
+	// Quick Mode Presets
+	QAction* drumsAct = menu.addAction(tr("Drums / DrumRack (C2 · bd sd hh oh cp)"), this, [this]() {
+		MidiFxDeviceConfig cfg = m_clip->codeConfig();
+		cfg.patternRoot = 0;
+		cfg.patternScale = 13;
+		cfg.patternBaseOctave = 2;
+		m_clip->setCodeConfig(cfg, true);
+		Engine::getSong()->setModified();
+		update();
+	});
+	drumsAct->setCheckable(true);
+	drumsAct->setChecked(cur.patternScale == 13 && cur.patternRoot == 0 && cur.patternBaseOctave == 2);
+
+	QAction* hitAct = menu.addAction(tr("Single Hit / Sampler (A4 · X x o)"), this, [this]() {
+		MidiFxDeviceConfig cfg = m_clip->codeConfig();
+		cfg.patternRoot = 9;
+		cfg.patternScale = 13;
+		cfg.patternBaseOctave = 4;
+		m_clip->setCodeConfig(cfg, true);
+		Engine::getSong()->setModified();
+		update();
+	});
+	hitAct->setCheckable(true);
+	hitAct->setChecked(cur.patternScale == 13 && cur.patternRoot == 9 && cur.patternBaseOctave == 4);
+
+	menu.addSeparator();
+
+	// Root submenu
+	const QStringList roots = MidiFxChain::noteRootNames();
+	auto* rootMenu = menu.addMenu(tr("Root — %1").arg(roots.value(cur.patternRoot, QStringLiteral("C"))));
+	for (int i = 0; i < roots.size(); ++i)
+	{
+		QAction* a = rootMenu->addAction(roots[i], this, [this, i]() {
+			MidiFxDeviceConfig cfg = m_clip->codeConfig();
+			cfg.patternRoot = i;
+			m_clip->setCodeConfig(cfg, true);
+			Engine::getSong()->setModified();
+			update();
+		});
+		a->setCheckable(true);
+		a->setChecked(cur.patternRoot == i);
+	}
+
+	// Scale submenu
+	const QStringList scales = MidiFxChain::patternScaleNames();
+	auto* scaleMenu = menu.addMenu(tr("Scale — %1").arg(scales.value(cur.patternScale)));
+	for (int i = 0; i < scales.size(); ++i)
+	{
+		QAction* a = scaleMenu->addAction(scales[i], this, [this, i]() {
+			MidiFxDeviceConfig cfg = m_clip->codeConfig();
+			cfg.patternScale = i;
+			m_clip->setCodeConfig(cfg, true);
+			Engine::getSong()->setModified();
+			update();
+		});
+		a->setCheckable(true);
+		a->setChecked(cur.patternScale == i);
+	}
+
+	// Octave submenu
+	auto* octMenu = menu.addMenu(tr("Base Octave — %1").arg(cur.patternBaseOctave));
+	for (int oct = 1; oct <= 6; ++oct)
+	{
+		QAction* a = octMenu->addAction(tr("Octave %1").arg(oct), this, [this, oct]() {
+			MidiFxDeviceConfig cfg = m_clip->codeConfig();
+			cfg.patternBaseOctave = oct;
+			m_clip->setCodeConfig(cfg, true);
+			Engine::getSong()->setModified();
+			update();
+		});
+		a->setCheckable(true);
+		a->setChecked(cur.patternBaseOctave == oct);
+	}
+
+	menu.addSeparator();
+
+	// Starter Templates (Drums & Melodic)
+	auto* tplMenu = menu.addMenu(tr("Starter Templates"));
+	struct CodeTemplate
+	{
+		const char* label;
+		const char* notes;
+		int rate;
+		int root;
+		int scale;
+		int oct;
+	};
+	const CodeTemplate templates[] = {
+		{"House / Four-on-Floor (DrumRack)",   "bd*4 | ~ sd ~ sd | [~ hh]*4 | ~ ~ ~ <~ oh>", 5, 0, 13, 2},
+		{"Breakbeat / DnB (DrumRack)",         "bd ~ [~ bd] ~ | ~ sd ~ <sd [sd*2]> | hh*8",   5, 0, 13, 2},
+		{"Trap Hi-Hat Rolls (DrumRack)",       "bd ~ ~ [~ bd] | ~ ~ sd ~ | hh*4 [hh*3] hh*2 <hh*2 hh*4>", 5, 0, 13, 2},
+		{"Euclidean Polyrhythm (DrumRack)",    "bd(3,8) | cp(2,8,2) | hh(7,8)",               5, 0, 13, 2},
+		{"Minor Arpeggio + Alternation",       "0 2 4 <7 5> 4 2 0 <2 -1>",                    5, 0, 2, 4},
+		{"Syncopated Acid Bass",               "0 ~ [0 0] 3 ~ 5 <4 7> [~ 0]",                 5, 0, 2, 2},
+		{"Dorian Jazz Chords",                 "(0,2,4,6) ~ <(1,3,5,7) (3,5,7,9)> _",         6, 2, 4, 4},
+	};
+	for (const auto& t : templates)
+	{
+		tplMenu->addAction(QString::fromUtf8(t.label), this, [this, t]() {
+			MidiFxDeviceConfig cfg = m_clip->codeConfig();
+			cfg.patternNotes = QString::fromUtf8(t.notes);
+			cfg.patternRate = t.rate;
+			cfg.patternRoot = t.root;
+			cfg.patternScale = t.scale;
+			cfg.patternBaseOctave = t.oct;
+			m_clip->setCodeConfig(cfg, true);
+			Engine::getSong()->setModified();
+			if (getGUI() && getGUI()->patternEditor() && getGUI()->patternEditor()->m_editor)
+			{
+				getGUI()->patternEditor()->m_editor->updateMaxSteps();
+			}
+			update();
+		});
+	}
+
+	menu.exec(globalPos);
+}
+
+
 void MidiClipView::openEuclideanDialog()
 {
 	QDialog dlg(this);
@@ -843,6 +1243,52 @@ void MidiClipView::mousePressEvent( QMouseEvent * _me )
 	}
 	const auto pos = position(_me);
 
+	// Right-edge `</>` Live-Code toggle works on EVERY Pattern Editor row (BeatClip, MelodyClip, or Code)
+	if (fixedClips() && _me->button() == Qt::LeftButton && codeToggleRect().contains(pos))
+	{
+		const bool nextMode = !m_clip->isCodeMode();
+		m_clip->setCodeMode(nextMode, true);
+		Engine::getSong()->setModified();
+		notifyPatternEditorActiveClip();
+		if (getGUI() && getGUI()->patternEditor() && getGUI()->patternEditor()->m_editor)
+		{
+			getGUI()->patternEditor()->m_editor->updateMaxSteps();
+		}
+		if (nextMode)
+		{
+			focusCodeEditor();
+		}
+		update();
+		_me->accept();
+		return;
+	}
+
+	// Per-row `</>` Live-Code mode interactions
+	if (fixedClips() && m_clip->isCodeMode())
+	{
+		notifyPatternEditorActiveClip();
+		if (_me->button() == Qt::LeftButton)
+		{
+			if (stepPillRect().contains(pos))
+			{
+				showCodeRatePopup(mapToGlobal(stepPillRect().bottomLeft()));
+				_me->accept();
+				return;
+			}
+			if (codeScaleRect().contains(pos))
+			{
+				showCodeScalePopup(mapToGlobal(codeScaleRect().bottomLeft()));
+				_me->accept();
+				return;
+			}
+			focusCodeEditor();
+			_me->accept();
+			return;
+		}
+		ClipView::mousePressEvent(_me);
+		return;
+	}
+
 	const bool displayPattern = fixedClips() || (pixelsPerBar() >= 96 && m_legacySEPattern);
 	if (_me->button() == Qt::LeftButton && m_clip->m_clipType == MidiClip::Type::BeatClip && displayPattern)
 	{
@@ -900,6 +1346,41 @@ void MidiClipView::mousePressEvent( QMouseEvent * _me )
 void MidiClipView::mouseMoveEvent(QMouseEvent* _me)
 {
 	const auto pos = position(_me);
+	if (fixedClips() && m_clip->isCodeMode())
+	{
+		const bool overCode = codeToggleRect().contains(pos);
+		const bool overPill = stepPillRect().contains(pos);
+		const bool overScale = codeScaleRect().contains(pos);
+		if (overCode != m_hoverCodeToggle || overPill != m_hoverPill || overScale != m_hoverCodeScale)
+		{
+			m_hoverCodeToggle = overCode;
+			m_hoverPill = overPill;
+			m_hoverCodeScale = overScale;
+			setCursor((overCode || overPill || overScale) ? Qt::PointingHandCursor : Qt::ArrowCursor);
+			if (overCode)
+			{
+				setToolTip(tr("Switch row back to Step Grid (preserves your code)"));
+			}
+			else if (overPill)
+			{
+				setToolTip(tr("Pattern cycle / step rate (%1) — click to change length or bake to notes")
+					.arg(m_clip->codeRateBadgeText()));
+			}
+			else if (overScale)
+			{
+				setToolTip(tr("Scale / Drum mode (%1) — click to pick Drums, Scale, Octave, or Templates")
+					.arg(m_clip->codeScaleBadgeText()));
+			}
+			else
+			{
+				const auto& diag = m_clip->codeDiagnostics();
+				setToolTip(diag.valid ? diag.summary : diag.error);
+			}
+			update();
+		}
+		return;
+	}
+
 	const bool displayPattern = fixedClips() || (pixelsPerBar() >= 96 && m_legacySEPattern);
 	if (m_clip->m_clipType == MidiClip::Type::BeatClip && displayPattern)
 	{
@@ -921,14 +1402,20 @@ void MidiClipView::mouseMoveEvent(QMouseEvent* _me)
 			return;
 		}
 
-		const bool overPill = fixedClips() && stepPillRect().contains(pos);
-		const int hoverStep = overPill ? -1 : stepAtX(pos.x());
-		if (overPill != m_hoverPill || hoverStep != m_hoverStep)
+		const bool overCode = fixedClips() && codeToggleRect().contains(pos);
+		const bool overPill = fixedClips() && !overCode && stepPillRect().contains(pos);
+		const int hoverStep = (overPill || overCode) ? -1 : stepAtX(pos.x());
+		if (overCode != m_hoverCodeToggle || overPill != m_hoverPill || hoverStep != m_hoverStep)
 		{
+			m_hoverCodeToggle = overCode;
 			m_hoverPill = overPill;
 			m_hoverStep = hoverStep;
-			setCursor(overPill ? Qt::PointingHandCursor : Qt::ArrowCursor);
-			if (overPill)
+			setCursor((overPill || overCode) ? Qt::PointingHandCursor : Qt::ArrowCursor);
+			if (overCode)
+			{
+				setToolTip(tr("Switch row to </> Live-Code mini-notation (drums & melodies)"));
+			}
+			else if (overPill)
 			{
 				setToolTip(tr("%1 steps · %2 division — click to configure polymeter, polyrhythm, Euclidean & ASCII")
 					.arg(m_clip->stepCount())
@@ -958,6 +1445,20 @@ void MidiClipView::mouseMoveEvent(QMouseEvent* _me)
 		}
 		return;
 	}
+	if (fixedClips())
+	{
+		const bool overCode = codeToggleRect().contains(pos);
+		if (overCode != m_hoverCodeToggle)
+		{
+			m_hoverCodeToggle = overCode;
+			setCursor(overCode ? Qt::PointingHandCursor : Qt::ArrowCursor);
+			if (overCode)
+			{
+				setToolTip(tr("Switch row to </> Live-Code mini-notation (drums & melodies)"));
+			}
+			update();
+		}
+	}
 	ClipView::mouseMoveEvent(_me);
 }
 
@@ -977,10 +1478,12 @@ void MidiClipView::mouseReleaseEvent(QMouseEvent* _me)
 
 void MidiClipView::leaveEvent(QEvent* _le)
 {
-	if (m_hoverStep != -1 || m_hoverPill)
+	if (m_hoverStep != -1 || m_hoverPill || m_hoverCodeToggle || m_hoverCodeScale)
 	{
 		m_hoverStep = -1;
 		m_hoverPill = false;
+		m_hoverCodeToggle = false;
+		m_hoverCodeScale = false;
 		setCursor(Qt::ArrowCursor);
 		update();
 	}
@@ -997,6 +1500,11 @@ void MidiClipView::mouseDoubleClickEvent(QMouseEvent *_me)
 		_me->ignore();
 		return;
 	}
+	if (fixedClips() && m_clip->isCodeMode())
+	{
+		focusCodeEditor();
+		return;
+	}
 	if( m_clip->m_clipType == MidiClip::Type::MelodyClip || !fixedClips() )
 	{
 		openInPianoRoll();
@@ -1008,6 +1516,11 @@ void MidiClipView::mouseDoubleClickEvent(QMouseEvent *_me)
 
 void MidiClipView::wheelEvent(QWheelEvent * we)
 {
+	if (fixedClips() && m_clip->isCodeMode())
+	{
+		ClipView::wheelEvent(we);
+		return;
+	}
 	const auto pos = we->position().toPoint();
 	const bool displayPattern = fixedClips() || (pixelsPerBar() >= 96 && m_legacySEPattern);
 	if (m_clip->m_clipType == MidiClip::Type::BeatClip && displayPattern)
@@ -1066,9 +1579,7 @@ static int computeNoteRange(int minKey, int maxKey)
 
 void MidiClipView::paintPlayheadOverlay(QPainter& painter)
 {
-	if (!m_clip || m_clip->m_clipType != MidiClip::Type::BeatClip) { return; }
-	const bool displayPattern = fixedClips() || (pixelsPerBar() >= 96 && m_legacySEPattern);
-	if (!displayPattern) { return; }
+	if (!m_clip) { return; }
 
 	Song* song = Engine::getSong();
 	if (!song || song->playMode() != Song::PlayMode::Pattern || !song->isPlaying())
@@ -1076,11 +1587,35 @@ void MidiClipView::paintPlayheadOverlay(QPainter& painter)
 		return;
 	}
 
-	const int steps = std::max(1, m_clip->m_steps);
 	const int gridW = stepGridWidth();
 	const tick_t rawTick = song->getPlayPos(Song::PlayMode::Pattern).getTicks();
 	const tick_t loopTicks = std::max<tick_t>(1, m_clip->stepLoopTicks());
 	const tick_t wrappedTick = ((rawTick % loopTicks) + loopTicks) % loopTicks;
+
+	if (fixedClips() && m_clip->isCodeMode())
+	{
+		const double frac = static_cast<double>(wrappedTick) / static_cast<double>(loopTicks);
+		const double stripX = static_cast<double>(BORDER_WIDTH + 3);
+		const double stripW = static_cast<double>(std::max(16, gridW - 6));
+		const double stripY = static_cast<double>(height() - 7);
+		const double px = stripX + frac * stripW;
+
+		painter.save();
+		painter.setRenderHint(QPainter::Antialiasing, true);
+		painter.setPen(Qt::NoPen);
+		painter.setBrush(QColor(0x38, 0xBD, 0xF8, 120));
+		painter.drawRoundedRect(QRectF(px - 3.0, stripY - 1.0, 6.0, 7.0), 2.0, 2.0);
+		painter.setBrush(QColor(0xF8, 0xFA, 0xFC, 240));
+		painter.drawRect(QRectF(px - 0.8, stripY - 1.0, 1.6, 7.0));
+		painter.restore();
+		return;
+	}
+
+	if (m_clip->m_clipType != MidiClip::Type::BeatClip) { return; }
+	const bool displayPattern = fixedClips() || (pixelsPerBar() >= 96 && m_legacySEPattern);
+	if (!displayPattern) { return; }
+
+	const int steps = std::max(1, m_clip->m_steps);
 	const int activePlayStep = std::clamp(
 		static_cast<int>((static_cast<int64_t>(wrappedTick) * steps) / loopTicks),
 		0, steps - 1);
@@ -1128,9 +1663,33 @@ void MidiClipView::paintEvent( QPaintEvent * )
 	QColor c;
 	bool const muted = m_clip->getTrack()->isMuted() || m_clip->isMuted();
 	bool current = getGUI() && getGUI()->pianoRoll() && getGUI()->pianoRoll()->currentMidiClip() == m_clip;
+	bool const isCodeRow = fixedClips() && m_clip->isCodeMode();
 	bool beatClip = m_clip->m_clipType == MidiClip::Type::BeatClip;
 
-	if( beatClip )
+	auto drawCodeToggleButton = [&](QPainter& gp, bool active) {
+		const QRect tr = codeToggleRect();
+		QColor bg = active
+			? (m_hoverCodeToggle ? QColor(0x0E, 0xA5, 0xE9) : QColor(0x02, 0x84, 0xC7))
+			: (m_hoverCodeToggle ? QColor(0x1E, 0x3A, 0x5F) : QColor(0x1B, 0x22, 0x30));
+		QColor border = active
+			? QColor(0x7D, 0xD3, 0xFC)
+			: (m_hoverCodeToggle ? QColor(0x38, 0xBD, 0xF8) : QColor(0x33, 0x41, 0x55));
+		QColor fg = active ? QColor(0xF8, 0xFA, 0xFC) : (m_hoverCodeToggle ? QColor(0x38, 0xBD, 0xF8) : QColor(0x94, 0xA3, 0xB8));
+
+		gp.setBrush(bg);
+		gp.setPen(QPen(border, 1.0));
+		gp.drawRoundedRect(QRectF(tr), 4.0, 4.0);
+
+		QFont f = this->font();
+		f.setFamily(QStringLiteral("monospace"));
+		f.setPixelSize(9);
+		f.setBold(true);
+		gp.setFont(f);
+		gp.setPen(fg);
+		gp.drawText(tr, Qt::AlignCenter, QStringLiteral("</>"));
+	};
+
+	if( beatClip || isCodeRow )
 	{
 		// Do not paint PatternClips how we paint MidiClips
 		c = patternClipBackground();
@@ -1188,8 +1747,121 @@ void MidiClipView::paintEvent( QPaintEvent * )
 	bool displayPattern = fixedClips() || (pixelsPerBar >= 96 && m_legacySEPattern);
 	NoteVector const & noteCollection = m_clip->m_notes;
 
+	// Per-row `</>` Live-Code mode paint event
+	if (isCodeRow)
+	{
+		syncCodeEditorGeometry();
+		p.save();
+		p.setRenderHint(QPainter::Antialiasing, true);
+
+		// Dark code-rack trough background
+		p.fillRect(rect(), QColor(0x11, 0x16, 0x20));
+
+		const int gridW = stepGridWidth();
+		const int gridRight = BORDER_WIDTH + gridW;
+		const auto customCol = m_clip->color().has_value()
+			? m_clip->color()
+			: (m_clip->getTrack() ? m_clip->getTrack()->color() : std::nullopt);
+		const QColor baseAccent = customCol.value_or(QColor(0x38, 0xBD, 0xF8));
+
+		// Bottom 5 px live rhythm & pitch preview strip across the row
+		const QRectF stripRect(BORDER_WIDTH + 3, height() - 7, std::max(16, gridW - 6), 5);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0x0B, 0x0F, 0x17));
+		p.drawRoundedRect(stripRect, 2.0, 2.0);
+
+		// Subtle quarter-bar tick marks inside the strip
+		p.setPen(QPen(QColor(0x33, 0x41, 0x55, 130), 0.8));
+		for (int q = 1; q < 4; ++q)
+		{
+			const double qx = stripRect.left() + stripRect.width() * (static_cast<double>(q) / 4.0);
+			p.drawLine(QPointF(qx, stripRect.top()), QPointF(qx, stripRect.bottom()));
+		}
+
+		// Render compiled preview hits
+		const auto& hits = m_clip->codePreviewHits();
+		p.setPen(Qt::NoPen);
+		for (const auto& h : hits)
+		{
+			const double hx = stripRect.left() + static_cast<double>(h.start01) * stripRect.width();
+			const double hw = std::max(2.5, static_cast<double>(h.end01 - h.start01) * stripRect.width() - 1.0);
+			QColor hitCol = baseAccent;
+			if (h.velocity >= 120)
+			{
+				hitCol = QColor(0xFB, 0xBF, 0x24); // Accent amber-gold
+			}
+			else if (h.velocity <= 65)
+			{
+				hitCol = baseAccent.darker(155);   // Ghost soft tint
+			}
+			else if (m_clip->codeConfig().patternScale >= 13 && h.midiKey >= 36 && h.midiKey <= 51)
+			{
+				// Subtle drum-piece color coding: kick=amber, snare/clap=rose, hats=cyan, toms/perc=emerald
+				if (h.midiKey == 36) { hitCol = QColor(0xF5, 0x9E, 0x0B); }
+				else if (h.midiKey == 38 || h.midiKey == 39 || h.midiKey == 40) { hitCol = QColor(0xFB, 0x71, 0x85); }
+				else if (h.midiKey == 42 || h.midiKey == 44 || h.midiKey == 46) { hitCol = QColor(0x38, 0xBD, 0xF8); }
+				else { hitCol = QColor(0x34, 0xD3, 0x99); }
+			}
+			hitCol.setAlpha(225);
+			p.setBrush(hitCol);
+			p.drawRoundedRect(QRectF(hx, stripRect.top() + 0.5, std::min(hw, stripRect.right() - hx), stripRect.height() - 1.0), 1.2, 1.2);
+		}
+
+		// Clickable Scale / Drum mode badge inside the right side of the code trough
+		const QRect scaleR = codeScaleRect();
+		const bool isDrumBadge = (m_clip->codeConfig().patternScale >= 13);
+		QColor scaleBg = m_hoverCodeScale
+			? QColor(0x1E, 0x3A, 0x5F)
+			: (isDrumBadge ? QColor(0x27, 0x20, 0x16) : QColor(0x17, 0x23, 0x34));
+		QColor scaleBorder = m_hoverCodeScale
+			? QColor(0x38, 0xBD, 0xF8)
+			: (isDrumBadge ? QColor(0xD9, 0x77, 0x06, 190) : QColor(0x33, 0x41, 0x55));
+		QColor scaleFg = isDrumBadge ? QColor(0xFD, 0xE6, 0x8A) : QColor(0x7D, 0xD3, 0xFC);
+
+		p.setBrush(scaleBg);
+		p.setPen(QPen(scaleBorder, 1.0));
+		p.drawRoundedRect(QRectF(scaleR), 3.5, 3.5);
+
+		QFont badgeFont = this->font();
+		badgeFont.setPixelSize(10);
+		badgeFont.setBold(true);
+		p.setFont(badgeFont);
+		p.setPen(scaleFg);
+		p.drawText(scaleR, Qt::AlignCenter, m_clip->codeScaleBadgeText());
+
+		// Right-edge loop boundary divider
+		p.setPen(QPen(QColor(0x38, 0xBD, 0xF8, 170), 1.5));
+		p.drawLine(gridRight, 2, gridRight, height() - 2);
+
+		// Rate / cycle length pill
+		const QRect pill = stepPillRect();
+		QColor pillBg = m_hoverPill ? QColor(0x1E, 0x3A, 0x5F) : QColor(0x1B, 0x22, 0x30);
+		QColor pillBorder = m_hoverPill ? QColor(0x38, 0xBD, 0xF8) : QColor(0x33, 0x41, 0x55);
+		p.setBrush(pillBg);
+		p.setPen(QPen(pillBorder, 1.0));
+		p.drawRoundedRect(QRectF(pill), 4.0, 4.0);
+
+		QFont pillFont = this->font();
+		pillFont.setPixelSize(10);
+		pillFont.setBold(true);
+		p.setFont(pillFont);
+		p.setPen(QColor(0xE2, 0xE8, 0xF0));
+		p.drawText(pill, Qt::AlignCenter, m_clip->codeRateBadgeText());
+
+		// Active `</>` toggle button
+		drawCodeToggleButton(p, true);
+
+		if (muted)
+		{
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(15, 20, 30, 145));
+			p.drawRect(rect());
+		}
+
+		p.restore();
+	}
 	// Beat clip paint event (Pattern Editor step pads — crisp vector rendering)
-	if (beatClip && displayPattern)
+	else if (beatClip && displayPattern)
 	{
 		p.save();
 		p.setRenderHint(QPainter::Antialiasing, true);
@@ -1302,7 +1974,7 @@ void MidiClipView::paintEvent( QPaintEvent * )
 			}
 		}
 
-		// Right-edge polymeter / polyrhythm loop boundary & clickable pill
+		// Right-edge polymeter / polyrhythm loop boundary, clickable pill & `</>` toggle
 		if (fixedClips())
 		{
 			const int gridRight = BORDER_WIDTH + gridW;
@@ -1336,6 +2008,8 @@ void MidiClipView::paintEvent( QPaintEvent * )
 				? QString::number(m_clip->stepCount())
 				: QStringLiteral("%1·%2").arg(m_clip->stepCount()).arg(MidiClip::stepDivisionLabel(m_clip->stepDivision()));
 			p.drawText(pill, Qt::AlignCenter, pillLabel);
+
+			drawCodeToggleButton(p, false);
 		}
 
 		// Draw a translucent overlay over muted clips
@@ -1414,7 +2088,7 @@ void MidiClipView::paintEvent( QPaintEvent * )
 		p.save();
 
 		p.translate(0., distanceToTop + notesBorder);
-		p.scale(width(), height() - distanceToTop - 2 * notesBorder);
+		p.scale(fixedClips() ? stepGridWidth() : width(), height() - distanceToTop - 2 * notesBorder);
 
 		// set colour based on mute status
 		QColor noteFillColor = muted ? getMutedNoteFillColor().lighter(200)
@@ -1469,7 +2143,7 @@ void MidiClipView::paintEvent( QPaintEvent * )
 		p.restore();
 	}
 
-	if (!(fixedClips() && beatClip))
+	if (!(fixedClips() && (beatClip || isCodeRow)))
 	{
 		// bar lines
 		const int lineSize = 3;
@@ -1487,14 +2161,31 @@ void MidiClipView::paintEvent( QPaintEvent * )
 					rect().bottom() - BORDER_WIDTH );
 		}
 
-		// clip name
-		if (drawTextBox)
+		// clip name (or Live-Code summary on Song Editor)
+		if (!fixedClips() && m_clip->isCodeMode())
+		{
+			paintTextLabel(QStringLiteral("</> ") + m_clip->codeConfig().patternNotes, p);
+		}
+		else if (drawTextBox)
 		{
 			paintTextLabel(m_clip->name(), p);
 		}
+
+		// Pattern Editor MelodyClip row: draw right-edge gutter + `</>` toggle button
+		if (fixedClips())
+		{
+			p.save();
+			p.setRenderHint(QPainter::Antialiasing, true);
+			const int gridRight = BORDER_WIDTH + stepGridWidth();
+			p.fillRect(gridRight, 0, width() - gridRight, height(), QColor(0x13, 0x17, 0x20));
+			p.setPen(QPen(QColor(0x47, 0x55, 0x69, 180), 1.2));
+			p.drawLine(gridRight, 2, gridRight, height() - 2);
+			drawCodeToggleButton(p, false);
+			p.restore();
+		}
 	}
 
-	if( !( fixedClips() && beatClip ) )
+	if( !( fixedClips() && (beatClip || isCodeRow) ) )
 	{
 		// inner border
 		p.setPen( c.lighter( current ? 160 : 130 ) );

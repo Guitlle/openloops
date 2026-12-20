@@ -26,7 +26,13 @@
 #ifndef LMMS_MIDI_CLIP_H
 #define LMMS_MIDI_CLIP_H
 
+#include <array>
+#include <atomic>
+#include <memory>
+#include <vector>
+
 #include "Clip.h"
+#include "MidiFx.h"
 #include "Note.h"
 
 
@@ -177,6 +183,27 @@ public:
 	QString toAsciiPattern(bool grouped = true) const;
 	bool applyAsciiPattern(const QString& text);
 
+	// Per-row `</>` Live-Code mini-notation mode (shares unified PatternEngine with Live Pattern MIDI FX)
+	bool isCodeMode() const noexcept
+	{
+		return m_codeMode.load(std::memory_order_acquire);
+	}
+	void setCodeMode(bool enabled, bool recordUndo = true);
+	bool hasInitializedCode() const noexcept { return m_codeInitialized; }
+	const MidiFxDeviceConfig& codeConfig() const { return m_codeConfig; }
+	void setCodeConfig(const MidiFxDeviceConfig& cfg, bool recordUndo = false);
+	void setCodeNotesText(const QString& notesExpr, bool recordUndo = false);
+	const MidiFxChain::PatternDiagnostics& codeDiagnostics() const { return m_codeDiagnostics; }
+	const std::vector<MidiFxChain::PreviewHit>& codePreviewHits() const { return m_codePreviewHits; }
+	QString codeScaleBadgeText() const;
+	QString codeRateBadgeText() const;
+	const MidiFxChain::ClipCodeSnapshot* rtCodeSnapshot() const noexcept
+	{
+		return m_rtCodeSnapshot.load(std::memory_order_acquire);
+	}
+	//! Bakes the current `</>` Live-Code pattern into editable Note events and switches to Piano Roll / Step mode.
+	int bakeCodeToNotes(bool recordUndo = true);
+
 public slots:
 	void addSteps();
 	void cloneSteps();
@@ -198,6 +225,8 @@ private:
 	void checkType();
 
 	void resizeToFirstTrack();
+	void initSmartDefaultCodeConfig();
+	void syncCodeSnapshotToRt();
 
 	InstrumentTrack * m_instrumentTrack;
 
@@ -208,12 +237,27 @@ private:
 	int m_steps;
 	StepDivision m_stepDivision;
 
+	// Per-clip `</>` Live-Code state
+	std::atomic<bool> m_codeMode{false};
+	bool m_codeInitialized = false;
+	MidiFxDeviceConfig m_codeConfig{};
+	tick_t m_cachedCodeLoopTicks = DefaultTicksPerBar;
+	MidiFxChain::PatternDiagnostics m_codeDiagnostics{};
+	std::vector<MidiFxChain::PreviewHit> m_codePreviewHits;
+	MidiFxChain::CompiledMidiPattern m_lastValidCompiledCode{};
+	bool m_hasValidCompiledCode = false;
+	uint64_t m_codeRevision = 0;
+	std::array<std::unique_ptr<MidiFxChain::ClipCodeSnapshot>, 8> m_codeSnapshotRing{};
+	size_t m_codeSnapshotRingIdx = 0;
+	std::atomic<const MidiFxChain::ClipCodeSnapshot*> m_rtCodeSnapshot{nullptr};
+
 	MidiClip * adjacentMidiClipByOffset(int offset) const;
 
 	friend class gui::MidiClipView;
 
 
 signals:
+	void codeChanged();
 	void destroyedMidiClip( lmms::MidiClip* );
 } ;
 

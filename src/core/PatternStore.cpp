@@ -93,7 +93,7 @@ bool PatternStore::play(TimePos start, f_cnt_t frames, f_cnt_t offset, int clipN
 		if (clipNum >= 0 && t->type() == Track::Type::Instrument && clipNum < t->numOfClips())
 		{
 			if (const auto* mc = dynamic_cast<MidiClip*>(t->getClip(clipNum));
-				mc && mc->type() == MidiClip::Type::BeatClip)
+				mc && (mc->type() == MidiClip::Type::BeatClip || mc->isCodeMode()))
 			{
 				const tick_t loopTicks = mc->stepLoopTicks();
 				if (loopTicks > 0)

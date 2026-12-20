@@ -212,6 +212,7 @@ public:
 	{
 		bool valid = true;
 		int topSteps = 0;
+		int layerCount = 1;
 		int cyclePasses = 1;
 		QString summary;
 		QString error;
@@ -224,13 +225,86 @@ public:
 		int lastKey = -1;
 	};
 
+	struct PreviewHit
+	{
+		float start01 = 0.0f;
+		float end01 = 0.0f;
+		int midiKey = 60;
+		int velocity = 100;
+	};
+
+	enum class PatternNodeKind : uint8_t
+	{
+		Atom = 0,
+		Rest = 1,
+		Tie = 2,
+		Seq = 3,
+		Alt = 4,
+		Chord = 5,
+		Euclid = 6,
+		Stack = 7
+	};
+
+	struct PatternNode
+	{
+		PatternNodeKind kind = PatternNodeKind::Rest;
+		bool isLiteralMidi = false;
+		bool literalHasOctave = false;
+		uint8_t repeatCount = 1;
+		uint8_t atomVelPct = 100;
+		uint8_t euclidPulses = 0;
+		uint8_t euclidSteps = 0;
+		int8_t euclidRot = 0;
+		uint16_t childCount = 0;
+		int16_t firstChild = -1;
+		int16_t nextSibling = -1;
+		uint16_t altStride = 1;
+		float value = 0.0f;
+		float weight = 1.0f;
+	};
+
+	template <size_t MaxNodes>
+	struct CompiledPatternTree
+	{
+		std::array<PatternNode, MaxNodes> nodes{};
+		uint16_t nodeCount = 0;
+		int16_t rootIdx = -1;
+		uint16_t topStepCount = 0;
+		uint16_t layerCount = 1;
+		uint16_t cyclePasses = 1;
+		bool valid = false;
+		bool empty = true;
+	};
+
+	struct CompiledMidiPattern
+	{
+		CompiledPatternTree<kMaxPatternNodes> notes;
+		CompiledPatternTree<kMaxScalarPatternNodes> dur;
+		CompiledPatternTree<kMaxScalarPatternNodes> oct;
+		CompiledPatternTree<kMaxScalarPatternNodes> vel;
+		bool valid = false;
+	};
+
+	//! Pure-POD immutable snapshot owned by a MidiClip in `</>` Live-Code mode (zero QStrings, RT-safe).
+	struct ClipCodeSnapshot
+	{
+		uint64_t revision = 0;
+		CompiledMidiPattern compiled{};
+		int patternRate = 5;       //!< Default 1 Bar (Cycle)
+		int patternRoot = 0;       //!< 0=C .. 11=B
+		int patternScale = 2;      //!< 0=Upstream, 1..12=Scales, 13=Chromatic / Drums
+		int patternBaseOctave = 4; //!< 0..7 (4=C4, 2=C2 Drums)
+		float patternGate = 80.0f;
+		float patternSwing = 0.0f;
+	};
+
 	explicit MidiFxChain(QObject* parent = nullptr);
 	~MidiFxChain() override = default;
 
 	MidiFxChain(const MidiFxChain&) = delete;
 	MidiFxChain& operator=(const MidiFxChain&) = delete;
 
-	// Metadata helpers for UI & RPC/CLI
+	// Metadata & shared pattern compiler helpers for UI, MidiClip & RPC/CLI
 	static QString typeName(MidiFxType type);
 	static QString typeKey(MidiFxType type);
 	static MidiFxType typeFromKey(const QString& key);
@@ -242,11 +316,17 @@ public:
 	static QStringList stutterDivisionNames();
 	static QStringList followModeNames();
 	static QStringList patternRateNames();
+	static QStringList patternRateShortNames();
 	static QStringList patternScaleNames();
 	static QStringList patternInputModeNames();
 	static QStringList conditionModeNames();
 	static QStringList noteRootNames();
 	static PatternDiagnostics validatePatternConfig(const MidiFxDeviceConfig& cfg);
+	static bool compilePatternForClip(const MidiFxDeviceConfig& cfg, CompiledMidiPattern& outPat, QString* errOut = nullptr);
+	static tick_t computePatternLoopTicks(const CompiledMidiPattern& pat, int rateMode);
+	static std::vector<PreviewHit> previewPatternPassHits(const MidiFxDeviceConfig& cfg, int passIndex = 0);
+	static std::vector<Note> bakeStandaloneCodeConfig(
+		const MidiFxDeviceConfig& cfg, tick_t clipLengthTicks, double bpm = 120.0, double sampleRate = 44100.0);
 
 	// Main-thread chain management
 	const std::vector<MidiFxDeviceConfig>& devices() const { return m_devices; }
@@ -254,6 +334,7 @@ public:
 	bool isEmpty() const { return m_devices.empty(); }
 	bool hasEnabledDevices() const { return m_hasEnabledDevices.load(std::memory_order_acquire); }
 	bool hasEnabledPatternGenerator() const { return m_hasEnabledPatternGen.load(std::memory_order_acquire); }
+	bool hasPendingClipCodeWork() const { return m_hasClipCodeWork.load(std::memory_order_acquire); }
 	PatternLiveStatus patternLiveStatus(size_t deviceIndex) const;
 
 	uint32_t addDevice(MidiFxType type);
@@ -272,9 +353,13 @@ public:
 	//! Push a timed sequenced note (with known lengthFrames; schedules NoteOff automatically).
 	void pushSequencedNote(
 		int key, int volume, int panning, f_cnt_t frameOffset, f_cnt_t lengthFrames, bool isStep = false);
-	//! Push an active clip/pattern tick presence window so Live Pattern devices play during the block/pattern.
+	//! Push an active clip/pattern tick presence window so Live Pattern MIDI FX devices play during the block/pattern.
 	void pushClipTickSpan(
 		tick_t clipRelTick, tick_t clipEndTick, f_cnt_t frameOffset, f_cnt_t framesPerTick, uintptr_t clipId = 0);
+	//! Push a per-clip `</>` Live-Code tick window (evaluated at Stage 0 before rack MIDI FX devices).
+	void pushClipCodeTickSpan(
+		const ClipCodeSnapshot* snapshot, tick_t clipRelTick, tick_t clipEndTick,
+		f_cnt_t frameOffset, f_cnt_t framesPerTick, uintptr_t clipId = 0);
 	//! Push live keyboard / PianoView NoteOn or NoteOff from any thread (lock-free).
 	void pushLiveMidiEvent(MidiFxEvent::Type type, int key, int volume, int panning, f_cnt_t frameOffset = 0);
 	//! Reset all RT state (held arp notes, pending strum/echo schedules, cycle counters) on stop/silence.
@@ -342,53 +427,14 @@ private:
 		uintptr_t clipId = 0;
 	};
 
-	enum class PatternNodeKind : uint8_t
+	struct ClipCodeTickSpan
 	{
-		Atom = 0,
-		Rest = 1,
-		Tie = 2,
-		Seq = 3,
-		Alt = 4,
-		Chord = 5,
-		Euclid = 6
-	};
-
-	struct PatternNode
-	{
-		PatternNodeKind kind = PatternNodeKind::Rest;
-		bool isLiteralMidi = false;
-		bool literalHasOctave = false;
-		uint8_t repeatCount = 1;
-		uint8_t euclidPulses = 0;
-		uint8_t euclidSteps = 0;
-		int8_t euclidRot = 0;
-		uint16_t childCount = 0;
-		int16_t firstChild = -1;
-		int16_t nextSibling = -1;
-		uint16_t altStride = 1;
-		float value = 0.0f;
-		float weight = 1.0f;
-	};
-
-	template <size_t MaxNodes>
-	struct CompiledPatternTree
-	{
-		std::array<PatternNode, MaxNodes> nodes{};
-		uint16_t nodeCount = 0;
-		int16_t rootIdx = -1;
-		uint16_t topStepCount = 0;
-		uint16_t cyclePasses = 1;
-		bool valid = false;
-		bool empty = true;
-	};
-
-	struct CompiledMidiPattern
-	{
-		CompiledPatternTree<kMaxPatternNodes> notes;
-		CompiledPatternTree<kMaxScalarPatternNodes> dur;
-		CompiledPatternTree<kMaxScalarPatternNodes> oct;
-		CompiledPatternTree<kMaxScalarPatternNodes> vel;
-		bool valid = false;
+		const ClipCodeSnapshot* snapshot = nullptr;
+		tick_t clipRelTick = 0;
+		tick_t clipEndTick = DefaultTicksPerBar;
+		f_cnt_t frameOffset = 0;
+		f_cnt_t framesPerTick = 1;
+		uintptr_t clipId = 0;
 	};
 
 	struct PatternEngine;
@@ -433,6 +479,7 @@ private:
 		bool patLiveAuditionWasHeld = false;
 
 		void resetState();
+		bool hasActiveScheduledEvents() const noexcept;
 		bool shouldTriggerOnNote(int currentBar);
 		bool scheduleEvent(int64_t dueFrame, const MidiFxEvent& ev);
 		void cancelScheduledByTag(uint64_t tag);
@@ -491,11 +538,14 @@ private:
 	uint32_t m_nextDeviceId = 1;
 	std::atomic<bool> m_hasEnabledDevices{false};
 	std::atomic<bool> m_hasEnabledPatternGen{false};
+	std::atomic<bool> m_hasClipCodeWork{false};
 
 	// Audio-thread runtime state (guarded by try_to_lock on audio thread)
 	mutable std::mutex m_rtMutex;
 	std::array<DeviceRuntime, kMaxDevices> m_rtDevices{};
 	size_t m_rtDeviceCount = 0;
+	DeviceRuntime m_clipCodeRuntime{};
+	uint64_t m_clipCodeLastRevision = 0;
 	int64_t m_rtFrameCursor = 0;
 	uint64_t m_nextInputTag = 1;
 	std::array<uint64_t, NumKeys> m_liveKeyTags{};
@@ -505,6 +555,8 @@ private:
 	size_t m_stagedInputCount = 0;
 	std::array<ClipTickSpan, kMaxClipSpansPerBlock> m_stagedClipSpans{};
 	size_t m_stagedClipSpanCount = 0;
+	std::array<ClipCodeTickSpan, kMaxClipSpansPerBlock> m_stagedClipCodeSpans{};
+	size_t m_stagedClipCodeSpanCount = 0;
 	std::array<ScheduledEvent, kMaxScheduledEvents> m_inputNoteOffs{};
 	LockFreeRingQueue<MidiFxEvent, 256> m_liveInputQueue;
 

@@ -14,8 +14,10 @@
  */
 
 #include <QDomDocument>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLineEdit>
 #include <QtTest>
 
 #include "AudioEngine.h"
@@ -23,12 +25,16 @@
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
+#include "MidiClipView.h"
 #include "Note.h"
 #include "OpenLoopsRpcServer.h"
+#include "PatternEditor.h"
 #include "PatternStore.h"
 #include "PluginFactory.h"
 #include "Song.h"
 #include "Track.h"
+#include "TrackContentWidget.h"
+#include "TrackView.h"
 
 using namespace lmms;
 
@@ -497,6 +503,191 @@ private slots:
 		const double speedRatio = static_cast<double>(ticksAt140) / static_cast<double>(ticksAt80);
 		QVERIFY2(std::abs(speedRatio - (140.0 / 80.0)) < 0.15,
 			qPrintable(QStringLiteral("Expected playback speed ratio ~1.75 (140/80), got %1").arg(speedRatio)));
+	}
+
+	void perRowLiveCodeSmartDefaultsPlaybackXmlAndBake()
+	{
+		auto* ps = Engine::patternStore();
+		auto* song = Engine::getSong();
+		auto* ae = Engine::audioEngine();
+		QVERIFY(ps != nullptr && song != nullptr && ae != nullptr);
+
+		// Ensure at least 2 patterns exist so we can verify per-pattern independent expressions
+		while (ps->numOfPatterns() < 2)
+		{
+			song->addPatternTrack();
+		}
+
+		auto* drumTrack = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		drumTrack->loadInstrument(QStringLiteral("drumrack"));
+		drumTrack->setName(QStringLiteral("DrumRack"));
+		while (drumTrack->numOfClips() < 2) { drumTrack->createClipsForPattern(drumTrack->numOfClips()); }
+
+		auto* synthTrack = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		synthTrack->loadInstrument(QStringLiteral("tripleoscillator"));
+		synthTrack->setName(QStringLiteral("SynthLead"));
+		while (synthTrack->numOfClips() < 2) { synthTrack->createClipsForPattern(synthTrack->numOfClips()); }
+
+		auto* drumP0 = static_cast<MidiClip*>(drumTrack->getClip(0));
+		auto* drumP1 = static_cast<MidiClip*>(drumTrack->getClip(1));
+		auto* synthP0 = static_cast<MidiClip*>(synthTrack->getClip(0));
+		QVERIFY(drumP0 && drumP1 && synthP0);
+
+		// 1. Smart defaults per instrument type
+		drumP0->setCodeMode(true, false);
+		QVERIFY(drumP0->isCodeMode());
+		QCOMPARE(drumP0->codeScaleBadgeText(), QStringLiteral("Drums"));
+		QCOMPARE(drumP0->codeRateBadgeText(), QStringLiteral("1 Bar"));
+		QVERIFY(drumP0->codeDiagnostics().valid);
+		QCOMPARE(drumP0->codeDiagnostics().layerCount, 3);
+		QVERIFY(!drumP0->codePreviewHits().empty());
+		QVERIFY(drumP0->rtCodeSnapshot() != nullptr);
+
+		synthP0->setCodeMode(true, false);
+		QCOMPARE(synthP0->codeScaleBadgeText(), QStringLiteral("C Min·4"));
+		QCOMPARE(synthP0->codeConfig().patternNotes, QStringLiteral("0 2 4 <7 5>"));
+
+		// 2. Pattern 1 on the same track stays independent (Grid mode until enabled with its own code)
+		QVERIFY(!drumP1->isCodeMode());
+		drumP1->setCodeMode(true, false);
+		drumP1->setCodeNotesText(QStringLiteral("bd*4 | cp ~ cp ~"), false);
+		QCOMPARE(drumP0->codeConfig().patternNotes, QStringLiteral("bd ~ [~ bd] ~ | ~ sd ~ <sd [sd*2]> | hh*8"));
+		QCOMPARE(drumP1->codeConfig().patternNotes, QStringLiteral("bd*4 | cp ~ cp ~"));
+
+		// 3. Stage-0 real-time playback works with ZERO rack MIDI FX devices enabled!
+		QVERIFY(!synthTrack->midiFxChain()->hasEnabledDevices());
+		drumTrack->setMuted(true);
+		ps->setCurrentPattern(0);
+		song->tempoModel().setValue(120);
+		song->setPlayPos(0, Song::PlayMode::Pattern);
+		song->playPattern();
+
+		float maxPeak = 0.0f;
+		for (int i = 0; i < 40; ++i)
+		{
+			const auto buf = ae->renderNextPeriod();
+			for (const auto& frame : buf)
+			{
+				maxPeak = std::max(maxPeak, std::max(std::abs(frame[0]), std::abs(frame[1])));
+			}
+		}
+		song->stop();
+		ae->clear();
+		ae->renderNextPeriod();
+		QVERIFY2(maxPeak > 0.001f,
+			qPrintable(QStringLiteral("Expected audible output from per-row </> Live-Code synth, got peak=%1").arg(maxPeak)));
+
+		// 4. XML round-trip persistence (<livecode .../>)
+		QDomDocument doc;
+		QDomElement clipEl = doc.createElement(QStringLiteral("midiclip"));
+		doc.appendChild(clipEl);
+		drumP1->saveSettings(doc, clipEl);
+
+		auto* restoredTrack = addPatternTrack(QStringLiteral("RestoredCode"));
+		auto* restoredClip = static_cast<MidiClip*>(restoredTrack->getClip(0));
+		restoredClip->loadSettings(clipEl);
+		QVERIFY(restoredClip->isCodeMode());
+		QCOMPARE(restoredClip->codeConfig().patternNotes, QStringLiteral("bd*4 | cp ~ cp ~"));
+		QCOMPARE(restoredClip->codeDiagnostics().layerCount, 2);
+
+		// 5. Bake to editable notes exits Code mode cleanly
+		const int bakedCount = drumP1->bakeCodeToNotes(false);
+		QCOMPARE(bakedCount, 6); // 4 kicks + 2 claps
+		QVERIFY(!drumP1->isCodeMode());
+		QCOMPARE(static_cast<int>(drumP1->notes().size()), 6);
+	}
+
+	void perRowLiveCodeUiLayoutAndScreenshot()
+	{
+		auto* ps = Engine::patternStore();
+		auto* song = Engine::getSong();
+		QVERIFY(ps != nullptr && song != nullptr);
+		if (ps->numOfPatterns() == 0)
+		{
+			song->addPatternTrack();
+		}
+		ps->setCurrentPattern(0);
+
+		// Load real dark theme stylesheet & icon search paths for accurate visual rendering
+		QDir::addSearchPath(QStringLiteral("artwork"), QStringLiteral("data/themes/default"));
+		QDir::addSearchPath(QStringLiteral("resources"), QStringLiteral("data/themes/default"));
+		QFile cssFile(QStringLiteral("data/themes/default/style.css"));
+		if (cssFile.open(QIODevice::ReadOnly | QIODevice::Text))
+		{
+			qApp->setStyleSheet(QString::fromUtf8(cssFile.readAll()));
+		}
+
+		gui::PatternEditorWindow win(ps);
+		win.resize(980, 380);
+		win.show();
+
+		// Row 1: DrumRack in `</>` Live-Code mode with 3 parallel layers
+		auto* drumTr = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		drumTr->loadInstrument(QStringLiteral("drumrack"));
+		drumTr->setName(QStringLiteral("DrumRack Kit"));
+		drumTr->setColor(QColor(0xF5, 0x9E, 0x0B));
+		if (drumTr->numOfClips() == 0) { drumTr->createClipsForPattern(0); }
+		auto* drumClip = static_cast<MidiClip*>(drumTr->getClip(0));
+		drumClip->setCodeMode(true, false);
+
+		// Row 2: Melodic Synth in `</>` Live-Code mode with scale-degree alternation & subdivisions
+		auto* leadTr = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		leadTr->loadInstrument(QStringLiteral("tripleoscillator"));
+		leadTr->setName(QStringLiteral("WaveForge Lead"));
+		leadTr->setColor(QColor(0x38, 0xBD, 0xF8));
+		if (leadTr->numOfClips() == 0) { leadTr->createClipsForPattern(0); }
+		auto* leadClip = static_cast<MidiClip*>(leadTr->getClip(0));
+		leadClip->setCodeMode(true, false);
+		leadClip->setCodeNotesText(QStringLiteral("0 2 4 <7 5> [4 2] 0 <2 -1>"), false);
+
+		// Row 3: Classic 16-step Grid row (showing mixed Code + Grid rows side by side!)
+		auto* percTr = addPatternTrack(QStringLiteral("Sub Kick (Grid)"));
+		percTr->setColor(QColor(0x34, 0xD3, 0x99));
+		auto* percClip = static_cast<MidiClip*>(percTr->getClip(0));
+		percClip->applyAsciiPattern(QStringLiteral("X... x... X..o ..x."));
+
+		drumTr->createView(win.m_editor);
+		leadTr->createView(win.m_editor);
+		percTr->createView(win.m_editor);
+
+		win.m_editor->setActiveStepClip(drumClip);
+		win.m_editor->setStepGraphVisible(true);
+		win.m_editor->updateMaxSteps();
+		QCoreApplication::processEvents();
+		QCoreApplication::processEvents();
+
+		// Verify summary badge & zero clipping on all MidiClipViews
+		QVERIFY(win.m_editor->stepSummaryText().contains(QStringLiteral("2 </>")));
+		const auto clipViews = win.findChildren<gui::MidiClipView*>();
+		QVERIFY(clipViews.size() >= 3);
+		int visibleCodeEdits = 0;
+		for (auto* mcv : clipViews)
+		{
+			if (!mcv->isVisible()) { continue; }
+			const QRect toggleR = mcv->codeToggleRect();
+			const QRect pillR = mcv->stepPillRect();
+			QVERIFY2(toggleR.right() < mcv->width(),
+				qPrintable(QStringLiteral("</> toggle clipped: right=%1 w=%2").arg(toggleR.right()).arg(mcv->width())));
+			QVERIFY2(pillR.right() < toggleR.left(),
+				qPrintable(QStringLiteral("Step pill overlaps </> toggle: pillRight=%1 toggleLeft=%2").arg(pillR.right()).arg(toggleR.left())));
+			if (mcv->getMidiClip() && mcv->getMidiClip()->isCodeMode())
+			{
+				const auto edits = mcv->findChildren<QLineEdit*>();
+				QCOMPARE(edits.size(), 1);
+				QVERIFY(edits[0]->isVisible());
+				QVERIFY2(edits[0]->geometry().right() < mcv->codeScaleRect().left(),
+					qPrintable(QStringLiteral("Code QLineEdit overlaps Scale badge: editRight=%1 scaleLeft=%2")
+						.arg(edits[0]->geometry().right()).arg(mcv->codeScaleRect().left())));
+				++visibleCodeEdits;
+			}
+		}
+		QCOMPARE(visibleCodeEdits, 2);
+
+		const QByteArray dumpPath = qgetenv("OPENLOOPS_DUMP_PATTERN_CODE_PNG");
+		if (!dumpPath.isEmpty())
+		{
+			win.grab().save(QString::fromUtf8(dumpPath));
+		}
 	}
 };
 

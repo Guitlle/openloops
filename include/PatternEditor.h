@@ -31,6 +31,7 @@
 
 class QComboBox;
 class QLabel;
+class QLineEdit;
 class QPushButton;
 class QSpinBox;
 class QToolButton;
@@ -71,6 +72,7 @@ public:
 
 protected:
 	void paintEvent(QPaintEvent* event) override;
+	void resizeEvent(QResizeEvent* event) override;
 	void mousePressEvent(QMouseEvent* event) override;
 	void mouseMoveEvent(QMouseEvent* event) override;
 	void mouseReleaseEvent(QMouseEvent* event) override;
@@ -83,6 +85,8 @@ private:
 	void applyPaintAt(const QPoint& pos, bool isInitialClick);
 	QString formatStepValue(int step) const;
 	void syncHeaderControls();
+	void buildCodeCompanionWidget();
+	void syncCodeCompanionControls();
 
 	PatternEditor* m_editor;
 	QPointer<MidiClip> m_clip;
@@ -96,9 +100,23 @@ private:
 	QPushButton* m_panBtn = nullptr;
 	QPushButton* m_pitchBtn = nullptr;
 	QPushButton* m_shiftBtn = nullptr;
+	QLabel* m_stepsLabel = nullptr;
 	QSpinBox* m_stepsSpin = nullptr;
 	QComboBox* m_divCombo = nullptr;
+	QPushButton* m_humanizeBtn = nullptr;
+	QPushButton* m_resetBtn = nullptr;
 	QLabel* m_readoutLabel = nullptr;
+
+	// Adaptive Live-Code Companion panel (shown when active clip is in `</>` Code mode)
+	QWidget* m_codeCompanionWidget = nullptr;
+	QLineEdit* m_codeDurEdit = nullptr;
+	QLineEdit* m_codeOctEdit = nullptr;
+	QLineEdit* m_codeVelEdit = nullptr;
+	QSpinBox* m_codeGateSpin = nullptr;
+	QSpinBox* m_codeSwingSpin = nullptr;
+	QLabel* m_codeDiagLabel = nullptr;
+	QPushButton* m_codeBakeBtn = nullptr;
+
 	bool m_updatingControls = false;
 };
 
@@ -124,6 +142,7 @@ public:
 	bool isStepGraphVisible() const;
 	void setStepGraphVisible(bool visible);
 	QString stepSummaryText() const;
+	bool anyCodeRowInCurrentPattern() const;
 
 	//! Minimum width which the beat clips in the Pattern Editor can be resized to by changing the width of the track header.
 	static constexpr int MinPatternWidthPixels = 384;
@@ -132,6 +151,7 @@ public slots:
 	void addSteps();
 	void cloneSteps();
 	void removeSteps();
+	void togglePatternCodeMode();
 	void addSampleTrack();
 	void addAutomationTrack();
 	void addInstrumentTrack(const QString& pluginName);
@@ -177,6 +197,7 @@ public slots:
 private:
 	ComboBox* m_patternComboBox;
 	QSpinBox* m_swingSpin = nullptr;
+	QPushButton* m_codeModeBtn = nullptr;
 	QPushButton* m_graphToggleBtn = nullptr;
 	QPushButton* m_autoLastTouchedBtn = nullptr;
 	QPushButton* m_toggleLanesBtn = nullptr;

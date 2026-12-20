@@ -29,10 +29,12 @@
 #include <QDomElement>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSpinBox>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -90,6 +92,7 @@ QString compactActionBtnStyle()
 
 // ============================================================================
 // StepGraphDrawer — Inline per-step Velocity / Pan / Pitch / Shift editor
+//                   + adaptive Live-Code Companion Bar for `</>` Code rows
 // ============================================================================
 
 StepGraphDrawer::StepGraphDrawer(PatternEditor* editor, QWidget* parent) :
@@ -134,9 +137,9 @@ StepGraphDrawer::StepGraphDrawer(PatternEditor* editor, QWidget* parent) :
 	hbox->addWidget(m_pitchBtn);
 	hbox->addWidget(m_shiftBtn);
 
-	auto* stepsLbl = new QLabel(tr("Steps:"), m_headerWidget);
-	stepsLbl->setStyleSheet(QStringLiteral("QLabel { color: #94A3B8; font-size: 11px; border: none; background: transparent; }"));
-	hbox->addWidget(stepsLbl);
+	m_stepsLabel = new QLabel(tr("Steps:"), m_headerWidget);
+	m_stepsLabel->setStyleSheet(QStringLiteral("QLabel { color: #94A3B8; font-size: 11px; border: none; background: transparent; }"));
+	hbox->addWidget(m_stepsLabel);
 
 	m_stepsSpin = new QSpinBox(m_headerWidget);
 	m_stepsSpin->setRange(1, 64);
@@ -181,22 +184,22 @@ StepGraphDrawer::StepGraphDrawer(PatternEditor* editor, QWidget* parent) :
 	});
 	hbox->addWidget(m_divCombo);
 
-	auto* humanizeBtn = new QPushButton(tr("Humanize"), m_headerWidget);
-	humanizeBtn->setFixedHeight(20);
-	humanizeBtn->setStyleSheet(compactActionBtnStyle());
-	connect(humanizeBtn, &QPushButton::clicked, this, [this]() {
+	m_humanizeBtn = new QPushButton(tr("Humanize"), m_headerWidget);
+	m_humanizeBtn->setFixedHeight(20);
+	m_humanizeBtn->setStyleSheet(compactActionBtnStyle());
+	connect(m_humanizeBtn, &QPushButton::clicked, this, [this]() {
 		if (!m_clip) { return; }
 		m_clip->humanizeSteps(16, 2);
 		Engine::getSong()->setModified();
 		m_editor->updatePosition();
 		update();
 	});
-	hbox->addWidget(humanizeBtn);
+	hbox->addWidget(m_humanizeBtn);
 
-	auto* resetBtn = new QPushButton(tr("Reset"), m_headerWidget);
-	resetBtn->setFixedHeight(20);
-	resetBtn->setStyleSheet(compactActionBtnStyle());
-	connect(resetBtn, &QPushButton::clicked, this, [this]() {
+	m_resetBtn = new QPushButton(tr("Reset"), m_headerWidget);
+	m_resetBtn->setFixedHeight(20);
+	m_resetBtn->setStyleSheet(compactActionBtnStyle());
+	connect(m_resetBtn, &QPushButton::clicked, this, [this]() {
 		if (!m_clip) { return; }
 		m_clip->addJournalCheckPoint();
 		for (int s = 0; s < m_clip->stepCount(); ++s)
@@ -215,7 +218,7 @@ StepGraphDrawer::StepGraphDrawer(PatternEditor* editor, QWidget* parent) :
 		m_editor->updatePosition();
 		update();
 	});
-	hbox->addWidget(resetBtn);
+	hbox->addWidget(m_resetBtn);
 
 	hbox->addStretch(1);
 
@@ -223,6 +226,172 @@ StepGraphDrawer::StepGraphDrawer(PatternEditor* editor, QWidget* parent) :
 	m_readoutLabel->setStyleSheet(QStringLiteral(
 		"QLabel { color: #CBD5E1; font-family: monospace; font-size: 11px; border: none; background: transparent; }"));
 	hbox->addWidget(m_readoutLabel);
+
+	buildCodeCompanionWidget();
+}
+
+
+void StepGraphDrawer::buildCodeCompanionWidget()
+{
+	m_codeCompanionWidget = new QWidget(this);
+	m_codeCompanionWidget->setStyleSheet(QStringLiteral(
+		"QWidget { background: #0F131B; }"));
+
+	auto* vbox = new QVBoxLayout(m_codeCompanionWidget);
+	vbox->setContentsMargins(10, 8, 10, 8);
+	vbox->setSpacing(6);
+
+	auto* row1 = new QHBoxLayout();
+	row1->setSpacing(6);
+
+	const QString lblStyle = QStringLiteral(
+		"QLabel { color: #94A3B8; font-size: 11px; font-weight: 600; background: transparent; border: none; }");
+	const QString editStyle = QStringLiteral(
+		"QLineEdit { background: #141B26; color: #E2E8F0; border: 1px solid #334155; border-radius: 3px; "
+		"padding: 2px 6px; font-family: monospace; font-size: 11px; }"
+		"QLineEdit:focus { border-color: #38BDF8; }");
+	const QString spinStyle = QStringLiteral(
+		"QSpinBox { background: #141B26; color: #E2E8F0; border: 1px solid #334155; border-radius: 3px; "
+		"padding: 1px 4px; font-size: 11px; }");
+
+	auto addLaneEdit = [&](const QString& label, const QString& placeholder, QLineEdit*& outEdit, int minW) {
+		auto* lbl = new QLabel(label, m_codeCompanionWidget);
+		lbl->setStyleSheet(lblStyle);
+		row1->addWidget(lbl);
+		outEdit = new QLineEdit(m_codeCompanionWidget);
+		outEdit->setPlaceholderText(placeholder);
+		outEdit->setStyleSheet(editStyle);
+		outEdit->setFixedHeight(24);
+		outEdit->setMinimumWidth(minW);
+		row1->addWidget(outEdit, 1);
+	};
+
+	addLaneEdit(tr("Dur:"), QStringLiteral("1 or 1 0.5 0.5"), m_codeDurEdit, 80);
+	addLaneEdit(tr("Oct:"), QStringLiteral("0 or 0 0 1 -1"), m_codeOctEdit, 80);
+	addLaneEdit(tr("Vel:"), QStringLiteral("100 or 120 75 95"), m_codeVelEdit, 95);
+
+	auto* gateLbl = new QLabel(tr("Gate:"), m_codeCompanionWidget);
+	gateLbl->setStyleSheet(lblStyle);
+	row1->addWidget(gateLbl);
+	m_codeGateSpin = new QSpinBox(m_codeCompanionWidget);
+	m_codeGateSpin->setRange(10, 150);
+	m_codeGateSpin->setSuffix(QStringLiteral("%"));
+	m_codeGateSpin->setFixedSize(58, 24);
+	m_codeGateSpin->setStyleSheet(spinStyle);
+	row1->addWidget(m_codeGateSpin);
+
+	auto* swingLbl = new QLabel(tr("Swing:"), m_codeCompanionWidget);
+	swingLbl->setStyleSheet(lblStyle);
+	row1->addWidget(swingLbl);
+	m_codeSwingSpin = new QSpinBox(m_codeCompanionWidget);
+	m_codeSwingSpin->setRange(0, 75);
+	m_codeSwingSpin->setSuffix(QStringLiteral("%"));
+	m_codeSwingSpin->setFixedSize(54, 24);
+	m_codeSwingSpin->setStyleSheet(spinStyle);
+	row1->addWidget(m_codeSwingSpin);
+
+	m_codeBakeBtn = new QPushButton(tr("Bake to Notes"), m_codeCompanionWidget);
+	m_codeBakeBtn->setFixedHeight(24);
+	m_codeBakeBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #1E293B; color: #7DD3FC; border: 1px solid #38BDF8; "
+		"border-radius: 3px; padding: 1px 9px; font-size: 11px; font-weight: 600; }"
+		"QPushButton:hover { background: #0284C7; color: #FFFFFF; }"));
+	connect(m_codeBakeBtn, &QPushButton::clicked, this, [this]() {
+		if (!m_clip) { return; }
+		m_clip->bakeCodeToNotes(true);
+		Engine::getSong()->setModified();
+		m_editor->updateMaxSteps();
+		refreshFromClip();
+	});
+	row1->addWidget(m_codeBakeBtn);
+
+	vbox->addLayout(row1);
+
+	auto* row2 = new QHBoxLayout();
+	row2->setSpacing(10);
+
+	m_codeDiagLabel = new QLabel(m_codeCompanionWidget);
+	m_codeDiagLabel->setStyleSheet(QStringLiteral(
+		"QLabel { color: #34D399; font-family: monospace; font-size: 11px; font-weight: 600; background: transparent; border: none; }"));
+	row2->addWidget(m_codeDiagLabel);
+
+	auto* syntaxHint = new QLabel(
+		tr("Syntax:  bd sd hh oh cp rim lt mt ht cr rd  ·  X/x/o  ·  | parallel layers  ·  [subdiv]  ·  <alt>  ·  (0,2,4) chord  ·  0(3,8) Euclid  ·  ~ rest  ·  _ tie"),
+		m_codeCompanionWidget);
+	syntaxHint->setStyleSheet(QStringLiteral(
+		"QLabel { color: #64748B; font-size: 10px; background: transparent; border: none; }"));
+	row2->addWidget(syntaxHint, 1);
+
+	vbox->addLayout(row2);
+	vbox->addStretch(1);
+
+	auto applyCompanion = [this]() {
+		if (m_updatingControls || !m_clip || !m_clip->isCodeMode()) { return; }
+		MidiFxDeviceConfig cfg = m_clip->codeConfig();
+		cfg.patternDur = m_codeDurEdit->text();
+		cfg.patternOct = m_codeOctEdit->text();
+		cfg.patternVel = m_codeVelEdit->text();
+		cfg.patternGate = static_cast<float>(m_codeGateSpin->value());
+		cfg.patternSwing = static_cast<float>(m_codeSwingSpin->value());
+		m_clip->setCodeConfig(cfg, false);
+		Engine::getSong()->setModified();
+		syncCodeCompanionControls();
+	};
+	connect(m_codeDurEdit, &QLineEdit::textEdited, this, applyCompanion);
+	connect(m_codeOctEdit, &QLineEdit::textEdited, this, applyCompanion);
+	connect(m_codeVelEdit, &QLineEdit::textEdited, this, applyCompanion);
+	connect(m_codeGateSpin, qOverload<int>(&QSpinBox::valueChanged), this, applyCompanion);
+	connect(m_codeSwingSpin, qOverload<int>(&QSpinBox::valueChanged), this, applyCompanion);
+
+	m_codeCompanionWidget->hide();
+}
+
+
+void StepGraphDrawer::syncCodeCompanionControls()
+{
+	if (!m_codeCompanionWidget) { return; }
+	const bool isCode = (m_clip && m_clip->isCodeMode());
+	m_codeCompanionWidget->setVisible(isCode);
+	if (!isCode) { return; }
+
+	m_codeCompanionWidget->setGeometry(0, canvasTop(), width(), std::max(1, height() - canvasTop()));
+
+	m_updatingControls = true;
+	const MidiFxDeviceConfig& cfg = m_clip->codeConfig();
+	if (m_codeDurEdit->text() != cfg.patternDur) { m_codeDurEdit->setText(cfg.patternDur); }
+	if (m_codeOctEdit->text() != cfg.patternOct) { m_codeOctEdit->setText(cfg.patternOct); }
+	if (m_codeVelEdit->text() != cfg.patternVel) { m_codeVelEdit->setText(cfg.patternVel); }
+	m_codeGateSpin->setValue(std::clamp(static_cast<int>(std::lround(cfg.patternGate)), 10, 150));
+	m_codeSwingSpin->setValue(std::clamp(static_cast<int>(std::lround(cfg.patternSwing)), 0, 75));
+
+	const auto& diag = m_clip->codeDiagnostics();
+	if (diag.valid)
+	{
+		m_codeDiagLabel->setText(QStringLiteral("✓ %1").arg(diag.summary));
+		m_codeDiagLabel->setStyleSheet(QStringLiteral(
+			"QLabel { color: #34D399; font-family: monospace; font-size: 11px; font-weight: 600; background: transparent; border: none; }"));
+	}
+	else
+	{
+		m_codeDiagLabel->setText(QStringLiteral("✕ %1").arg(diag.error));
+		m_codeDiagLabel->setStyleSheet(QStringLiteral(
+			"QLabel { color: #F87171; font-family: monospace; font-size: 11px; font-weight: 600; background: transparent; border: none; }"));
+	}
+	m_updatingControls = false;
+}
+
+
+void StepGraphDrawer::resizeEvent(QResizeEvent* event)
+{
+	QWidget::resizeEvent(event);
+	if (m_headerWidget)
+	{
+		m_headerWidget->setGeometry(0, 0, width(), canvasTop());
+	}
+	if (m_codeCompanionWidget)
+	{
+		m_codeCompanionWidget->setGeometry(0, canvasTop(), width(), std::max(1, height() - canvasTop()));
+	}
 }
 
 
@@ -242,6 +411,7 @@ void StepGraphDrawer::setClip(MidiClip* clip)
 	if (m_clip)
 	{
 		connect(m_clip, &MidiClip::dataChanged, this, &StepGraphDrawer::refreshFromClip);
+		connect(m_clip, &MidiClip::codeChanged, this, &StepGraphDrawer::refreshFromClip);
 	}
 	syncHeaderControls();
 	update();
@@ -276,16 +446,36 @@ void StepGraphDrawer::refreshFromClip()
 void StepGraphDrawer::syncHeaderControls()
 {
 	m_updatingControls = true;
+	const bool isCode = (m_clip && m_clip->isCodeMode());
+	m_velBtn->setVisible(!isCode);
+	m_panBtn->setVisible(!isCode);
+	m_pitchBtn->setVisible(!isCode);
+	m_shiftBtn->setVisible(!isCode);
+	if (m_stepsLabel) { m_stepsLabel->setVisible(!isCode); }
+	m_stepsSpin->setVisible(!isCode);
+	m_divCombo->setVisible(!isCode);
+	if (m_humanizeBtn) { m_humanizeBtn->setVisible(!isCode); }
+	if (m_resetBtn) { m_resetBtn->setVisible(!isCode); }
+
 	if (m_clip)
 	{
 		const QString trackName = m_clip->instrumentTrack() ? m_clip->instrumentTrack()->name() : m_clip->name();
-		m_trackLabel->setText(trackName.isEmpty() ? tr("Step Track") : trackName);
-		m_stepsSpin->setEnabled(true);
-		m_divCombo->setEnabled(true);
-		m_stepsSpin->setValue(std::clamp(m_clip->stepCount(), 1, 64));
-		const int divInt = static_cast<int>(m_clip->stepDivision());
-		const int idx = m_divCombo->findData(divInt);
-		if (idx >= 0) { m_divCombo->setCurrentIndex(idx); }
+		const QString baseTitle = trackName.isEmpty() ? tr("Step Track") : trackName;
+		m_trackLabel->setText(isCode ? QStringLiteral("</> %1").arg(baseTitle) : baseTitle);
+		if (isCode)
+		{
+			m_readoutLabel->setText(tr("Live-Code Companion · %1 · %2")
+				.arg(m_clip->codeScaleBadgeText(), m_clip->codeRateBadgeText()));
+		}
+		else
+		{
+			m_stepsSpin->setEnabled(true);
+			m_divCombo->setEnabled(true);
+			m_stepsSpin->setValue(std::clamp(m_clip->stepCount(), 1, 64));
+			const int divInt = static_cast<int>(m_clip->stepDivision());
+			const int idx = m_divCombo->findData(divInt);
+			if (idx >= 0) { m_divCombo->setCurrentIndex(idx); }
+		}
 	}
 	else
 	{
@@ -295,6 +485,7 @@ void StepGraphDrawer::syncHeaderControls()
 		m_readoutLabel->clear();
 	}
 	m_updatingControls = false;
+	syncCodeCompanionControls();
 }
 
 
@@ -430,6 +621,14 @@ void StepGraphDrawer::paintEvent(QPaintEvent*)
 	if (m_headerWidget)
 	{
 		m_headerWidget->setGeometry(0, 0, width(), canvasTop());
+	}
+	if (m_clip && m_clip->isCodeMode())
+	{
+		if (m_codeCompanionWidget)
+		{
+			m_codeCompanionWidget->setGeometry(0, canvasTop(), width(), std::max(1, height() - canvasTop()));
+		}
+		return;
 	}
 
 	QPainter p(this);
@@ -700,6 +899,8 @@ PatternEditor::PatternEditor(PatternStore* ps) :
 	auto* addMenu = new QMenu(addTrackBtn);
 	const std::pair<QString, QString> instruments[] = {
 		{tr("DrumRack (Multi-Pad Drum Kit)"),      QStringLiteral("drumrack")},
+		{tr("WaveForge (Wavetable / Granular)"),   QStringLiteral("waveforge")},
+		{tr("MultiSampler (SFZ / Acoustic)"),      QStringLiteral("multisampler")},
 		{tr("Kicker (Drum Synth)"),                QStringLiteral("kicker")},
 		{tr("AudioFileProcessor (Sampler)"),       QStringLiteral("audiofileprocessor")},
 		{tr("SlicerT (Beat Slicer)"),              QStringLiteral("slicert")},
@@ -719,7 +920,7 @@ PatternEditor::PatternEditor(PatternStore* ps) :
 	footerLayout->addWidget(addTrackBtn);
 
 	auto* hintLabel = new QLabel(
-		tr("Drag across pads to paint · Scroll wheel adjusts velocity · Click step badge for polymeter / polyrhythm"),
+		tr("Drag pads to paint · Wheel adjusts velocity · Click </> on any row for Live-Code drums & melodies"),
 		m_addTrackFooter);
 	hintLabel->setStyleSheet(QStringLiteral(
 		"QLabel { color: #64748B; font-size: 11px; border: none; background: transparent; }"));
@@ -794,11 +995,58 @@ void PatternEditor::setStepGraphVisible(bool visible)
 }
 
 
+bool PatternEditor::anyCodeRowInCurrentPattern() const
+{
+	const int curPat = m_ps->currentPattern();
+	for (Track* track : model()->tracks())
+	{
+		if (track->type() == Track::Type::Instrument && curPat >= 0 && curPat < track->numOfClips())
+		{
+			if (const auto* mc = dynamic_cast<MidiClip*>(track->getClip(curPat)); mc && mc->isCodeMode())
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+
+void PatternEditor::togglePatternCodeMode()
+{
+	const int curPat = m_ps->currentPattern();
+	std::vector<MidiClip*> clips;
+	bool anyNonCode = false;
+	for (Track* track : model()->tracks())
+	{
+		if (track->type() == Track::Type::Instrument && curPat >= 0 && curPat < track->numOfClips())
+		{
+			if (auto* mc = dynamic_cast<MidiClip*>(track->getClip(curPat)))
+			{
+				clips.push_back(mc);
+				if (!mc->isCodeMode()) { anyNonCode = true; }
+			}
+		}
+	}
+	if (clips.empty()) { return; }
+
+	const bool targetCode = anyNonCode;
+	for (MidiClip* mc : clips)
+	{
+		mc->setCodeMode(targetCode, true);
+	}
+	Engine::getSong()->setModified();
+	updateMaxSteps();
+	updatePosition();
+}
+
+
 QString PatternEditor::stepSummaryText() const
 {
 	const int curPat = m_ps->currentPattern();
 	int minSteps = std::numeric_limits<int>::max();
 	int maxSteps = 0;
+	int codeRows = 0;
 	bool anyPolyDiv = false;
 	for (Track* track : model()->tracks())
 	{
@@ -806,6 +1054,11 @@ QString PatternEditor::stepSummaryText() const
 		{
 			if (const auto* mc = dynamic_cast<MidiClip*>(track->getClip(curPat)))
 			{
+				if (mc->isCodeMode())
+				{
+					++codeRows;
+					continue;
+				}
 				minSteps = std::min(minSteps, mc->stepCount());
 				maxSteps = std::max(maxSteps, mc->stepCount());
 				if (mc->stepDivision() != MidiClip::StepDivision::Sixteenth)
@@ -815,15 +1068,20 @@ QString PatternEditor::stepSummaryText() const
 			}
 		}
 	}
+	if (codeRows > 0 && maxSteps == 0)
+	{
+		return tr("%1 </> rows").arg(codeRows);
+	}
 	if (maxSteps == 0)
 	{
 		return tr("%1 steps").arg(TimePos::stepsPerBar());
 	}
-	if (minSteps != maxSteps)
-	{
-		return tr("%1–%2 steps (Poly)").arg(minSteps).arg(maxSteps);
-	}
-	return anyPolyDiv ? tr("%1 steps (Poly)").arg(maxSteps) : tr("%1 steps").arg(maxSteps);
+	const QString gridStr = (minSteps != maxSteps)
+		? tr("%1–%2 steps (Poly)").arg(minSteps).arg(maxSteps)
+		: (anyPolyDiv ? tr("%1 steps (Poly)").arg(maxSteps) : tr("%1 steps").arg(maxSteps));
+	return codeRows > 0
+		? tr("%1 </> · %2").arg(codeRows).arg(gridStr)
+		: gridStr;
 }
 
 
@@ -1032,7 +1290,7 @@ void PatternEditor::updateMaxSteps()
 			clip->updateLength();
 		}
 		if (const auto* mc = dynamic_cast<MidiClip*>(clip);
-			mc && mc->type() == MidiClip::Type::BeatClip)
+			mc && (mc->type() == MidiClip::Type::BeatClip || mc->isCodeMode()))
 		{
 			m_maxClipLength = std::max(m_maxClipLength, mc->stepLoopTicks());
 		}
@@ -1327,10 +1585,25 @@ PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 	});
 	trackAndStepActionsToolBar->addWidget(m_swingSpin);
 
-	// Inline Step Graph Editor drawer toggle
+	// Pattern-wide `</>` Live-Code quick toggle (also toggleable per row via each row's `</>` button)
+	m_codeModeBtn = new QPushButton(tr("</>"), m_toolBar);
+	m_codeModeBtn->setCheckable(true);
+	m_codeModeBtn->setChecked(m_editor->anyCodeRowInCurrentPattern());
+	m_codeModeBtn->setToolTip(tr("Toggle </> Live-Code mini-notation on all instrument rows in this pattern (or click </> on individual rows)"));
+	m_codeModeBtn->setStyleSheet(patternToolBtnStyle);
+	m_codeModeBtn->setFixedHeight(24);
+	connect(m_codeModeBtn, &QPushButton::clicked, m_editor, &PatternEditor::togglePatternCodeMode);
+	connect(m_editor, &PatternEditor::stepSummaryChanged, this, [this]() {
+		if (!m_codeModeBtn) { return; }
+		QSignalBlocker b(m_codeModeBtn);
+		m_codeModeBtn->setChecked(m_editor->anyCodeRowInCurrentPattern());
+	});
+	trackAndStepActionsToolBar->addWidget(m_codeModeBtn);
+
+	// Inline Step Graph Editor / Live-Code Companion drawer toggle
 	m_graphToggleBtn = new QPushButton(tr("Graph"), m_toolBar);
 	m_graphToggleBtn->setCheckable(true);
-	m_graphToggleBtn->setToolTip(tr("Toggle Inline Step Graph Editor (Velocity, Pan, Pitch & Micro-Shift)"));
+	m_graphToggleBtn->setToolTip(tr("Toggle Inline Step Graph / Live-Code Companion Drawer (Velocity, Pan, Pitch, Shift, or Dur/Oct/Vel/Gate/Swing)"));
 	m_graphToggleBtn->setStyleSheet(patternToolBtnStyle);
 	m_graphToggleBtn->setFixedHeight(24);
 	connect(m_graphToggleBtn, &QPushButton::toggled, m_editor, &PatternEditor::setStepGraphVisible);

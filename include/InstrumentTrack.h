@@ -246,7 +246,9 @@ public:
 
 	bool hasPendingMidiFxWork() const
 	{
-		return m_midiFxChain.hasEnabledDevices() || m_hasActiveFxNotes.load(std::memory_order_acquire);
+		return m_midiFxChain.hasEnabledDevices()
+			|| m_midiFxChain.hasPendingClipCodeWork()
+			|| m_hasActiveFxNotes.load(std::memory_order_acquire);
 	}
 
 	uint32_t livePitchUid() const

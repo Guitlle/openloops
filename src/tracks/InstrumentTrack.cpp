@@ -670,7 +670,7 @@ void InstrumentTrack::processMidiFxBlock(f_cnt_t frames)
 		return;
 	}
 
-	if (!m_midiFxChain.hasEnabledDevices())
+	if (!m_midiFxChain.hasEnabledDevices() && !m_midiFxChain.hasPendingClipCodeWork())
 	{
 		for (auto& slot : m_activeFxNotes)
 		{
@@ -802,6 +802,10 @@ int InstrumentTrack::bakeMidiFxToClip(MidiClip* clip, bool bypassChainAfter)
 	clip->addJournalCheckPoint(tr("Bake MIDI FX — %1").arg(name()), QStringLiteral("MIDI FX"));
 
 	Engine::audioEngine()->requestChangeInModel();
+	if (clip->isCodeMode())
+	{
+		clip->setCodeMode(false, false);
+	}
 	clip->clearNotes();
 	for (const Note& n : baked)
 	{
@@ -1031,18 +1035,19 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 		// ...and set our index to zero
 		auto nit = notes.begin();
 
-		const bool isPatternBeatClip = (_clip_num >= 0
-			&& trackContainer() == Engine::patternStore()
-			&& c->type() == MidiClip::Type::BeatClip);
-		const tick_t clipEndTick = isPatternBeatClip
+		const bool isPatternClip = (_clip_num >= 0 && trackContainer() == Engine::patternStore());
+		const bool isPatternBeatClip = (isPatternClip && c->type() == MidiClip::Type::BeatClip);
+		const bool isPatternLoopClip = (isPatternClip && (c->type() == MidiClip::Type::BeatClip || c->isCodeMode()));
+		const tick_t clipEndTick = isPatternLoopClip
 			? std::max<tick_t>(1, c->stepLoopTicks())
 			: static_cast<tick_t>(c->length() - c->startTimeOffset());
-		const tick_t blockRelTick = isPatternBeatClip
+		const tick_t blockRelTick = isPatternLoopClip
 			? cur_start.getTicks()
 			: (cur_start.getTicks() + c->startTimeOffset().getTicks());
-		const tick_t blockLenTicks = isPatternBeatClip
+		const tick_t blockLenTicks = isPatternLoopClip
 			? clipEndTick
 			: std::max<tick_t>(1, c->length().getTicks());
+		const f_cnt_t fptInt = std::max<f_cnt_t>(1, static_cast<f_cnt_t>(std::lround(frames_per_tick)));
 		if (m_midiFxChain.hasEnabledPatternGenerator()
 			&& blockRelTick >= 0 && blockRelTick < blockLenTicks)
 		{
@@ -1051,9 +1056,28 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 				blockRelTick,
 				blockLenTicks,
 				_offset,
-				std::max<f_cnt_t>(1, static_cast<f_cnt_t>(std::lround(frames_per_tick))),
+				fptInt,
 				reinterpret_cast<uintptr_t>(c));
 			played_a_note = true;
+		}
+		if (c->isCodeMode())
+		{
+			if (blockRelTick >= 0 && blockRelTick < blockLenTicks)
+			{
+				if (const auto* snap = c->rtCodeSnapshot())
+				{
+					m_midiFxPatternTrack = pattern_track;
+					m_midiFxChain.pushClipCodeTickSpan(
+						snap,
+						blockRelTick,
+						blockLenTicks,
+						_offset,
+						fptInt,
+						reinterpret_cast<uintptr_t>(c));
+					played_a_note = true;
+				}
+			}
+			continue;
 		}
 
 		const float swingPct = isPatternBeatClip ? Engine::patternStore()->swingPercent() : 0.0f;

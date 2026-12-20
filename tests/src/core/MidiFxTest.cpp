@@ -1186,6 +1186,64 @@ private slots:
 		song->removeTrack(track);
 		delete track;
 	}
+
+	void testParallelDrumLayersAndMnemonics()
+	{
+		// 1. Parallel `|` layers with DrumRack GM mnemonics + alternation
+		MidiFxDeviceConfig drumCfg;
+		drumCfg.type = MidiFxType::Pattern;
+		drumCfg.patternNotes = QStringLiteral("bd ~ sd ~ | hh*4 | ~ ~ ~ <~ oh>");
+		drumCfg.patternRate = 5; // 1 Bar (Cycle) = 192 ticks
+		drumCfg.patternRoot = 0;
+		drumCfg.patternScale = 13; // Chromatic / Drums
+		drumCfg.patternBaseOctave = 2; // C2 (36)
+		drumCfg.patternGate = 80.0f;
+
+		const auto diag = MidiFxChain::validatePatternConfig(drumCfg);
+		QVERIFY2(diag.valid, qPrintable(diag.error));
+		QCOMPARE(diag.layerCount, 3);
+		QCOMPARE(diag.cyclePasses, 2);
+
+		// Bake 2 bars (384 ticks):
+		//   Bar 1 (pass 0): bd@0 (36), sd@96 (38), hh@0,48,96,144 (42), no oh
+		//   Bar 2 (pass 1): bd@192 (36), sd@288 (38), hh@192,240,288,336 (42), oh@336 (46)
+		const auto notes = MidiFxChain::bakeStandaloneCodeConfig(drumCfg, DefaultTicksPerBar * 2, 120.0, 48000.0);
+		int bdCount = 0;
+		int sdCount = 0;
+		int hhCount = 0;
+		int ohCount = 0;
+		tick_t ohTick = -1;
+		for (const Note& n : notes)
+		{
+			if (n.key() == 36) { ++bdCount; }
+			else if (n.key() == 38) { ++sdCount; }
+			else if (n.key() == 42) { ++hhCount; }
+			else if (n.key() == 46) { ++ohCount; ohTick = n.pos().getTicks(); }
+		}
+		QCOMPARE(bdCount, 2);
+		QCOMPARE(sdCount, 2);
+		QCOMPARE(hhCount, 8);
+		QCOMPARE(ohCount, 1);
+		QCOMPARE(ohTick, tick_t{336});
+
+		// 2. Accent / normal / ghost single-hit tokens (X = 130%, x = 100%, o = 58%) on A4 (69)
+		MidiFxDeviceConfig hitCfg;
+		hitCfg.type = MidiFxType::Pattern;
+		hitCfg.patternNotes = QStringLiteral("X x o ~");
+		hitCfg.patternRate = 5; // 1 Bar
+		hitCfg.patternRoot = 9; // A
+		hitCfg.patternScale = 13;
+		hitCfg.patternBaseOctave = 4; // A4 = 69
+		hitCfg.patternVel = QStringLiteral("100");
+		const auto hitNotes = MidiFxChain::bakeStandaloneCodeConfig(hitCfg, DefaultTicksPerBar, 120.0, 48000.0);
+		QCOMPARE(static_cast<int>(hitNotes.size()), 3);
+		QCOMPARE(hitNotes[0].key(), 69);
+		QCOMPARE(hitNotes[1].key(), 69);
+		QCOMPARE(hitNotes[2].key(), 69);
+		QCOMPARE(hitNotes[0].getVolume(), volume_t{130});
+		QCOMPARE(hitNotes[1].getVolume(), volume_t{100});
+		QCOMPARE(hitNotes[2].getVolume(), volume_t{58});
+	}
 };
 
 QTEST_MAIN(MidiFxTest)

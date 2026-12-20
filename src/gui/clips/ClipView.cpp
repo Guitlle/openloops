@@ -110,7 +110,10 @@ ClipView::ClipView( Clip * clip,
 
 	connect( m_clip, SIGNAL(lengthChanged()),
 			this, SLOT(updateLength()));
-	connect(getGUI()->songEditor()->m_editor, &SongEditor::pixelsPerBarChanged, this, &ClipView::updateLength);
+	if (getGUI() && getGUI()->songEditor() && getGUI()->songEditor()->m_editor)
+	{
+		connect(getGUI()->songEditor()->m_editor, &SongEditor::pixelsPerBarChanged, this, &ClipView::updateLength);
+	}
 	connect( m_clip, SIGNAL(positionChanged()),
 			this, SLOT(updatePosition()));
 	connect( m_clip, SIGNAL(destroyedClip()), this, SLOT(close()));
@@ -201,11 +204,13 @@ void ClipView::updateLength()
 	if( fixedClips() )
 	{
 		const double tpb = static_cast<double>(std::max<tick_t>(1, TimePos::ticksPerBar()));
-		if (const auto* mc = dynamic_cast<const MidiClip*>(m_clip);
-			mc && mc->type() == MidiClip::Type::BeatClip)
+		if (const auto* mc = dynamic_cast<const MidiClip*>(m_clip))
 		{
+			const tick_t loopOrLen = (mc->type() == MidiClip::Type::BeatClip || mc->isCodeMode())
+				? mc->stepLoopTicks()
+				: static_cast<tick_t>(m_clip->length());
 			const int gridPx = std::max(32, static_cast<int>(std::llround(
-				static_cast<double>(mc->stepLoopTicks()) * pixelsPerBar() / tpb)));
+				static_cast<double>(loopOrLen) * pixelsPerBar() / tpb)));
 			setFixedWidth(gridPx + MidiClipView::StepPillWidth + 2 * BORDER_WIDTH);
 		}
 		else

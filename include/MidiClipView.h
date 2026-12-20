@@ -29,6 +29,8 @@
 #include "ClipView.h"
 #include "embed.h"
 
+class QLineEdit;
+
 namespace lmms
 {
 
@@ -63,7 +65,7 @@ public:
 	QColor const & getMutedNoteBorderColor() const { return m_mutedNoteBorderColor; }
 	void setMutedNoteBorderColor(QColor const & color) { m_mutedNoteBorderColor = color; }
 
-	static constexpr int StepPillWidth = 60;
+	static constexpr int StepPillWidth = 92;
 
 	// Returns true if selection can be merged and false if not
 	static bool canMergeSelection(QVector<ClipView*> clipvs);
@@ -72,7 +74,10 @@ public:
 
 	int stepGridWidth() const;
 	QRect stepPillRect() const;
+	QRect codeToggleRect() const;
+	QRect codeScaleRect() const;
 	int stepAtX(int x) const;
+	void focusCodeEditor();
 
 public slots:
 	lmms::MidiClip* getMidiClip();
@@ -101,11 +106,18 @@ protected:
 	void leaveEvent( QEvent * _le ) override;
 	void mouseDoubleClickEvent( QMouseEvent * _me ) override;
 	void paintEvent( QPaintEvent * pe ) override;
+	void resizeEvent( QResizeEvent * re ) override;
 	void wheelEvent( QWheelEvent * _we ) override;
+	bool eventFilter( QObject * watched, QEvent * event ) override;
 
 
 private:
 	void showStepConfigPopup(const QPoint& globalPos);
+	void showCodeRatePopup(const QPoint& globalPos);
+	void showCodeScalePopup(const QPoint& globalPos);
+	void syncCodeEditorState();
+	void syncCodeEditorGeometry();
+	void focusAdjacentCodeRow(int direction);
 	void notifyPatternEditorActiveClip();
 	void paintPlayheadOverlay(QPainter& painter);
 
@@ -117,6 +129,9 @@ private:
 
 	MidiClip* m_clip;
 	QPixmap m_paintPixmap;
+	QLineEdit* m_codeEdit = nullptr;
+	bool m_syncingCodeEdit = false;
+	bool m_codeEditedSinceFocus = false;
 
 	QColor m_noteFillColor;
 	QColor m_noteBorderColor;
@@ -131,6 +146,8 @@ private:
 	int m_lastPaintedStep = -1;
 	int m_hoverStep = -1;
 	bool m_hoverPill = false;
+	bool m_hoverCodeToggle = false;
+	bool m_hoverCodeScale = false;
 
 	bool isResizableBeforeStart() override { return false; }
 	

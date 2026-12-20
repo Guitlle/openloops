@@ -32,10 +32,13 @@
 #include <QDomElement>
 
 #include "GuiApplication.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClipView.h"
 #include "PatternStore.h"
 #include "PianoRoll.h"
+#include "ProjectJournal.h"
+#include "Song.h"
 
 
 
@@ -49,6 +52,9 @@ MidiClip::MidiClip( InstrumentTrack * _instrument_track ) :
 	m_steps( TimePos::stepsPerBar() ),
 	m_stepDivision( StepDivision::Sixteenth )
 {
+	m_codeConfig.type = MidiFxType::Pattern;
+	m_codeConfig.patternRate = 5; // 1 Bar (Cycle)
+	m_codeConfig.patternInputMode = 1; // Fixed Root
 	if (_instrument_track->trackContainer()	== Engine::patternStore())
 	{
 		resizeToFirstTrack();
@@ -64,11 +70,20 @@ MidiClip::MidiClip( const MidiClip& other ) :
 	m_instrumentTrack( other.m_instrumentTrack ),
 	m_clipType( other.m_clipType ),
 	m_steps( other.m_steps ),
-	m_stepDivision( other.m_stepDivision )
+	m_stepDivision( other.m_stepDivision ),
+	m_codeInitialized( other.m_codeInitialized ),
+	m_codeConfig( other.m_codeConfig ),
+	m_cachedCodeLoopTicks( other.m_cachedCodeLoopTicks )
 {
 	for (const auto& note : other.m_notes)
 	{
 		m_notes.push_back(note->clone());
+	}
+
+	if (m_codeInitialized || other.isCodeMode())
+	{
+		syncCodeSnapshotToRt();
+		m_codeMode.store(other.isCodeMode(), std::memory_order_release);
 	}
 
 	init();
@@ -145,7 +160,7 @@ void MidiClip::updateLength()
 	if (getAutoResize())
 	{
 		const bool isPattern = m_instrumentTrack->trackContainer()->type() == TrackContainer::Type::Pattern;
-		if (isPattern && m_clipType == Type::BeatClip)
+		if (isPattern && (m_clipType == Type::BeatClip || isCodeMode()))
 		{
 			changeLength(beatClipLength());
 			updatePatternTrack();
@@ -153,17 +168,20 @@ void MidiClip::updateLength()
 		}
 		tick_t max_length = isPattern
 			? static_cast<tick_t>(beatClipLength())
-			: TimePos::ticksPerBar();
+			: (isCodeMode() ? std::max<tick_t>(TimePos::ticksPerBar(), stepLoopTicks()) : TimePos::ticksPerBar());
 
-		for (const auto& note : m_notes)
+		if (!isCodeMode())
 		{
-			if (note->length() > 0)
+			for (const auto& note : m_notes)
 			{
-				max_length = std::max<tick_t>(max_length, note->endPos());
-			}
-			else if (note->type() == Note::Type::Step)
-			{
-				max_length = std::max<tick_t>(max_length, note->pos() + 1);
+				if (note->length() > 0)
+				{
+					max_length = std::max<tick_t>(max_length, note->endPos());
+				}
+				else if (note->type() == Note::Type::Step)
+				{
+					max_length = std::max<tick_t>(max_length, note->pos() + 1);
+				}
 			}
 		}
 		changeLength( TimePos( max_length ).nextFullBar() *
@@ -179,6 +197,10 @@ void MidiClip::updateLength()
 TimePos MidiClip::beatClipLength() const
 {
 	tick_t max_length = std::max<tick_t>(TimePos::ticksPerBar(), stepLoopTicks());
+	if (isCodeMode())
+	{
+		return TimePos{max_length}.nextFullBar() * TimePos::ticksPerBar();
+	}
 
 	for (const auto& note : m_notes)
 	{
@@ -560,6 +582,24 @@ void MidiClip::exportToXML(QDomDocument& doc, QDomElement& midiClipElement, bool
 			note->saveState(doc, midiClipElement);
 		}
 	}
+
+	if (!onlySelectedNotes && (m_codeInitialized || isCodeMode()))
+	{
+		QDomElement codeEl = doc.createElement(QStringLiteral("livecode"));
+		codeEl.setAttribute(QStringLiteral("metadata"), 1);
+		codeEl.setAttribute(QStringLiteral("enabled"), isCodeMode() ? 1 : 0);
+		codeEl.setAttribute(QStringLiteral("notes"), m_codeConfig.patternNotes);
+		codeEl.setAttribute(QStringLiteral("dur"), m_codeConfig.patternDur);
+		codeEl.setAttribute(QStringLiteral("oct"), m_codeConfig.patternOct);
+		codeEl.setAttribute(QStringLiteral("vel"), m_codeConfig.patternVel);
+		codeEl.setAttribute(QStringLiteral("rate"), m_codeConfig.patternRate);
+		codeEl.setAttribute(QStringLiteral("root"), m_codeConfig.patternRoot);
+		codeEl.setAttribute(QStringLiteral("scale"), m_codeConfig.patternScale);
+		codeEl.setAttribute(QStringLiteral("base_oct"), m_codeConfig.patternBaseOctave);
+		codeEl.setAttribute(QStringLiteral("gate"), static_cast<double>(m_codeConfig.patternGate));
+		codeEl.setAttribute(QStringLiteral("swing"), static_cast<double>(m_codeConfig.patternSwing));
+		midiClipElement.appendChild(codeEl);
+	}
 }
 
 
@@ -591,17 +631,41 @@ void MidiClip::loadSettings( const QDomElement & _this )
 		toggleMute();
 	}
 
+	m_codeMode.store(false, std::memory_order_release);
+	m_codeInitialized = false;
+	bool loadedCodeEnabled = false;
+
 	clearNotes();
 
 	QDomNode node = _this.firstChild();
 	while( !node.isNull() )
 	{
-		if( node.isElement() &&
-			!node.toElement().attribute( "metadata" ).toInt() )
+		if (node.isElement())
 		{
-			auto n = new Note;
-			n->restoreState( node.toElement() );
-			m_notes.push_back( n );
+			const QDomElement el = node.toElement();
+			if (el.tagName() == QLatin1String("livecode"))
+			{
+				m_codeInitialized = true;
+				loadedCodeEnabled = el.attribute(QStringLiteral("enabled"), QStringLiteral("0")).toInt() != 0;
+				m_codeConfig.type = MidiFxType::Pattern;
+				m_codeConfig.patternInputMode = 1;
+				m_codeConfig.patternNotes = el.attribute(QStringLiteral("notes"), QStringLiteral("0 2 4 <7 5>"));
+				m_codeConfig.patternDur = el.attribute(QStringLiteral("dur"), QStringLiteral("1"));
+				m_codeConfig.patternOct = el.attribute(QStringLiteral("oct"), QStringLiteral("0"));
+				m_codeConfig.patternVel = el.attribute(QStringLiteral("vel"), QStringLiteral("100"));
+				m_codeConfig.patternRate = std::clamp(el.attribute(QStringLiteral("rate"), QStringLiteral("5")).toInt(), 0, 8);
+				m_codeConfig.patternRoot = std::clamp(el.attribute(QStringLiteral("root"), QStringLiteral("0")).toInt(), 0, 11);
+				m_codeConfig.patternScale = std::clamp(el.attribute(QStringLiteral("scale"), QStringLiteral("2")).toInt(), 0, 13);
+				m_codeConfig.patternBaseOctave = std::clamp(el.attribute(QStringLiteral("base_oct"), QStringLiteral("4")).toInt(), 0, 7);
+				m_codeConfig.patternGate = std::clamp(el.attribute(QStringLiteral("gate"), QStringLiteral("80")).toFloat(), 10.0f, 150.0f);
+				m_codeConfig.patternSwing = std::clamp(el.attribute(QStringLiteral("swing"), QStringLiteral("0")).toFloat(), 0.0f, 75.0f);
+			}
+			else if (!el.attribute( "metadata" ).toInt())
+			{
+				auto n = new Note;
+				n->restoreState( el );
+				m_notes.push_back( n );
+			}
 		}
 		node = node.nextSibling();
 	}
@@ -619,10 +683,15 @@ void MidiClip::loadSettings( const QDomElement & _this )
 
 	checkType();
 
-	int len = _this.attribute("len").toInt();
-	if (len <= 0)
+	if (m_codeInitialized)
 	{
-		// TODO: Handle with an upgrade method
+		syncCodeSnapshotToRt();
+		m_codeMode.store(loadedCodeEnabled, std::memory_order_release);
+	}
+
+	int len = _this.attribute("len").toInt();
+	if (len <= 0 || loadedCodeEnabled)
+	{
 		updateLength();
 	}
 	else
@@ -633,6 +702,7 @@ void MidiClip::loadSettings( const QDomElement & _this )
 	setAutoResize(_this.attribute("autoresize", "1").toInt());
 	setStartTimeOffset(_this.attribute("off").toInt());
 
+	emit codeChanged();
 	emit dataChanged();
 }
 
@@ -669,6 +739,15 @@ MidiClip * MidiClip::adjacentMidiClipByOffset(int offset) const
 void MidiClip::clear()
 {
 	addJournalCheckPoint();
+	if (isCodeMode())
+	{
+		m_codeConfig.patternNotes.clear();
+		syncCodeSnapshotToRt();
+		updateLength();
+		emit codeChanged();
+		emit dataChanged();
+		return;
+	}
 	clearNotes();
 }
 
@@ -760,6 +839,10 @@ tick_t MidiClip::stepSpanTicks() const
 
 tick_t MidiClip::stepLoopTicks() const
 {
+	if (isCodeMode())
+	{
+		return std::max<tick_t>(1, m_cachedCodeLoopTicks);
+	}
 	return std::max<tick_t>(1, stepTickPosition(std::max(1, m_steps)));
 }
 
@@ -1261,6 +1344,10 @@ void MidiClip::updatePatternTrack()
 
 bool MidiClip::empty()
 {
+	if (isCodeMode() && !m_codeConfig.patternNotes.trimmed().isEmpty())
+	{
+		return false;
+	}
 	for (const auto& note : m_notes)
 	{
 		if (note->length() != 0)
@@ -1287,7 +1374,273 @@ void MidiClip::changeTimeSignature()
 	last_pos = last_pos.nextFullBar() * TimePos::ticksPerBar();
 	m_steps = std::max<tick_t>(TimePos::stepsPerBar(),
 				last_pos.getBar() * TimePos::stepsPerBar());
+	if (m_codeInitialized)
+	{
+		syncCodeSnapshotToRt();
+	}
 	updateLength();
+}
+
+
+void MidiClip::initSmartDefaultCodeConfig()
+{
+	m_codeConfig = MidiFxDeviceConfig{};
+	m_codeConfig.type = MidiFxType::Pattern;
+	m_codeConfig.enabled = true;
+	m_codeConfig.patternInputMode = 1; // Fixed Root
+	m_codeConfig.patternRate = 5;      // 1 Bar (Cycle)
+	m_codeConfig.patternGate = 80.0f;
+	m_codeConfig.patternSwing = 0.0f;
+
+	QString pluginKey;
+	if (m_instrumentTrack != nullptr && m_instrumentTrack->instrument() != nullptr
+		&& m_instrumentTrack->instrument()->descriptor() != nullptr)
+	{
+		pluginKey = QString::fromUtf8(m_instrumentTrack->instrument()->descriptor()->name).toLower();
+	}
+	const QString trackLower = (m_instrumentTrack != nullptr) ? m_instrumentTrack->name().toLower() : QString();
+
+	if (pluginKey == QLatin1String("drumrack"))
+	{
+		m_codeConfig.patternNotes = QStringLiteral("bd ~ [~ bd] ~ | ~ sd ~ <sd [sd*2]> | hh*8");
+		m_codeConfig.patternRoot = 0;        // C
+		m_codeConfig.patternScale = 13;      // Chromatic / Drums
+		m_codeConfig.patternBaseOctave = 2;  // C2 (36)
+		m_codeConfig.patternGate = 85.0f;
+	}
+	else if (pluginKey == QLatin1String("kicker") || pluginKey == QLatin1String("audiofileprocessor")
+		|| trackLower.contains(QLatin1String("kick")) || trackLower.contains(QLatin1String("snare"))
+		|| trackLower.contains(QLatin1String("hat")) || trackLower.contains(QLatin1String("clap"))
+		|| trackLower.contains(QLatin1String("perc")))
+	{
+		m_codeConfig.patternRoot = 9;        // A (A4 = 69 = DefaultKey)
+		m_codeConfig.patternScale = 13;      // Chromatic / Drums
+		m_codeConfig.patternBaseOctave = 4;
+		m_codeConfig.patternGate = 85.0f;
+
+		const bool hasStepHits = !m_notes.empty()
+			&& std::ranges::all_of(m_notes, [](const Note* n) { return n->type() == Note::Type::Step; });
+		if (hasStepHits && m_steps > 0)
+		{
+			QStringList stepTokens;
+			stepTokens.reserve(m_steps);
+			for (int s = 0; s < m_steps; ++s)
+			{
+				const Note* n = noteAtStep(s);
+				if (!n) { stepTokens.push_back(QStringLiteral("~")); }
+				else if (n->getVolume() >= 120) { stepTokens.push_back(QStringLiteral("X")); }
+				else if (n->getVolume() <= 65) { stepTokens.push_back(QStringLiteral("o")); }
+				else { stepTokens.push_back(QStringLiteral("x")); }
+			}
+			m_codeConfig.patternNotes = stepTokens.join(QLatin1Char(' '));
+			const int bars = std::clamp((m_steps + std::max(1, stepsPerBar()) - 1) / std::max(1, stepsPerBar()), 1, 4);
+			m_codeConfig.patternRate = (bars >= 4) ? 8 : (bars == 2 ? 6 : 5);
+		}
+		else
+		{
+			m_codeConfig.patternNotes = QStringLiteral("X ~ x ~ X ~ <x [x o]>");
+		}
+	}
+	else
+	{
+		m_codeConfig.patternNotes = QStringLiteral("0 2 4 <7 5>");
+		m_codeConfig.patternRoot = 0;        // C
+		m_codeConfig.patternScale = 2;       // Minor
+		m_codeConfig.patternBaseOctave = 4;  // C4 (60)
+	}
+
+	m_codeInitialized = true;
+}
+
+
+void MidiClip::syncCodeSnapshotToRt()
+{
+	m_codeConfig.type = MidiFxType::Pattern;
+	m_codeConfig.patternInputMode = 1;
+	m_codeConfig.patternRate = std::clamp(m_codeConfig.patternRate, 0, 8);
+	m_codeConfig.patternRoot = std::clamp(m_codeConfig.patternRoot, 0, 11);
+	m_codeConfig.patternScale = std::clamp(m_codeConfig.patternScale, 0, 13);
+	m_codeConfig.patternBaseOctave = std::clamp(m_codeConfig.patternBaseOctave, 0, 7);
+	m_codeConfig.patternGate = std::clamp(m_codeConfig.patternGate, 10.0f, 150.0f);
+	m_codeConfig.patternSwing = std::clamp(m_codeConfig.patternSwing, 0.0f, 75.0f);
+
+	m_codeDiagnostics = MidiFxChain::validatePatternConfig(m_codeConfig);
+
+	MidiFxChain::CompiledMidiPattern compiled{};
+	if (MidiFxChain::compilePatternForClip(m_codeConfig, compiled, nullptr) && compiled.valid)
+	{
+		m_lastValidCompiledCode = compiled;
+		m_hasValidCompiledCode = true;
+		m_codePreviewHits = MidiFxChain::previewPatternPassHits(m_codeConfig, 0);
+		m_cachedCodeLoopTicks = MidiFxChain::computePatternLoopTicks(compiled, m_codeConfig.patternRate);
+	}
+	else if (!m_hasValidCompiledCode)
+	{
+		m_codePreviewHits.clear();
+		m_cachedCodeLoopTicks = MidiFxChain::computePatternLoopTicks(compiled, m_codeConfig.patternRate);
+	}
+
+	auto& slot = m_codeSnapshotRing[m_codeSnapshotRingIdx];
+	if (!slot)
+	{
+		slot = std::make_unique<MidiFxChain::ClipCodeSnapshot>();
+	}
+	slot->revision = ++m_codeRevision;
+	slot->compiled = m_hasValidCompiledCode ? m_lastValidCompiledCode : compiled;
+	slot->patternRate = m_codeConfig.patternRate;
+	slot->patternRoot = m_codeConfig.patternRoot;
+	slot->patternScale = m_codeConfig.patternScale;
+	slot->patternBaseOctave = m_codeConfig.patternBaseOctave;
+	slot->patternGate = m_codeConfig.patternGate;
+	slot->patternSwing = m_codeConfig.patternSwing;
+
+	m_rtCodeSnapshot.store(slot.get(), std::memory_order_release);
+	m_codeSnapshotRingIdx = (m_codeSnapshotRingIdx + 1) % m_codeSnapshotRing.size();
+}
+
+
+void MidiClip::setCodeMode(bool enabled, bool recordUndo)
+{
+	if (isCodeMode() == enabled && (!enabled || m_codeInitialized))
+	{
+		return;
+	}
+	if (recordUndo)
+	{
+		addJournalCheckPoint(
+			enabled ? tr("Enable Live-Code Row") : tr("Switch Row to Grid"),
+			QStringLiteral("Pattern"));
+	}
+	if (enabled && !m_codeInitialized)
+	{
+		initSmartDefaultCodeConfig();
+	}
+	if (m_codeInitialized)
+	{
+		syncCodeSnapshotToRt();
+	}
+	m_codeMode.store(enabled, std::memory_order_release);
+	updateLength();
+	emit codeChanged();
+	emit dataChanged();
+}
+
+
+void MidiClip::setCodeConfig(const MidiFxDeviceConfig& cfg, bool recordUndo)
+{
+	if (recordUndo)
+	{
+		addJournalCheckPoint(tr("Edit Live-Code Settings"), QStringLiteral("Pattern"));
+	}
+	const tick_t prevLoopTicks = m_cachedCodeLoopTicks;
+	m_codeConfig = cfg;
+	m_codeInitialized = true;
+	syncCodeSnapshotToRt();
+	if (isCodeMode() && m_cachedCodeLoopTicks != prevLoopTicks)
+	{
+		updateLength();
+	}
+	else if (isCodeMode())
+	{
+		updatePatternTrack();
+	}
+	emit codeChanged();
+	emit dataChanged();
+}
+
+
+void MidiClip::setCodeNotesText(const QString& notesExpr, bool recordUndo)
+{
+	if (m_codeInitialized && m_codeConfig.patternNotes == notesExpr)
+	{
+		return;
+	}
+	if (!m_codeInitialized)
+	{
+		initSmartDefaultCodeConfig();
+	}
+	MidiFxDeviceConfig next = m_codeConfig;
+	next.patternNotes = notesExpr;
+	setCodeConfig(next, recordUndo);
+}
+
+
+QString MidiClip::codeScaleBadgeText() const
+{
+	const QStringList roots = MidiFxChain::noteRootNames();
+	const QString rootStr = (m_codeConfig.patternRoot >= 0 && m_codeConfig.patternRoot < roots.size())
+		? roots[m_codeConfig.patternRoot]
+		: QStringLiteral("C");
+
+	if (m_codeConfig.patternScale == 0)
+	{
+		return QStringLiteral("Follow·%1").arg(m_codeConfig.patternBaseOctave);
+	}
+	if (m_codeConfig.patternScale >= 13)
+	{
+		if (m_codeConfig.patternRoot == 0 && m_codeConfig.patternBaseOctave == 2)
+		{
+			return QStringLiteral("Drums");
+		}
+		if (m_codeConfig.patternRoot == 9 && m_codeConfig.patternBaseOctave == 4)
+		{
+			return QStringLiteral("Hit A4");
+		}
+		return QStringLiteral("%1%2 Chr").arg(rootStr).arg(m_codeConfig.patternBaseOctave);
+	}
+
+	static const char* const kShortScales[] = {
+		"Maj", "Min", "HMin", "Dor", "Phr", "PhDom",
+		"Lyd", "Mix", "PnMn", "PnMj", "Blu", "Whl"
+	};
+	const int idx = std::clamp(m_codeConfig.patternScale - 1, 0, 11);
+	return QStringLiteral("%1 %2·%3")
+		.arg(rootStr, QString::fromLatin1(kShortScales[idx]))
+		.arg(m_codeConfig.patternBaseOctave);
+}
+
+
+QString MidiClip::codeRateBadgeText() const
+{
+	const QStringList shorts = MidiFxChain::patternRateShortNames();
+	const int r = std::clamp(m_codeConfig.patternRate, 0, static_cast<int>(shorts.size()) - 1);
+	return shorts[r];
+}
+
+
+int MidiClip::bakeCodeToNotes(bool recordUndo)
+{
+	if (!m_codeInitialized)
+	{
+		return 0;
+	}
+	const bool isPatternClip = (getTrack() != nullptr && getTrack()->trackContainer() == Engine::patternStore());
+	const tick_t targetTicks = isPatternClip
+		? std::max<tick_t>(1, m_cachedCodeLoopTicks)
+		: std::max<tick_t>(DefaultTicksPerBar, length().getTicks());
+	const double bpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
+	const double sr = Engine::audioEngine() ? static_cast<double>(Engine::audioEngine()->outputSampleRate()) : 44100.0;
+
+	const std::vector<Note> baked = MidiFxChain::bakeStandaloneCodeConfig(m_codeConfig, targetTicks, bpm, sr);
+
+	if (recordUndo)
+	{
+		addJournalCheckPoint(tr("Convert Code Row to Notes"), QStringLiteral("Pattern"));
+	}
+
+	{
+		auto guard = Engine::audioEngine()->requestChangesGuard();
+		m_codeMode.store(false, std::memory_order_release);
+		clearNotes();
+		for (const Note& n : baked)
+		{
+			addNote(n, false);
+		}
+		updateLength();
+	}
+	emit codeChanged();
+	emit dataChanged();
+	return static_cast<int>(baked.size());
 }
 
 
