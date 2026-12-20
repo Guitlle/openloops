@@ -1064,6 +1064,11 @@ bool InstrumentTrack::play( const TimePos & _start, const f_cnt_t _frames,
 		{
 			if (blockRelTick >= 0 && blockRelTick < blockLenTicks)
 			{
+				const tick_t barTicks = std::max<tick_t>(1, TimePos::ticksPerBar());
+				if ((blockRelTick % barTicks) == 0)
+				{
+					c->promoteQueuedCodeSnapshotRt();
+				}
 				if (const auto* snap = c->rtCodeSnapshot())
 				{
 					m_midiFxPatternTrack = pattern_track;

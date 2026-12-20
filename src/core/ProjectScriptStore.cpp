@@ -258,6 +258,9 @@ QString ProjectScriptStore::defaultStarterCode(ScriptRole role)
 				"\n"
 				"# Edit and press Ctrl+Enter to evaluate (single Undo step)\n"
 				"with Studio() as ol:\n"
+				"    pat = ol.ensure_pattern('Main')\n"
+				"    # pat.code('Drums', 'bd ~ sd ~ | hh*8?', scale='drums', rate='1 bar')\n"
+				"    # pat.code('Lead', '0 2 4 <7 5>', root='C', scale='minor', rate='1 bar')\n"
 				"    print('Live pattern ready, BPM =', ol.bpm)\n");
 	}
 }
@@ -266,6 +269,36 @@ const std::vector<ScriptTemplate>& ProjectScriptStore::builtinTemplates()
 {
 	static const std::vector<ScriptTemplate> kTemplates = {
 		// ---- Live Rig Setup Templates (Pattern Editor, loop-ready!) ----
+		{
+			QStringLiteral("Live Rigs"),
+			QStringLiteral("Live-Code Rig (DrumRack + WaveForge)"),
+			QStringLiteral("Unified </> mini-notation rig: DrumRack parallel layers, WaveForge bass & lead, Intro & Drop scenes"),
+			ScriptRole::Setup,
+			false,
+			QStringLiteral(
+				"from openloops import Studio\n"
+				"\n"
+				"# Unified </> Live-Code Rig — every row is editable inline in the Pattern Editor\n"
+				"with Studio() as ol:\n"
+				"    ol.bpm = 128\n"
+				"    ol.ensure_track('Drums', 'drumrack', target='pattern')\n"
+				"    ol.ensure_track('Bass', 'waveforge', target='pattern')\n"
+				"    ol.ensure_track('Lead', 'waveforge', target='pattern')\n"
+				"    ol.ensure_effect('lomm', channel='Master')\n"
+				"\n"
+				"    intro = ol.ensure_pattern('Intro')\n"
+				"    intro.code('Drums', 'bd ~ [~ bd?] ~ | [~ hh]*4 | ~ ~ cp?0.6 ~', scale='drums', rate='1 bar')\n"
+				"    intro.code('Bass', '0 ~ 0 <3 4>/2', root='F', scale='minor', base_oct=2, rate='1 bar', gate=65)\n"
+				"    intro.code('Lead', '0 ~ 4 <7 5> | ~ 2? ~ 4\\'?', root='F', scale='minor', base_oct=4, rate='1 bar', gate=75)\n"
+				"\n"
+				"    drop = ol.ensure_pattern('Drop')\n"
+				"    drop.code('Drums', 'bd ~ sd [~ bd] | hh*8?0.85 | ~ ~ cp ~ | ~ ~ ~ oh?0.4', scale='drums', rate='1 bar', swing=18)\n"
+				"    drop.code('Bass', '0 [0 0] <3 4> [5 2]', root='F', scale='phrygian_dom', base_oct=2, rate='1 bar', gate=55)\n"
+				"    drop.code('Lead', '0(5,8) <4 7> [2 5] <0\\' 4>', root='F', scale='phrygian_dom', base_oct=4, rate='1 bar', gate=60)\n"
+				"\n"
+				"    intro.queue(quantize='now', play=True)\n"
+				"    print('Live-Code Rig playing Intro! Edit any </> row live or click Drop in PATTERNS bar.')\n")
+		},
 		{
 			QStringLiteral("Live Rigs"),
 			QStringLiteral("Psytrance Live Rig"),
@@ -355,6 +388,32 @@ const std::vector<ScriptTemplate>& ProjectScriptStore::builtinTemplates()
 		},
 
 		// ---- Live Pattern Templates ----
+		{
+			QStringLiteral("Live Patterns"),
+			QStringLiteral("Live-Code Breakbeat + Acid Mutation"),
+			QStringLiteral("Mutates DrumRack & Lead </> mini-notation rows in the active pattern (bar-quantized when playing)"),
+			ScriptRole::LivePattern,
+			false,
+			QStringLiteral(
+				"import random\n"
+				"from openloops import Studio\n"
+				"\n"
+				"with Studio() as ol:\n"
+				"    cur = ol.state().get('current_pattern', 0)\n"
+				"    breaks = [\n"
+				"        'bd ~ sd [~ bd] | hh*8?0.85 | ~ ~ cp?0.5 ~',\n"
+				"        'bd [~ bd] sd ~ | [hh hh oh?0.4 hh]*2 | ~ ~ ~ [sd?0.6 sd?0.3]',\n"
+				"        'bd(3,8) | ~ sd ~ sd | hh*16?0.65',\n"
+				"    ]\n"
+				"    riffs = [\n"
+				"        '0 2 4 <7 5> [3 1] 0\\'?',\n"
+				"        '0(5,8) <4 7>/2 [2 5?] <0\\' 3>',\n"
+				"        '0 [~ 3] 4 <5 7> ~ [2 0`]',\n"
+				"    ]\n"
+				"    ol.set_pattern_code('Drums', random.choice(breaks), pattern=cur, queue=True)\n"
+				"    ol.set_pattern_code('Lead', random.choice(riffs), pattern=cur, queue=True)\n"
+				"    print('Mutated </> Live-Code rows in pattern', cur)\n")
+		},
 		{
 			QStringLiteral("Live Patterns"),
 			QStringLiteral("Queue Drop (Next 4 Bars)"),

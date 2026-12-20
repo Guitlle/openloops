@@ -120,7 +120,12 @@ private:
 	void focusAdjacentCodeRow(int direction);
 	void notifyPatternEditorActiveClip();
 	void paintPlayheadOverlay(QPainter& painter);
+	void triggerCodeEvalFlash();
 
+public:
+	void pollQueuedCodePromotion();
+
+private:
 	QPixmap m_stepBtnOn0 = embed::getIconPixmap("step_btn_on_0");
 	QPixmap m_stepBtnOn200 = embed::getIconPixmap("step_btn_on_200");
 	QPixmap m_stepBtnOff = embed::getIconPixmap("step_btn_off");
@@ -132,6 +137,8 @@ private:
 	QLineEdit* m_codeEdit = nullptr;
 	bool m_syncingCodeEdit = false;
 	bool m_codeEditedSinceFocus = false;
+	bool m_codeDraftDirty = false;
+	qint64 m_codeEvalFlashUntilMs = 0;
 
 	QColor m_noteFillColor;
 	QColor m_noteBorderColor;

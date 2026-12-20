@@ -251,7 +251,10 @@ public:
 		bool isLiteralMidi = false;
 		bool literalHasOctave = false;
 		uint8_t repeatCount = 1;
+		uint8_t slowDiv = 1;       //!< /N slow divisor (1..16 cycles)
 		uint8_t atomVelPct = 100;
+		uint8_t probPct = 100;     //!< ? probability (0..100%)
+		int8_t octaveShift = 0;    //!< Inline ' (+1) / , (-1) octave offset
 		uint8_t euclidPulses = 0;
 		uint8_t euclidSteps = 0;
 		int8_t euclidRot = 0;
@@ -336,6 +339,7 @@ public:
 	bool hasEnabledPatternGenerator() const { return m_hasEnabledPatternGen.load(std::memory_order_acquire); }
 	bool hasPendingClipCodeWork() const { return m_hasClipCodeWork.load(std::memory_order_acquire); }
 	PatternLiveStatus patternLiveStatus(size_t deviceIndex) const;
+	PatternLiveStatus clipCodeLiveStatus() const;
 
 	uint32_t addDevice(MidiFxType type);
 	uint32_t addDevice(const MidiFxDeviceConfig& config);

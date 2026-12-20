@@ -193,6 +193,20 @@ public:
 	const MidiFxDeviceConfig& codeConfig() const { return m_codeConfig; }
 	void setCodeConfig(const MidiFxDeviceConfig& cfg, bool recordUndo = false);
 	void setCodeNotesText(const QString& notesExpr, bool recordUndo = false);
+	bool queueCodeNotesText(const QString& notesExpr);
+	bool hasQueuedCode() const noexcept
+	{
+		return m_queuedCodeSnapshot.load(std::memory_order_acquire) != nullptr;
+	}
+	QString queuedCodeNotesText() const
+	{
+		return hasQueuedCode() ? m_queuedCodeConfig.patternNotes : QString();
+	}
+	void cancelQueuedCode();
+	//! Audio-thread safe: atomically promotes a bar-queued code snapshot on bar downbeat.
+	bool promoteQueuedCodeSnapshotRt() noexcept;
+	//! GUI-thread: syncs m_codeConfig/diagnostics/preview after RT promotion; returns true if promoted.
+	bool consumeQueuedCodePromotion();
 	const MidiFxChain::PatternDiagnostics& codeDiagnostics() const { return m_codeDiagnostics; }
 	const std::vector<MidiFxChain::PreviewHit>& codePreviewHits() const { return m_codePreviewHits; }
 	QString codeScaleBadgeText() const;
@@ -241,6 +255,7 @@ private:
 	std::atomic<bool> m_codeMode{false};
 	bool m_codeInitialized = false;
 	MidiFxDeviceConfig m_codeConfig{};
+	MidiFxDeviceConfig m_queuedCodeConfig{};
 	tick_t m_cachedCodeLoopTicks = DefaultTicksPerBar;
 	MidiFxChain::PatternDiagnostics m_codeDiagnostics{};
 	std::vector<MidiFxChain::PreviewHit> m_codePreviewHits;
@@ -250,6 +265,8 @@ private:
 	std::array<std::unique_ptr<MidiFxChain::ClipCodeSnapshot>, 8> m_codeSnapshotRing{};
 	size_t m_codeSnapshotRingIdx = 0;
 	std::atomic<const MidiFxChain::ClipCodeSnapshot*> m_rtCodeSnapshot{nullptr};
+	std::atomic<const MidiFxChain::ClipCodeSnapshot*> m_queuedCodeSnapshot{nullptr};
+	std::atomic<bool> m_queuedCodePromoted{false};
 
 	MidiClip * adjacentMidiClipByOffset(int offset) const;
 

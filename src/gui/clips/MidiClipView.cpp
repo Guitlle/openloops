@@ -30,6 +30,7 @@
 #include <cmath>
 #include <QApplication>
 #include <QClipboard>
+#include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -44,6 +45,7 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSpinBox>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <set>
 
@@ -149,6 +151,35 @@ int MidiClipView::stepAtX(int x) const
 }
 
 
+void MidiClipView::triggerCodeEvalFlash()
+{
+	m_codeEvalFlashUntilMs = QDateTime::currentMSecsSinceEpoch() + 260;
+	syncCodeEditorState();
+	QPointer<MidiClipView> self(this);
+	QTimer::singleShot(280, this, [self]() {
+		if (self)
+		{
+			self->syncCodeEditorState();
+			self->update();
+		}
+	});
+}
+
+
+void MidiClipView::pollQueuedCodePromotion()
+{
+	if (!m_clip || !m_clip->isCodeMode())
+	{
+		return;
+	}
+	if (m_clip->consumeQueuedCodePromotion())
+	{
+		m_codeDraftDirty = false;
+		triggerCodeEvalFlash();
+	}
+}
+
+
 void MidiClipView::syncCodeEditorState()
 {
 	const bool showInlineCode = fixedClips() && m_clip && m_clip->isCodeMode();
@@ -158,8 +189,14 @@ void MidiClipView::syncCodeEditorState()
 		{
 			m_codeEdit->hide();
 		}
+		m_codeDraftDirty = false;
 		return;
 	}
+
+	auto isBarQuantized = []() -> bool {
+		return getGUI() && getGUI()->patternEditor() && getGUI()->patternEditor()->m_editor
+			&& getGUI()->patternEditor()->m_editor->isCodeBarQuantized();
+	};
 
 	if (!m_codeEdit)
 	{
@@ -170,14 +207,23 @@ void MidiClipView::syncCodeEditorState()
 			"Live-Code Mini-Notation\n"
 			"Drums: bd sd hh oh cp rim lt mt ht cr rd | X (accent) x (hit) o (ghost)\n"
 			"Parallel layers: layer1 | layer2 | layer3\n"
-			"Melody: 0 2 4 <7 5>  [subdiv]  (0,2,4) chord  0(3,8) Euclid  ~ rest  _ tie  *N repeat\n"
-			"Up/Down arrows jump between Live-Code rows."));
+			"Melody: 0 2 4 <7 5>  [subdiv]  (0,2,4) chord  0(3,8) Euclid  ? prob  /2 slow  '/` oct\n"
+			"Shortcuts: Enter/Ctrl+Enter eval (or queue in Bar mode) · Esc revert · Ctrl+Space play · Ctrl+M mute row · Ctrl+Shift+M hush all · Up/Down jump rows"));
 		m_codeEdit->installEventFilter(this);
 
-		connect(m_codeEdit, &QLineEdit::textEdited, this, [this](const QString& text) {
+		connect(m_codeEdit, &QLineEdit::textEdited, this, [this, isBarQuantized](const QString& text) {
 			if (m_syncingCodeEdit || !m_clip) { return; }
+			if (isBarQuantized())
+			{
+				m_codeDraftDirty = true;
+				notifyPatternEditorActiveClip();
+				syncCodeEditorState();
+				update();
+				return;
+			}
 			const bool recordFirst = !m_codeEditedSinceFocus;
 			m_codeEditedSinceFocus = true;
+			m_codeDraftDirty = false;
 			m_clip->setCodeNotesText(text, recordFirst);
 			Engine::getSong()->setModified();
 			notifyPatternEditorActiveClip();
@@ -186,29 +232,61 @@ void MidiClipView::syncCodeEditorState()
 	}
 
 	const bool valid = m_clip->codeDiagnostics().valid;
-	const QString style = valid
-		? QStringLiteral(
-			"QLineEdit { background: #0E131B; color: #E2E8F0; border: 1px solid #2A3548; "
-			"border-radius: 3px; padding: 0px 6px; font-family: monospace; font-size: 11px; "
-			"selection-background-color: #0284C7; selection-color: #FFFFFF; }"
-			"QLineEdit:focus { border: 1px solid #38BDF8; background: #0B111A; }")
-		: QStringLiteral(
+	const bool isFlashing = QDateTime::currentMSecsSinceEpoch() < m_codeEvalFlashUntilMs;
+	const bool hasQueued = m_clip->hasQueuedCode();
+	QString style;
+	if (!valid)
+	{
+		style = QStringLiteral(
 			"QLineEdit { background: #1F1215; color: #FCA5A5; border: 1px solid #EF4444; "
 			"border-radius: 3px; padding: 0px 6px; font-family: monospace; font-size: 11px; "
 			"selection-background-color: #DC2626; selection-color: #FFFFFF; }");
+	}
+	else if (isFlashing)
+	{
+		style = QStringLiteral(
+			"QLineEdit { background: #0C2538; color: #E0F2FE; border: 2px solid #22D3EE; "
+			"border-radius: 3px; padding: 0px 5px; font-family: monospace; font-size: 11px; "
+			"selection-background-color: #0284C7; selection-color: #FFFFFF; }");
+	}
+	else if (hasQueued)
+	{
+		style = QStringLiteral(
+			"QLineEdit { background: #1E170B; color: #FDE68A; border: 1px solid #F59E0B; "
+			"border-radius: 3px; padding: 0px 6px; font-family: monospace; font-size: 11px; "
+			"selection-background-color: #D97706; selection-color: #FFFFFF; }");
+	}
+	else if (m_codeDraftDirty)
+	{
+		style = QStringLiteral(
+			"QLineEdit { background: #181611; color: #FEF3C7; border: 1px solid #D97706; "
+			"border-radius: 3px; padding: 0px 6px; font-family: monospace; font-size: 11px; "
+			"selection-background-color: #B45309; selection-color: #FFFFFF; }");
+	}
+	else
+	{
+		style = QStringLiteral(
+			"QLineEdit { background: #0E131B; color: #E2E8F0; border: 1px solid #2A3548; "
+			"border-radius: 3px; padding: 0px 6px; font-family: monospace; font-size: 11px; "
+			"selection-background-color: #0284C7; selection-color: #FFFFFF; }"
+			"QLineEdit:focus { border: 1px solid #38BDF8; background: #0B111A; }");
+	}
 	if (m_codeEdit->styleSheet() != style)
 	{
 		m_codeEdit->setStyleSheet(style);
 	}
 
-	const QString desired = m_clip->codeConfig().patternNotes;
-	if (m_codeEdit->text() != desired)
+	if (!m_codeDraftDirty)
 	{
-		m_syncingCodeEdit = true;
-		const int cursorPos = m_codeEdit->cursorPosition();
-		m_codeEdit->setText(desired);
-		m_codeEdit->setCursorPosition(std::min(cursorPos, static_cast<int>(desired.size())));
-		m_syncingCodeEdit = false;
+		const QString desired = hasQueued ? m_clip->queuedCodeNotesText() : m_clip->codeConfig().patternNotes;
+		if (m_codeEdit->text() != desired)
+		{
+			m_syncingCodeEdit = true;
+			const int cursorPos = m_codeEdit->cursorPosition();
+			m_codeEdit->setText(desired);
+			m_codeEdit->setCursorPosition(std::min(cursorPos, static_cast<int>(desired.size())));
+			m_syncingCodeEdit = false;
+		}
 	}
 
 	syncCodeEditorGeometry();
@@ -298,6 +376,7 @@ bool MidiClipView::eventFilter(QObject* watched, QEvent* event)
 		else if (event->type() == QEvent::KeyPress)
 		{
 			auto* ke = static_cast<QKeyEvent*>(event);
+			const Qt::KeyboardModifiers mods = ke->modifiers();
 			if (ke->key() == Qt::Key_Up)
 			{
 				focusAdjacentCodeRow(-1);
@@ -308,9 +387,95 @@ bool MidiClipView::eventFilter(QObject* watched, QEvent* event)
 				focusAdjacentCodeRow(1);
 				return true;
 			}
+			if (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter)
+			{
+				if (m_clip)
+				{
+					const bool barQuantized = getGUI() && getGUI()->patternEditor()
+						&& getGUI()->patternEditor()->m_editor
+						&& getGUI()->patternEditor()->m_editor->isCodeBarQuantized();
+					const bool playing = Engine::getSong() && Engine::getSong()->isPlaying();
+					if (barQuantized && playing)
+					{
+						if (m_clip->queueCodeNotesText(m_codeEdit->text()))
+						{
+							m_codeDraftDirty = false;
+							Engine::getSong()->setModified();
+						}
+					}
+					else
+					{
+						m_codeDraftDirty = false;
+						m_clip->setCodeNotesText(m_codeEdit->text(), true);
+						Engine::getSong()->setModified();
+						triggerCodeEvalFlash();
+					}
+					syncCodeEditorState();
+					update();
+				}
+				return true;
+			}
 			if (ke->key() == Qt::Key_Escape)
 			{
-				m_codeEdit->clearFocus();
+				if (m_clip && (m_codeDraftDirty || m_clip->hasQueuedCode()))
+				{
+					m_codeDraftDirty = false;
+					m_clip->cancelQueuedCode();
+					syncCodeEditorState();
+					update();
+				}
+				else
+				{
+					m_codeEdit->clearFocus();
+				}
+				return true;
+			}
+			if (ke->key() == Qt::Key_Space && (mods & Qt::ControlModifier))
+			{
+				if (auto* song = Engine::getSong())
+				{
+					if (song->playMode() != Song::PlayMode::Pattern || !song->isPlaying())
+					{
+						song->playPattern();
+					}
+					else
+					{
+						song->togglePause();
+					}
+				}
+				return true;
+			}
+			if (ke->key() == Qt::Key_M && (mods & Qt::ControlModifier))
+			{
+				if (mods & Qt::ShiftModifier)
+				{
+					// Hush / unmute all instrument tracks in PatternStore
+					if (auto* ps = Engine::patternStore())
+					{
+						bool anyUnmuted = false;
+						for (auto* trk : ps->tracks())
+						{
+							if (trk && trk->type() == Track::Type::Instrument && !trk->isMuted())
+							{
+								anyUnmuted = true;
+								break;
+							}
+						}
+						for (auto* trk : ps->tracks())
+						{
+							if (trk && trk->type() == Track::Type::Instrument)
+							{
+								trk->getMutedModel()->setValue(anyUnmuted);
+							}
+						}
+					}
+				}
+				else if (m_clip && m_clip->getTrack())
+				{
+					auto* mutedModel = m_clip->getTrack()->getMutedModel();
+					mutedModel->setValue(!mutedModel->value());
+				}
+				update();
 				return true;
 			}
 		}
@@ -1833,10 +1998,41 @@ void MidiClipView::paintEvent( QPaintEvent * )
 		p.setPen(QPen(QColor(0x38, 0xBD, 0xF8, 170), 1.5));
 		p.drawLine(gridRight, 2, gridRight, height() - 2);
 
-		// Rate / cycle length pill
+		// Rate / cycle length pill (shows ⏳ Bar when bar-queued, or live P2/4 pass badge during playback)
 		const QRect pill = stepPillRect();
+		const bool hasQueued = m_clip->hasQueuedCode();
+		int livePassDisplay = -1;
+		const int cyclePasses = m_clip->codeDiagnostics().cyclePasses;
+		if (!hasQueued && cyclePasses > 1 && Engine::getSong() && Engine::getSong()->isPlaying()
+			&& m_clip->instrumentTrack() && m_clip->instrumentTrack()->midiFxChain())
+		{
+			const auto liveSt = m_clip->instrumentTrack()->midiFxChain()->clipCodeLiveStatus();
+			if (liveSt.active)
+			{
+				livePassDisplay = (liveSt.passIndex % cyclePasses) + 1;
+			}
+		}
+
 		QColor pillBg = m_hoverPill ? QColor(0x1E, 0x3A, 0x5F) : QColor(0x1B, 0x22, 0x30);
 		QColor pillBorder = m_hoverPill ? QColor(0x38, 0xBD, 0xF8) : QColor(0x33, 0x41, 0x55);
+		QColor pillFg = QColor(0xE2, 0xE8, 0xF0);
+		QString pillText = m_clip->codeRateBadgeText();
+
+		if (hasQueued)
+		{
+			pillBg = QColor(0x45, 0x1A, 0x03);
+			pillBorder = QColor(0xF5, 0x9E, 0x0B);
+			pillFg = QColor(0xFD, 0xE6, 0x8A);
+			pillText = QStringLiteral("⏳Bar");
+		}
+		else if (livePassDisplay > 0)
+		{
+			pillBg = QColor(0x0C, 0x2D, 0x48);
+			pillBorder = QColor(0x38, 0xBD, 0xF8);
+			pillFg = QColor(0x7D, 0xD3, 0xFC);
+			pillText = QStringLiteral("P%1/%2").arg(livePassDisplay).arg(cyclePasses);
+		}
+
 		p.setBrush(pillBg);
 		p.setPen(QPen(pillBorder, 1.0));
 		p.drawRoundedRect(QRectF(pill), 4.0, 4.0);
@@ -1845,8 +2041,8 @@ void MidiClipView::paintEvent( QPaintEvent * )
 		pillFont.setPixelSize(10);
 		pillFont.setBold(true);
 		p.setFont(pillFont);
-		p.setPen(QColor(0xE2, 0xE8, 0xF0));
-		p.drawText(pill, Qt::AlignCenter, m_clip->codeRateBadgeText());
+		p.setPen(pillFg);
+		p.drawText(pill, Qt::AlignCenter, pillText);
 
 		// Active `</>` toggle button
 		drawCodeToggleButton(p, true);

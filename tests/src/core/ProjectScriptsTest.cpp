@@ -236,6 +236,63 @@ private slots:
 		gui::ScriptsPanel panel(&store);
 		QVERIFY(panel.patternPillCount() >= 2);
 	}
+
+	void capturePatternToLiveCodeScriptAndTemplates()
+	{
+		// 1. Verify unified Live-Code Rig template exists
+		bool foundLiveCodeRig = false;
+		for (const auto& tpl : ProjectScriptStore::builtinTemplates())
+		{
+			if (tpl.name.contains(QStringLiteral("Live-Code Rig")))
+			{
+				foundLiveCodeRig = true;
+				QVERIFY(tpl.code.contains(QStringLiteral(".code(")));
+				break;
+			}
+		}
+		QVERIFY(foundLiveCodeRig);
+
+		// 2. Create a `</>` Live-Code row via RPC and capture it via ScriptsPanel::captureCurrentPatternToScript()
+		OpenLoopsRpcServer server;
+		auto call = [&](const QString& method, const QJsonObject& params = {}) {
+			QJsonObject req;
+			req["jsonrpc"] = "2.0";
+			req["id"] = 1;
+			req["method"] = method;
+			req["params"] = params;
+			return server.dispatchRequest(req).value("result").toObject();
+		};
+
+		const QJsonObject patRes = call(QStringLiteral("ensure_pattern"), QJsonObject{{"name", "CaptureScene"}});
+		const int patIdx = patRes["index"].toInt();
+		call(QStringLiteral("queue_pattern"), QJsonObject{{"pattern", patIdx}, {"quantize", "now"}});
+		call(QStringLiteral("add_track"), QJsonObject{{"name", "Drums"}, {"instrument", "drumrack"}, {"target", "pattern"}, {"reuse", true}});
+		call(QStringLiteral("set_pattern_code"), QJsonObject{
+			{"track", "Drums"},
+			{"pattern", patIdx},
+			{"notes", "bd ~ sd ~ | hh*8?0.8"},
+			{"scale", "drums"},
+			{"rate", "1 bar"}
+		});
+
+		ProjectScriptStore store;
+		gui::ScriptsPanel panel(&store);
+		const QString capturedId = panel.captureCurrentPatternToScript();
+		QVERIFY(!capturedId.isEmpty());
+		const ProjectScript* captured = store.findById(capturedId);
+		QVERIFY(captured != nullptr);
+		QVERIFY(captured->code.contains(QStringLiteral("pat.code('Drums', 'bd ~ sd ~ | hh*8?0.8'")));
+		QVERIFY(captured->code.contains(QStringLiteral("scale='drums'")));
+
+		const QByteArray dumpPath = qgetenv("OPENLOOPS_DUMP_SCRIPTS_PANEL_PNG");
+		if (!dumpPath.isEmpty())
+		{
+			panel.resize(780, 420);
+			panel.show();
+			QCoreApplication::processEvents();
+			panel.grab().save(QString::fromUtf8(dumpPath));
+		}
+	}
 };
 
 QTEST_MAIN(ProjectScriptsTest)

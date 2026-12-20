@@ -59,6 +59,7 @@ public slots:
 	void refreshPatternStrip();
 	void runCurrentScript();
 	void stopRunningScript();
+	QString captureCurrentPatternToScript();
 
 private:
 	void rebuildScriptList();
@@ -88,6 +89,7 @@ private:
 	QHBoxLayout* m_patternLayout = nullptr;
 	QComboBox* m_quantizeCombo = nullptr;
 	QPushButton* m_addPatternBtn = nullptr;
+	QPushButton* m_capturePatternBtn = nullptr;
 
 	QListWidget* m_scriptList = nullptr;
 	QPushButton* m_newBtn = nullptr;

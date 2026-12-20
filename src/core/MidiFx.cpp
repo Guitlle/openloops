@@ -700,7 +700,9 @@ struct MidiFxChain::PatternEngine
 				|| ch == QLatin1Char('<') || ch == QLatin1Char('>')
 				|| ch == QLatin1Char('(') || ch == QLatin1Char(')')
 				|| ch == QLatin1Char('{') || ch == QLatin1Char('}')
-				|| ch == QLatin1Char('*') || ch == QLatin1Char('@');
+				|| ch == QLatin1Char('*') || ch == QLatin1Char('@')
+				|| ch == QLatin1Char('/') || ch == QLatin1Char('?')
+				|| ch == QLatin1Char('\'') || ch == QLatin1Char('`') || ch == QLatin1Char('^');
 		}
 
 		bool parseSignedFloat(float& outVal, bool allowFraction)
@@ -1002,7 +1004,7 @@ struct MidiFxChain::PatternEngine
 			else
 			{
 				float numVal = 0.0f;
-				if (parseSignedFloat(numVal, true))
+				if (parseSignedFloat(numVal, scalarOnly))
 				{
 					if (pos < src.size() && !isDelimiterOrStop(src[pos]))
 					{
@@ -1070,7 +1072,7 @@ struct MidiFxChain::PatternEngine
 
 			if (nodeIdx < 0) { return -1; }
 
-			// Postfix modifiers attached without leading whitespace: *N, @W, (k,n[,rot])
+			// Postfix modifiers attached without leading whitespace: *N, /N, ?[P], '/`/ ^, @W, (k,n[,rot])
 			while (pos < src.size())
 			{
 				if (src[pos] == QLatin1Char('*'))
@@ -1093,6 +1095,50 @@ struct MidiFxChain::PatternEngine
 						tree.nodes[static_cast<size_t>(nodeIdx)].repeatCount =
 							static_cast<uint8_t>(std::clamp(combined, 1, 16));
 					}
+				}
+				else if (!scalarOnly && src[pos] == QLatin1Char('/'))
+				{
+					++pos;
+					int slow = 1;
+					if (!parseSignedInt(slow) || slow <= 0)
+					{
+						setError(QStringLiteral("Expected slow divisor > 0 after '/' at col %1").arg(pos + 1));
+						return -1;
+					}
+					const int combined = static_cast<int>(tree.nodes[static_cast<size_t>(nodeIdx)].slowDiv) * slow;
+					tree.nodes[static_cast<size_t>(nodeIdx)].slowDiv =
+						static_cast<uint8_t>(std::clamp(combined, 1, 16));
+				}
+				else if (!scalarOnly && src[pos] == QLatin1Char('?'))
+				{
+					++pos;
+					float prob = 0.5f;
+					if (pos < src.size() && (src[pos].isDigit() || src[pos] == QLatin1Char('.')))
+					{
+						if (!parseSignedFloat(prob, false) || prob < 0.0f)
+						{
+							setError(QStringLiteral("Expected probability after '?' at col %1").arg(pos + 1));
+							return -1;
+						}
+					}
+					const int pct = (prob <= 1.0f)
+						? static_cast<int>(std::lround(prob * 100.0f))
+						: static_cast<int>(std::lround(prob));
+					auto& nd = tree.nodes[static_cast<size_t>(nodeIdx)];
+					const int combinedPct = (static_cast<int>(nd.probPct) * std::clamp(pct, 0, 100)) / 100;
+					nd.probPct = static_cast<uint8_t>(std::clamp(combinedPct, 0, 100));
+				}
+				else if (!scalarOnly && (src[pos] == QLatin1Char('\'') || src[pos] == QLatin1Char('^')))
+				{
+					++pos;
+					auto& nd = tree.nodes[static_cast<size_t>(nodeIdx)];
+					nd.octaveShift = static_cast<int8_t>(std::clamp(static_cast<int>(nd.octaveShift) + 1, -4, 4));
+				}
+				else if (!scalarOnly && src[pos] == QLatin1Char('`'))
+				{
+					++pos;
+					auto& nd = tree.nodes[static_cast<size_t>(nodeIdx)];
+					nd.octaveShift = static_cast<int8_t>(std::clamp(static_cast<int>(nd.octaveShift) - 1, -4, 4));
 				}
 				else if (src[pos] == QLatin1Char('@'))
 				{
@@ -1328,28 +1374,35 @@ struct MidiFxChain::PatternEngine
 	{
 		if (idx < 0 || static_cast<size_t>(idx) >= tree.nodeCount) { return 1; }
 		PatternNode& n = tree.nodes[static_cast<size_t>(idx)];
+		const uint16_t slow = std::max<uint16_t>(1, n.slowDiv);
 		n.altStride = std::max<uint16_t>(1, stride);
 
 		if (n.kind == PatternNodeKind::Alt)
 		{
 			const uint16_t k = std::max<uint16_t>(1, n.childCount);
+			const uint16_t effStride = static_cast<uint16_t>(
+				std::min<uint32_t>(256u, static_cast<uint32_t>(n.altStride) * static_cast<uint32_t>(slow)));
+			n.altStride = effStride;
 			const uint16_t childStride = static_cast<uint16_t>(
-				std::min<uint32_t>(256u, static_cast<uint32_t>(n.altStride) * static_cast<uint32_t>(k)));
+				std::min<uint32_t>(256u, static_cast<uint32_t>(effStride) * static_cast<uint32_t>(k)));
 			uint16_t childLcm = 1;
 			for (int16_t c = n.firstChild; c >= 0; c = tree.nodes[static_cast<size_t>(c)].nextSibling)
 			{
 				childLcm = lcmClamped(childLcm, assignAltStrides(tree, c, childStride));
 			}
-			const uint32_t total = static_cast<uint32_t>(k) * static_cast<uint32_t>(childLcm);
+			const uint32_t total = static_cast<uint32_t>(slow) * static_cast<uint32_t>(k) * static_cast<uint32_t>(childLcm);
 			return static_cast<uint16_t>(std::min<uint32_t>(256u, std::max<uint32_t>(1u, total)));
 		}
 
+		const uint16_t childStride = static_cast<uint16_t>(
+			std::min<uint32_t>(256u, static_cast<uint32_t>(n.altStride) * static_cast<uint32_t>(slow)));
 		uint16_t lcm = 1;
 		for (int16_t c = n.firstChild; c >= 0; c = tree.nodes[static_cast<size_t>(c)].nextSibling)
 		{
-			lcm = lcmClamped(lcm, assignAltStrides(tree, c, n.altStride));
+			lcm = lcmClamped(lcm, assignAltStrides(tree, c, childStride));
 		}
-		return lcm;
+		const uint32_t total = static_cast<uint32_t>(slow) * static_cast<uint32_t>(lcm);
+		return static_cast<uint16_t>(std::min<uint32_t>(256u, std::max<uint32_t>(1u, total)));
 	}
 
 	template <size_t MaxNodes>
@@ -1519,6 +1572,8 @@ struct MidiFxChain::PatternEngine
 		bool isLiteralMidi = false;
 		bool literalHasOctave = false;
 		uint8_t velPct = 100;
+		uint8_t probPct = 100;
+		int8_t octaveShift = 0;
 	};
 
 	struct FlatNoteEvent
@@ -1535,26 +1590,29 @@ struct MidiFxChain::PatternEngine
 
 	static void collectChordVoices(
 		const CompiledPatternTree<kMaxPatternNodes>& tree, int16_t idx, int64_t pass,
-		FlatNoteEvent& ev) noexcept
+		FlatNoteEvent& ev, uint8_t inheritedProbPct = 100, int8_t inheritedOctShift = 0) noexcept
 	{
 		if (idx < 0 || static_cast<size_t>(idx) >= tree.nodeCount || ev.voiceCount >= ev.voices.size()) { return; }
 		const PatternNode& n = tree.nodes[static_cast<size_t>(idx)];
+		const uint8_t effProb = static_cast<uint8_t>((static_cast<int>(inheritedProbPct) * static_cast<int>(n.probPct)) / 100);
+		const int8_t effOct = static_cast<int8_t>(std::clamp(static_cast<int>(inheritedOctShift) + static_cast<int>(n.octaveShift), -4, 4));
 		if (n.kind == PatternNodeKind::Atom)
 		{
-			ev.voices[ev.voiceCount++] = ChordVoiceSpec{n.value, n.isLiteralMidi, n.literalHasOctave, n.atomVelPct};
+			ev.voices[ev.voiceCount++] = ChordVoiceSpec{
+				n.value, n.isLiteralMidi, n.literalHasOctave, n.atomVelPct, effProb, effOct};
 		}
 		else if (n.kind == PatternNodeKind::Alt && n.childCount > 0)
 		{
 			const int64_t stride = std::max<int64_t>(1, n.altStride);
 			const uint16_t pick = static_cast<uint16_t>(((pass / stride) % n.childCount + n.childCount) % n.childCount);
-			collectChordVoices(tree, nthChild(tree, n, pick), pass, ev);
+			collectChordVoices(tree, nthChild(tree, n, pick), pass, ev, effProb, effOct);
 		}
 		else if (n.kind == PatternNodeKind::Chord || n.kind == PatternNodeKind::Seq || n.kind == PatternNodeKind::Stack)
 		{
 			for (int16_t c = n.firstChild; c >= 0 && ev.voiceCount < ev.voices.size();
 				c = tree.nodes[static_cast<size_t>(c)].nextSibling)
 			{
-				collectChordVoices(tree, c, pass, ev);
+				collectChordVoices(tree, c, pass, ev, effProb, effOct);
 			}
 		}
 	}
@@ -1583,13 +1641,16 @@ struct MidiFxChain::PatternEngine
 		const CompiledPatternTree<kMaxPatternNodes>& tree, int16_t idx, int64_t pass,
 		double spanStart, double spanEnd,
 		std::array<FlatNoteEvent, kMaxFlatPassEvents>& out, size_t& outCount,
-		size_t tieFloorIdx) noexcept
+		size_t tieFloorIdx, uint8_t inheritedProbPct = 100, int8_t inheritedOctShift = 0) noexcept
 	{
 		if (idx < 0 || static_cast<size_t>(idx) >= tree.nodeCount || spanEnd <= spanStart + 1e-7 || outCount >= out.size())
 		{
 			return;
 		}
 		const PatternNode& n = tree.nodes[static_cast<size_t>(idx)];
+		const uint8_t effProb = static_cast<uint8_t>((static_cast<int>(inheritedProbPct) * static_cast<int>(n.probPct)) / 100);
+		const int8_t effOct = static_cast<int8_t>(std::clamp(static_cast<int>(inheritedOctShift) + static_cast<int>(n.octaveShift), -4, 4));
+		const uint8_t slow = std::max<uint8_t>(1, n.slowDiv);
 		const uint8_t reps = std::max<uint8_t>(1, n.repeatCount);
 		const double repDur = (spanEnd - spanStart) / static_cast<double>(reps);
 
@@ -1597,6 +1658,22 @@ struct MidiFxChain::PatternEngine
 		{
 			const double s0 = spanStart + repDur * static_cast<double>(r);
 			const double s1 = (r + 1 == reps) ? spanEnd : (spanStart + repDur * static_cast<double>(r + 1));
+
+			// For Atom / Chord / Euclid / Stack with /N slow: trigger only on slice 0 of every N cycles
+			if (slow > 1 && n.kind != PatternNodeKind::Alt && n.kind != PatternNodeKind::Seq)
+			{
+				const int64_t stride = std::max<int64_t>(1, n.altStride);
+				const int64_t slowPhase = ((pass / stride) % slow + slow) % slow;
+				if (slowPhase != 0)
+				{
+					FlatNoteEvent restEv;
+					restEv.kind = FlatNoteEvent::Kind::Rest;
+					restEv.startTick = s0;
+					restEv.endTick = s1;
+					pushOrMergeFlatEvent(out, outCount, restEv, tieFloorIdx);
+					continue;
+				}
+			}
 
 			switch (n.kind)
 			{
@@ -1607,7 +1684,8 @@ struct MidiFxChain::PatternEngine
 					ev.startTick = s0;
 					ev.endTick = s1;
 					ev.voiceCount = 1;
-					ev.voices[0] = ChordVoiceSpec{n.value, n.isLiteralMidi, n.literalHasOctave, n.atomVelPct};
+					ev.voices[0] = ChordVoiceSpec{
+						n.value, n.isLiteralMidi, n.literalHasOctave, n.atomVelPct, effProb, effOct};
 					pushOrMergeFlatEvent(out, outCount, ev, tieFloorIdx);
 					break;
 				}
@@ -1635,7 +1713,7 @@ struct MidiFxChain::PatternEngine
 					ev.kind = FlatNoteEvent::Kind::Note;
 					ev.startTick = s0;
 					ev.endTick = s1;
-					collectChordVoices(tree, idx, pass, ev);
+					collectChordVoices(tree, idx, pass, ev, inheritedProbPct, inheritedOctShift);
 					if (ev.voiceCount == 0) { ev.kind = FlatNoteEvent::Kind::Rest; }
 					pushOrMergeFlatEvent(out, outCount, ev, tieFloorIdx);
 					break;
@@ -1647,7 +1725,7 @@ struct MidiFxChain::PatternEngine
 						const int64_t stride = std::max<int64_t>(1, n.altStride);
 						const uint16_t pick = static_cast<uint16_t>(
 							((pass / stride) % n.childCount + n.childCount) % n.childCount);
-						flattenNode(tree, nthChild(tree, n, pick), pass, s0, s1, out, outCount, tieFloorIdx);
+						flattenNode(tree, nthChild(tree, n, pick), pass, s0, s1, out, outCount, tieFloorIdx, effProb, effOct);
 					}
 					break;
 				}
@@ -1665,7 +1743,7 @@ struct MidiFxChain::PatternEngine
 						const bool hit = pulses > 0 && (((shifted * pulses) % steps) < pulses);
 						if (hit && n.firstChild >= 0)
 						{
-							flattenNode(tree, n.firstChild, pass, es0, es1, out, outCount, tieFloorIdx);
+							flattenNode(tree, n.firstChild, pass, es0, es1, out, outCount, tieFloorIdx, effProb, effOct);
 						}
 						else
 						{
@@ -1686,15 +1764,30 @@ struct MidiFxChain::PatternEngine
 						weightSum += std::max(0.0625, static_cast<double>(tree.nodes[static_cast<size_t>(c)].weight));
 					}
 					if (weightSum <= 0.0) { break; }
+
+					// If /N slow is applied to a Seq group (e.g. `[0 2 4 7]/2`), slice weightSum across N cycles
+					const double sliceDur = weightSum / static_cast<double>(slow);
+					const int64_t stride = std::max<int64_t>(1, n.altStride);
+					const int64_t sliceIdx = (slow > 1) ? (((pass / stride) % slow + slow) % slow) : 0;
+					const double winW0 = static_cast<double>(sliceIdx) * sliceDur;
+					const double winW1 = (sliceIdx + 1 == slow) ? weightSum : (winW0 + sliceDur);
+
 					double acc = 0.0;
 					for (int16_t c = n.firstChild; c >= 0 && outCount < out.size();)
 					{
 						const int16_t nextC = tree.nodes[static_cast<size_t>(c)].nextSibling;
 						const double w = std::max(0.0625, static_cast<double>(tree.nodes[static_cast<size_t>(c)].weight));
-						const double cs0 = s0 + (s1 - s0) * (acc / weightSum);
+						const double cW0 = acc;
 						acc += w;
-						const double cs1 = (nextC < 0) ? s1 : (s0 + (s1 - s0) * (acc / weightSum));
-						flattenNode(tree, c, pass, cs0, cs1, out, outCount, tieFloorIdx);
+						const double cW1 = acc;
+						if (cW1 > winW0 + 1e-7 && cW0 < winW1 - 1e-7)
+						{
+							const double ov0 = std::max(cW0, winW0);
+							const double ov1 = std::min(cW1, winW1);
+							const double cs0 = s0 + (s1 - s0) * ((ov0 - winW0) / sliceDur);
+							const double cs1 = (ov1 >= winW1 - 1e-7) ? s1 : (s0 + (s1 - s0) * ((ov1 - winW0) / sliceDur));
+							flattenNode(tree, c, pass, cs0, cs1, out, outCount, tieFloorIdx, effProb, effOct);
+						}
 						c = nextC;
 					}
 					break;
@@ -1705,7 +1798,7 @@ struct MidiFxChain::PatternEngine
 						c = tree.nodes[static_cast<size_t>(c)].nextSibling)
 					{
 						const size_t layerFloor = outCount;
-						flattenNode(tree, c, pass, s0, s1, out, outCount, layerFloor);
+						flattenNode(tree, c, pass, s0, s1, out, outCount, layerFloor, effProb, effOct);
 					}
 					break;
 				}
@@ -1880,26 +1973,27 @@ struct MidiFxChain::PatternEngine
 		const ChordVoiceSpec& voice, int anchorKey, int octOffset,
 		int effectiveRoot, int effectiveScale, int baseOctave) noexcept
 	{
+		const int totalOct = std::clamp(octOffset + static_cast<int>(voice.octaveShift), -6, 6);
 		if (voice.isLiteralMidi)
 		{
 			if (voice.literalHasOctave)
 			{
-				return std::clamp(static_cast<int>(std::lround(voice.value)) + octOffset * 12, 0, NumKeys - 1);
+				return std::clamp(static_cast<int>(std::lround(voice.value)) + totalOct * 12, 0, NumKeys - 1);
 			}
 			const int pc = std::clamp(static_cast<int>(std::lround(voice.value)), 0, 11);
 			const int anchorShift = anchorKey - ((baseOctave + 1) * 12 + effectiveRoot);
-			return std::clamp((baseOctave + 1 + octOffset) * 12 + pc + anchorShift, 0, NumKeys - 1);
+			return std::clamp((baseOctave + 1 + totalOct) * 12 + pc + anchorShift, 0, NumKeys - 1);
 		}
 
 		const double deg = static_cast<double>(voice.value);
 		if (effectiveScale >= kNumScales) // Chromatic (12-st)
 		{
-			return std::clamp(anchorKey + octOffset * 12 + static_cast<int>(std::lround(deg)), 0, NumKeys - 1);
+			return std::clamp(anchorKey + totalOct * 12 + static_cast<int>(std::lround(deg)), 0, NumKeys - 1);
 		}
 
 		const int intDeg = static_cast<int>(std::floor(deg + 1e-6));
 		const int chromaAlter = static_cast<int>(std::lround((deg - static_cast<double>(intDeg)) * 2.0));
-		const int shiftedAnchor = std::clamp(anchorKey + octOffset * 12, 0, NumKeys - 1);
+		const int shiftedAnchor = std::clamp(anchorKey + totalOct * 12, 0, NumKeys - 1);
 		return std::clamp(stepKeyDiatonic(shiftedAnchor, effectiveRoot, effectiveScale, intDeg) + chromaAlter, 0, NumKeys - 1);
 	}
 };
@@ -2060,6 +2154,24 @@ MidiFxChain::PatternLiveStatus MidiFxChain::patternLiveStatus(size_t deviceIndex
 	st.active = recent && dev.patLastEmittedKey >= 0;
 	st.passIndex = dev.patLastEmittedPass;
 	st.lastKey = dev.patLastEmittedKey;
+	return st;
+}
+
+MidiFxChain::PatternLiveStatus MidiFxChain::clipCodeLiveStatus() const
+{
+	PatternLiveStatus st;
+	std::unique_lock<std::mutex> lock(m_rtMutex, std::try_to_lock);
+	if (!lock.owns_lock())
+	{
+		return st;
+	}
+	const int64_t lastFrame = std::max(
+		m_clipCodeRuntime.patLastSpanBlockFrame,
+		m_clipCodeRuntime.patLastActiveBlockFrame);
+	const bool recent = (m_rtFrameCursor - lastFrame) < 24000;
+	st.active = recent && m_clipCodeRuntime.patLastEmittedKey >= 0;
+	st.passIndex = m_clipCodeRuntime.patLastEmittedPass;
+	st.lastKey = m_clipCodeRuntime.patLastEmittedKey;
 	return st;
 }
 
@@ -2741,6 +2853,9 @@ size_t MidiFxChain::processBlock(
 			{
 				if (snap->revision != m_clipCodeLastRevision || cid != m_clipCodeRuntime.patPrevClipId)
 				{
+					const bool sameClipSameRate = (cid == m_clipCodeRuntime.patPrevClipId)
+						&& (m_clipCodeRuntime.patPrevClipId != 0)
+						&& (m_clipCodeRuntime.config.patternRate == snap->patternRate);
 					m_clipCodeRuntime.config.type = MidiFxType::Pattern;
 					m_clipCodeRuntime.config.enabled = true;
 					m_clipCodeRuntime.config.condMode = 0;
@@ -2754,9 +2869,12 @@ size_t MidiFxChain::processBlock(
 					if (snap->compiled.valid)
 					{
 						m_clipCodeRuntime.compiledPattern = snap->compiled;
-						m_clipCodeRuntime.patCursorPass = 0;
-						m_clipCodeRuntime.patCursorPassStartTick = 0.0;
-						m_clipCodeRuntime.patCursorNoteOrdinal = 0;
+						if (!sameClipSameRate)
+						{
+							m_clipCodeRuntime.patCursorPass = 0;
+							m_clipCodeRuntime.patCursorPassStartTick = 0.0;
+							m_clipCodeRuntime.patCursorNoteOrdinal = 0;
+						}
 					}
 					m_clipCodeLastRevision = snap->revision;
 				}
@@ -4393,26 +4511,35 @@ void MidiFxChain::processPattern(
 				dev.patLastOpenTagCount = 0;
 				int primaryKey = -1;
 
+				std::array<int, 8> emittedKeys{};
+				uint8_t emittedCount = 0;
 				for (uint8_t vi = 0; vi < fev.voiceCount; ++vi)
 				{
+					if (fev.voices[vi].probPct < 100
+						&& (dev.nextRand01() * 100.0f) >= static_cast<float>(fev.voices[vi].probPct))
+					{
+						continue;
+					}
+
 					const int midiKey = PatternEngine::resolveVoiceMidiKey(
 						fev.voices[vi], anchorKey, octOff,
 						effectiveRoot, effectiveScale, dev.config.patternBaseOctave);
 
 					// Deduplicate identical keys inside the same chord
 					bool dup = false;
-					for (uint8_t pj = 0; pj < vi; ++pj)
+					for (uint8_t pj = 0; pj < emittedCount; ++pj)
 					{
-						const int prevKey = PatternEngine::resolveVoiceMidiKey(
-							fev.voices[pj], anchorKey, octOff,
-							effectiveRoot, effectiveScale, dev.config.patternBaseOctave);
-						if (prevKey == midiKey)
+						if (emittedKeys[pj] == midiKey)
 						{
 							dup = true;
 							break;
 						}
 					}
 					if (dup) { continue; }
+					if (emittedCount < emittedKeys.size())
+					{
+						emittedKeys[emittedCount++] = midiKey;
+					}
 
 					const double voiceVel = rawVel * (static_cast<double>(fev.voices[vi].velPct) / 100.0);
 					const int voiceVol = std::clamp(

@@ -143,6 +143,8 @@ public:
 	void setStepGraphVisible(bool visible);
 	QString stepSummaryText() const;
 	bool anyCodeRowInCurrentPattern() const;
+	bool isCodeBarQuantized() const noexcept { return m_codeBarQuantize; }
+	void setCodeBarQuantized(bool enabled);
 
 	//! Minimum width which the beat clips in the Pattern Editor can be resized to by changing the width of the track header.
 	static constexpr int MinPatternWidthPixels = 384;
@@ -174,6 +176,7 @@ private:
 	QWidget* m_addTrackFooter;
 	StepGraphDrawer* m_stepGraphDrawer;
 	tick_t m_maxClipLength;
+	bool m_codeBarQuantize = false;
 	void makeSteps( bool clone );
 };
 
@@ -198,6 +201,7 @@ private:
 	ComboBox* m_patternComboBox;
 	QSpinBox* m_swingSpin = nullptr;
 	QPushButton* m_codeModeBtn = nullptr;
+	QPushButton* m_codeEvalModeBtn = nullptr;
 	QPushButton* m_graphToggleBtn = nullptr;
 	QPushButton* m_autoLastTouchedBtn = nullptr;
 	QPushButton* m_toggleLanesBtn = nullptr;

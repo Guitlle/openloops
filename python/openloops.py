@@ -899,6 +899,54 @@ class TrackProxy:
             payload["pattern"] = int(pat_idx)
         return self._studio.call("set_pattern", payload)
 
+    def code(
+        self,
+        notes: str | None = None,
+        *,
+        dur: str | None = None,
+        oct: str | None = None,
+        vel: str | None = None,
+        rate: str | int | None = None,
+        root: str | int | None = None,
+        scale: str | int | None = None,
+        base_oct: int | None = None,
+        gate: float | None = None,
+        swing: float | None = None,
+        enabled: bool = True,
+        queue: bool = False,
+        pattern: int | None = None,
+        bar: int | None = None,
+    ) -> dict:
+        """Set this track's per-row `</>` Live-Code mini-notation."""
+        pat_idx = self._pattern if pattern is None else pattern
+        return self._studio.set_pattern_code(
+            self.name,
+            notes,
+            pattern=pat_idx,
+            bar=bar,
+            dur=dur,
+            oct=oct,
+            vel=vel,
+            rate=rate,
+            root=root,
+            scale=scale,
+            base_oct=base_oct,
+            gate=gate,
+            swing=swing,
+            enabled=enabled,
+            queue=queue,
+        )
+
+    def get_code(self, *, pattern: int | None = None, bar: int | None = None) -> dict:
+        """Read this track's `</>` Live-Code config & diagnostics."""
+        pat_idx = self._pattern if pattern is None else pattern
+        return self._studio.get_pattern_code(self.name, pattern=pat_idx, bar=bar)
+
+    def bake_code(self, *, pattern: int | None = None, bar: int | None = None) -> dict:
+        """Bake this track's `</>` Live-Code row into editable Piano Roll notes."""
+        pat_idx = self._pattern if pattern is None else pattern
+        return self._studio.bake_pattern_code(self.name, pattern=pat_idx, bar=bar)
+
     def params(self, *, pattern: int | None = None) -> list[dict]:
         """List all automatable parameters on this track (native or CLAP)."""
         payload: dict = {"track": self.name}
@@ -1111,6 +1159,49 @@ class PatternProxy:
             notes, steps=steps, bars=bars, gate=gate, volume=volume, pattern=self.index
         )
 
+    def code(
+        self,
+        track: str,
+        notes: str | None = None,
+        *,
+        dur: str | None = None,
+        oct: str | None = None,
+        vel: str | None = None,
+        rate: str | int | None = None,
+        root: str | int | None = None,
+        scale: str | int | None = None,
+        base_oct: int | None = None,
+        gate: float | None = None,
+        swing: float | None = None,
+        enabled: bool = True,
+        queue: bool = False,
+    ) -> dict:
+        """Set a track's per-row `</>` Live-Code mini-notation in this pattern."""
+        return self._studio.set_pattern_code(
+            track,
+            notes,
+            pattern=self.index,
+            dur=dur,
+            oct=oct,
+            vel=vel,
+            rate=rate,
+            root=root,
+            scale=scale,
+            base_oct=base_oct,
+            gate=gate,
+            swing=swing,
+            enabled=enabled,
+            queue=queue,
+        )
+
+    def get_code(self, track: str) -> dict:
+        """Read a track's per-row `</>` Live-Code config in this pattern."""
+        return self._studio.get_pattern_code(track, pattern=self.index)
+
+    def bake_code(self, track: str) -> dict:
+        """Bake a track's `</>` Live-Code row into editable Piano Roll notes."""
+        return self._studio.bake_pattern_code(track, pattern=self.index)
+
     def queue(self, *, quantize: Union[str, int] = "1 bar", play: bool = False) -> dict:
         """Queue this pattern to switch seamlessly on the next bar/beat/pattern boundary."""
         return self._studio.queue_pattern(self.index, quantize=quantize, play=play)
@@ -1187,6 +1278,97 @@ class Studio:
     def pattern_track(self, name: str, *, pattern: int = 0) -> TrackProxy:
         """Return a TrackProxy targeting an existing Pattern Editor track."""
         return TrackProxy(self, name, pattern=pattern)
+
+    def set_pattern_code(
+        self,
+        track: str,
+        notes: str | None = None,
+        *,
+        pattern: int | None = None,
+        bar: int | None = None,
+        dur: str | None = None,
+        oct: str | None = None,
+        vel: str | None = None,
+        rate: str | int | None = None,
+        root: str | int | None = None,
+        scale: str | int | None = None,
+        base_oct: int | None = None,
+        gate: float | None = None,
+        swing: float | None = None,
+        enabled: bool = True,
+        queue: bool = False,
+    ) -> dict:
+        """Enable/update a per-row `</>` Live-Code mini-notation clip on a track."""
+        payload: dict = {"track": track, "enabled": bool(enabled), "queue": bool(queue)}
+        if pattern is not None:
+            payload["pattern"] = int(pattern)
+        if bar is not None:
+            payload["bar"] = int(bar)
+        if notes is not None:
+            payload["notes"] = str(notes)
+        if dur is not None:
+            payload["dur"] = str(dur)
+        if oct is not None:
+            payload["oct"] = str(oct)
+        if vel is not None:
+            payload["vel"] = str(vel)
+        if rate is not None:
+            payload["rate"] = rate
+        if root is not None:
+            payload["root"] = root
+        if scale is not None:
+            payload["scale"] = scale
+        if base_oct is not None:
+            payload["base_oct"] = int(base_oct)
+        if gate is not None:
+            payload["gate"] = float(gate)
+        if swing is not None:
+            payload["swing"] = float(swing)
+        return self.call("set_pattern_code", payload)
+
+    def get_pattern_code(
+        self,
+        track: str,
+        *,
+        pattern: int | None = None,
+        bar: int | None = None,
+    ) -> dict:
+        """Read the current `</>` Live-Code mini-notation config & diagnostics from a track clip."""
+        payload: dict = {"track": track}
+        if pattern is not None:
+            payload["pattern"] = int(pattern)
+        if bar is not None:
+            payload["bar"] = int(bar)
+        return self.call("get_pattern_code", payload)
+
+    def bake_pattern_code(
+        self,
+        track: str,
+        *,
+        pattern: int | None = None,
+        bar: int | None = None,
+    ) -> dict:
+        """Bake a `</>` Live-Code clip into editable Piano Roll Note events."""
+        payload: dict = {"track": track}
+        if pattern is not None:
+            payload["pattern"] = int(pattern)
+        if bar is not None:
+            payload["bar"] = int(bar)
+        return self.call("bake_pattern_code", payload)
+
+    def hush(self, *, unmute: bool = False) -> list[dict]:
+        """FoxDot/Tidal-style hush(): mute (or unmute) all Pattern Editor instrument tracks."""
+        st = self.state()
+        results = []
+        for trk in st.get("pattern_tracks", []):
+            name = trk.get("name")
+            if name:
+                results.append(self.call("set_track_mix", {
+                    "track": name,
+                    "pattern": st.get("current_pattern", 0),
+                    "muted": not bool(unmute),
+                }))
+        return results
 
     def add_effect(
         self,

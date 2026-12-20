@@ -528,6 +528,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_hist.add_argument("--jump", type=int, default=None, help="Jump directly to step index (0 = initial state)")
     p_hist.add_argument("--clear", action="store_true", help="Clear undo history")
 
+    # pattern-code (per-row `</>` Live-Code mini-notation)
+    p_pcode = sub.add_parser("pattern-code", help="Set a track's per-row </> Live-Code mini-notation")
+    p_pcode.add_argument("track", help="Instrument track name or index")
+    p_pcode.add_argument("notes", nargs="?", default=None, help="Mini-notation expression (e.g. 'bd ~ sd ~ | hh*8')")
+    p_pcode.add_argument("--pattern", type=int, default=None, help="Pattern index (default: current pattern)")
+    p_pcode.add_argument("--bar", type=int, default=None, help="Song Editor bar index")
+    p_pcode.add_argument("--dur", default=None, help="Duration pattern expression")
+    p_pcode.add_argument("--oct", default=None, help="Octave offset pattern expression")
+    p_pcode.add_argument("--vel", default=None, help="Velocity pattern expression")
+    p_pcode.add_argument("--rate", default=None, help="Cycle/step rate (e.g. '1 bar', '2 bars', '1/8', '1/16')")
+    p_pcode.add_argument("--root", default=None, help="Scale root (e.g. C, F#, Bb)")
+    p_pcode.add_argument("--scale", default=None, help="Scale name (e.g. minor, phrygian_dom, drums, chromatic)")
+    p_pcode.add_argument("--base-oct", type=int, default=None, help="Base octave (0..7)")
+    p_pcode.add_argument("--gate", type=float, default=None, help="Gate percentage (10..150)")
+    p_pcode.add_argument("--swing", type=float, default=None, help="Swing percentage (0..75)")
+    p_pcode.add_argument("--queue", action="store_true", help="Queue hot-swap for next bar downbeat")
+    p_pcode.add_argument("--disable", action="store_true", help="Switch row back to step grid / piano roll")
+
+    p_pcode_get = sub.add_parser("pattern-code-get", help="Inspect a track's per-row </> Live-Code settings")
+    p_pcode_get.add_argument("track", help="Instrument track name or index")
+    p_pcode_get.add_argument("--pattern", type=int, default=None, help="Pattern index")
+    p_pcode_get.add_argument("--bar", type=int, default=None, help="Song Editor bar index")
+
+    p_pcode_bake = sub.add_parser("pattern-code-bake", help="Bake a track's </> Live-Code row into editable Piano Roll notes")
+    p_pcode_bake.add_argument("track", help="Instrument track name or index")
+    p_pcode_bake.add_argument("--pattern", type=int, default=None, help="Pattern index")
+    p_pcode_bake.add_argument("--bar", type=int, default=None, help="Song Editor bar index")
+
     # rpc (raw escape hatch)
     p_rpc = sub.add_parser("rpc", help="Send a raw JSON-RPC method call")
     p_rpc.add_argument("method", help="JSON-RPC method name")
@@ -1206,6 +1234,42 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     res = studio.undo_history(jump_to=args.jump, clear=args.clear)
                 _emit(res, as_json=as_json, human_fn=_show_history)
+
+            elif args.cmd == "pattern-code":
+                res = studio.set_pattern_code(
+                    args.track,
+                    args.notes,
+                    pattern=args.pattern,
+                    bar=args.bar,
+                    dur=args.dur,
+                    oct=args.oct,
+                    vel=args.vel,
+                    rate=args.rate,
+                    root=args.root,
+                    scale=args.scale,
+                    base_oct=args.base_oct,
+                    gate=args.gate,
+                    swing=args.swing,
+                    enabled=not args.disable,
+                    queue=args.queue,
+                )
+                _emit(res, as_json=as_json, human_fn=lambda d: print(
+                    f"{d.get('track')}: </> {'ON' if d.get('enabled') else 'OFF'}"
+                    f"{' [QUEUED]' if d.get('queued') else ''} — {d.get('notes', '')} ({d.get('summary', '')})"
+                ))
+
+            elif args.cmd == "pattern-code-get":
+                res = studio.get_pattern_code(args.track, pattern=args.pattern, bar=args.bar)
+                _emit(res, as_json=as_json, human_fn=lambda d: print(
+                    f"{d.get('track')}: </> {'ON' if d.get('enabled') else 'OFF'} "
+                    f"{d.get('root', '')} {d.get('scale', '')} @ {d.get('rate', '')} — {d.get('notes', '')}"
+                ))
+
+            elif args.cmd == "pattern-code-bake":
+                res = studio.bake_pattern_code(args.track, pattern=args.pattern, bar=args.bar)
+                _emit(res, as_json=as_json, human_fn=lambda d: print(
+                    f"{d.get('track')}: baked {d.get('baked_notes', 0)} note(s)"
+                ))
 
             elif args.cmd == "rpc":
                 payload = json.loads(args.params_json)

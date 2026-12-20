@@ -1532,6 +1532,8 @@ void MidiClip::setCodeConfig(const MidiFxDeviceConfig& cfg, bool recordUndo)
 	{
 		addJournalCheckPoint(tr("Edit Live-Code Settings"), QStringLiteral("Pattern"));
 	}
+	m_queuedCodeSnapshot.store(nullptr, std::memory_order_release);
+	m_queuedCodePromoted.store(false, std::memory_order_release);
 	const tick_t prevLoopTicks = m_cachedCodeLoopTicks;
 	m_codeConfig = cfg;
 	m_codeInitialized = true;
@@ -1551,7 +1553,7 @@ void MidiClip::setCodeConfig(const MidiFxDeviceConfig& cfg, bool recordUndo)
 
 void MidiClip::setCodeNotesText(const QString& notesExpr, bool recordUndo)
 {
-	if (m_codeInitialized && m_codeConfig.patternNotes == notesExpr)
+	if (m_codeInitialized && m_codeConfig.patternNotes == notesExpr && !hasQueuedCode())
 	{
 		return;
 	}
@@ -1562,6 +1564,107 @@ void MidiClip::setCodeNotesText(const QString& notesExpr, bool recordUndo)
 	MidiFxDeviceConfig next = m_codeConfig;
 	next.patternNotes = notesExpr;
 	setCodeConfig(next, recordUndo);
+}
+
+
+bool MidiClip::queueCodeNotesText(const QString& notesExpr)
+{
+	if (!m_codeInitialized)
+	{
+		initSmartDefaultCodeConfig();
+	}
+	MidiFxDeviceConfig next = m_codeConfig;
+	next.type = MidiFxType::Pattern;
+	next.patternInputMode = 1;
+	next.patternNotes = notesExpr;
+
+	const auto diag = MidiFxChain::validatePatternConfig(next);
+	MidiFxChain::CompiledMidiPattern compiled{};
+	if (!diag.valid || !MidiFxChain::compilePatternForClip(next, compiled, nullptr) || !compiled.valid)
+	{
+		m_codeDiagnostics = diag;
+		emit codeChanged();
+		return false;
+	}
+
+	auto& slot = m_codeSnapshotRing[m_codeSnapshotRingIdx];
+	if (!slot)
+	{
+		slot = std::make_unique<MidiFxChain::ClipCodeSnapshot>();
+	}
+	slot->revision = ++m_codeRevision;
+	slot->compiled = compiled;
+	slot->patternRate = std::clamp(next.patternRate, 0, 8);
+	slot->patternRoot = std::clamp(next.patternRoot, 0, 11);
+	slot->patternScale = std::clamp(next.patternScale, 0, 13);
+	slot->patternBaseOctave = std::clamp(next.patternBaseOctave, 0, 7);
+	slot->patternGate = std::clamp(next.patternGate, 10.0f, 150.0f);
+	slot->patternSwing = std::clamp(next.patternSwing, 0.0f, 75.0f);
+
+	m_queuedCodeConfig = next;
+	m_codeDiagnostics = diag;
+	m_queuedCodePromoted.store(false, std::memory_order_release);
+	m_queuedCodeSnapshot.store(slot.get(), std::memory_order_release);
+	m_codeSnapshotRingIdx = (m_codeSnapshotRingIdx + 1) % m_codeSnapshotRing.size();
+
+	emit codeChanged();
+	return true;
+}
+
+
+void MidiClip::cancelQueuedCode()
+{
+	if (m_queuedCodeSnapshot.exchange(nullptr, std::memory_order_acq_rel) != nullptr)
+	{
+		m_queuedCodePromoted.store(false, std::memory_order_release);
+		m_codeDiagnostics = MidiFxChain::validatePatternConfig(m_codeConfig);
+		emit codeChanged();
+	}
+}
+
+
+bool MidiClip::promoteQueuedCodeSnapshotRt() noexcept
+{
+	if (const auto* queued = m_queuedCodeSnapshot.exchange(nullptr, std::memory_order_acq_rel))
+	{
+		m_rtCodeSnapshot.store(queued, std::memory_order_release);
+		m_queuedCodePromoted.store(true, std::memory_order_release);
+		return true;
+	}
+	return false;
+}
+
+
+bool MidiClip::consumeQueuedCodePromotion()
+{
+	if (!m_queuedCodePromoted.exchange(false, std::memory_order_acq_rel))
+	{
+		return false;
+	}
+	const tick_t prevLoopTicks = m_cachedCodeLoopTicks;
+	m_codeConfig = m_queuedCodeConfig;
+	m_codeInitialized = true;
+	m_codeDiagnostics = MidiFxChain::validatePatternConfig(m_codeConfig);
+
+	MidiFxChain::CompiledMidiPattern compiled{};
+	if (MidiFxChain::compilePatternForClip(m_codeConfig, compiled, nullptr) && compiled.valid)
+	{
+		m_lastValidCompiledCode = compiled;
+		m_hasValidCompiledCode = true;
+		m_codePreviewHits = MidiFxChain::previewPatternPassHits(m_codeConfig, 0);
+		m_cachedCodeLoopTicks = MidiFxChain::computePatternLoopTicks(compiled, m_codeConfig.patternRate);
+	}
+	if (isCodeMode() && m_cachedCodeLoopTicks != prevLoopTicks)
+	{
+		updateLength();
+	}
+	else if (isCodeMode())
+	{
+		updatePatternTrack();
+	}
+	emit codeChanged();
+	emit dataChanged();
+	return true;
 }
 
 

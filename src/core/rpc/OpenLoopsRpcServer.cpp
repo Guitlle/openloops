@@ -233,6 +233,24 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
 		return makeResult(id, res);
 	}
+	if (method == "set_pattern_code")
+	{
+		const QJsonObject res = handleSetPatternCode(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "get_pattern_code")
+	{
+		const QJsonObject res = handleGetPatternCode(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
+	if (method == "bake_pattern_code")
+	{
+		const QJsonObject res = handleBakePatternCode(params);
+		if (res.contains("_error")) { return makeError(id, -32000, res["_error"].toString()); }
+		return makeResult(id, res);
+	}
 	if (method == "list_params")
 	{
 		const QJsonObject res = handleListParams(params);
@@ -3212,6 +3230,277 @@ QJsonObject OpenLoopsRpcServer::handleBakeMidiFx(const QJsonObject& params)
 	res["baked_clips"] = bakedClips;
 	res["baked_notes"] = totalNotes;
 	res["bypassed"] = (bypass && bakedClips > 0);
+	return res;
+}
+
+namespace
+{
+
+MidiClip* resolveClipForTrack(
+	const QJsonObject& params,
+	InstrumentTrack* track,
+	bool inPatternStore,
+	int& outPatternIdx,
+	int& outBar,
+	bool createIfMissing,
+	QString* outError)
+{
+	if (!track)
+	{
+		if (outError) { *outError = QStringLiteral("Track not found"); }
+		return nullptr;
+	}
+
+	const bool hasPatternParam = params.contains("pattern") && !params.value("pattern").isNull();
+	outBar = std::max(0, params.value("bar").toInt(0));
+	outPatternIdx = -1;
+	MidiClip* clip = nullptr;
+
+	if (inPatternStore)
+	{
+		auto* ps = Engine::patternStore();
+		if (!ps)
+		{
+			if (outError) { *outError = QStringLiteral("PatternStore not initialized"); }
+			return nullptr;
+		}
+		outPatternIdx = hasPatternParam
+			? std::max(0, params.value("pattern").toInt(ps->currentPattern()))
+			: ps->currentPattern();
+		if (outPatternIdx >= track->numOfClips())
+		{
+			if (!createIfMissing)
+			{
+				if (outError) { *outError = QStringLiteral("Pattern index out of range"); }
+				return nullptr;
+			}
+			track->createClipsForPattern(outPatternIdx);
+		}
+		clip = dynamic_cast<MidiClip*>(track->getClip(outPatternIdx));
+	}
+	else
+	{
+		const TimePos clipPos(outBar, 0);
+		for (Clip* c : track->getClips())
+		{
+			if (c->startPosition() == clipPos)
+			{
+				clip = dynamic_cast<MidiClip*>(c);
+				break;
+			}
+		}
+		if (!clip && createIfMissing)
+		{
+			clip = dynamic_cast<MidiClip*>(track->createClip(clipPos));
+		}
+	}
+
+	if (!clip && outError)
+	{
+		*outError = QStringLiteral("MidiClip not found");
+	}
+	return clip;
+}
+
+QJsonObject serializeClipCodeState(
+	const InstrumentTrack* track,
+	const MidiClip* clip,
+	bool inPatternStore,
+	int patternIdx,
+	int bar)
+{
+	const auto& cfg = clip->codeConfig();
+	const auto& diag = clip->codeDiagnostics();
+	QJsonObject res;
+	res["ok"] = true;
+	res["track"] = track ? track->name() : QString();
+	res["scope"] = inPatternStore ? QStringLiteral("pattern") : QStringLiteral("song");
+	if (inPatternStore) { res["pattern"] = patternIdx; }
+	else { res["bar"] = bar; }
+	res["enabled"] = clip->isCodeMode();
+	res["queued"] = clip->hasQueuedCode();
+	if (clip->hasQueuedCode()) { res["queued_notes"] = clip->queuedCodeNotesText(); }
+	res["notes"] = cfg.patternNotes;
+	res["dur"] = cfg.patternDur;
+	res["oct"] = cfg.patternOct;
+	res["vel"] = cfg.patternVel;
+	res["rate"] = MidiFxChain::patternRateNames().value(cfg.patternRate);
+	res["root"] = MidiFxChain::noteRootNames().value(cfg.patternRoot);
+	res["scale"] = MidiFxChain::patternScaleNames().value(cfg.patternScale);
+	res["base_oct"] = cfg.patternBaseOctave;
+	res["gate"] = static_cast<double>(cfg.patternGate);
+	res["swing"] = static_cast<double>(cfg.patternSwing);
+	res["valid"] = diag.valid;
+	res["summary"] = diag.summary;
+	if (!diag.valid) { res["error"] = diag.error; }
+	res["cycle_passes"] = diag.cyclePasses;
+	res["layers"] = diag.layerCount;
+	return res;
+}
+
+} // namespace
+
+QJsonObject OpenLoopsRpcServer::handleSetPatternCode(const QJsonObject& params)
+{
+	const bool hasPatternParam = params.contains("pattern") && !params.value("pattern").isNull();
+	const bool hasBarParam = params.contains("bar") && !params.value("bar").isNull();
+	const bool preferPattern = hasPatternParam || (!hasBarParam && params.value("target").toString() != "song");
+	bool inPatternStore = false;
+	InstrumentTrack* track = findInstrumentTrack(params.value("track"), preferPattern, &inPatternStore);
+	int patternIdx = -1;
+	int bar = 0;
+	QString err;
+	MidiClip* clip = resolveClipForTrack(params, track, inPatternStore, patternIdx, bar, true, &err);
+	if (!clip)
+	{
+		return QJsonObject{ {"_error", err} };
+	}
+
+	const bool enableCode = params.value("enabled").toBool(true);
+	if (!enableCode)
+	{
+		clip->setCodeMode(false, true);
+		if (auto* song = Engine::getSong()) { song->setModified(); }
+		return serializeClipCodeState(track, clip, inPatternStore, patternIdx, bar);
+	}
+
+	if (!clip->hasInitializedCode())
+	{
+		clip->setCodeMode(true, false);
+	}
+
+	MidiFxDeviceConfig cfg = clip->codeConfig();
+	cfg.type = MidiFxType::Pattern;
+	cfg.patternInputMode = 1;
+
+	bool notesProvided = false;
+	QString notesStr = cfg.patternNotes;
+	if (params.contains("notes") || params.contains("code") || params.contains("pattern_notes"))
+	{
+		const QJsonValue v = params.contains("notes") ? params["notes"]
+			: (params.contains("code") ? params["code"] : params["pattern_notes"]);
+		notesStr = v.toString(cfg.patternNotes);
+		cfg.patternNotes = notesStr;
+		notesProvided = true;
+	}
+
+	bool nonNotesChanged = false;
+	if (params.contains("dur")) { cfg.patternDur = params["dur"].toString(cfg.patternDur); nonNotesChanged = true; }
+	if (params.contains("oct")) { cfg.patternOct = params["oct"].toString(cfg.patternOct); nonNotesChanged = true; }
+	if (params.contains("vel")) { cfg.patternVel = params["vel"].toString(cfg.patternVel); nonNotesChanged = true; }
+	if (params.contains("rate"))
+	{
+		const QString s = normalizeParamName(params["rate"].toString());
+		if (s == "1 bar" || s == "bar" || s == "cycle" || s == "1b") { cfg.patternRate = 5; }
+		else if (s == "2 bars" || s == "2 bar" || s == "2b") { cfg.patternRate = 6; }
+		else if (s == "1/2 bar" || s == "half bar" || s == "1/2b") { cfg.patternRate = 7; }
+		else { cfg.patternRate = parseEnumValue(params["rate"], MidiFxChain::patternRateNames(), cfg.patternRate); }
+		nonNotesChanged = true;
+	}
+	if (params.contains("scale"))
+	{
+		const QString s = normalizeParamName(params["scale"].toString());
+		if (s == "drums" || s == "drum" || s == "gm")
+		{
+			cfg.patternRoot = 0;
+			cfg.patternScale = 13;
+			cfg.patternBaseOctave = 2;
+		}
+		else if (s == "upstream" || s == "inherit" || s == "follow") { cfg.patternScale = 0; }
+		else if (s == "chromatic") { cfg.patternScale = 13; }
+		else if (s == "phrygian dom") { cfg.patternScale = 6; }
+		else if (s == "pent min") { cfg.patternScale = 9; }
+		else if (s == "pent maj") { cfg.patternScale = 10; }
+		else { cfg.patternScale = parseEnumValue(params["scale"], MidiFxChain::patternScaleNames(), cfg.patternScale); }
+		nonNotesChanged = true;
+	}
+	if (params.contains("root"))
+	{
+		cfg.patternRoot = parseNoteRoot(params["root"], cfg.patternRoot);
+		nonNotesChanged = true;
+	}
+	if (params.contains("base_oct") || params.contains("octave"))
+	{
+		const QJsonValue v = params.contains("base_oct") ? params["base_oct"] : params["octave"];
+		cfg.patternBaseOctave = std::clamp(v.toInt(cfg.patternBaseOctave), 0, 7);
+		nonNotesChanged = true;
+	}
+	if (params.contains("gate"))
+	{
+		cfg.patternGate = std::clamp(static_cast<float>(params["gate"].toDouble(cfg.patternGate)), 10.0f, 150.0f);
+		nonNotesChanged = true;
+	}
+	if (params.contains("swing"))
+	{
+		cfg.patternSwing = std::clamp(static_cast<float>(params["swing"].toDouble(cfg.patternSwing)), 0.0f, 75.0f);
+		nonNotesChanged = true;
+	}
+
+	const bool wantQueue = params.value("queue").toBool(false);
+	const bool playing = Engine::getSong() && Engine::getSong()->isPlaying();
+	if (wantQueue && playing && notesProvided && !nonNotesChanged && clip->isCodeMode())
+	{
+		clip->queueCodeNotesText(notesStr);
+	}
+	else
+	{
+		clip->setCodeConfig(cfg, true);
+		clip->setCodeMode(true, false);
+	}
+
+	if (auto* song = Engine::getSong())
+	{
+		song->setModified();
+	}
+	return serializeClipCodeState(track, clip, inPatternStore, patternIdx, bar);
+}
+
+QJsonObject OpenLoopsRpcServer::handleGetPatternCode(const QJsonObject& params)
+{
+	const bool hasPatternParam = params.contains("pattern") && !params.value("pattern").isNull();
+	const bool hasBarParam = params.contains("bar") && !params.value("bar").isNull();
+	const bool preferPattern = hasPatternParam || (!hasBarParam && params.value("target").toString() != "song");
+	bool inPatternStore = false;
+	InstrumentTrack* track = findInstrumentTrack(params.value("track"), preferPattern, &inPatternStore);
+	int patternIdx = -1;
+	int bar = 0;
+	QString err;
+	MidiClip* clip = resolveClipForTrack(params, track, inPatternStore, patternIdx, bar, false, &err);
+	if (!clip)
+	{
+		return QJsonObject{ {"_error", err} };
+	}
+	return serializeClipCodeState(track, clip, inPatternStore, patternIdx, bar);
+}
+
+QJsonObject OpenLoopsRpcServer::handleBakePatternCode(const QJsonObject& params)
+{
+	const bool hasPatternParam = params.contains("pattern") && !params.value("pattern").isNull();
+	const bool hasBarParam = params.contains("bar") && !params.value("bar").isNull();
+	const bool preferPattern = hasPatternParam || (!hasBarParam && params.value("target").toString() != "song");
+	bool inPatternStore = false;
+	InstrumentTrack* track = findInstrumentTrack(params.value("track"), preferPattern, &inPatternStore);
+	int patternIdx = -1;
+	int bar = 0;
+	QString err;
+	MidiClip* clip = resolveClipForTrack(params, track, inPatternStore, patternIdx, bar, false, &err);
+	if (!clip)
+	{
+		return QJsonObject{ {"_error", err} };
+	}
+	const int baked = clip->bakeCodeToNotes(true);
+	if (auto* song = Engine::getSong())
+	{
+		song->setModified();
+	}
+	QJsonObject res;
+	res["ok"] = true;
+	res["track"] = track->name();
+	res["scope"] = inPatternStore ? QStringLiteral("pattern") : QStringLiteral("song");
+	if (inPatternStore) { res["pattern"] = patternIdx; }
+	else { res["bar"] = bar; }
+	res["baked_notes"] = baked;
+	res["enabled"] = clip->isCodeMode();
 	return res;
 }
 

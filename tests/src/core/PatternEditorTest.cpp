@@ -621,7 +621,7 @@ private slots:
 		win.resize(980, 380);
 		win.show();
 
-		// Row 1: DrumRack in `</>` Live-Code mode with 3 parallel layers
+		// Row 1: DrumRack in `</>` Live-Code mode with 3 parallel layers + probability
 		auto* drumTr = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
 		drumTr->loadInstrument(QStringLiteral("drumrack"));
 		drumTr->setName(QStringLiteral("DrumRack Kit"));
@@ -629,8 +629,9 @@ private slots:
 		if (drumTr->numOfClips() == 0) { drumTr->createClipsForPattern(0); }
 		auto* drumClip = static_cast<MidiClip*>(drumTr->getClip(0));
 		drumClip->setCodeMode(true, false);
+		drumClip->setCodeNotesText(QStringLiteral("bd ~ [~ bd?] ~ | ~ sd ~ <sd [sd*2]> | hh*8?0.85"), false);
 
-		// Row 2: Melodic Synth in `</>` Live-Code mode with scale-degree alternation & subdivisions
+		// Row 2: Melodic Synth in `</>` Live-Code mode with slow /2, inline octave ' and bar-queued edit
 		auto* leadTr = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
 		leadTr->loadInstrument(QStringLiteral("tripleoscillator"));
 		leadTr->setName(QStringLiteral("WaveForge Lead"));
@@ -638,7 +639,7 @@ private slots:
 		if (leadTr->numOfClips() == 0) { leadTr->createClipsForPattern(0); }
 		auto* leadClip = static_cast<MidiClip*>(leadTr->getClip(0));
 		leadClip->setCodeMode(true, false);
-		leadClip->setCodeNotesText(QStringLiteral("0 2 4 <7 5> [4 2] 0 <2 -1>"), false);
+		leadClip->setCodeNotesText(QStringLiteral("0 2 4 <7 5>/2 [4 2] 0' <2 0`>"), false);
 
 		// Row 3: Classic 16-step Grid row (showing mixed Code + Grid rows side by side!)
 		auto* percTr = addPatternTrack(QStringLiteral("Sub Kick (Grid)"));
@@ -649,6 +650,10 @@ private slots:
 		drumTr->createView(win.m_editor);
 		leadTr->createView(win.m_editor);
 		percTr->createView(win.m_editor);
+
+		// Demonstrate Bar-quantized queued edit on Row 2 for visual verification
+		win.m_editor->setCodeBarQuantized(true);
+		QVERIFY(leadClip->queueCodeNotesText(QStringLiteral("0(5,8) <4 7>/2 [2 5?] <0' 3>")));
 
 		win.m_editor->setActiveStepClip(drumClip);
 		win.m_editor->setStepGraphVisible(true);
@@ -688,6 +693,82 @@ private slots:
 		{
 			win.grab().save(QString::fromUtf8(dumpPath));
 		}
+	}
+
+	void barQuantizedHotSwapAndRpcUnification()
+	{
+		auto* ps = Engine::patternStore();
+		auto* song = Engine::getSong();
+		QVERIFY(ps != nullptr && song != nullptr);
+		if (ps->numOfPatterns() == 0) { song->addPatternTrack(); }
+		ps->setCurrentPattern(0);
+
+		auto* trk = addPatternTrack(QStringLiteral("RpcLiveCode"));
+		auto* clip = static_cast<MidiClip*>(trk->getClip(0));
+		QVERIFY(clip != nullptr);
+
+		// 1. Lock-free bar-quantized hot-swap lifecycle
+		clip->setCodeMode(true, false);
+		clip->setCodeNotesText(QStringLiteral("0 2 4 7"), false);
+		const auto* snapBefore = clip->rtCodeSnapshot();
+		QVERIFY(snapBefore != nullptr);
+
+		QVERIFY(clip->queueCodeNotesText(QStringLiteral("0 3 5 7")));
+		QVERIFY(clip->hasQueuedCode());
+		QCOMPARE(clip->rtCodeSnapshot(), snapBefore); // Active RT snapshot unchanged until bar boundary!
+		QCOMPARE(clip->codeConfig().patternNotes, QStringLiteral("0 2 4 7"));
+
+		// Audio thread promotes on bar boundary (tick 0)
+		QVERIFY(clip->promoteQueuedCodeSnapshotRt());
+		QVERIFY(!clip->hasQueuedCode());
+		QVERIFY(clip->rtCodeSnapshot() != snapBefore);
+
+		// GUI thread consumes promotion
+		QVERIFY(clip->consumeQueuedCodePromotion());
+		QCOMPARE(clip->codeConfig().patternNotes, QStringLiteral("0 3 5 7"));
+		QVERIFY(!clip->consumeQueuedCodePromotion());
+
+		// 2. JSON-RPC set_pattern_code / get_pattern_code / bake_pattern_code
+		OpenLoopsRpcServer rpc;
+		auto callRpc = [&](const QString& method, const QJsonObject& params) {
+			QJsonObject req;
+			req["jsonrpc"] = "2.0";
+			req["id"] = 1;
+			req["method"] = method;
+			req["params"] = params;
+			return rpc.dispatchRequest(req).value("result").toObject();
+		};
+
+		const QJsonObject setRes = callRpc(QStringLiteral("set_pattern_code"), QJsonObject{
+			{"track", "RpcLiveCode"},
+			{"pattern", 0},
+			{"notes", "bd ~ sd ~ | hh*4"},
+			{"scale", "drums"},
+			{"rate", "1 bar"},
+			{"swing", 20}
+		});
+		QVERIFY(setRes["ok"].toBool());
+		QVERIFY(setRes["enabled"].toBool());
+		QVERIFY(setRes["valid"].toBool());
+		QCOMPARE(setRes["layers"].toInt(), 2);
+		QCOMPARE(clip->codeScaleBadgeText(), QStringLiteral("Drums"));
+		QCOMPARE(static_cast<int>(std::lround(clip->codeConfig().patternSwing)), 20);
+
+		const QJsonObject getRes = callRpc(QStringLiteral("get_pattern_code"), QJsonObject{
+			{"track", "RpcLiveCode"},
+			{"pattern", 0}
+		});
+		QCOMPARE(getRes["notes"].toString(), QStringLiteral("bd ~ sd ~ | hh*4"));
+		QVERIFY(getRes["enabled"].toBool());
+
+		const QJsonObject bakeRes = callRpc(QStringLiteral("bake_pattern_code"), QJsonObject{
+			{"track", "RpcLiveCode"},
+			{"pattern", 0}
+		});
+		QVERIFY(bakeRes["ok"].toBool());
+		QCOMPARE(bakeRes["baked_notes"].toInt(), 6);
+		QVERIFY(!bakeRes["enabled"].toBool());
+		QVERIFY(!clip->isCodeMode());
 	}
 };
 

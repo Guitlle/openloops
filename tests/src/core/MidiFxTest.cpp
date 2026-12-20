@@ -1244,6 +1244,116 @@ private slots:
 		QCOMPARE(hitNotes[1].getVolume(), volume_t{100});
 		QCOMPARE(hitNotes[2].getVolume(), volume_t{58});
 	}
+
+	void testProbabilitySlowInlineOctaveAndPhaseLockedHotSwap()
+	{
+		// 1. Probability `?` / `?P`
+		MidiFxDeviceConfig probZero;
+		probZero.type = MidiFxType::Pattern;
+		probZero.patternNotes = QStringLiteral("0?0 2?0 4?0 7?0");
+		probZero.patternRate = 5; // 1 Bar
+		probZero.patternRoot = 0;
+		probZero.patternScale = 2; // Minor
+		probZero.patternBaseOctave = 4;
+		QVERIFY(MidiFxChain::validatePatternConfig(probZero).valid);
+		const auto zeroNotes = MidiFxChain::bakeStandaloneCodeConfig(probZero, DefaultTicksPerBar * 2, 120.0, 48000.0);
+		QCOMPARE(static_cast<int>(zeroNotes.size()), 0);
+
+		MidiFxDeviceConfig probHalf = probZero;
+		probHalf.patternNotes = QStringLiteral("0? 2? 4? 7?");
+		const auto halfNotes = MidiFxChain::bakeStandaloneCodeConfig(probHalf, DefaultTicksPerBar * 8, 120.0, 48000.0);
+		QVERIFY2(halfNotes.size() > 4 && halfNotes.size() < 30,
+			qPrintable(QStringLiteral("Expected ~16/32 probabilistic hits, got %1").arg(halfNotes.size())));
+
+		// 2. Slow `/N`: `<0 2 4 7>/2` plays each element for 2 cycles -> 8-pass cycle
+		MidiFxDeviceConfig slowAlt = probZero;
+		slowAlt.patternNotes = QStringLiteral("<0 2 4 7>/2");
+		const auto slowAltDiag = MidiFxChain::validatePatternConfig(slowAlt);
+		QVERIFY(slowAltDiag.valid);
+		QCOMPARE(slowAltDiag.cyclePasses, 8);
+		const auto slowAltNotes = MidiFxChain::bakeStandaloneCodeConfig(slowAlt, DefaultTicksPerBar * 8, 120.0, 48000.0);
+		QCOMPARE(static_cast<int>(slowAltNotes.size()), 8);
+		// C Minor: 0=60, 2=63, 4=67, 7=72
+		const std::vector<int> expectedSlowAlt = {60, 60, 63, 63, 67, 67, 72, 72};
+		std::vector<int> gotSlowAlt;
+		for (const auto& n : slowAltNotes) { gotSlowAlt.push_back(n.key()); }
+		QCOMPARE(gotSlowAlt, expectedSlowAlt);
+
+		// Slow `/N` on Seq group: `[0 2 4 7]/2` plays [0 2] on bar 1 and [4 7] on bar 2
+		MidiFxDeviceConfig slowSeq = probZero;
+		slowSeq.patternNotes = QStringLiteral("[0 2 4 7]/2");
+		const auto slowSeqDiag = MidiFxChain::validatePatternConfig(slowSeq);
+		QVERIFY(slowSeqDiag.valid);
+		QCOMPARE(slowSeqDiag.cyclePasses, 2);
+		const auto slowSeqNotes = MidiFxChain::bakeStandaloneCodeConfig(slowSeq, DefaultTicksPerBar * 2, 120.0, 48000.0);
+		QCOMPARE(static_cast<int>(slowSeqNotes.size()), 4);
+		const std::vector<int> expectedSlowSeq = {60, 63, 67, 72};
+		std::vector<int> gotSlowSeq;
+		for (const auto& n : slowSeqNotes) { gotSlowSeq.push_back(n.key()); }
+		QCOMPARE(gotSlowSeq, expectedSlowSeq);
+		QCOMPARE(slowSeqNotes[0].pos().getTicks(), tick_t{0});
+		QCOMPARE(slowSeqNotes[1].pos().getTicks(), tick_t{96});
+		QCOMPARE(slowSeqNotes[2].pos().getTicks(), tick_t{192});
+		QCOMPARE(slowSeqNotes[3].pos().getTicks(), tick_t{288});
+
+		// 3. Inline octave shorthand: ' / ^ (+1 oct) and ` (-1 oct)
+		MidiFxDeviceConfig octCfg = probZero;
+		octCfg.patternNotes = QStringLiteral("0 0' 0^ 0`");
+		const auto octNotes = MidiFxChain::bakeStandaloneCodeConfig(octCfg, DefaultTicksPerBar, 120.0, 48000.0);
+		QCOMPARE(static_cast<int>(octNotes.size()), 4);
+		QCOMPARE(octNotes[0].key(), 60); // C4
+		QCOMPARE(octNotes[1].key(), 72); // C5
+		QCOMPARE(octNotes[2].key(), 72); // C5
+		QCOMPARE(octNotes[3].key(), 48); // C3
+
+		// 4. Phase-locked Stage-0 hot-swap preserves `< >` alternation pass
+		MidiFxChain chain;
+		MidiFxDeviceConfig cfgA = probZero;
+		cfgA.patternNotes = QStringLiteral("<0 2 4 7>");
+		MidiFxChain::ClipCodeSnapshot snapA{};
+		snapA.revision = 1;
+		snapA.patternRate = cfgA.patternRate;
+		snapA.patternRoot = cfgA.patternRoot;
+		snapA.patternScale = cfgA.patternScale;
+		snapA.patternBaseOctave = cfgA.patternBaseOctave;
+		snapA.patternGate = cfgA.patternGate;
+		snapA.patternSwing = cfgA.patternSwing;
+		QVERIFY(MidiFxChain::compilePatternForClip(cfgA, snapA.compiled, nullptr));
+
+		MidiFxDeviceConfig cfgB = cfgA;
+		cfgB.patternNotes = QStringLiteral("<0 2 5 7>");
+		MidiFxChain::ClipCodeSnapshot snapB = snapA;
+		snapB.revision = 2;
+		QVERIFY(MidiFxChain::compilePatternForClip(cfgB, snapB.compiled, nullptr));
+
+		const uintptr_t clipId = 0x12345;
+		const f_cnt_t fpt = 500; // 1 tick = 500 frames
+		std::vector<int> emittedKeys;
+		auto stepTicks = [&](const MidiFxChain::ClipCodeSnapshot* snap, int barIdx) {
+			for (tick_t t = 0; t < DefaultTicksPerBar; ++t)
+			{
+				chain.pushClipCodeTickSpan(snap, t, DefaultTicksPerBar, 0, fpt, clipId);
+				MidiFxEvent out[32];
+				const size_t n = chain.processBlock(fpt, 120.0, 48000.0, out, 32, barIdx);
+				for (size_t i = 0; i < n; ++i)
+				{
+					if (out[i].type == MidiFxEvent::Type::NoteOn) { emittedKeys.push_back(out[i].key); }
+				}
+			}
+		};
+
+		// Bar 0 (pass 0): 0 -> C4 (60); Bar 1 (pass 1): 2 -> Eb4 (63)
+		stepTicks(&snapA, 0);
+		stepTicks(&snapA, 1);
+		// Hot-swap to snapB before Bar 2 -> must continue at pass 2 (degree 5 = Ab4 = 68), NOT reset to pass 0 (60)!
+		stepTicks(&snapB, 2);
+		QCOMPARE(static_cast<int>(emittedKeys.size()), 3);
+		QCOMPARE(emittedKeys[0], 60);
+		QCOMPARE(emittedKeys[1], 63);
+		QCOMPARE(emittedKeys[2], 68);
+		QVERIFY(chain.clipCodeLiveStatus().active);
+		QCOMPARE(chain.clipCodeLiveStatus().passIndex, 2);
+	}
 };
 
 QTEST_MAIN(MidiFxTest)

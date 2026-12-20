@@ -316,7 +316,7 @@ void StepGraphDrawer::buildCodeCompanionWidget()
 	row2->addWidget(m_codeDiagLabel);
 
 	auto* syntaxHint = new QLabel(
-		tr("Syntax:  bd sd hh oh cp rim lt mt ht cr rd  ·  X/x/o  ·  | parallel layers  ·  [subdiv]  ·  <alt>  ·  (0,2,4) chord  ·  0(3,8) Euclid  ·  ~ rest  ·  _ tie"),
+		tr("Syntax:  bd sd hh oh cp rim lt mt ht cr rd  ·  X/x/o  ·  | layers  ·  [sub]  ·  <alt>  ·  (0,2,4) chord  ·  0(3,8) Euclid  ·  ? prob  ·  /2 slow  ·  '/` oct  ·  Ctrl+Space play  ·  Ctrl+M hush"),
 		m_codeCompanionWidget);
 	syntaxHint->setStyleSheet(QStringLiteral(
 		"QLabel { color: #64748B; font-size: 10px; background: transparent; border: none; }"));
@@ -1229,6 +1229,14 @@ void PatternEditor::resizeEvent(QResizeEvent* re)
 }
 
 
+void PatternEditor::setCodeBarQuantized(bool enabled)
+{
+	if (m_codeBarQuantize == enabled) { return; }
+	m_codeBarQuantize = enabled;
+	updatePosition();
+}
+
+
 void PatternEditor::updatePosition()
 {
 	for (const auto& trackView : trackViews())
@@ -1238,7 +1246,12 @@ void PatternEditor::updatePosition()
 		{
 			for (QObject* child : tcw->children())
 			{
-				if (auto* w = qobject_cast<QWidget*>(child); w && w->isVisible())
+				if (auto* mcv = qobject_cast<MidiClipView*>(child); mcv && mcv->isVisible())
+				{
+					mcv->pollQueuedCodePromotion();
+					mcv->update();
+				}
+				else if (auto* w = qobject_cast<QWidget*>(child); w && w->isVisible())
 				{
 					w->update();
 				}
@@ -1599,6 +1612,26 @@ PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 		m_codeModeBtn->setChecked(m_editor->anyCodeRowInCurrentPattern());
 	});
 	trackAndStepActionsToolBar->addWidget(m_codeModeBtn);
+
+	// Live / Bar-quantized evaluation mode toggle for `</>` Live-Code rows
+	m_codeEvalModeBtn = new QPushButton(tr("Live"), m_toolBar);
+	m_codeEvalModeBtn->setCheckable(true);
+	m_codeEvalModeBtn->setChecked(m_editor->isCodeBarQuantized());
+	m_codeEvalModeBtn->setFixedHeight(24);
+	m_codeEvalModeBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #1B2230; color: #94A3B8; border: 1px solid #334155; "
+		"border-radius: 4px; padding: 2px 7px; font-weight: 600; font-size: 11px; }"
+		"QPushButton:hover { border-color: #38BDF8; color: #F8FAFC; }"
+		"QPushButton:checked { background: #78350F; color: #FDE68A; border-color: #F59E0B; }"));
+	m_codeEvalModeBtn->setToolTip(tr(
+		"Live-Code Eval Timing:\n"
+		"• Live — every keystroke hot-swaps immediately (phase-locked)\n"
+		"• Bar — edits stay as amber draft; press Enter/Ctrl+Enter to queue for next bar downbeat (Esc cancels)"));
+	connect(m_codeEvalModeBtn, &QPushButton::toggled, this, [this](bool barQuantized) {
+		m_editor->setCodeBarQuantized(barQuantized);
+		m_codeEvalModeBtn->setText(barQuantized ? tr("Bar") : tr("Live"));
+	});
+	trackAndStepActionsToolBar->addWidget(m_codeEvalModeBtn);
 
 	// Inline Step Graph Editor / Live-Code Companion drawer toggle
 	m_graphToggleBtn = new QPushButton(tr("Graph"), m_toolBar);

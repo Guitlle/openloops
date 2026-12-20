@@ -35,7 +35,11 @@
 #include <QTextCharFormat>
 #include <QVBoxLayout>
 
+#include <cmath>
 #include "Engine.h"
+#include "InstrumentTrack.h"
+#include "MidiClip.h"
+#include "MidiFx.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
 #include "ProjectScriptStore.h"
@@ -267,6 +271,16 @@ ScriptsPanel::ScriptsPanel(ProjectScriptStore* store, QWidget* parent)
 		}
 	});
 	patOuter->addWidget(m_addPatternBtn);
+
+	m_capturePatternBtn = new QPushButton(tr("Capture </>"), m_patternBar);
+	m_capturePatternBtn->setFixedHeight(22);
+	m_capturePatternBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #172536; color: #7DD3FC; border: 1px solid #38BDF8; "
+		"border-radius: 3px; padding: 1px 7px; font-size: 11px; font-weight: 600; }"
+		"QPushButton:hover { background: #0284C7; color: #FFFFFF; }"));
+	m_capturePatternBtn->setToolTip(tr("Snapshot the active Pattern Editor </> Live-Code & step rows into a new runnable/pinnable Python script"));
+	connect(m_capturePatternBtn, &QPushButton::clicked, this, &ScriptsPanel::captureCurrentPatternToScript);
+	patOuter->addWidget(m_capturePatternBtn);
 
 	m_quantizeCombo = new QComboBox(m_patternBar);
 	m_quantizeCombo->setFixedHeight(22);
@@ -895,6 +909,120 @@ void ScriptsPanel::appendConsole(const QString& text, bool isError)
 	cursor.insertText(text);
 	m_console->setTextCursor(cursor);
 	m_console->ensureCursorVisible();
+}
+
+QString ScriptsPanel::captureCurrentPatternToScript()
+{
+	if (!m_store) { return {}; }
+	auto* ps = Engine::patternStore();
+	if (!ps) { return {}; }
+
+	const int curPat = ps->currentPattern();
+	PatternTrack* pt = PatternTrack::findPatternTrack(curPat);
+	const QString patName = (pt && !pt->name().isEmpty())
+		? pt->name()
+		: QStringLiteral("Pattern %1").arg(curPat + 1);
+
+	auto pyQuote = [](QString s) -> QString {
+		s.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+		s.replace(QLatin1Char('\''), QStringLiteral("\\'"));
+		return QStringLiteral("'%1'").arg(s);
+	};
+
+	QString code;
+	code += QStringLiteral("from openloops import Studio\n\n");
+	code += QStringLiteral("# Captured from Pattern Editor: %1\n").arg(patName);
+	code += QStringLiteral("with Studio() as ol:\n");
+	code += QStringLiteral("    pat = ol.ensure_pattern(%1)\n").arg(pyQuote(patName));
+
+	int capturedRows = 0;
+	for (Track* trk : ps->tracks())
+	{
+		auto* it = dynamic_cast<InstrumentTrack*>(trk);
+		if (!it || curPat < 0 || curPat >= it->numOfClips()) { continue; }
+		auto* mc = dynamic_cast<MidiClip*>(it->getClip(curPat));
+		if (!mc) { continue; }
+
+		if (mc->isCodeMode())
+		{
+			const auto& cfg = mc->codeConfig();
+			const QString rateStr = MidiFxChain::patternRateNames().value(cfg.patternRate, QStringLiteral("1 bar"));
+			const QString rootStr = MidiFxChain::noteRootNames().value(cfg.patternRoot, QStringLiteral("C"));
+			QString scaleStr = MidiFxChain::patternScaleNames().value(cfg.patternScale, QStringLiteral("Minor"));
+			const bool isDrumPreset = (cfg.patternScale >= 13 && cfg.patternRoot == 0 && cfg.patternBaseOctave == 2);
+
+			QString line = QStringLiteral("    pat.code(%1, %2").arg(pyQuote(it->name()), pyQuote(cfg.patternNotes));
+			if (isDrumPreset)
+			{
+				line += QStringLiteral(", scale='drums'");
+			}
+			else
+			{
+				line += QStringLiteral(", root=%1, scale=%2, base_oct=%3")
+					.arg(pyQuote(rootStr), pyQuote(scaleStr)).arg(cfg.patternBaseOctave);
+			}
+			line += QStringLiteral(", rate=%1").arg(pyQuote(rateStr));
+			if (!cfg.patternDur.trimmed().isEmpty() && cfg.patternDur.trimmed() != QLatin1String("1"))
+			{
+				line += QStringLiteral(", dur=%1").arg(pyQuote(cfg.patternDur));
+			}
+			if (!cfg.patternOct.trimmed().isEmpty() && cfg.patternOct.trimmed() != QLatin1String("0"))
+			{
+				line += QStringLiteral(", oct=%1").arg(pyQuote(cfg.patternOct));
+			}
+			if (!cfg.patternVel.trimmed().isEmpty() && cfg.patternVel.trimmed() != QLatin1String("100"))
+			{
+				line += QStringLiteral(", vel=%1").arg(pyQuote(cfg.patternVel));
+			}
+			if (std::abs(cfg.patternGate - 80.0f) > 0.5f)
+			{
+				line += QStringLiteral(", gate=%1").arg(static_cast<int>(std::lround(cfg.patternGate)));
+			}
+			if (cfg.patternSwing > 0.5f)
+			{
+				line += QStringLiteral(", swing=%1").arg(static_cast<int>(std::lround(cfg.patternSwing)));
+			}
+			line += QStringLiteral(")\n");
+			code += line;
+			++capturedRows;
+		}
+		else if (mc->type() == MidiClip::Type::BeatClip && !mc->notes().empty())
+		{
+			const QString ascii = mc->toAsciiPattern(false);
+			code += QStringLiteral("    pat.set_steps(%1, %2)\n").arg(pyQuote(it->name()), pyQuote(ascii));
+			++capturedRows;
+		}
+	}
+
+	if (capturedRows == 0)
+	{
+		code += QStringLiteral("    # No active </> or step rows found in this pattern yet\n");
+	}
+	code += QStringLiteral("    pat.queue(quantize='1 bar')\n");
+	code += QStringLiteral("    print('Applied snapshot:', %1)\n").arg(pyQuote(patName));
+
+	const QString scriptName = tr("Capture: %1").arg(patName);
+	ProjectScript script;
+	script.name = scriptName;
+	script.role = ScriptRole::LivePattern;
+	script.code = code;
+	script.pinned = false;
+	const QString newId = m_store->addScript(script);
+	if (!newId.isEmpty())
+	{
+		rebuildScriptList();
+		for (int i = 0; i < m_scriptList->count(); ++i)
+		{
+			if (m_scriptList->item(i)->data(Qt::UserRole).toString() == newId)
+			{
+				m_scriptList->setCurrentRow(i);
+				break;
+			}
+		}
+		appendConsole(tr("Captured %1 row(s) from '%2' into script '%3'.\n")
+			.arg(capturedRows).arg(patName, scriptName), false);
+	}
+	return newId;
 }
 
 } // namespace lmms::gui

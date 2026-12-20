@@ -70,6 +70,9 @@ private:
 	QJsonObject handleStop(const QJsonObject& params);
 	QJsonObject handleAddTrack(const QJsonObject& params);
 	QJsonObject handleSetPattern(const QJsonObject& params);
+	QJsonObject handleSetPatternCode(const QJsonObject& params);
+	QJsonObject handleGetPatternCode(const QJsonObject& params);
+	QJsonObject handleBakePatternCode(const QJsonObject& params);
 	QJsonObject handleListParams(const QJsonObject& params);
 	QJsonObject handleSetParam(const QJsonObject& params);
 	QJsonObject handleSetTrackMix(const QJsonObject& params);
