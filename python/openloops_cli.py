@@ -556,6 +556,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_pcode_bake.add_argument("--pattern", type=int, default=None, help="Pattern index")
     p_pcode_bake.add_argument("--bar", type=int, default=None, help="Song Editor bar index")
 
+    # script-track (Song Editor Python Trigger Tracks)
+    p_st = sub.add_parser("script-track", help="Manage Song Editor Python Trigger Tracks & timeline trigger clips")
+    st_sub = p_st.add_subparsers(dest="st_cmd", required=True)
+    p_st_add = st_sub.add_parser("add", help="Create or reuse a Python Trigger Track")
+    p_st_add.add_argument("name", nargs="?", default="Python Triggers", help="Track name")
+    p_st_add.add_argument("--new", action="store_true", help="Always create a new track instead of reusing")
+    st_sub.add_parser("list", help="List all Python Trigger Tracks and their clips")
+    p_st_trig = st_sub.add_parser("trigger", help="Place or update a Python trigger clip on a bar")
+    p_st_trig.add_argument("track", help="Python Trigger Track name")
+    p_st_trig.add_argument("bar", type=int, help="Start bar (0-indexed)")
+    p_st_trig.add_argument("--bars", type=int, default=1, help="Clip length in bars (default 1)")
+    p_st_trig.add_argument("--script", default=None, help="Linked Project Script name or ID")
+    p_st_trig.add_argument("--code", default=None, help="Inline Python code to execute")
+    p_st_trig.add_argument("--label", default=None, help="Display label on clip")
+    p_st_trig.add_argument("--every", type=int, default=0, help="Repeat every N bars while inside clip (0 = once)")
+    p_st_trig.add_argument("--no-lookahead", action="store_true", help="Disable 1-beat lookahead")
+    p_st_rm = st_sub.add_parser("remove", help="Remove a trigger clip at a specific bar")
+    p_st_rm.add_argument("track", help="Python Trigger Track name")
+    p_st_rm.add_argument("bar", type=int, help="Start bar of trigger clip")
+    p_st_clr = st_sub.add_parser("clear", help="Clear all trigger clips from a Python Trigger Track")
+    p_st_clr.add_argument("track", help="Python Trigger Track name")
+    p_st_run = st_sub.add_parser("run", help="Execute a trigger clip immediately")
+    p_st_run.add_argument("track", help="Python Trigger Track name")
+    p_st_run.add_argument("bar", type=int, help="Start bar of trigger clip")
+
     # rpc (raw escape hatch)
     p_rpc = sub.add_parser("rpc", help="Send a raw JSON-RPC method call")
     p_rpc.add_argument("method", help="JSON-RPC method name")
@@ -1270,6 +1295,50 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(res, as_json=as_json, human_fn=lambda d: print(
                     f"{d.get('track')}: baked {d.get('baked_notes', 0)} note(s)"
                 ))
+
+            elif args.cmd == "script-track":
+                if args.st_cmd == "add":
+                    res = studio.call("add_script_track", {"name": args.name, "reuse": not args.new})
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Python Track '{d.get('name')}' ({'created' if d.get('created') else 'reused'}, {d.get('count', 0)} triggers)"
+                    ))
+                elif args.st_cmd == "list":
+                    res = studio.call("list_script_tracks")
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        "\n".join(
+                            f"{t['name']} ({t['count']} triggers): "
+                            + ", ".join(f"bar {c['bar']}:{c['label']}" for c in t.get("triggers", []))
+                            for t in d.get("tracks", [])
+                        ) or "(no Python trigger tracks)"
+                    ))
+                elif args.st_cmd == "trigger":
+                    res = studio.script_track(args.track).trigger(
+                        args.bar,
+                        bars=args.bars,
+                        script=args.script,
+                        code=args.code,
+                        label=args.label,
+                        every=args.every,
+                        lookahead=not args.no_lookahead,
+                    )
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"{d.get('track')} @ bar {d.get('bar')} ({d.get('bars')}b): {d.get('label')}"
+                    ))
+                elif args.st_cmd == "remove":
+                    res = studio.script_track(args.track).remove(args.bar)
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"{d.get('track')}: removed {d.get('removed', 0)} trigger(s)"
+                    ))
+                elif args.st_cmd == "clear":
+                    res = studio.script_track(args.track).clear()
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"{d.get('track')}: cleared {d.get('removed', 0)} trigger(s)"
+                    ))
+                elif args.st_cmd == "run":
+                    res = studio.script_track(args.track).run(args.bar)
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"{d.get('track')} @ bar {d.get('bar')}: {'launched' if d.get('ok') else 'failed'} ({d.get('label')})"
+                    ))
 
             elif args.cmd == "rpc":
                 payload = json.loads(args.params_json)

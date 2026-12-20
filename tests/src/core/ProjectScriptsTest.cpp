@@ -12,7 +12,10 @@
  */
 
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
 #include <QDomDocument>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSignalSpy>
@@ -24,7 +27,10 @@
 #include "ProjectScriptStore.h"
 #include "ScriptRunner.h"
 #include "ScriptsPanel.h"
+#include "ScriptTrack.h"
+#include "ScriptTrackView.h"
 #include "Song.h"
+#include "SongEditor.h"
 
 using namespace lmms;
 
@@ -292,6 +298,179 @@ private slots:
 			QCoreApplication::processEvents();
 			panel.grab().save(QString::fromUtf8(dumpPath));
 		}
+	}
+
+	void testPythonTriggerTrackEndToEndAndUi()
+	{
+		auto* song = Engine::getSong();
+		auto* journal = Engine::projectJournal();
+		QVERIFY(song != nullptr && journal != nullptr);
+		song->scriptStore()->setTrusted(true);
+
+		// Register a reusable Project Script in Song's store
+		ProjectScript s;
+		s.name = QStringLiteral("Capture: Drop");
+		s.role = ScriptRole::LivePattern;
+		s.code = QStringLiteral("print('Drop triggered!')\n");
+		const QString dropId = song->scriptStore()->addScript(s);
+		QVERIFY(!dropId.isEmpty());
+
+		// 1. JSON-RPC: add_script_track, add_script_trigger, list_script_tracks, remove_script_trigger
+		OpenLoopsRpcServer server;
+		auto call = [&](const QString& method, const QJsonObject& params = {}) {
+			QJsonObject req;
+			req["jsonrpc"] = "2.0";
+			req["id"] = 1;
+			req["method"] = method;
+			req["params"] = params;
+			return server.dispatchRequest(req).value("result").toObject();
+		};
+
+		const QJsonObject trRes = call(QStringLiteral("add_script_track"), QJsonObject{{"name", "Live Arrangement"}});
+		QVERIFY(trRes["ok"].toBool());
+		QVERIFY(trRes["created"].toBool());
+		QCOMPARE(trRes["name"].toString(), QStringLiteral("Live Arrangement"));
+
+		// Calling again with reuse=true must reuse
+		const QJsonObject trRes2 = call(QStringLiteral("add_script_track"), QJsonObject{{"name", "Live Arrangement"}, {"reuse", true}});
+		QVERIFY(!trRes2["created"].toBool());
+
+		const QJsonObject t1 = call(QStringLiteral("add_script_trigger"), QJsonObject{
+			{"track", "Live Arrangement"},
+			{"bar", 0},
+			{"bars", 1},
+			{"script", "Capture: Drop"},
+			{"lookahead", true}
+		});
+		QVERIFY(t1["ok"].toBool());
+		QCOMPARE(t1["label"].toString(), QStringLiteral("Capture: Drop"));
+
+		const QJsonObject t2 = call(QStringLiteral("add_script_trigger"), QJsonObject{
+			{"track", "Live Arrangement"},
+			{"bar", 2},
+			{"bars", 6},
+			{"every", 2},
+			{"label", "Breakbeat Mutation"},
+			{"code", "print('mutate!')\n"},
+			{"lookahead", true}
+		});
+		QVERIFY(t2["ok"].toBool());
+		QCOMPARE(t2["every"].toInt(), 2);
+		QCOMPARE(t2["bars"].toInt(), 6);
+
+		const QJsonObject t3 = call(QStringLiteral("add_script_trigger"), QJsonObject{
+			{"track", "Live Arrangement"},
+			{"bar", 8},
+			{"bars", 1},
+			{"code", "print('hush!')\n"},
+			{"label", "Hush Outro"},
+			{"lookahead", false}
+		});
+		QVERIFY(t3["ok"].toBool());
+
+		const QJsonObject listed = call(QStringLiteral("list_script_tracks"));
+		QVERIFY(listed["count"].toInt() >= 1);
+
+		// Locate the ScriptTrack pointer
+		ScriptTrack* st = nullptr;
+		for (Track* t : song->tracks())
+		{
+			if (auto* cand = dynamic_cast<ScriptTrack*>(t); cand && cand->name() == QLatin1String("Live Arrangement"))
+			{
+				st = cand;
+				break;
+			}
+		}
+		QVERIFY(st != nullptr);
+		QCOMPARE(static_cast<int>(st->getClips().size()), 3);
+
+		// 2. XML round-trip persistence
+		QDomDocument doc;
+		QDomElement clipEl = doc.createElement(QStringLiteral("scriptclip"));
+		doc.appendChild(clipEl);
+		ScriptClip* mutClip = st->triggerAtBar(2);
+		QVERIFY(mutClip != nullptr);
+		mutClip->saveSettings(doc, clipEl);
+
+		auto* restoredClip = new ScriptClip(st);
+		restoredClip->loadSettings(clipEl);
+		QCOMPARE(restoredClip->startPosition().getBar(), 2);
+		QCOMPARE(restoredClip->length().getBar(), 6);
+		QCOMPARE(restoredClip->repeatEveryBars(), 2);
+		QVERIFY(restoredClip->lookaheadBeat());
+		QCOMPARE(restoredClip->inlineCode(), QStringLiteral("print('mutate!')\n"));
+		delete restoredClip;
+
+		// 3. RT bar-crossing trigger detection (lookahead = 1 beat = 48 ticks before bar!)
+		song->playSong();
+		st->resetTriggerCursor();
+		const int beforeCount = st->totalDispatchedCount();
+		// Bar 2 = tick 384 -> with 1-beat lookahead, fires at tick 336 (384 - 48)
+		QVERIFY(st->play(TimePos(336), 64, 0, -1));
+		// Duplicate call on same tick must NOT double-fire
+		QVERIFY(!st->play(TimePos(336), 64, 0, -1));
+		// Bar 4 = tick 768 -> recurring every 2 bars with lookahead fires at tick 720 (768 - 48)
+		QVERIFY(st->play(TimePos(720), 64, 0, -1));
+		// Bar 8 = tick 1536 (lookahead=false) -> fires exactly at tick 1536
+		QVERIFY(st->play(TimePos(1536), 64, 0, -1));
+		const int drained = st->drainPendingTriggers();
+		QCOMPARE(drained, 3);
+		QCOMPARE(st->totalDispatchedCount(), beforeCount + 3);
+
+		// Muted track must NOT trigger
+		st->setMuted(true);
+		QVERIFY(!st->play(TimePos(0), 64, 0, -1));
+		st->setMuted(false);
+		song->stop();
+
+		// 4. Trust gate blocks execution when project is untrusted
+		song->scriptStore()->setTrusted(false);
+		QVERIFY(!mutClip->executeNow());
+		QVERIFY(mutClip->lastRunErrored());
+		QVERIFY(mutClip->lastErrorText().contains(QStringLiteral("not trusted")));
+		song->scriptStore()->setTrusted(true);
+
+		// 5. Undo/Redo on ScriptClip edits
+		journal->clearJournal();
+		mutClip->setRepeatEveryBars(4, true);
+		QCOMPARE(mutClip->repeatEveryBars(), 4);
+		journal->undo();
+		QCOMPARE(mutClip->repeatEveryBars(), 2);
+		journal->redo();
+		QCOMPARE(mutClip->repeatEveryBars(), 4);
+		journal->undo();
+
+		// 6. Visual UI verification + optional screenshot dump
+		const QByteArray dumpPath = qgetenv("OPENLOOPS_DUMP_SCRIPT_TRACK_PNG");
+		if (!dumpPath.isEmpty())
+		{
+			QDir::addSearchPath(QStringLiteral("artwork"), QStringLiteral("data/themes/default"));
+			QDir::addSearchPath(QStringLiteral("resources"), QStringLiteral("data/themes/default"));
+			QFile cssFile(QStringLiteral("data/themes/default/style.css"));
+			if (cssFile.open(QIODevice::ReadOnly | QIODevice::Text))
+			{
+				qApp->setStyleSheet(QString::fromUtf8(cssFile.readAll()));
+			}
+			// Mark bar 0 clip as freshly fired so screenshot shows the cyan fire-pulse too!
+			if (auto* c0 = st->triggerAtBar(0))
+			{
+				c0->markFired(QDateTime::currentMSecsSinceEpoch());
+			}
+			gui::TrackContainerView tcv(song);
+			tcv.setPixelsPerBar(68);
+			tcv.resize(980, 140);
+			st->createView(&tcv);
+			tcv.show();
+			QCoreApplication::processEvents();
+			QCoreApplication::processEvents();
+			tcv.grab().save(QString::fromUtf8(dumpPath));
+		}
+
+		// Clean up RPC remove test
+		const QJsonObject rmRes = call(QStringLiteral("remove_script_trigger"), QJsonObject{
+			{"track", "Live Arrangement"}, {"bar", 8}
+		});
+		QCOMPARE(rmRes["removed"].toInt(), 1);
 	}
 };
 

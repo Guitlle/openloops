@@ -1189,6 +1189,16 @@ SongEditorWindow::SongEditorWindow(Song* song) :
 	trackActionsToolBar->addAction( m_addAutomationTrackAction );
 	trackActionsToolBar->addAction( m_addFolderTrackAction );
 
+	auto* addScriptTrackBtn = new QPushButton(tr("+ Py"), m_toolBar);
+	addScriptTrackBtn->setFixedHeight(24);
+	addScriptTrackBtn->setToolTip(tr("Add Python Trigger Track — click any bar to place executable Python script triggers"));
+	addScriptTrackBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #132234; color: #7DD3FC; border: 1px solid #38BDF8; "
+		"border-radius: 4px; padding: 0px 7px; font-family: monospace; font-weight: 700; font-size: 11px; }"
+		"QPushButton:hover { background: #0284C7; color: #FFFFFF; }"));
+	connect(addScriptTrackBtn, SIGNAL(clicked()), m_editor->m_song, SLOT(addScriptTrack()));
+	trackActionsToolBar->addWidget(addScriptTrackBtn);
+
 	m_autoRecBtn = new QToolButton(m_toolBar);
 	m_autoRecBtn->setCheckable(true);
 	m_autoRecBtn->setFixedHeight(24);

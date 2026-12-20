@@ -377,6 +377,7 @@ private slots:
 	void addSampleTrack();
 	void addAutomationTrack();
 	void addFolderTrack();
+	void addScriptTrack();
 
 	void setTempo();
 	void setTimeSignature();

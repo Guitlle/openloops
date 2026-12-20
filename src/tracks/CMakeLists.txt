@@ -7,6 +7,7 @@ set(LMMS_SRCS
 	tracks/MidiClip.cpp
 	tracks/PatternTrack.cpp
 	tracks/SampleTrack.cpp
+	tracks/ScriptTrack.cpp
 
 	PARENT_SCOPE
 )

@@ -109,6 +109,7 @@ SET(LMMS_SRCS
 	gui/tracks/LoopStateTrackView.cpp
 	gui/tracks/PatternTrackView.cpp
 	gui/tracks/SampleTrackView.cpp
+	gui/tracks/ScriptTrackView.cpp
 	gui/tracks/TrackContentWidget.cpp
 	gui/tracks/TrackLabelButton.cpp
 	gui/tracks/TrackOperationsWidget.cpp

@@ -1207,6 +1207,60 @@ class PatternProxy:
         return self._studio.queue_pattern(self.index, quantize=quantize, play=play)
 
 
+class ScriptTrackProxy:
+    """Ergonomic handle to a Song Editor Python Trigger Track (ScriptTrack)."""
+
+    def __init__(self, studio: "Studio", name: str):
+        self._studio = studio
+        self.name = name
+
+    def trigger(
+        self,
+        bar: int,
+        *,
+        bars: int = 1,
+        script: str | None = None,
+        code: str | None = None,
+        label: str | None = None,
+        every: int = 0,
+        lookahead: bool = True,
+    ) -> dict:
+        """Place or update a Python trigger clip at `bar` (0-indexed Song bar)."""
+        payload: dict = {
+            "track": self.name,
+            "bar": int(bar),
+            "bars": int(bars),
+            "every": int(every),
+            "lookahead": bool(lookahead),
+        }
+        if script is not None:
+            payload["script"] = str(script)
+        if code is not None:
+            payload["code"] = str(code)
+        if label is not None:
+            payload["label"] = str(label)
+        return self._studio.call("add_script_trigger", payload)
+
+    def triggers(self) -> list[dict]:
+        """List all trigger clips currently placed on this Python Track."""
+        for t in self._studio.script_tracks():
+            if t.get("name") == self.name:
+                return t.get("triggers", [])
+        return []
+
+    def remove(self, bar: int) -> dict:
+        """Remove the Python trigger clip starting at `bar`."""
+        return self._studio.call("remove_script_trigger", {"track": self.name, "bar": int(bar)})
+
+    def clear(self) -> dict:
+        """Remove all Python trigger clips from this track."""
+        return self._studio.call("remove_script_trigger", {"track": self.name, "clear": True})
+
+    def run(self, bar: int) -> dict:
+        """Execute the Python trigger clip at `bar` immediately."""
+        return self._studio.call("run_script_trigger", {"track": self.name, "bar": int(bar)})
+
+
 class Studio:
     """Connection to a running OpenLoops Studio instance via local JSON-RPC."""
 
@@ -1369,6 +1423,15 @@ class Studio:
                     "muted": not bool(unmute),
                 }))
         return results
+
+    def script_track(self, name: str = "Python Triggers", *, reuse: bool = True) -> "ScriptTrackProxy":
+        """Create or reuse a Song Editor Python Trigger Track."""
+        res = self.call("add_script_track", {"name": str(name), "reuse": bool(reuse)})
+        return ScriptTrackProxy(self, res.get("name", name))
+
+    def script_tracks(self) -> list[dict]:
+        """List all Python Trigger Tracks and their timeline trigger clips."""
+        return self.call("list_script_tracks").get("tracks", [])
 
     def add_effect(
         self,

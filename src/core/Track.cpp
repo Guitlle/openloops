@@ -41,6 +41,7 @@
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "FolderTrack.h"
+#include "ScriptTrack.h"
 #include "LoopStateTrack.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
@@ -129,6 +130,7 @@ Track * Track::create( Type tt, TrackContainer * tc )
 						t = new class AutomationTrack( tc, true ); break;
 		case Type::LoopState: t = new class LoopStateTrack( tc ); break;
 		case Type::Folder: t = new class FolderTrack( tc ); break;
+		case Type::Script: t = new class ScriptTrack( tc ); break;
 		default: break;
 	}
 

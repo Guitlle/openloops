@@ -50,6 +50,7 @@
 #include "ProjectJournal.h"
 #include "SampleClip.h"
 #include "SampleTrack.h"
+#include "ScriptTrack.h"
 #include "Song.h"
 #include "Track.h"
 #include "TrackFreezer.h"
@@ -485,6 +486,11 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "loopdeck_state") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckState); }
 	if (method == "loopdeck_momentary") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckMomentary); }
 	if (method == "loopdeck_bind_midi") { return dispatchMod(&OpenLoopsRpcServer::handleLoopDeckBindMidi); }
+	if (method == "add_script_track") { return dispatchMod(&OpenLoopsRpcServer::handleAddScriptTrack); }
+	if (method == "list_script_tracks") { return dispatchMod(&OpenLoopsRpcServer::handleListScriptTracks); }
+	if (method == "add_script_trigger") { return dispatchMod(&OpenLoopsRpcServer::handleAddScriptTrigger); }
+	if (method == "remove_script_trigger") { return dispatchMod(&OpenLoopsRpcServer::handleRemoveScriptTrigger); }
+	if (method == "run_script_trigger") { return dispatchMod(&OpenLoopsRpcServer::handleRunScriptTrigger); }
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }
@@ -4577,6 +4583,196 @@ QJsonObject OpenLoopsRpcServer::handleLoopDeckBindMidi(const QJsonObject& params
 	b.targetId = targetId;
 	const uint32_t id = deck->addMidiBinding(b);
 	return QJsonObject{{"ok", id != 0}, {"id", static_cast<int>(id)}};
+}
+
+namespace
+{
+
+ScriptTrack* findScriptTrack(const QJsonValue& ref)
+{
+	auto* song = Engine::getSong();
+	if (!song) { return nullptr; }
+	const QString wantName = ref.toString().trimmed();
+	int idx = 0;
+	for (Track* t : song->tracks())
+	{
+		auto* st = dynamic_cast<ScriptTrack*>(t);
+		if (!st) { continue; }
+		if (ref.isDouble() && idx == ref.toInt(-1)) { return st; }
+		if (!wantName.isEmpty() && st->name().compare(wantName, Qt::CaseInsensitive) == 0) { return st; }
+		if (ref.isNull() || ref.isUndefined()) { return st; }
+		++idx;
+	}
+	return nullptr;
+}
+
+QJsonObject serializeScriptClip(const ScriptClip* sc)
+{
+	QJsonObject o;
+	o["bar"] = sc->startPosition().getBar();
+	o["bars"] = std::max(1, sc->length().getBar());
+	o["label"] = sc->displayLabel();
+	o["name"] = sc->name();
+	o["script_id"] = sc->scriptId();
+	o["script_name"] = sc->scriptName();
+	o["code"] = sc->inlineCode();
+	o["every"] = sc->repeatEveryBars();
+	o["lookahead"] = sc->lookaheadBeat();
+	o["muted"] = sc->isMuted();
+	o["errored"] = sc->lastRunErrored();
+	if (sc->lastRunErrored()) { o["error"] = sc->lastErrorText(); }
+	return o;
+}
+
+QJsonObject serializeScriptTrack(const ScriptTrack* st)
+{
+	QJsonObject o;
+	o["name"] = st->name();
+	o["muted"] = st->isMuted();
+	QJsonArray triggers;
+	for (Clip* c : st->getClips())
+	{
+		if (auto* sc = dynamic_cast<ScriptClip*>(c))
+		{
+			triggers.append(serializeScriptClip(sc));
+		}
+	}
+	o["triggers"] = triggers;
+	o["count"] = triggers.size();
+	return o;
+}
+
+} // namespace
+
+QJsonObject OpenLoopsRpcServer::handleAddScriptTrack(const QJsonObject& params)
+{
+	auto* song = Engine::getSong();
+	if (!song) { return QJsonObject{{"_error", "Song not initialized"}}; }
+
+	const QString name = params.value("name").toString(QStringLiteral("Python Triggers")).trimmed();
+	const bool reuse = params.value("reuse").toBool(true);
+	if (reuse && !name.isEmpty())
+	{
+		if (auto* existing = findScriptTrack(name))
+		{
+			QJsonObject res = serializeScriptTrack(existing);
+			res["ok"] = true;
+			res["created"] = false;
+			return res;
+		}
+	}
+
+	auto* st = dynamic_cast<ScriptTrack*>(Track::create(Track::Type::Script, song));
+	if (!st) { return QJsonObject{{"_error", "Failed to create ScriptTrack"}}; }
+	if (!name.isEmpty()) { st->setName(name); }
+	song->setModified();
+
+	QJsonObject res = serializeScriptTrack(st);
+	res["ok"] = true;
+	res["created"] = true;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleListScriptTracks(const QJsonObject& /*params*/)
+{
+	auto* song = Engine::getSong();
+	QJsonArray arr;
+	if (song)
+	{
+		for (Track* t : song->tracks())
+		{
+			if (auto* st = dynamic_cast<ScriptTrack*>(t))
+			{
+				arr.append(serializeScriptTrack(st));
+			}
+		}
+	}
+	return QJsonObject{{"ok", true}, {"tracks", arr}, {"count", arr.size()}};
+}
+
+QJsonObject OpenLoopsRpcServer::handleAddScriptTrigger(const QJsonObject& params)
+{
+	auto* song = Engine::getSong();
+	if (!song) { return QJsonObject{{"_error", "Song not initialized"}}; }
+
+	ScriptTrack* st = findScriptTrack(params.value("track"));
+	if (!st)
+	{
+		const QString trName = params.value("track").toString(QStringLiteral("Python Triggers")).trimmed();
+		st = dynamic_cast<ScriptTrack*>(Track::create(Track::Type::Script, song));
+		if (!st) { return QJsonObject{{"_error", "Failed to create ScriptTrack"}}; }
+		if (!trName.isEmpty()) { st->setName(trName); }
+	}
+
+	const int bar = std::max(0, params.value("bar").toInt(0));
+	const int bars = std::max(1, params.value("bars").toInt(1));
+	const QString scriptRef = params.value("script").toString();
+	const QString inlineCode = params.value("code").toString();
+	const QString label = params.value("label").toString();
+	const int every = std::clamp(params.value("every").toInt(0), 0, 64);
+	const bool lookahead = params.value("lookahead").toBool(true);
+
+	ScriptClip* sc = st->addTriggerClip(bar, bars, scriptRef, inlineCode, label, every, lookahead, true);
+	if (!sc) { return QJsonObject{{"_error", "Failed to create ScriptClip"}}; }
+	song->setModified();
+
+	QJsonObject res = serializeScriptClip(sc);
+	res["ok"] = true;
+	res["track"] = st->name();
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleRemoveScriptTrigger(const QJsonObject& params)
+{
+	ScriptTrack* st = findScriptTrack(params.value("track"));
+	if (!st) { return QJsonObject{{"_error", "ScriptTrack not found"}}; }
+
+	int removed = 0;
+	if (params.value("clear").toBool(false))
+	{
+		st->addJournalCheckPoint(tr("Clear Python Triggers"), QStringLiteral("Script"));
+		const auto clips = st->getClips();
+		for (Clip* c : clips)
+		{
+			if (c)
+			{
+				delete c;
+				++removed;
+			}
+		}
+	}
+	else
+	{
+		const int bar = std::max(0, params.value("bar").toInt(0));
+		if (ScriptClip* sc = st->triggerAtBar(bar))
+		{
+			st->addJournalCheckPoint(tr("Remove Python Trigger"), QStringLiteral("Script"));
+			delete sc;
+			removed = 1;
+		}
+	}
+
+	if (removed > 0)
+	{
+		if (auto* song = Engine::getSong()) { song->setModified(); }
+	}
+	return QJsonObject{{"ok", true}, {"track", st->name()}, {"removed", removed}};
+}
+
+QJsonObject OpenLoopsRpcServer::handleRunScriptTrigger(const QJsonObject& params)
+{
+	ScriptTrack* st = findScriptTrack(params.value("track"));
+	if (!st) { return QJsonObject{{"_error", "ScriptTrack not found"}}; }
+
+	const int bar = std::max(0, params.value("bar").toInt(0));
+	ScriptClip* sc = st->triggerAtBar(bar);
+	if (!sc) { return QJsonObject{{"_error", QStringLiteral("No Python trigger at bar %1").arg(bar)}}; }
+
+	const bool launched = sc->executeNow();
+	QJsonObject res = serializeScriptClip(sc);
+	res["ok"] = launched;
+	res["track"] = st->name();
+	return res;
 }
 
 } // namespace lmms

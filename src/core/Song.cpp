@@ -1838,6 +1838,11 @@ void Song::addFolderTrack()
 	}
 }
 
+void Song::addScriptTrack()
+{
+	(void)Track::create(Track::Type::Script, this);
+}
+
 
 
 

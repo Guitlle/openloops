@@ -83,6 +83,7 @@ public:
 		HiddenAutomation,
 		LoopState,
 		Folder,
+		Script,
 		Count
 	} ;
 

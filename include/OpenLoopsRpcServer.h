@@ -137,6 +137,11 @@ private:
 	QJsonObject handleLoopDeckState(const QJsonObject& params);
 	QJsonObject handleLoopDeckMomentary(const QJsonObject& params);
 	QJsonObject handleLoopDeckBindMidi(const QJsonObject& params);
+	QJsonObject handleAddScriptTrack(const QJsonObject& params);
+	QJsonObject handleListScriptTracks(const QJsonObject& params);
+	QJsonObject handleAddScriptTrigger(const QJsonObject& params);
+	QJsonObject handleRemoveScriptTrigger(const QJsonObject& params);
+	QJsonObject handleRunScriptTrigger(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef,
 		bool preferPatternStore = false,
