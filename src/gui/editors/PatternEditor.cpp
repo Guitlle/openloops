@@ -55,6 +55,7 @@
 #include "MidiClipView.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
+#include "ProjectJournal.h"
 #include "Song.h"
 #include "StringPairDrag.h"
 #include "TimeLineWidget.h"
@@ -1031,9 +1032,19 @@ void PatternEditor::togglePatternCodeMode()
 	if (clips.empty()) { return; }
 
 	const bool targetCode = anyNonCode;
+	if (auto* journal = Engine::projectJournal())
+	{
+		journal->beginMacro(
+			targetCode ? tr("Enable Live-Code on Pattern") : tr("Switch Pattern to Grid"),
+			QStringLiteral("Pattern"));
+	}
 	for (MidiClip* mc : clips)
 	{
 		mc->setCodeMode(targetCode, true);
+	}
+	if (auto* journal = Engine::projectJournal())
+	{
+		journal->endMacro();
 	}
 	Engine::getSong()->setModified();
 	updateMaxSteps();

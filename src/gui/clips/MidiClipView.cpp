@@ -90,6 +90,7 @@ MidiClipView::MidiClipView( MidiClip* clip, TrackView* parent ) :
 	if (m_clip)
 	{
 		connect(m_clip, &MidiClip::codeChanged, this, [this]() {
+			m_codeDraftDirty = false;
 			syncCodeEditorState();
 			updateLength();
 			update();

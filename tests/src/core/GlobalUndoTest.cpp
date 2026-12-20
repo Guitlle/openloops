@@ -34,6 +34,8 @@
 #include "MidiFx.h"
 #include "Note.h"
 #include "OpenLoopsRpcServer.h"
+#include "PatternEditor.h"
+#include "PatternStore.h"
 #include "PluginFactory.h"
 #include "ProjectJournal.h"
 #include "SampleBuffer.h"
@@ -474,6 +476,137 @@ private slots:
 
 		song->removeTrack(track);
 		delete track;
+	}
+
+	void testLiveCodePatternUndoRedoAndRpcMacro()
+	{
+		auto* j = Engine::projectJournal();
+		auto* song = Engine::getSong();
+		auto* ps = Engine::patternStore();
+		QVERIFY(j != nullptr && song != nullptr && ps != nullptr);
+		if (ps->numOfPatterns() == 0) { song->addPatternTrack(); }
+		ps->setCurrentPattern(0);
+
+		auto* drumTr = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		auto* leadTr = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		QVERIFY(drumTr != nullptr && leadTr != nullptr);
+		drumTr->setName(QStringLiteral("UndoDrums"));
+		leadTr->setName(QStringLiteral("UndoLead"));
+		if (drumTr->numOfClips() == 0) { drumTr->createClipsForPattern(0); }
+		if (leadTr->numOfClips() == 0) { leadTr->createClipsForPattern(0); }
+		auto* drumClip = dynamic_cast<MidiClip*>(drumTr->getClip(0));
+		auto* leadClip = dynamic_cast<MidiClip*>(leadTr->getClip(0));
+		QVERIFY(drumClip != nullptr && leadClip != nullptr);
+		j->clearJournal();
+
+		// 1. Enable </> Code mode -> Undo restores Grid mode -> Redo restores Code mode & RT snapshot
+		drumClip->setCodeMode(true, true);
+		QVERIFY(drumClip->isCodeMode());
+		QVERIFY(drumClip->rtCodeSnapshot() != nullptr);
+		QCOMPARE(j->count(), 1);
+
+		j->undo();
+		QVERIFY(!drumClip->isCodeMode());
+		j->redo();
+		QVERIFY(drumClip->isCodeMode());
+		QVERIFY(drumClip->rtCodeSnapshot() != nullptr);
+
+		// 2. Edit </> notes expression -> Undo restores previous expression -> Redo restores edited expression
+		const QString initialExpr = drumClip->codeConfig().patternNotes;
+		drumClip->setCodeNotesText(QStringLiteral("bd ~ sd ~ | hh*8?0.8"), true);
+		QCOMPARE(drumClip->codeConfig().patternNotes, QStringLiteral("bd ~ sd ~ | hh*8?0.8"));
+		QCOMPARE(j->count(), 2);
+
+		j->undo();
+		QCOMPARE(drumClip->codeConfig().patternNotes, initialExpr);
+		QVERIFY(drumClip->isCodeMode());
+		j->redo();
+		QCOMPARE(drumClip->codeConfig().patternNotes, QStringLiteral("bd ~ sd ~ | hh*8?0.8"));
+
+		// 3. Bar-quantized hot-swap promotion records undo checkpoint & Undo clears any stale queued snapshot
+		QVERIFY(drumClip->queueCodeNotesText(QStringLiteral("bd*4 | cp ~ cp ~")));
+		QVERIFY(drumClip->hasQueuedCode());
+		QVERIFY(drumClip->promoteQueuedCodeSnapshotRt());
+		QVERIFY(drumClip->consumeQueuedCodePromotion());
+		QCOMPARE(drumClip->codeConfig().patternNotes, QStringLiteral("bd*4 | cp ~ cp ~"));
+		QCOMPARE(j->count(), 3);
+
+		// Queue another unpromoted edit, then Undo -> must restore previous expression AND clear stale queue!
+		QVERIFY(drumClip->queueCodeNotesText(QStringLiteral("bd ~ ~ ~")));
+		QVERIFY(drumClip->hasQueuedCode());
+		j->undo();
+		QVERIFY(!drumClip->hasQueuedCode());
+		QCOMPARE(drumClip->codeConfig().patternNotes, QStringLiteral("bd ~ sd ~ | hh*8?0.8"));
+		j->redo();
+		QCOMPARE(drumClip->codeConfig().patternNotes, QStringLiteral("bd*4 | cp ~ cp ~"));
+
+		// 4. Bake to Notes -> Undo restores Code mode & clears baked notes -> Redo re-bakes notes
+		const int baked = drumClip->bakeCodeToNotes(true);
+		QCOMPARE(baked, 6);
+		QVERIFY(!drumClip->isCodeMode());
+		QCOMPARE(static_cast<int>(drumClip->notes().size()), 6);
+
+		j->undo();
+		QVERIFY(drumClip->isCodeMode());
+		QCOMPARE(drumClip->codeConfig().patternNotes, QStringLiteral("bd*4 | cp ~ cp ~"));
+		QCOMPARE(static_cast<int>(drumClip->notes().size()), 0);
+
+		j->redo();
+		QVERIFY(!drumClip->isCodeMode());
+		QCOMPARE(static_cast<int>(drumClip->notes().size()), 6);
+
+		// 5. PatternEditor::togglePatternCodeMode() across multiple rows is a SINGLE atomic undo step
+		j->clearJournal();
+		gui::PatternEditor pe(ps);
+		pe.togglePatternCodeMode(); // Enables </> on both UndoDrums and UndoLead
+		QVERIFY(drumClip->isCodeMode());
+		QVERIFY(leadClip->isCodeMode());
+		QCOMPARE(j->count(), 1);
+
+		j->undo();
+		QVERIFY(!drumClip->isCodeMode());
+		QVERIFY(!leadClip->isCodeMode());
+		j->redo();
+		QVERIFY(drumClip->isCodeMode());
+		QVERIFY(leadClip->isCodeMode());
+
+		// 6. RPC Script Macro (begin_undo_macro + multiple set_pattern_code + end_undo_macro) -> 1 undo step
+		j->clearJournal();
+		OpenLoopsRpcServer rpc;
+		auto callRpc = [&](const QString& method, const QJsonObject& params = {}) {
+			QJsonObject req;
+			req["jsonrpc"] = "2.0";
+			req["id"] = 1;
+			req["method"] = method;
+			req["params"] = params;
+			return rpc.dispatchRequest(req).value("result").toObject();
+		};
+
+		const QString drumBefore = drumClip->codeConfig().patternNotes;
+		const QString leadBefore = leadClip->codeConfig().patternNotes;
+
+		callRpc(QStringLiteral("begin_undo_macro"), QJsonObject{{"label", "Run Captured Script"}, {"category", "Script"}});
+		callRpc(QStringLiteral("set_pattern_code"), QJsonObject{
+			{"track", "UndoDrums"}, {"pattern", 0}, {"notes", "bd(3,8) | ~ sd ~ sd"}, {"scale", "drums"}
+		});
+		callRpc(QStringLiteral("set_pattern_code"), QJsonObject{
+			{"track", "UndoLead"}, {"pattern", 0}, {"notes", "0 2 4 <7 5>/2 0'"}, {"root", "F"}, {"scale", "minor"}
+		});
+		callRpc(QStringLiteral("end_undo_macro"));
+
+		QCOMPARE(j->count(), 1);
+		QCOMPARE(drumClip->codeConfig().patternNotes, QStringLiteral("bd(3,8) | ~ sd ~ sd"));
+		QCOMPARE(leadClip->codeConfig().patternNotes, QStringLiteral("0 2 4 <7 5>/2 0'"));
+
+		// Single RPC undo reverts BOTH tracks!
+		callRpc(QStringLiteral("undo"));
+		QCOMPARE(drumClip->codeConfig().patternNotes, drumBefore);
+		QCOMPARE(leadClip->codeConfig().patternNotes, leadBefore);
+
+		// Single RPC redo reapplies BOTH tracks!
+		callRpc(QStringLiteral("redo"));
+		QCOMPARE(drumClip->codeConfig().patternNotes, QStringLiteral("bd(3,8) | ~ sd ~ sd"));
+		QCOMPARE(leadClip->codeConfig().patternNotes, QStringLiteral("0 2 4 <7 5>/2 0'"));
 	}
 };
 

@@ -632,6 +632,8 @@ void MidiClip::loadSettings( const QDomElement & _this )
 	}
 
 	m_codeMode.store(false, std::memory_order_release);
+	m_queuedCodeSnapshot.store(nullptr, std::memory_order_release);
+	m_queuedCodePromoted.store(false, std::memory_order_release);
 	m_codeInitialized = false;
 	bool loadedCodeEnabled = false;
 
@@ -1641,6 +1643,7 @@ bool MidiClip::consumeQueuedCodePromotion()
 	{
 		return false;
 	}
+	addJournalCheckPoint(tr("Live-Code Bar Eval"), QStringLiteral("Pattern"));
 	const tick_t prevLoopTicks = m_cachedCodeLoopTicks;
 	m_codeConfig = m_queuedCodeConfig;
 	m_codeInitialized = true;
