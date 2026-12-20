@@ -175,11 +175,32 @@ with Studio() as s:
 * `note("F#3")` → MIDI key (`C4 = 60`)
 * `scale(root, kind="minor", octaves=1)` & `scale_degree(root, kind, degree)` — `major`, `minor`, `dorian`, `phrygian`, `phrygian_dom`, `lydian`, `mixolydian`, `pentatonic_minor`, `pentatonic_major`, `harmonic_minor`, `blues`, `whole_tone`
 * `P[0, 2, 4]` — composable scale-degree pattern with `+ int`, `+ (0, 2, 4)` chord lacing, `.reverse()`, `.rotate()`, `.stutter()`, and `.in_scale(root, kind)`
-* `track.midifx` — fluent live MIDI FX rack proxy (`.scale()`, `.chord()`, `.arp()`, `.humanize()`, `.echo()`, `.stutter()`, `.follow()`, `.every(N, fx_type, ...)`, `.bake()`)
+* `pat.code(track, notes, *, rate="1 bar", root="C", scale="minor", base_oct=4, dur=None, oct=None, vel=None, gate=None, swing=None, queue=False)` / `track.code(...)` — set or bar-queue per-row `</>` Live-Code mini-notation directly in the Pattern Editor (with `.get_code()` and `.bake_code()`)
+* `ol.hush(unmute=False)` — FoxDot/Tidal-style mute (or unmute) all Pattern Editor instrument tracks
+* `ol.script_track(name)` → `ScriptTrackProxy` — manage Song Editor Python Trigger Tracks (`.trigger(bar, bars=1, script=..., code=..., every=0, lookahead=True)`, `.triggers()`, `.run(bar)`, `.remove(bar)`, `.clear()`)
+* `track.midifx` — fluent live MIDI FX rack proxy (`.pattern()`, `.scale()`, `.chord()`, `.arp()`, `.humanize()`, `.echo()`, `.stutter()`, `.follow()`, `.every(N, fx_type, ...)`, `.bake()`)
 * `track.mod` — fluent Bitwig-style inline modulator rack proxy (`.lfo()`, `.macro()`, `.env_follower()`, `.step()`, `.random()`, `.map(param, depth)`, `.unmap()`, `.set()`, `.remove()`, `.clear()`)
 * `s.loopdeck()` — live Loop Deck controller (`.status()`, `.add()`, `.remove()`, `.primary()`, `.mute()`, `.stop()`, `.undo_layer()`, `.commit_retro()`, `.set_layer()`, `.export_song()`, `.capture_state()`, `.recall_state()`, `.momentary()`, `.bind_midi()`)
 * `chord(root, quality="min7")` — `maj`, `min`, `dim`, `aug`, `sus2`, `sus4`, `maj7`, `min7`, `dom7`, `min9`, `maj9`
 * `euclid(pulses, steps, rotation=0)` — Bjorklund Euclidean step string (uppercase `X`, `!`, `*` in step strings apply 1.25× velocity accents)
+
+### Live-Coding & Python Trigger Track CLI Subcommands
+```bash
+# Per-row </> Live-Code in Pattern Editor (supports --queue for bar-quantized hot-swap)
+openloops-cli pattern-code Drums "bd ~ [~ bd?] ~ | ~ sd ~ <sd [sd*2]> | hh*8?0.85" --scale drums --rate "1 bar"
+openloops-cli pattern-code Lead "0 2 4 <7 5>/2 [4 2] 0' <2 0\`>" --root F --scale minor --rate "1 bar" --queue
+openloops-cli pattern-code-get Lead
+openloops-cli pattern-code-bake Lead
+
+# Song Editor Python Trigger Tracks
+openloops-cli script-track add "Live Arrangement"
+openloops-cli script-track trigger "Live Arrangement" 0 --script "Capture: Intro"
+openloops-cli script-track trigger "Live Arrangement" 8 --bars 8 --every 2 --script "Live-Code Breakbeat + Acid Mutation"
+openloops-cli script-track run "Live Arrangement" 8
+openloops-cli script-track list
+openloops-cli script-track remove "Live Arrangement" 8
+openloops-cli script-track clear "Live Arrangement"
+```
 
 ### Runnable Live-Coding Examples (`python/examples/`)
 * **`python/examples/acid_jam.py`** — Compact multi-track acid jam starter (`python3 python/examples/acid_jam.py`).
@@ -196,8 +217,9 @@ Newline-delimited JSON-RPC 2.0 over a Unix domain stream socket (`AF_UNIX`, `SOC
 ```
 
 ### Supported RPC Methods (`OpenLoopsRpcServer`)
-* **Session & Undo:** `ping`, `get_state`, `set_bpm`, `play`, `stop`, `list_plugins`, `get_pdc`, `save_project`, `undo`, `redo`, `undo_history`
-* **Tracks, Patterns & Automation:** `add_track`, `set_pattern`, `pattern_steps`, `list_params`, `set_param`, `set_track_mix`, `set_automation`, `list_groove_styles`, `generate_groove`, `freeze_track`, `unfreeze_track`
+* **Session & Undo:** `ping`, `get_state`, `set_bpm`, `play`, `stop`, `list_plugins`, `get_pdc`, `save_project`, `undo`, `redo`, `undo_history`, `begin_undo_macro`, `end_undo_macro`
+* **Tracks, Patterns & Live-Code:** `add_track`, `set_pattern`, `set_pattern_code`, `get_pattern_code`, `bake_pattern_code`, `pattern_steps`, `list_patterns`, `ensure_pattern`, `queue_pattern`, `cancel_queued_pattern`, `list_params`, `set_param`, `set_track_mix`, `set_automation`, `list_groove_styles`, `generate_groove`, `freeze_track`, `unfreeze_track`
+* **Python Trigger Tracks:** `add_script_track`, `list_script_tracks`, `add_script_trigger`, `remove_script_trigger`, `run_script_trigger`
 * **MIDI FX Rack:** `list_midifx`, `add_midifx`, `set_midifx`, `remove_midifx`, `move_midifx`, `clear_midifx`, `bake_midifx`
 * **Inline Modulators:** `list_modulators`, `add_modulator`, `set_modulator`, `remove_modulator`, `map_modulator`, `unmap_modulator`, `clear_modulators`
 * **Live Loop Deck:** `loopdeck_status`, `loopdeck_add`, `loopdeck_remove`, `loopdeck_action`, `loopdeck_commit_retro`, `loopdeck_set_layer`, `loopdeck_export_song`, `loopdeck_state`, `loopdeck_momentary`, `loopdeck_bind_midi`

@@ -1,6 +1,6 @@
-# OpenLoops Studio — Built-in Plugin Reference (37 Plugins)
+# OpenLoops Studio — Built-in Plugin Reference (41+ Built-in Plugins)
 
-OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments, 24 Effects & Meters, 4 I/O & Open Formats) engineered for zero audio-thread allocations, zero locks in DSP loops, and small binary footprints (~73 KB–447 KB per `.so`).
+OpenLoops Studio ships with **41+ lean, curated built-in plugins** (12 Instruments, 27 Effects & Meters, 4 I/O & Open Formats) engineered for zero audio-thread allocations, zero locks in DSP loops, and small binary footprints.
 
 ---
 
@@ -8,17 +8,34 @@ OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments
 
 | Category | Plugins |
 | :--- | :--- |
-| **Instruments (9)** | `DrumRack`, `AudioFileProcessor`, `SlicerT`, `TripleOscillator`, `Kicker`, `Sf2Player`, `Lb302`, `Monstro`, `ClapInstrument` |
+| **Instruments (12)** | `WaveForge`, `MultiSampler`, `DrumRack`, `AudioFileProcessor`, `SlicerT`, `TripleOscillator`, `Kicker`, `Sf2Player`, `Lb302`, `Monstro`, `ClapInstrument`, `Vst3Instrument` |
 | **Dynamics (6)** | `Limiter`, `Compressor`, `NoiseGate`, `DeEsser`, `TransientShaper`, `LOMM` |
 | **EQ & Filters (3)** | `ParametricEq`, `AutoFilter`, `Eq` |
 | **Saturation & Lo-Fi (3)** | `SoftClipper`, `LoFiColor`, `SlewDistortion` |
-| **Time, Space & Modulation (5)** | `ReverbSC`, `Delay`, `ChorusFlanger`, `FrequencyShifter`, `Dispersion` |
-| **Stereo, Rhythm & Control (3)** | `StereoUtility`, `GrooveShaper`, `PeakControllerEffect` |
-| **Meters, Tuner & Open Hosts (8)** | `Tuner`, `Oscilloscope`, `SpectrumAnalyzer`, `ClapEffect`, `Lv2Instrument`, `Lv2Effect`, `MidiImport`, `MidiExport` |
+| **Time, Space & Modulation (6)** | `Vocoder`, `ReverbSC`, `Delay`, `ChorusFlanger`, `FrequencyShifter`, `Dispersion` |
+| **Stereo, Rhythm & Control (4)** | `StereoStage`, `StereoUtility`, `GrooveShaper`, `PeakControllerEffect` |
+| **Meters, Tuner & Open Hosts (9)** | `Tuner`, `Oscilloscope`, `SpectrumAnalyzer`, `ClapEffect`, `Vst3Effect`, `Lv2Instrument`, `Lv2Effect`, `MidiImport`, `MidiExport` |
 
 ---
 
 ## Instruments
+
+### `WaveForge` — Flagship Dual-Engine Wavetable, Granular & Linear Sampler Synthesizer
+![WaveForge UI](images/waveforge-ui.png)
+* **Dual-Engine Oscillators (OSC A & OSC B):** Switch each oscillator independently between:
+  * **`WT` (Band-Limited Wavetable):** Mip-mapped wavetables with real-time phase/spectral warp (`Bend`, `Asym`, `Sync`, `PWM`, `Wavefold`, `Quantize`), cross-osc FM (`Osc B → Osc A`), Ring/AM modulation, drag-and-drop `.wav` wavetable slicing, and an interactive **Harmonic Partial Bar Editor**.
+  * **`GRN` (Granular Synthesis):** Polyphonic cloud granular engine with factory sample picker, automatic YIN root-pitch detection, density/size/position/jitter/spray controls, and smooth Hann-windowed wrap handling.
+  * **`SMP` (Linear Sampler & Vinyl Scrub):** Direct sample playback with directional/scrubbed playhead (`Pos` dynamics, loop/one-shot/reverse), up to `200%` osc level, and dedicated **`SAMPLE`** tab featuring horizontal zoom, start/end trim handles, audible preview, **`+24 dB` slice gain**, and 1-click **Auto-Normalize**.
+* **Sub, Noise & True Stereo Unison:** Clean Sub oscillator (with Direct Out / Filter Bypass), Noise/Attack transient layer, and 1–8 voice stereo unison per oscillator (`Detune`, `Spread`, `Blend`, `Phase Random`).
+* **Per-Voice Modulation & Wave Sequencer:** 3 per-voice Envelopes (`Amp` + 2 curved Mod Envs), 2 per-voice LFOs (`Retrig`/`Free`, tempo-sync, S&H), Compact Mod Matrix (Velocity, Keytrack, Mod Wheel, Aftertouch, Envs, LFOs, 4 Named Macros), **2D Morph Pad** (automatable `X`/`Y`), and a **Wave Sequencer** supporting both discrete bars and **Breakpoint Spline (MSEG) Curve** mode.
+* **Expressive Filter & Microtuning:** Multimode ZDF filter (`LP12/24`, `BP`, `HP`, `Notch`) plus `Comb +/-` and `Vowel Formant`, pre/post Drive (`Soft`, `Tube`, `Fold`), Mono/Legato/Glide + configurable Pitch Bend Range, and built-in + **Scala `.scl` Microtuning**.
+* **66 Factory Presets:** Covers Contemporary DnB / Psytrance / Dubstep, Reimagined Classics, Cory Henry B3/Lingus & Jacob Collier Djesse harmonies, Jordan Rudess high-gain solo leads (`51–54`), Aphex Twin (`55–60`, with `LoFiColor` & Syro `.scl`), Granular (`43–50`), and Linear Sampler / Vinyl Scrub (`61–66`).
+
+### `MultiSampler` — Native SFZ & Low-Latency Acoustic E-Drum Instrument
+![MultiSampler DrumKit](images/multisampler-drumkit.png)
+* **SFZ Engine:** Loads open-licensed studio SFZ libraries (Velocity Layers, Round-Robin groups, choke/exclusive groups, FLAC/WAV streaming) — install starter libraries like **AVL Drumkits** and **jRhodes** in 1 click from the **Content Manager**.
+* **Interactive Zone Map Editor & SFZ Export:** Inspect, edit key/velocity ranges, audition zones, and export custom `.sfz` instruments directly from the Qt 6 UI.
+* **Plug-and-Play E-Drum Mode:** Hardened low-latency MIDI path for connecting electronic drum kits directly.
 
 ### `DrumRack` — 16-Pad Multi-Sample Drum Machine
 * **Architecture:** `IsSingleStreamed` 32-voice polyphonic sampler with lock-free trigger queue, wait-free sample buffer swapping, and cubic Hermite pitch resampling.
@@ -37,14 +54,14 @@ OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments
 
 ### Other Built-in Instruments
 * **`AudioFileProcessor`** — Single-sample chromatic sampler with loop points, start/end trim, and reverse.
-* **`SlicerT`** — Spectral-flux transient loop slicer mapped chromatically across keys with tempo sync and cosine fade-out.
+* **`SlicerT`** — Spectral-flux transient loop slicer mapped chromatically across keys with tempo sync, cosine fade-out, deep horizontal zoom, panning, and interactive minimap for long songs/loops.
 * **`TripleOscillator`** — Classic 3-oscillator subtractive/FM/PM/AM synthesizer.
 * **`Kicker`** — Pitch-envelope percussive kick & sub-bass synthesizer.
 * **`Sf2Player`** — SoundFont2 (`.sf2` / `.sf3`) player powered by FluidSynth.
 * **`Lb302`** — Monophonic acid bassline synthesizer with slide, accent, and 2-pole/3-pole resonant filter.
 * **`Monstro`** — 3-oscillator modular synthesizer with modulation matrix.
-* **`ClapInstrument`** — Native CLAP instrument host with sample-accurate automation, polyphonic note expressions, automatic CLAP/MIDI note dialect handling, non-destructive **`CLAP_EVENT_PARAM_MOD`** modulation forwarding (+ auto-map from native plugin GUIs in Mod Mapping Mode), and a built-in searchable preset selector (`CLAP_PRESET_DISCOVERY` + `CLAP_EXT_PRESET_LOAD` + universal `.clapstate` user presets).
-* **`Vst3Instrument`** *(Linux)* — Native Linux VST3 instrument host with crash-isolated plugin scanning (`openloops-vst3-scanner`), `IMidiMapping` CC/pitch-bend support, sample-accurate automation & live Touch/Latch recording, embedded X11 / floating XWayland native `IPlugView` GUI hosting (`Steinberg::Linux::IRunLoop`), fallback parameter knob grid, and searchable `Vst3PresetBar` (factory `IUnitInfo` programs + `.vstpreset` files).
+* **`ClapInstrument`** — Native CLAP instrument host with sample-accurate automation, O(active) parameter sync, polyphonic note expressions, non-destructive **`CLAP_EVENT_PARAM_MOD`** modulation forwarding, FTZ/DAZ denormal protection, and a built-in searchable preset selector (`CLAP_PRESET_DISCOVERY` + `CLAP_EXT_PRESET_LOAD` + `.clapstate`).
+* **`Vst3Instrument`** *(Linux)* — Native Linux VST3 instrument host with crash-isolated plugin scanning (`openloops-vst3-scanner`), non-blocking RT event/param queues, FTZ/DAZ denormal protection, `IMidiMapping` CC/pitch-bend support, embedded X11 / floating XWayland native `IPlugView` GUI hosting, and searchable `Vst3PresetBar`.
 
 ---
 
@@ -144,13 +161,14 @@ OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments
 
 ## Time, Space & Modulation
 
-### `Delay` — Stereo / Ping-Pong Modulated Delay *(Upgraded)*
-* **Core Controls:** Tempo-syncable **Delay Time** (`0.01–5.0 s`), **Feedback** (`0–100%`), interactive X/Y pad, **LFO Rate** & **LFO Amount** (now with smooth fractional linear interpolation), and **Out Gain** fader.
-* **New Controls (bottom strip, transparent defaults for existing projects):**
-  * **PING-PONG** (`Off`/`On`): Mono-summed cross-feedback bouncing cleanly `L → R → L → R`.
-  * **HP** (`20–2000 Hz`, default `20 Hz`): Feedback high-pass damping to keep repeats from muddying the low end.
-  * **LP** (`500–20000 Hz`, default `20000 Hz`): Feedback low-pass damping for warm dub/tape echoes.
-  * **DUCK** (`0–100%`, default `0%`): Dry-triggered input ducking that automatically dips wet echoes while a vocal or lead is playing.
+### `Vocoder` — 32-Band Spectral Vocoder & Harmonizer
+![Vocoder UI](images/vocoder-ui.png)
+* **Carrier & Modulator Routing:** Use the built-in **Internal Carrier Synth** (polyphonic saw/pulse/noise + one-click **Maj9 / Min9** jazz chord voicings) or send any external synth/instrument via **Aux 3/4** sidechain routing (`Track → Aux 3/4`) to vocode vocals, drums, or guitars.
+* **Controls:** Selectable band bank (16/32 bands), **Formant Shift**, **Attack / Release**, **Unvoiced Sibilance**, **Dry/Wet**, live YIN pitch-tracking readout, and real-time spectral band visualizer.
+
+### `Delay` — Modernized Studio Stereo / Dual L/R / Ping-Pong Delay
+* **Sync & Timing:** Tempo-syncable **Delay Time** with **Straight, Dotted, and Triplet** divisions, independent **Dual L/R** timing, **Ping-Pong** cross-feedback, and an interactive dark Qt 6 **Tap Visualizer**.
+* **Character & Shaping:** Selectable **Digital / Tape / BBD** character modes, calibrated stereo LFO modulation, **HP** (`20–2000 Hz`) & **LP** (`500–20000 Hz`) feedback damping, **Ducking** (`0–100%`), and **12 Studio Presets**.
 
 ### `ReverbSC` — Multi-Mode Studio Reverb *(Sean Costello FDN + Airwindows MIT)*
 * **4 Selectable Reverb Engines** (all sharing Pre-Delay, DC Block, Low-Cut HPF, Stereo Width, and Input Ducking; defaults to `Classic FDN` for 100% backward compatibility):
@@ -176,6 +194,11 @@ OpenLoops Studio ships with **37 lean, curated built-in plugins** (9 Instruments
 ---
 
 ## Stereo, Rhythm & Control
+
+### `StereoStage` — Flagship 4-Band LR4 Imager, Stereoizer & 2D Stage Panner
+![StereoStage UI](images/stereostage-ui.png)
+* **4-Band Linkwitz-Riley (LR4) Multiband Imager:** Independently widen or narrow Sub/Low, Low-Mid, High-Mid, and Air bands with zero crossover phase ripple.
+* **Modern Stereoizer & 2D Stage Panner:** Mono-compatible decorrelation widener plus an interactive **2D Stage Panner** (Left/Right + Front/Depth positioning) with live vectorscope/correlation readout.
 
 ### `StereoUtility` — Gain Staging, Mono-Bass & Correlation Utility
 * Essential mix-prep utility for every channel or master bus.

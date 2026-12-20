@@ -343,3 +343,51 @@ OpenLoops Studio bundles **`openloops-chiptune.clap`** (`123 KB`, zero external 
   * **OpenLoops Sfxr** (DrPetter retro game SFX — all 7 classic presets)
 * **Upgraded Generic CLAP UI:** Any headless CLAP plugin automatically renders module-grouped section cards, **checkboxes** for boolean switches, **dropdown selectors** for stepped enums, and **rotary knobs**, alongside the searchable **`Presets ▾`** bar and 1-click **`Automate`** button.
 
+---
+
+## Unified Live-Coding: Per-Row `</>` Pattern Editor, `Live Pattern` MIDI FX & `Capture </>`
+OpenLoops Studio unifies text-based mini-notation across the **Pattern Editor**, the stackable **`Live Pattern` MIDI FX**, and **Project Scripts**:
+
+![Pattern Editor Per-Row Live-Code](images/pattern-livecode.png)
+
+### 1. Per-Row `</>` Live-Code in the Pattern Editor
+* Click **`</>`** on any individual row (or the toolbar **`</>`** button for all rows) to switch between classic Step Grid and inline **Live-Code** mode — you can freely mix `</>` rows and Step Grid rows in the same pattern.
+* **Smart Instrument Defaults:** `DrumRack` rows default to `Drums` mode with 3 parallel GM layers (`bd`, `sd`, `hh`), single-hit perc tracks default to `Hit A4` (`X x o`), and melodic synths default to `C Min·4`.
+* **Mini-Notation Syntax Cheat Sheet:**
+  * **Drum Mnemonics:** `bd` (36), `rim` (37), `sd` (38), `cp` (39), `lt`/`mt`/`ht` (41/45/48), `hh` (42), `oh` (46), `cr` (49), `rd` (51), `sh` (50), `zap` (51); single-hit dynamics `X` (130% accent), `x` (100%), `o` (58% ghost).
+  * **Parallel Layers:** `bd ~ sd ~ | hh*8 | ~ ~ ~ <~ oh>`
+  * **Subdivision, Alternation, Chords & Euclid:** `[2 4]` subdivide, `<7 5>` alternate per pass, `(0,2,4)` chord, `0(3,8)` Euclidean rhythm, `~` rest, `_` tie, `*N` repeat.
+  * **Generative & Octave Operators:** `hh?` (50% probability), `sd?0.25` (25% probability), `<0 2 4 7>/2` or `[0 2 4 7]/2` (slow across `N` cycles), `0'` / `0^` (+1 octave), ``0` `` (-1 octave).
+* **Phase-Locked `Live` vs `Bar` Quantized Hot-Swap:**
+  * **`Live` mode:** Every keystroke hot-swaps immediately while preserving `< >` alternation phase.
+  * **`Bar` mode:** Edits stay as an amber draft; press **`Enter` / `Ctrl+Enter`** to queue lock-free for bar 1 of the next measure (**`⏳Bar`** amber pill, flashing cyan on bar promotion; **`Esc`** cancels).
+  * **Live Pass Badge:** Playing multi-pass `< >` / `/N` rows display `P2/4` directly on the row pill.
+* **Keyboard Shortcuts (inside any `</>` row):** `Ctrl+Space` Play/Pause Pattern · `Ctrl+M` Mute/Unmute row · `Ctrl+Shift+M` Hush/Unmute all rows · `Up`/`Down` Jump between `</>` rows · `Enter`/`Ctrl+Enter` Eval/Queue · `Esc` Revert/Blur.
+* **Live-Code Companion Drawer (`Graph` button):** Edit `Dur`, `Oct`, `Vel`, `Gate`, `Swing`, view live syntax diagnostics, or click **Bake to Notes** to convert any `</>` row into editable Piano Roll MIDI (100% Undoable).
+
+### 2. One-Click `Capture </>` Snapshots in Project Scripts
+![Project Scripts Capture](images/scripts-panel-capture.png)
+* In the **Project Scripts** panel (`PATTERNS` strip, right next to `+ Pat`), click **`Capture </>`** to snapshot all active `</>` Live-Code rows and Step Grid rows in the current pattern into a new runnable Python script using `pat.code(...)` and `pat.set_steps(...)`.
+* Check **Pin Macro** to turn any captured scene into a 1-click button on the top `MACROS` bar, or start from the built-in **`Live-Code Rig (DrumRack + WaveForge)`** and **`Live-Code Breakbeat + Acid Mutation`** templates.
+
+---
+
+## Song Editor Python Trigger Tracks (`+ Py`)
+Schedule executable Python scripts directly on the Song Editor timeline as first-class tracks & clips:
+
+![Song Editor Python Trigger Track](images/python-trigger-track.png)
+
+* **Add a Track:** Click **`+ Py`** on the Song Editor toolbar (or `ol.script_track("Live Arrangement")` from Python).
+* **Place & Edit Trigger Clips:** Click any empty bar (or **`+ Trig`** on the track header) to place a trigger clip; double-click to link any saved **Project Script** (including `Capture </>` snapshots) *or* write **Inline Python Code**.
+* **Recurring Mutation Blocks & Lookahead:** Stretch a clip across multiple bars (e.g. Bars 2–8) and set **Repeat: `Every 2 bars`** (`↻2b` amber badge) to run generative mutations automatically while inside the block. Enable **1-beat lookahead** (default ON) so `queue=True` / `queue_pattern` swaps finish before the downbeat and promote sample-accurately on Beat 1.
+* **Run On Demand & Safety:** Click the **`▶`** icon directly on any clip (or right-click → **▶ Run Trigger Now**) to execute immediately. All triggers respect the **Project Trust Gate**, never fire while scrubbing, persist in `.olp`/`.mmpz`, and support full **Ctrl+Z Undo/Redo**.
+
+---
+
+## `WaveForge` Sound Design & `SAMPLE` Editor Workflow
+![WaveForge Sample Editor](images/waveforge-sample-editor.png)
+* Switch **OSC A** or **OSC B** between **`WT`** (Wavetable), **`GRN`** (Granular), and **`SMP`** (Linear Sampler / Vinyl Scrub).
+* Open the **`SAMPLE`** tab to zoom deeply into long audio files, drag start/end trim handles, audition the slice, boost quiet material with **`+24 dB` slice gain** or **Auto-Normalize**, and drive playback position dynamically via envelopes, LFOs, or the **Wave Sequencer** (toggleable between discrete bars and **Breakpoint Spline MSEG Curve** mode).
+* Map up to **4 Named Macros** in the Mod Matrix for expressive live performance, and load custom **Scala `.scl`** tuning files directly from the tuning bar.
+
+
