@@ -253,7 +253,10 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	, m_oscABlend(0.75f, 0.0f, 1.0f, 0.005f, this, tr("OSC A Unison Blend"))
 	, m_oscAPhaseRand(0.85f, 0.0f, 1.0f, 0.005f, this, tr("OSC A Phase Rand"))
 	, m_oscABypassFilter(false, this, tr("OSC A Bypass Filter"))
-	, m_oscALevel(0.85f, 0.0f, 1.0f, 0.005f, this, tr("OSC A Level"))
+	, m_oscALevel(0.85f, 0.0f, 2.0f, 0.005f, this, tr("OSC A Level"))
+	, m_oscASampleStart(0.0f, 0.0f, 0.99f, 0.001f, this, tr("OSC A Sample Start"))
+	, m_oscASampleEnd(1.0f, 0.01f, 1.0f, 0.001f, this, tr("OSC A Sample End"))
+	, m_oscASampleGainDb(0.0f, -18.0f, 24.0f, 0.1f, this, tr("OSC A Sample Gain"))
 	, m_oscBEngine(0, 0, 2, this, tr("OSC B Engine"))
 	, m_oscBGranMode(0, 0, 5, this, tr("OSC B Granular Mode"))
 	, m_oscBSamplerMode(0, 0, 4, this, tr("OSC B Sampler Mode"))
@@ -269,7 +272,10 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	, m_oscBBlend(0.75f, 0.0f, 1.0f, 0.005f, this, tr("OSC B Unison Blend"))
 	, m_oscBPhaseRand(0.85f, 0.0f, 1.0f, 0.005f, this, tr("OSC B Phase Rand"))
 	, m_oscBBypassFilter(false, this, tr("OSC B Bypass Filter"))
-	, m_oscBLevel(0.45f, 0.0f, 1.0f, 0.005f, this, tr("OSC B Level"))
+	, m_oscBLevel(0.45f, 0.0f, 2.0f, 0.005f, this, tr("OSC B Level"))
+	, m_oscBSampleStart(0.0f, 0.0f, 0.99f, 0.001f, this, tr("OSC B Sample Start"))
+	, m_oscBSampleEnd(1.0f, 0.01f, 1.0f, 0.001f, this, tr("OSC B Sample End"))
+	, m_oscBSampleGainDb(0.0f, -18.0f, 24.0f, 0.1f, this, tr("OSC B Sample Gain"))
 	, m_subLevel(0.20f, 0.0f, 1.0f, 0.005f, this, tr("Sub Level"))
 	, m_subOctave(-1, -2, -1, this, tr("Sub Octave"))
 	, m_subBypassFilter(false, this, tr("Sub Direct Out"))
@@ -353,6 +359,9 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	m_oscAPhaseRand.setObjectName(QStringLiteral("osc_a_phase_rand"));
 	m_oscABypassFilter.setObjectName(QStringLiteral("osc_a_bypass_flt"));
 	m_oscALevel.setObjectName(QStringLiteral("osc_a_level"));
+	m_oscASampleStart.setObjectName(QStringLiteral("osc_a_smp_start"));
+	m_oscASampleEnd.setObjectName(QStringLiteral("osc_a_smp_end"));
+	m_oscASampleGainDb.setObjectName(QStringLiteral("osc_a_smp_gain"));
 
 	m_oscBEngine.setObjectName(QStringLiteral("osc_b_engine"));
 	m_oscBGranMode.setObjectName(QStringLiteral("osc_b_gran_mode"));
@@ -370,6 +379,9 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	m_oscBPhaseRand.setObjectName(QStringLiteral("osc_b_phase_rand"));
 	m_oscBBypassFilter.setObjectName(QStringLiteral("osc_b_bypass_flt"));
 	m_oscBLevel.setObjectName(QStringLiteral("osc_b_level"));
+	m_oscBSampleStart.setObjectName(QStringLiteral("osc_b_smp_start"));
+	m_oscBSampleEnd.setObjectName(QStringLiteral("osc_b_smp_end"));
+	m_oscBSampleGainDb.setObjectName(QStringLiteral("osc_b_smp_gain"));
 
 	m_subLevel.setObjectName(QStringLiteral("sub_level"));
 	m_subOctave.setObjectName(QStringLiteral("sub_oct"));
@@ -487,6 +499,38 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	connect(&m_oscBBank, &IntModel::dataChanged, this, [this]() { refreshBankPointer(1); });
 	connect(&m_tuningMode, &IntModel::dataChanged, this, [this]() { refreshTuningTable(); });
 	connect(&m_tuningRoot, &IntModel::dataChanged, this, [this]() { refreshTuningTable(); });
+
+	connect(&m_oscASampleStart, &FloatModel::dataChanged, this, [this]() {
+		if (m_oscASampleStart.value() > m_oscASampleEnd.value() - 0.01f)
+		{
+			m_oscASampleEnd.setValue(std::clamp(m_oscASampleStart.value() + 0.01f, 0.01f, 1.0f));
+		}
+		emit wavetableChanged(0);
+	});
+	connect(&m_oscASampleEnd, &FloatModel::dataChanged, this, [this]() {
+		if (m_oscASampleEnd.value() < m_oscASampleStart.value() + 0.01f)
+		{
+			m_oscASampleStart.setValue(std::clamp(m_oscASampleEnd.value() - 0.01f, 0.0f, 0.99f));
+		}
+		emit wavetableChanged(0);
+	});
+	connect(&m_oscASampleGainDb, &FloatModel::dataChanged, this, [this]() { emit wavetableChanged(0); });
+
+	connect(&m_oscBSampleStart, &FloatModel::dataChanged, this, [this]() {
+		if (m_oscBSampleStart.value() > m_oscBSampleEnd.value() - 0.01f)
+		{
+			m_oscBSampleEnd.setValue(std::clamp(m_oscBSampleStart.value() + 0.01f, 0.01f, 1.0f));
+		}
+		emit wavetableChanged(1);
+	});
+	connect(&m_oscBSampleEnd, &FloatModel::dataChanged, this, [this]() {
+		if (m_oscBSampleEnd.value() < m_oscBSampleStart.value() + 0.01f)
+		{
+			m_oscBSampleStart.setValue(std::clamp(m_oscBSampleEnd.value() - 0.01f, 0.0f, 0.99f));
+		}
+		emit wavetableChanged(1);
+	});
+	connect(&m_oscBSampleGainDb, &FloatModel::dataChanged, this, [this]() { emit wavetableChanged(1); });
 
 	for (size_t i = 0; i < kQueueCap; ++i)
 	{
@@ -855,6 +899,10 @@ void WaveForgeInstrument::publishGranularSample(
 	int oscSlot, std::shared_ptr<WaveForgeGranularSample> sample, const QString& label, const QString& storedPath)
 {
 	if (!sample) { return; }
+	if (m_dsp.isPreviewPlaying() && m_dsp.previewOscSlot() == oscSlot)
+	{
+		m_dsp.stopPreview();
+	}
 	const WaveForgeGranularSample* rawPtr = sample.get();
 	std::shared_ptr<WaveForgeGranularSample> oldSample;
 	if (oscSlot == 0)
@@ -864,6 +912,9 @@ void WaveForgeInstrument::publishGranularSample(
 		m_granLabelA = label;
 		m_granPathA = storedPath;
 		m_activeGranularA.store(rawPtr, std::memory_order_release);
+		m_oscASampleStart.setValue(0.0f);
+		m_oscASampleEnd.setValue(1.0f);
+		m_oscASampleGainDb.setValue(0.0f);
 	}
 	else
 	{
@@ -872,6 +923,9 @@ void WaveForgeInstrument::publishGranularSample(
 		m_granLabelB = label;
 		m_granPathB = storedPath;
 		m_activeGranularB.store(rawPtr, std::memory_order_release);
+		m_oscBSampleStart.setValue(0.0f);
+		m_oscBSampleEnd.setValue(1.0f);
+		m_oscBSampleGainDb.setValue(0.0f);
 	}
 	if (oldSample)
 	{
@@ -977,6 +1031,91 @@ bool WaveForgeInstrument::loadRandomGranularSample(int oscSlot)
 void WaveForgeInstrument::resetGranularDefault(int oscSlot)
 {
 	publishGranularSample(oscSlot, defaultGranularSample(), QString(), QString());
+}
+
+float WaveForgeInstrument::computeSlicePeakDb(int oscSlot) const noexcept
+{
+	const WaveForgeGranularSample* s = activeGranular(oscSlot);
+	if (!s || s->frames.empty()) { return -96.0f; }
+	const size_t n = s->frames.size();
+	const float s0 = std::clamp((oscSlot == 0) ? m_oscASampleStart.value() : m_oscBSampleStart.value(), 0.0f, 0.995f);
+	const float e0 = std::clamp((oscSlot == 0) ? m_oscASampleEnd.value() : m_oscBSampleEnd.value(), s0 + 0.005f, 1.0f);
+	const size_t i0 = std::min<size_t>(n - 1, static_cast<size_t>(s0 * static_cast<float>(n - 1)));
+	const size_t i1 = std::min<size_t>(n - 1, std::max<size_t>(i0, static_cast<size_t>(e0 * static_cast<float>(n - 1))));
+	float pk = 0.0f;
+	for (size_t i = i0; i <= i1; ++i)
+	{
+		pk = std::max(pk, std::max(std::abs(s->frames[i][0]), std::abs(s->frames[i][1])));
+	}
+	const bool isSmp = ((oscSlot == 0) ? m_oscAEngine.value() : m_oscBEngine.value())
+		== static_cast<int>(WaveForgeOscEngine::Sampler);
+	if (isSmp && std::isfinite(s->samplerGain) && s->samplerGain > 0.0f)
+	{
+		pk *= std::clamp(s->samplerGain, 0.1f, 6.0f);
+	}
+	const float gainDb = (oscSlot == 0) ? m_oscASampleGainDb.value() : m_oscBSampleGainDb.value();
+	if (pk <= 1e-6f) { return -96.0f; }
+	return std::clamp(20.0f * std::log10(pk) + gainDb, -96.0f, 24.0f);
+}
+
+float WaveForgeInstrument::autoGainSampleSlice(int oscSlot)
+{
+	const WaveForgeGranularSample* s = activeGranular(oscSlot);
+	if (!s || s->frames.empty()) { return 0.0f; }
+	const size_t n = s->frames.size();
+	const float s0 = std::clamp((oscSlot == 0) ? m_oscASampleStart.value() : m_oscBSampleStart.value(), 0.0f, 0.995f);
+	const float e0 = std::clamp((oscSlot == 0) ? m_oscASampleEnd.value() : m_oscBSampleEnd.value(), s0 + 0.005f, 1.0f);
+	const size_t i0 = std::min<size_t>(n - 1, static_cast<size_t>(s0 * static_cast<float>(n - 1)));
+	const size_t i1 = std::min<size_t>(n - 1, std::max<size_t>(i0, static_cast<size_t>(e0 * static_cast<float>(n - 1))));
+	float pk = 0.0f;
+	for (size_t i = i0; i <= i1; ++i)
+	{
+		pk = std::max(pk, std::max(std::abs(s->frames[i][0]), std::abs(s->frames[i][1])));
+	}
+	const bool isSmp = ((oscSlot == 0) ? m_oscAEngine.value() : m_oscBEngine.value())
+		== static_cast<int>(WaveForgeOscEngine::Sampler);
+	if (isSmp && std::isfinite(s->samplerGain) && s->samplerGain > 0.0f)
+	{
+		pk *= std::clamp(s->samplerGain, 0.1f, 6.0f);
+	}
+	if (pk <= 1e-5f) { return 0.0f; }
+	const float targetDb = std::clamp(20.0f * std::log10(0.89f / pk), -18.0f, 24.0f);
+	const float roundedDb = std::round(targetDb * 10.0f) * 0.1f;
+	if (oscSlot == 0) { m_oscASampleGainDb.setValue(roundedDb); }
+	else { m_oscBSampleGainDb.setValue(roundedDb); }
+	return roundedDb;
+}
+
+void WaveForgeInstrument::resetSampleTrim(int oscSlot)
+{
+	if (oscSlot == 0)
+	{
+		m_oscASampleStart.setValue(0.0f);
+		m_oscASampleEnd.setValue(1.0f);
+	}
+	else
+	{
+		m_oscBSampleStart.setValue(0.0f);
+		m_oscBSampleEnd.setValue(1.0f);
+	}
+}
+
+void WaveForgeInstrument::toggleSamplePreview(int oscSlot, bool loop)
+{
+	const int slot = std::clamp(oscSlot, 0, 1);
+	if (m_dsp.isPreviewPlaying() && m_dsp.previewOscSlot() == slot)
+	{
+		m_dsp.stopPreview();
+	}
+	else
+	{
+		m_dsp.startPreview(slot, loop);
+	}
+}
+
+void WaveForgeInstrument::stopSamplePreview()
+{
+	m_dsp.stopPreview();
 }
 
 bool WaveForgeInstrument::loadTransientFile(const QString& filePath)
@@ -1479,8 +1618,8 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 		m_eventReadPos.store(pos, std::memory_order_relaxed);
 	}
 
-	// Fast zero-CPU idle path when no voices are ringing and no events arrived this period
-	if (count == 0 && m_dsp.activeVoices() == 0)
+	// Fast zero-CPU idle path when no voices are ringing, no preview is playing, and no events arrived this period
+	if (count == 0 && m_dsp.activeVoices() == 0 && !m_dsp.hasPendingOrActivePreview())
 	{
 		WaveForgeDsp::Params idleP;
 		idleP.oscAEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscAEngine.value(), 0, 2));
@@ -1546,6 +1685,9 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	p.oscAPhaseRand = m_oscAPhaseRand.value();
 	p.oscABypassFilter = m_oscABypassFilter.value();
 	p.oscALevel = m_oscALevel.value();
+	p.oscASampleStart = m_oscASampleStart.value();
+	p.oscASampleEnd = m_oscASampleEnd.value();
+	p.oscASampleGainDb = m_oscASampleGainDb.value();
 
 	p.oscBEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscBEngine.value(), 0, 2));
 	p.oscBGranMode = static_cast<WaveForgeGranularMode>(std::clamp(m_oscBGranMode.value(), 0, 5));
@@ -1564,6 +1706,9 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	p.oscBPhaseRand = m_oscBPhaseRand.value();
 	p.oscBBypassFilter = m_oscBBypassFilter.value();
 	p.oscBLevel = m_oscBLevel.value();
+	p.oscBSampleStart = m_oscBSampleStart.value();
+	p.oscBSampleEnd = m_oscBSampleEnd.value();
+	p.oscBSampleGainDb = m_oscBSampleGainDb.value();
 
 	p.subLevel = m_subLevel.value();
 	p.subOctave = m_subOctave.value();
@@ -1797,6 +1942,9 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 	m_oscAPhaseRand.saveSettings(doc, el, "osc_a_phase_rand");
 	m_oscABypassFilter.saveSettings(doc, el, "osc_a_bypass_flt");
 	m_oscALevel.saveSettings(doc, el, "osc_a_level");
+	m_oscASampleStart.saveSettings(doc, el, "osc_a_smp_start");
+	m_oscASampleEnd.saveSettings(doc, el, "osc_a_smp_end");
+	m_oscASampleGainDb.saveSettings(doc, el, "osc_a_smp_gain");
 
 	m_oscBEngine.saveSettings(doc, el, "osc_b_engine");
 	m_oscBGranMode.saveSettings(doc, el, "osc_b_gran_mode");
@@ -1814,6 +1962,9 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 	m_oscBPhaseRand.saveSettings(doc, el, "osc_b_phase_rand");
 	m_oscBBypassFilter.saveSettings(doc, el, "osc_b_bypass_flt");
 	m_oscBLevel.saveSettings(doc, el, "osc_b_level");
+	m_oscBSampleStart.saveSettings(doc, el, "osc_b_smp_start");
+	m_oscBSampleEnd.saveSettings(doc, el, "osc_b_smp_end");
+	m_oscBSampleGainDb.saveSettings(doc, el, "osc_b_smp_gain");
 
 	m_subLevel.saveSettings(doc, el, "sub_level");
 	m_subOctave.saveSettings(doc, el, "sub_oct");
@@ -2100,7 +2251,18 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 	if (!granPathB.isEmpty() && loadGranularFile(1, granPathB)) {}
 	else { resetGranularDefault(1); }
 
-	// Load engine modes AFTER loadGranularFile() so a saved Wavetable (0) mode is never overridden
+	// Load sample slice trim, sample gain & engine modes AFTER loadGranularFile() so saved values override fresh-load defaults
+	m_dsp.stopPreview();
+	m_oscASampleEnd.setValue(1.0f);
+	loadOpt(m_oscASampleStart, QStringLiteral("osc_a_smp_start"), 0.0f);
+	loadOpt(m_oscASampleEnd, QStringLiteral("osc_a_smp_end"), 1.0f);
+	loadOpt(m_oscASampleGainDb, QStringLiteral("osc_a_smp_gain"), 0.0f);
+
+	m_oscBSampleEnd.setValue(1.0f);
+	loadOpt(m_oscBSampleStart, QStringLiteral("osc_b_smp_start"), 0.0f);
+	loadOpt(m_oscBSampleEnd, QStringLiteral("osc_b_smp_end"), 1.0f);
+	loadOpt(m_oscBSampleGainDb, QStringLiteral("osc_b_smp_gain"), 0.0f);
+
 	loadOpt(m_oscAEngine, QStringLiteral("osc_a_engine"), 0);
 	loadOpt(m_oscBEngine, QStringLiteral("osc_b_engine"), 0);
 	emit wavetableChanged(0);

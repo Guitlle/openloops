@@ -127,6 +127,13 @@ public:
 	Q_INVOKABLE bool canRevertMutation() const { return !m_preMutateXml.isEmpty(); }
 	Q_INVOKABLE bool revertMutation();
 
+	// Sample Slice Trim, Auto-Normalize & Lock-Free Preview (GRN & SMP)
+	Q_INVOKABLE float autoGainSampleSlice(int oscSlot);
+	Q_INVOKABLE void resetSampleTrim(int oscSlot);
+	float computeSlicePeakDb(int oscSlot) const noexcept;
+	Q_INVOKABLE void toggleSamplePreview(int oscSlot, bool loop);
+	Q_INVOKABLE void stopSamplePreview();
+
 	// Direct DSP access for telemetry & tests
 	const WaveForgeDsp& dsp() const noexcept { return m_dsp; }
 	WaveForgeDsp& dsp() noexcept { return m_dsp; }
@@ -148,6 +155,9 @@ public:
 	FloatModel& oscAPhaseRandModel() { return m_oscAPhaseRand; }
 	BoolModel& oscABypassFilterModel() { return m_oscABypassFilter; }
 	FloatModel& oscALevelModel() { return m_oscALevel; }
+	FloatModel& oscASampleStartModel() { return m_oscASampleStart; }
+	FloatModel& oscASampleEndModel() { return m_oscASampleEnd; }
+	FloatModel& oscASampleGainDbModel() { return m_oscASampleGainDb; }
 
 	IntModel& oscBEngineModel() { return m_oscBEngine; }
 	IntModel& oscBGranModeModel() { return m_oscBGranMode; }
@@ -165,6 +175,9 @@ public:
 	FloatModel& oscBPhaseRandModel() { return m_oscBPhaseRand; }
 	BoolModel& oscBBypassFilterModel() { return m_oscBBypassFilter; }
 	FloatModel& oscBLevelModel() { return m_oscBLevel; }
+	FloatModel& oscBSampleStartModel() { return m_oscBSampleStart; }
+	FloatModel& oscBSampleEndModel() { return m_oscBSampleEnd; }
+	FloatModel& oscBSampleGainDbModel() { return m_oscBSampleGainDb; }
 
 	FloatModel& subLevelModel() { return m_subLevel; }
 	IntModel& subOctaveModel() { return m_subOctave; }
@@ -298,6 +311,9 @@ private:
 	FloatModel m_oscAPhaseRand;
 	BoolModel m_oscABypassFilter;
 	FloatModel m_oscALevel;
+	FloatModel m_oscASampleStart;
+	FloatModel m_oscASampleEnd;
+	FloatModel m_oscASampleGainDb;
 
 	// OSC B models
 	IntModel m_oscBEngine;
@@ -316,6 +332,9 @@ private:
 	FloatModel m_oscBPhaseRand;
 	BoolModel m_oscBBypassFilter;
 	FloatModel m_oscBLevel;
+	FloatModel m_oscBSampleStart;
+	FloatModel m_oscBSampleEnd;
+	FloatModel m_oscBSampleGainDb;
 
 	// Sub & Noise / Transient
 	FloatModel m_subLevel;

@@ -444,6 +444,14 @@ bool runWaveForgeRt(
 			p.oscAEngine = WaveForgeOscEngine::Wavetable;
 			p.oscAWarpMode = WaveForgeWarpMode::FmBtoA;
 		}
+		p.oscASampleStart = 0.18f;
+		p.oscASampleEnd = 0.76f;
+		p.oscASampleGainDb = 15.0f;
+		p.oscBSampleStart = 0.25f;
+		p.oscBSampleEnd = 0.85f;
+		p.oscBSampleGainDb = 9.0f;
+		if (block == 5) { dsp.startPreview(0, true); }
+		if (block == 9) { dsp.stopPreview(); }
 		p.oscAGranMode = static_cast<WaveForgeGranularMode>(block % 6);
 		p.oscBGranMode = static_cast<WaveForgeGranularMode>((block + 3) % 6);
 		p.oscASamplerMode = static_cast<WaveForgeSamplerMode>(block % 5);

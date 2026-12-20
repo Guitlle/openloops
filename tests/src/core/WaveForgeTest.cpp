@@ -3357,6 +3357,334 @@ private slots:
 			mf.write(QJsonDocument(manifest).toJson(QJsonDocument::Indented));
 		}
 	}
+
+	void sampleSliceTrimGainPreviewAndZoomUi()
+	{
+		auto bufFinite = [](const std::vector<SampleFrame>& b) {
+			for (const auto& f : b)
+			{
+				if (!std::isfinite(f[0]) || !std::isfinite(f[1])) { return false; }
+			}
+			return true;
+		};
+		auto bufPeak = [](const std::vector<SampleFrame>& b) {
+			float pk = 0.0f;
+			for (const auto& f : b)
+			{
+				pk = std::max(pk, std::max(std::abs(f[0]), std::abs(f[1])));
+			}
+			return pk;
+		};
+		auto bufRms = [](const std::vector<SampleFrame>& b) {
+			if (b.empty()) { return 0.0f; }
+			double acc = 0.0;
+			for (const auto& f : b)
+			{
+				acc += 0.5 * (static_cast<double>(f[0]) * f[0] + static_cast<double>(f[1]) * f[1]);
+			}
+			return static_cast<float>(std::sqrt(acc / static_cast<double>(b.size())));
+		};
+		auto saveXml = [](Instrument* inst) {
+			QDomDocument doc;
+			QDomElement parent = doc.createElement(QStringLiteral("root"));
+			doc.appendChild(parent);
+			return inst->saveState(doc, parent);
+		};
+		auto readAttr = [](const QDomElement& el, const QString& key) {
+			if (el.hasAttribute(key)) { return el.attribute(key); }
+			const QDomElement child = el.firstChildElement(key);
+			return child.isNull() ? QString() : child.attribute(QStringLiteral("value"));
+		};
+
+		// Build a 1.0s synthetic stereo sample:
+		// [0.00 .. 0.48] = pure silence (0.0f)
+		// [0.52 .. 1.00] = quiet 0.08f (-21.9 dBFS) 261.63 Hz harmonic tone
+		WaveForgeGranularSample splitSample;
+		splitSample.sampleRate = 44100.0;
+		splitSample.rootFreqHz = 261.6256f;
+		splitSample.samplerGain = 1.0f;
+		const size_t totalFrames = 44100;
+		splitSample.frames.assign(totalFrames, SampleFrame(0.0f, 0.0f));
+		for (size_t i = static_cast<size_t>(totalFrames * 0.52); i < totalFrames; ++i)
+		{
+			const double t = static_cast<double>(i) / 44100.0;
+			const float s = static_cast<float>(
+				0.062 * std::sin(2.0 * std::numbers::pi * 261.6256 * t)
+				+ 0.018 * std::sin(2.0 * std::numbers::pi * 523.2512 * t));
+			splitSample.frames[i] = SampleFrame(s, s * 0.95f);
+		}
+		splitSample.rebuildOverview();
+
+		// 1. Granular slice isolation: even with 100% SPRAY, trimming to [0.05 .. 0.42] stays 100% inside the silent half!
+		{
+			WaveForgeDsp dsp;
+			WaveForgeDsp::Params p;
+			p.oscAEngine = WaveForgeOscEngine::Granular;
+			p.oscAGranMode = WaveForgeGranularMode::Smooth;
+			p.granularA = &splitSample;
+			p.oscAPos = 0.85f;
+			p.oscAWarpAmt = 0.40f;
+			p.oscAUnison = 6;
+			p.oscADetune = 1.0f; // Max 100% spray!
+			p.oscALevel = 1.0f;
+			p.oscBLevel = 0.0f;
+			p.subLevel = 0.0f;
+			p.noiseLevel = 0.0f;
+			p.oscABypassFilter = true;
+			p.oscASampleStart = 0.05f;
+			p.oscASampleEnd = 0.42f;
+			p.oscASampleGainDb = 0.0f;
+
+			dsp.noteOn(101u, 261.6256f, 1.0f, 0.0f);
+			std::vector<SampleFrame> buf(8192);
+			dsp.render(buf.data(), static_cast<int>(buf.size()), 44100.0, 120.0, p);
+			QVERIFY(bufFinite(buf));
+			QVERIFY2(bufPeak(buf) < 1e-5f, "Granular grains leaked outside trimmed [0.05..0.42] slice!");
+		}
+
+		// 2. Granular slice on quiet tone [0.58 .. 0.95] + +18 dB Sample Gain & 1.5x Osc Level boost
+		{
+			auto runGran = [&](float sampleGainDb, float oscLevel) -> float {
+				WaveForgeDsp dsp;
+				WaveForgeDsp::Params p;
+				p.oscAEngine = WaveForgeOscEngine::Granular;
+				p.oscAGranMode = WaveForgeGranularMode::Smooth;
+				p.granularA = &splitSample;
+				p.oscAPos = 0.50f;
+				p.oscAWarpAmt = 0.45f;
+				p.oscAUnison = 6;
+				p.oscADetune = 0.35f;
+				p.oscALevel = oscLevel;
+				p.oscBLevel = 0.0f;
+				p.subLevel = 0.0f;
+				p.noiseLevel = 0.0f;
+				p.oscABypassFilter = true;
+				p.oscASampleStart = 0.58f;
+				p.oscASampleEnd = 0.95f;
+				p.oscASampleGainDb = sampleGainDb;
+				p.ampAttackSec = 0.002f;
+				p.ampSustain = 1.0f;
+
+				dsp.noteOn(102u, 261.6256f, 1.0f, 0.0f);
+				std::vector<SampleFrame> buf(8192);
+				dsp.render(buf.data(), static_cast<int>(buf.size()), 44100.0, 120.0, p);
+				if (!bufFinite(buf)) { return -1.0f; }
+				return bufRms(buf);
+			};
+			const float quietGranRms = runGran(0.0f, 1.0f);
+			const float boostedGranRms = runGran(18.0f, 1.5f);
+			QVERIFY(quietGranRms > 0.001f);
+			QVERIFY2(boostedGranRms > quietGranRms * 8.0f,
+				qPrintable(QStringLiteral("Expected >8x boost, got %1 vs %2").arg(boostedGranRms).arg(quietGranRms)));
+		}
+
+		// 3. Sampler (SMP) slice isolation across Loop, PingPong, OneShot, and Scrub
+		for (auto sMode : {WaveForgeSamplerMode::OneShot, WaveForgeSamplerMode::Loop, WaveForgeSamplerMode::PingPong, WaveForgeSamplerMode::Scrub})
+		{
+			WaveForgeDsp dspSilent;
+			WaveForgeDsp::Params p;
+			p.oscAEngine = WaveForgeOscEngine::Sampler;
+			p.oscASamplerMode = sMode;
+			p.granularA = &splitSample;
+			p.oscAPos = (sMode == WaveForgeSamplerMode::Scrub) ? 0.1f : 0.0f;
+			p.oscAWarpAmt = 1.0f;
+			p.oscALevel = 1.0f;
+			p.oscBLevel = 0.0f;
+			p.subLevel = 0.0f;
+			p.noiseLevel = 0.0f;
+			p.oscABypassFilter = true;
+			p.oscASampleStart = 0.04f;
+			p.oscASampleEnd = 0.44f;
+
+			dspSilent.noteOn(201u, 392.0f, 1.0f, 0.0f);
+			std::vector<SampleFrame> buf(4096);
+			if (sMode == WaveForgeSamplerMode::Scrub)
+			{
+				dspSilent.render(buf.data(), 2048, 44100.0, 120.0, p);
+				p.oscAPos = 0.9f;
+				dspSilent.render(buf.data() + 2048, 2048, 44100.0, 120.0, p);
+			}
+			else
+			{
+				dspSilent.render(buf.data(), static_cast<int>(buf.size()), 44100.0, 120.0, p);
+			}
+			QVERIFY(bufFinite(buf));
+			QVERIFY2(bufPeak(buf) < 1e-5f, "Sampler mode leaked outside trimmed [0.04..0.44] slice!");
+
+			// Now trim to the sounding half [0.58 .. 0.95] with +16 dB gain
+			WaveForgeDsp dspTone;
+			p.oscASampleStart = 0.58f;
+			p.oscASampleEnd = 0.95f;
+			p.oscASampleGainDb = 16.0f;
+			p.oscAPos = 0.1f;
+			dspTone.noteOn(202u, 261.6256f, 1.0f, 0.0f);
+			if (sMode == WaveForgeSamplerMode::Scrub)
+			{
+				dspTone.render(buf.data(), 2048, 44100.0, 120.0, p);
+				p.oscAPos = 0.85f;
+				dspTone.render(buf.data() + 2048, 2048, 44100.0, 120.0, p);
+			}
+			else
+			{
+				dspTone.render(buf.data(), static_cast<int>(buf.size()), 44100.0, 120.0, p);
+			}
+			QVERIFY(bufFinite(buf));
+			QVERIFY(bufRms(buf) > 0.015f);
+		}
+
+		// 4. Lock-free RT Slice Preview (with 0 active MIDI voices!)
+		{
+			WaveForgeDsp dsp;
+			WaveForgeDsp::Params p;
+			p.oscAEngine = WaveForgeOscEngine::Granular;
+			p.granularA = &splitSample;
+			p.oscASampleStart = 0.60f;
+			p.oscASampleEnd = 0.72f; // 0.12s = 5292 frames
+			p.oscASampleGainDb = 18.0f;
+
+			dsp.startPreview(0, false);
+			QVERIFY(dsp.hasPendingOrActivePreview());
+
+			std::vector<SampleFrame> block1(2048);
+			dsp.render(block1.data(), 2048, 44100.0, 120.0, p);
+			QVERIFY(bufFinite(block1));
+			QVERIFY(bufRms(block1) > 0.015f);
+			QVERIFY(dsp.isPreviewPlaying());
+			QVERIFY(dsp.visPreviewPos() >= 0.60f && dsp.visPreviewPos() <= 0.73f);
+
+			// Render past end of 0.12s slice and verify one-shot preview stops automatically
+			std::vector<SampleFrame> block2(6000);
+			dsp.render(block2.data(), 6000, 44100.0, 120.0, p);
+			QVERIFY(bufFinite(block2));
+			QVERIFY(!dsp.isPreviewPlaying());
+			QVERIFY(dsp.visPreviewPos() < 0.0f);
+		}
+
+		// 5. Plugin models, autoGainSampleSlice, XML round-trip, and Zoomable SAMPLE UI tab
+		{
+			auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
+			QVERIFY(track != nullptr);
+			Instrument* inst = track->loadInstrument(QStringLiteral("waveforge"));
+			QVERIFY(inst != nullptr);
+
+			auto* lvlA = inst->findChild<FloatModel*>(QStringLiteral("osc_a_level"));
+			auto* lvlB = inst->findChild<FloatModel*>(QStringLiteral("osc_b_level"));
+			auto* startA = inst->findChild<FloatModel*>(QStringLiteral("osc_a_smp_start"));
+			auto* endA = inst->findChild<FloatModel*>(QStringLiteral("osc_a_smp_end"));
+			auto* gainA = inst->findChild<FloatModel*>(QStringLiteral("osc_a_smp_gain"));
+			auto* startB = inst->findChild<FloatModel*>(QStringLiteral("osc_b_smp_start"));
+			auto* endB = inst->findChild<FloatModel*>(QStringLiteral("osc_b_smp_end"));
+			auto* gainB = inst->findChild<FloatModel*>(QStringLiteral("osc_b_smp_gain"));
+			auto* engA = inst->findChild<IntModel*>(QStringLiteral("osc_a_engine"));
+			auto* engB = inst->findChild<IntModel*>(QStringLiteral("osc_b_engine"));
+			QVERIFY(lvlA && lvlB && startA && endA && gainA && startB && endB && gainB && engA && engB);
+			QCOMPARE(lvlA->maxValue(), 2.0f);
+			QCOMPARE(lvlB->maxValue(), 2.0f);
+
+			bool loadOk = false;
+			QVERIFY(QMetaObject::invokeMethod(inst, "loadGranularFile",
+				Q_RETURN_ARG(bool, loadOk), Q_ARG(int, 0),
+				Q_ARG(QString, QStringLiteral("factorysample:instruments/cello01.ogg"))));
+			QVERIFY(loadOk);
+			engA->setValue(static_cast<int>(WaveForgeOscEngine::Granular));
+
+			QVERIFY(QMetaObject::invokeMethod(inst, "loadGranularFile",
+				Q_RETURN_ARG(bool, loadOk), Q_ARG(int, 1),
+				Q_ARG(QString, QStringLiteral("factorysample:beats/jungle01 - 168 BPM.ogg"))));
+			QVERIFY(loadOk);
+			engB->setValue(static_cast<int>(WaveForgeOscEngine::Sampler));
+
+			startA->setValue(0.18f);
+			endA->setValue(0.66f);
+			float autoDb = 0.0f;
+			QVERIFY(QMetaObject::invokeMethod(inst, "autoGainSampleSlice",
+				Q_RETURN_ARG(float, autoDb), Q_ARG(int, 0)));
+			QVERIFY(autoDb > 2.0f && autoDb <= 24.0f);
+			QVERIFY(std::abs(gainA->value() - autoDb) < 0.15f);
+
+			startB->setValue(0.25f);
+			endB->setValue(0.82f);
+			gainB->setValue(6.5f);
+
+			const QDomElement savedEl = saveXml(inst);
+			QVERIFY(std::abs(readAttr(savedEl, QStringLiteral("osc_a_smp_start")).toFloat() - 0.18f) < 1e-3f);
+			QVERIFY(std::abs(readAttr(savedEl, QStringLiteral("osc_a_smp_end")).toFloat() - 0.66f) < 1e-3f);
+			QVERIFY(std::abs(readAttr(savedEl, QStringLiteral("osc_b_smp_gain")).toFloat() - 6.5f) < 1e-2f);
+
+			// Reset and reload into a fresh track to verify persistence after loadGranularFile()
+			auto* track2 = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
+			Instrument* inst2 = track2->loadInstrument(QStringLiteral("waveforge"));
+			QVERIFY(inst2 != nullptr);
+			inst2->restoreState(savedEl);
+			QVERIFY(std::abs(inst2->findChild<FloatModel*>(QStringLiteral("osc_a_smp_start"))->value() - 0.18f) < 1e-3f);
+			QVERIFY(std::abs(inst2->findChild<FloatModel*>(QStringLiteral("osc_a_smp_end"))->value() - 0.66f) < 1e-3f);
+			QVERIFY(std::abs(inst2->findChild<FloatModel*>(QStringLiteral("osc_a_smp_gain"))->value() - autoDb) < 0.15f);
+			QVERIFY(std::abs(inst2->findChild<FloatModel*>(QStringLiteral("osc_b_smp_start"))->value() - 0.25f) < 1e-3f);
+			QVERIFY(std::abs(inst2->findChild<FloatModel*>(QStringLiteral("osc_b_smp_end"))->value() - 0.82f) < 1e-3f);
+			QVERIFY(std::abs(inst2->findChild<FloatModel*>(QStringLiteral("osc_b_smp_gain"))->value() - 6.5f) < 0.15f);
+			delete track2;
+
+			// Instantiate GUI, click SAMPLE tab & Fit button, trigger live grains + preview cursor, and grab screenshot
+			std::unique_ptr<gui::PluginView> view(inst->createView(nullptr));
+			QVERIFY(view != nullptr);
+			view->resize(view->sizeHint());
+			view->show();
+			QApplication::processEvents();
+
+			QPushButton* sampleTabBtn = nullptr;
+			for (auto* btn : view->findChildren<QPushButton*>())
+			{
+				if (btn->text() == QStringLiteral("SAMPLE"))
+				{
+					sampleTabBtn = btn;
+					break;
+				}
+			}
+			QVERIFY2(sampleTabBtn != nullptr, "SAMPLE tab button not found in WaveForgeView!");
+			sampleTabBtn->click();
+			QApplication::processEvents();
+			QVERIFY(sampleTabBtn->isChecked());
+
+			QPushButton* fitBtn = nullptr;
+			for (auto* btn : view->findChildren<QPushButton*>())
+			{
+				if (btn->isVisible() && btn->text() == QStringLiteral("Fit"))
+				{
+					fitBtn = btn;
+					break;
+				}
+			}
+			QVERIFY2(fitBtn != nullptr, "Fit zoom button not found on SAMPLE tab!");
+			fitBtn->click();
+			QApplication::processEvents();
+
+			// Render a live note + slice preview so grain dots & preview playhead are visible in the zoomed view
+			const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+			std::vector<SampleFrame> outBuf(static_cast<size_t>(fpp));
+			Note n1(TimePos(192), TimePos(0), 60, DefaultVolume, DefaultPanning);
+			auto* h1 = NotePlayHandleManager::acquire(track, 0, fpp * 40, n1);
+			inst->playNote(h1, outBuf.data());
+			QVERIFY(QMetaObject::invokeMethod(inst, "toggleSamplePreview", Q_ARG(int, 0), Q_ARG(bool, true)));
+			for (int b = 0; b < 12; ++b) { inst->play(outBuf.data()); }
+			for (auto* w : view->findChildren<QWidget*>()) { w->update(); }
+			QApplication::processEvents();
+
+			const QString shotPath = qEnvironmentVariable("WAVEFORGE_SAMPLE_UI_SCREENSHOT");
+			if (!shotPath.isEmpty())
+			{
+				const QPixmap pix = view->grab();
+				QVERIFY(!pix.isNull());
+				QVERIFY(pix.save(shotPath));
+			}
+
+			QVERIFY(QMetaObject::invokeMethod(inst, "stopSamplePreview"));
+			inst->deleteNotePluginData(h1);
+			NotePlayHandleManager::release(h1);
+
+			view.reset();
+			delete track;
+		}
+	}
 };
 
 QTEST_MAIN(WaveForgeTest)

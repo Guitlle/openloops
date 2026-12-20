@@ -18,6 +18,7 @@
 
 #include <QAction>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
 #include <QDropEvent>
@@ -184,11 +185,11 @@ void WaveForgeWaterfallWidget::refreshTooltip()
 	const auto eng = engineMode();
 	if (eng == WaveForgeOscEngine::Granular)
 	{
-		setToolTip(tr("Drag horizontally to scrub Granular Position · Drop any .wav/.flac/.ogg/.mp3 here to load sample"));
+		setToolTip(tr("Drag to scrub Granular Position (or [ / ] trim edges) · Double-click to Zoom & Preview in SAMPLE tab · Drop audio to load"));
 	}
 	else if (eng == WaveForgeOscEngine::Sampler)
 	{
-		setToolTip(tr("Drag horizontally to scrub Sampler Start / Tape Playhead · Drop any .wav/.flac/.ogg/.mp3 here to load sample"));
+		setToolTip(tr("Drag to scrub Sampler Position (or [ / ] trim edges) · Double-click to Zoom & Preview in SAMPLE tab · Drop audio to load"));
 	}
 	else
 	{
@@ -213,19 +214,36 @@ bool WaveForgeWaterfallWidget::isSampleEngine() const
 void WaveForgeWaterfallWidget::scrubPosition(const QPointF& pt)
 {
 	if (!m_inst) { return; }
-	float pos = 0.0f;
 	if (isSampleEngine())
 	{
 		const double w = std::max(1.0, static_cast<double>(width() - 12));
-		pos = std::clamp(static_cast<float>((pt.x() - 6.0) / w), 0.0f, 1.0f);
+		const float rawNorm = std::clamp(static_cast<float>((pt.x() - 6.0) / w), 0.0f, 1.0f);
+		auto& sModel = (m_oscSlot == 0) ? m_inst->oscASampleStartModel() : m_inst->oscBSampleStartModel();
+		auto& eModel = (m_oscSlot == 0) ? m_inst->oscASampleEndModel() : m_inst->oscBSampleEndModel();
+		if (m_dragKind == DragKind::TrimStart)
+		{
+			sModel.setValue(std::clamp(rawNorm, 0.0f, std::max(0.0f, eModel.value() - 0.01f)));
+		}
+		else if (m_dragKind == DragKind::TrimEnd)
+		{
+			eModel.setValue(std::clamp(rawNorm, std::min(1.0f, sModel.value() + 0.01f), 1.0f));
+		}
+		else
+		{
+			const float s0 = std::clamp(sModel.value(), 0.0f, 0.99f);
+			const float e0 = std::clamp(eModel.value(), s0 + 0.01f, 1.0f);
+			const float relPos = std::clamp((rawNorm - s0) / std::max(0.01f, e0 - s0), 0.0f, 1.0f);
+			if (m_oscSlot == 0) { m_inst->oscAPosModel().setValue(relPos); }
+			else { m_inst->oscBPosModel().setValue(relPos); }
+		}
 	}
 	else
 	{
 		const double h = std::max(1.0, static_cast<double>(height() - 12));
-		pos = std::clamp(static_cast<float>(1.0 - (pt.y() - 6.0) / h), 0.0f, 1.0f);
+		const float pos = std::clamp(static_cast<float>(1.0 - (pt.y() - 6.0) / h), 0.0f, 1.0f);
+		if (m_oscSlot == 0) { m_inst->oscAPosModel().setValue(pos); }
+		else { m_inst->oscBPosModel().setValue(pos); }
 	}
-	if (m_oscSlot == 0) { m_inst->oscAPosModel().setValue(pos); }
-	else { m_inst->oscBPosModel().setValue(pos); }
 	update();
 }
 
@@ -233,7 +251,25 @@ void WaveForgeWaterfallWidget::mousePressEvent(QMouseEvent* event)
 {
 	if (event->button() == Qt::LeftButton)
 	{
-		m_dragging = true;
+		m_dragKind = DragKind::Pos;
+		if (m_inst && isSampleEngine())
+		{
+			const double left = 6.0;
+			const double w = std::max(1.0, static_cast<double>(width() - 12));
+			const float s0 = (m_oscSlot == 0) ? m_inst->oscASampleStartModel().value() : m_inst->oscBSampleStartModel().value();
+			const float e0 = (m_oscSlot == 0) ? m_inst->oscASampleEndModel().value() : m_inst->oscBSampleEndModel().value();
+			const double sx = left + static_cast<double>(s0) * w;
+			const double ex = left + static_cast<double>(e0) * w;
+			const double px = event->position().x();
+			if ((s0 > 0.002f || event->modifiers().testFlag(Qt::ShiftModifier)) && std::abs(px - sx) <= 5.5)
+			{
+				m_dragKind = DragKind::TrimStart;
+			}
+			else if ((e0 < 0.998f || event->modifiers().testFlag(Qt::ShiftModifier)) && std::abs(px - ex) <= 5.5)
+			{
+				m_dragKind = DragKind::TrimEnd;
+			}
+		}
 		scrubPosition(event->position());
 		event->accept();
 		return;
@@ -241,9 +277,21 @@ void WaveForgeWaterfallWidget::mousePressEvent(QMouseEvent* event)
 	QWidget::mousePressEvent(event);
 }
 
+void WaveForgeWaterfallWidget::mouseDoubleClickEvent(QMouseEvent* event)
+{
+	if (event->button() == Qt::LeftButton && isSampleEngine())
+	{
+		m_dragKind = DragKind::None;
+		emit requestOpenSampleEditor(m_oscSlot);
+		event->accept();
+		return;
+	}
+	QWidget::mouseDoubleClickEvent(event);
+}
+
 void WaveForgeWaterfallWidget::mouseMoveEvent(QMouseEvent* event)
 {
-	if (m_dragging)
+	if (m_dragKind != DragKind::None)
 	{
 		scrubPosition(event->position());
 		event->accept();
@@ -254,8 +302,46 @@ void WaveForgeWaterfallWidget::mouseMoveEvent(QMouseEvent* event)
 
 void WaveForgeWaterfallWidget::mouseReleaseEvent(QMouseEvent* event)
 {
-	if (event->button() == Qt::LeftButton) { m_dragging = false; }
+	if (event->button() == Qt::LeftButton) { m_dragKind = DragKind::None; }
 	QWidget::mouseReleaseEvent(event);
+}
+
+void WaveForgeWaterfallWidget::contextMenuEvent(QContextMenuEvent* event)
+{
+	if (!m_inst || !isSampleEngine())
+	{
+		QWidget::contextMenuEvent(event);
+		return;
+	}
+	QMenu menu(this);
+	QAction* editAct = menu.addAction(tr("Zoom, Trim && Preview in SAMPLE Tab…"));
+	connect(editAct, &QAction::triggered, this, [this]() { emit requestOpenSampleEditor(m_oscSlot); });
+
+	const bool playingThis = m_inst->dsp().isPreviewPlaying() && m_inst->dsp().previewOscSlot() == m_oscSlot;
+	QAction* prevAct = menu.addAction(playingThis ? tr("Stop Slice Preview") : tr("Preview Selected Slice"));
+	connect(prevAct, &QAction::triggered, this, [this]() {
+		if (m_inst) { m_inst->toggleSamplePreview(m_oscSlot, false); }
+	});
+
+	QAction* normAct = menu.addAction(tr("Auto-Normalize Slice Gain (-1 dBFS)"));
+	connect(normAct, &QAction::triggered, this, [this]() {
+		if (m_inst) { m_inst->autoGainSampleSlice(m_oscSlot); }
+	});
+
+	QAction* rstTrimAct = menu.addAction(tr("Reset Trim to Full Sample (0% – 100%)"));
+	connect(rstTrimAct, &QAction::triggered, this, [this]() {
+		if (m_inst) { m_inst->resetSampleTrim(m_oscSlot); }
+	});
+
+	QAction* rstGainAct = menu.addAction(tr("Reset Sample Gain (0.0 dB)"));
+	connect(rstGainAct, &QAction::triggered, this, [this]() {
+		if (!m_inst) { return; }
+		if (m_oscSlot == 0) { m_inst->oscASampleGainDbModel().setValue(0.0f); }
+		else { m_inst->oscBSampleGainDbModel().setValue(0.0f); }
+	});
+
+	menu.exec(event->globalPos());
+	event->accept();
 }
 
 void WaveForgeWaterfallWidget::dragEnterEvent(QDragEnterEvent* event)
@@ -328,10 +414,17 @@ void WaveForgeWaterfallWidget::paintEvent(QPaintEvent*)
 		const float lenNorm = std::clamp((m_oscSlot == 0) ? m_inst->oscAWarpAmtModel().value() : m_inst->oscBWarpAmtModel().value(), 0.0f, 1.0f);
 		const int gMode = (m_oscSlot == 0) ? m_inst->oscAGranModeModel().value() : m_inst->oscBGranModeModel().value();
 		const int sMode = (m_oscSlot == 0) ? m_inst->oscASamplerModeModel().value() : m_inst->oscBSamplerModeModel().value();
+		const float trimS = std::clamp((m_oscSlot == 0) ? m_inst->oscASampleStartModel().value() : m_inst->oscBSampleStartModel().value(), 0.0f, 0.99f);
+		const float trimE = std::clamp((m_oscSlot == 0) ? m_inst->oscASampleEndModel().value() : m_inst->oscBSampleEndModel().value(), trimS + 0.01f, 1.0f);
+		const float trimSpan = std::max(0.01f, trimE - trimS);
+		const float smpGainDb = (m_oscSlot == 0) ? m_inst->oscASampleGainDbModel().value() : m_inst->oscBSampleGainDbModel().value();
+		const float gainVisMul = std::clamp(std::pow(10.0f, std::clamp(smpGainDb, -18.0f, 24.0f) * 0.05f), 0.25f, 3.0f);
 
 		const QRectF area = box.adjusted(6.0, 15.0, -6.0, -6.0);
 		const double midY = area.center().y();
 		const double halfH = std::max(6.0, area.height() * 0.46);
+		const double trimX0 = area.left() + static_cast<double>(trimS) * area.width();
+		const double trimX1 = area.left() + static_cast<double>(trimE) * area.width();
 
 		// Subtle horizontal center line & quarter guides
 		p.setPen(QPen(QColor(30, 41, 59, 175), 0.8));
@@ -345,24 +438,25 @@ void WaveForgeWaterfallWidget::paintEvent(QPaintEvent*)
 
 		if (isSmp)
 		{
-			// Active linear playback / scrub window highlight
-			double winStart01 = 0.0;
-			double winEnd01 = 1.0;
+			// Active linear playback / scrub window highlight (mapped inside [trimS .. trimE])
+			double winStart01 = static_cast<double>(trimS);
+			double winEnd01 = static_cast<double>(trimE);
 			if (sMode == static_cast<int>(WaveForgeSamplerMode::Scrub))
 			{
-				winStart01 = 0.0;
-				winEnd01 = std::max(0.05, static_cast<double>(lenNorm));
+				winStart01 = static_cast<double>(trimS);
+				winEnd01 = static_cast<double>(trimS) + static_cast<double>(trimSpan) * std::max(0.05, static_cast<double>(lenNorm));
 			}
 			else
 			{
 				const double durSec = (sample && sample->sampleRate > 1.0 && sample->frames.size() > 1)
-					? (static_cast<double>(sample->frames.size() - 1) / sample->sampleRate)
+					? (static_cast<double>(sample->frames.size() - 1) * static_cast<double>(trimSpan) / sample->sampleRate)
 					: 1.0;
-				const double minWin01 = std::min(1.0, 0.035 / std::max(0.035, durSec));
-				winStart01 = static_cast<double>(livePos) * std::max(0.0, 1.0 - minWin01);
-				const double rem01 = std::max(minWin01, 1.0 - winStart01);
-				const double effLen01 = minWin01 + static_cast<double>(lenNorm) * (rem01 - minWin01);
-				winEnd01 = std::min(1.0, winStart01 + effLen01);
+				const double minRel01 = std::min(1.0, 0.035 / std::max(0.035, durSec));
+				const double relStart = static_cast<double>(livePos) * std::max(0.0, 1.0 - minRel01);
+				const double relRem = std::max(minRel01, 1.0 - relStart);
+				const double relLen = minRel01 + static_cast<double>(lenNorm) * (relRem - minRel01);
+				winStart01 = static_cast<double>(trimS) + relStart * static_cast<double>(trimSpan);
+				winEnd01 = std::min(static_cast<double>(trimE), winStart01 + relLen * static_cast<double>(trimSpan));
 			}
 			const double wx0 = area.left() + winStart01 * area.width();
 			const double wx1 = area.left() + winEnd01 * area.width();
@@ -381,17 +475,17 @@ void WaveForgeWaterfallWidget::paintEvent(QPaintEvent*)
 		}
 		else if (gMode != static_cast<int>(WaveForgeGranularMode::Freeze) && detOrXfade > 0.01f)
 		{
-			// Translucent spray scatter zone around livePos (hidden in Freeze mode)
-			const double span = static_cast<double>(detOrXfade) * 0.18 * area.width();
-			const double cx = area.left() + static_cast<double>(livePos) * area.width();
-			const double leftX = std::max(area.left(), cx - span);
-			const double rightX = std::min(area.right(), cx + span);
+			// Translucent spray scatter zone around livePos clamped to [trimX0, trimX1]
+			const double span = static_cast<double>(detOrXfade) * 0.18 * (trimX1 - trimX0);
+			const double cx = trimX0 + static_cast<double>(livePos) * (trimX1 - trimX0);
+			const double leftX = std::max(trimX0, cx - span);
+			const double rightX = std::min(trimX1, cx + span);
 			QColor bandCol = m_accent;
 			bandCol.setAlpha(30);
 			p.fillRect(QRectF(leftX, area.top(), std::max(2.0, rightX - leftX), area.height()), bandCol);
 		}
 
-		// Symmetric peak waveform overview
+		// Symmetric peak waveform overview (scaled subtly by Sample Gain dB for visual feedback)
 		if (sample && !sample->frames.empty())
 		{
 			constexpr int kBins = WaveForgeGranularSample::kOverviewBins;
@@ -399,14 +493,16 @@ void WaveForgeWaterfallWidget::paintEvent(QPaintEvent*)
 			for (int i = 0; i < kBins; ++i)
 			{
 				const double x = area.left() + (static_cast<double>(i) / static_cast<double>(kBins - 1)) * area.width();
-				const double a = std::max(0.03, static_cast<double>(sample->peakOverview[static_cast<size_t>(i)])) * halfH;
+				const double rawA = static_cast<double>(sample->peakOverview[static_cast<size_t>(i)]) * static_cast<double>(gainVisMul);
+				const double a = std::clamp(rawA, 0.03, 1.0) * halfH;
 				if (i == 0) { wavePath.moveTo(x, midY - a); }
 				else { wavePath.lineTo(x, midY - a); }
 			}
 			for (int i = kBins - 1; i >= 0; --i)
 			{
 				const double x = area.left() + (static_cast<double>(i) / static_cast<double>(kBins - 1)) * area.width();
-				const double a = std::max(0.03, static_cast<double>(sample->peakOverview[static_cast<size_t>(i)])) * halfH;
+				const double rawA = static_cast<double>(sample->peakOverview[static_cast<size_t>(i)]) * static_cast<double>(gainVisMul);
+				const double a = std::clamp(rawA, 0.03, 1.0) * halfH;
 				wavePath.lineTo(x, midY + a);
 			}
 			wavePath.closeSubpath();
@@ -428,18 +524,38 @@ void WaveForgeWaterfallWidget::paintEvent(QPaintEvent*)
 			p.drawPath(wavePath);
 		}
 
-		// Base position subtle marker
-		const double baseX = area.left() + static_cast<double>(std::clamp(basePos, 0.0f, 1.0f)) * area.width();
+		// Dimmed outer trim masks + [ / ] trim brackets when a sub-portion is selected
+		if (trimS > 0.002f)
+		{
+			p.fillRect(QRectF(area.left(), area.top(), trimX0 - area.left(), area.height()), QColor(6, 9, 15, 175));
+		}
+		if (trimE < 0.998f)
+		{
+			p.fillRect(QRectF(trimX1, area.top(), area.right() - trimX1, area.height()), QColor(6, 9, 15, 175));
+		}
+		if (trimS > 0.002f || trimE < 0.998f)
+		{
+			p.setPen(QPen(QColor(226, 232, 240, 200), 1.3));
+			p.drawLine(QPointF(trimX0, area.top()), QPointF(trimX0, area.bottom()));
+			p.drawLine(QPointF(trimX0, area.top()), QPointF(std::min(trimX1, trimX0 + 4.0), area.top()));
+			p.drawLine(QPointF(trimX0, area.bottom()), QPointF(std::min(trimX1, trimX0 + 4.0), area.bottom()));
+			p.drawLine(QPointF(trimX1, area.top()), QPointF(trimX1, area.bottom()));
+			p.drawLine(QPointF(std::max(trimX0, trimX1 - 4.0), area.top()), QPointF(trimX1, area.top()));
+			p.drawLine(QPointF(std::max(trimX0, trimX1 - 4.0), area.bottom()), QPointF(trimX1, area.bottom()));
+		}
+
+		// Base position subtle marker (inside [trimX0 .. trimX1])
+		const double baseX = trimX0 + static_cast<double>(std::clamp(basePos, 0.0f, 1.0f)) * (trimX1 - trimX0);
 		p.setPen(QPen(QColor(248, 250, 252, 110), 1.0, Qt::DotLine));
 		p.drawLine(QPointF(baseX, area.top()), QPointF(baseX, area.bottom()));
 
 		if (isSmp)
 		{
 			// Start / Scrub Target marker
-			const double target01 = (sMode == static_cast<int>(WaveForgeSamplerMode::Scrub))
+			const double relTarget = (sMode == static_cast<int>(WaveForgeSamplerMode::Scrub))
 				? (static_cast<double>(livePos) * std::max(0.05, static_cast<double>(lenNorm)))
 				: static_cast<double>(livePos);
-			const double targetX = area.left() + std::clamp(target01, 0.0, 1.0) * area.width();
+			const double targetX = trimX0 + std::clamp(relTarget, 0.0, 1.0) * (trimX1 - trimX0);
 			p.setPen(QPen(QColor(251, 191, 36, 175), 1.3));
 			p.drawLine(QPointF(targetX, area.top()), QPointF(targetX, area.bottom()));
 
@@ -456,8 +572,8 @@ void WaveForgeWaterfallWidget::paintEvent(QPaintEvent*)
 		}
 		else
 		{
-			// Live glowing granular center line
-			const double liveX = area.left() + static_cast<double>(livePos) * area.width();
+			// Live glowing granular center line (mapped inside [trimX0 .. trimX1])
+			const double liveX = trimX0 + static_cast<double>(livePos) * (trimX1 - trimX0);
 			QColor glowCol = m_accent;
 			glowCol.setAlpha(75);
 			p.setPen(QPen(glowCol, 4.0));
@@ -484,6 +600,20 @@ void WaveForgeWaterfallWidget::paintEvent(QPaintEvent*)
 			}
 		}
 
+		// Live audition playhead cursor if previewing this oscillator
+		if (m_inst->dsp().isPreviewPlaying() && m_inst->dsp().previewOscSlot() == m_oscSlot)
+		{
+			const float prevPos = m_inst->dsp().visPreviewPos();
+			if (prevPos >= 0.0f)
+			{
+				const double px = area.left() + static_cast<double>(std::clamp(prevPos, 0.0f, 1.0f)) * area.width();
+				p.setPen(QPen(QColor(52, 211, 153, 95), 4.0));
+				p.drawLine(QPointF(px, area.top()), QPointF(px, area.bottom()));
+				p.setPen(QPen(QColor(110, 231, 183, 250), 1.6));
+				p.drawLine(QPointF(px, area.top()), QPointF(px, area.bottom()));
+			}
+		}
+
 		if (m_dragHover)
 		{
 			p.setPen(m_accent.lighter(130));
@@ -493,11 +623,17 @@ void WaveForgeWaterfallWidget::paintEvent(QPaintEvent*)
 		{
 			const QString lbl = m_inst->granularLabel(m_oscSlot);
 			const double durSec = (sample && sample->sampleRate > 1.0)
-				? (static_cast<double>(sample->frames.size()) / sample->sampleRate) : 0.0;
+				? (static_cast<double>(sample->frames.size()) * static_cast<double>(trimSpan) / sample->sampleRate) : 0.0;
 			const QString prefix = isSmp ? QStringLiteral("SMP") : QStringLiteral("GRN");
-			const QString tag = lbl.isEmpty()
+			QString tag = lbl.isEmpty()
 				? tr("%1 · Ambient Pad (%2s)").arg(prefix, QString::number(durSec, 'f', 1))
-				: tr("%1 · %2 (%3s)").arg(prefix, lbl.left(18), QString::number(durSec, 'f', 1));
+				: tr("%1 · %2 (%3s)").arg(prefix, lbl.left(15), QString::number(durSec, 'f', 1));
+			if (std::abs(smpGainDb) >= 0.1f)
+			{
+				tag += QStringLiteral(" %1%2dB")
+					.arg(smpGainDb > 0.0f ? QStringLiteral("+") : QString())
+					.arg(QString::number(smpGainDb, 'f', 1));
+			}
 			p.setPen(isSmp ? QColor(253, 230, 138, 225) : QColor(226, 232, 240, 215));
 			p.drawText(QRectF(box.left() + 6.0, box.top() + 2.0, box.width() - 12.0, 12.0),
 				Qt::AlignLeft | Qt::AlignVCenter, tag);
@@ -1641,6 +1777,765 @@ void WaveForgeHarmonicEditorWidget::paintEvent(QPaintEvent*)
 }
 
 // ============================================================================
+// WaveForgeSampleEditorWidget (Zoomable Sample Trim, Gain & Slice Audition)
+// ============================================================================
+
+WaveForgeSampleEditorWidget::WaveForgeSampleEditorWidget(WaveForgeInstrument* inst, QWidget* parent)
+	: QWidget(parent)
+	, m_inst(inst)
+{
+	setMouseTracking(true);
+	setAcceptDrops(true);
+	setCursor(Qt::CrossCursor);
+	setToolTip(tr(
+		"Scroll wheel: Zoom (1x–64x) · Drag [ / ] flags: Trim Sample Slice · Drag waveform: Scrub POS\n"
+		"Middle-drag (or bottom bar): Pan · Double-click slice: Preview · Right-click: Actions"));
+}
+
+void WaveForgeSampleEditorWidget::setInstrument(WaveForgeInstrument* inst)
+{
+	m_inst = inst;
+	update();
+}
+
+void WaveForgeSampleEditorWidget::setTargetOsc(int oscSlot)
+{
+	const int next = std::clamp(oscSlot, 0, 1);
+	if (m_targetOsc != next)
+	{
+		m_targetOsc = next;
+		update();
+	}
+}
+
+void WaveForgeSampleEditorWidget::clampViewStart() noexcept
+{
+	m_zoom = std::clamp(m_zoom, 1.0, 64.0);
+	const double maxStart = std::max(0.0, 1.0 - viewSpan());
+	m_viewStart = std::clamp(m_viewStart, 0.0, maxStart);
+}
+
+void WaveForgeSampleEditorWidget::setZoomFactor(double nextZoom, double anchorNorm)
+{
+	const double clampedNext = std::clamp(nextZoom, 1.0, 64.0);
+	const double anchor = std::clamp(anchorNorm, 0.0, 1.0);
+	const double oldSpan = viewSpan();
+	const double fracInView = (oldSpan > 1e-9) ? std::clamp((anchor - m_viewStart) / oldSpan, 0.0, 1.0) : 0.5;
+	m_zoom = clampedNext;
+	const double newSpan = viewSpan();
+	m_viewStart = anchor - fracInView * newSpan;
+	clampViewStart();
+	emit zoomChanged(m_zoom);
+	update();
+}
+
+void WaveForgeSampleEditorWidget::zoomBy(double ratio, double anchorNorm)
+{
+	setZoomFactor(m_zoom * ratio, anchorNorm);
+}
+
+void WaveForgeSampleEditorWidget::zoomToSelection()
+{
+	if (!m_inst) { return; }
+	const double s0 = (m_targetOsc == 0) ? m_inst->oscASampleStartModel().value() : m_inst->oscBSampleStartModel().value();
+	const double e0 = (m_targetOsc == 0) ? m_inst->oscASampleEndModel().value() : m_inst->oscBSampleEndModel().value();
+	const double span = std::max(1.0 / 64.0, (e0 - s0) * 1.12);
+	m_zoom = std::clamp(1.0 / span, 1.0, 64.0);
+	const double center = 0.5 * (s0 + e0);
+	m_viewStart = center - 0.5 * viewSpan();
+	clampViewStart();
+	emit zoomChanged(m_zoom);
+	update();
+}
+
+void WaveForgeSampleEditorWidget::resetZoom()
+{
+	m_zoom = 1.0;
+	m_viewStart = 0.0;
+	emit zoomChanged(m_zoom);
+	update();
+}
+
+QRectF WaveForgeSampleEditorWidget::waveAreaRect() const
+{
+	const double botPad = (m_zoom > 1.005) ? 10.5 : 5.5;
+	return QRectF(rect()).adjusted(6.5, 14.5, -6.5, -botPad);
+}
+
+QRectF WaveForgeSampleEditorWidget::scrollTrackRect() const
+{
+	const QRectF r(rect());
+	return QRectF(r.left() + 6.5, r.bottom() - 7.5, std::max(10.0, r.width() - 13.0), 4.5);
+}
+
+double WaveForgeSampleEditorWidget::normToX(double norm01, const QRectF& area) const noexcept
+{
+	const double u = (norm01 - m_viewStart) / std::max(1e-9, viewSpan());
+	return area.left() + u * area.width();
+}
+
+double WaveForgeSampleEditorWidget::xToNorm(double px, const QRectF& area) const noexcept
+{
+	const double u = (px - area.left()) / std::max(1.0, area.width());
+	return std::clamp(m_viewStart + u * viewSpan(), 0.0, 1.0);
+}
+
+void WaveForgeSampleEditorWidget::wheelEvent(QWheelEvent* event)
+{
+	const QRectF area = waveAreaRect();
+	const QPoint ad = event->angleDelta();
+	if (event->modifiers().testFlag(Qt::ShiftModifier) || (std::abs(ad.x()) > std::abs(ad.y()) && ad.x() != 0))
+	{
+		const int delta = (ad.x() != 0) ? ad.x() : ad.y();
+		m_viewStart -= (static_cast<double>(delta) / 120.0) * 0.14 * viewSpan();
+		clampViewStart();
+		update();
+		event->accept();
+		return;
+	}
+	if (ad.y() != 0)
+	{
+		const double anchor = xToNorm(event->position().x(), area);
+		const double factor = std::pow(1.25, static_cast<double>(ad.y()) / 120.0);
+		zoomBy(factor, anchor);
+		event->accept();
+		return;
+	}
+	QWidget::wheelEvent(event);
+}
+
+void WaveForgeSampleEditorWidget::mousePressEvent(QMouseEvent* event)
+{
+	if (!m_inst)
+	{
+		QWidget::mousePressEvent(event);
+		return;
+	}
+
+	const QRectF area = waveAreaRect();
+	const QPointF pt = event->position();
+
+	if (event->button() == Qt::MiddleButton
+		|| (event->button() == Qt::LeftButton && event->modifiers().testFlag(Qt::AltModifier)))
+	{
+		m_dragMode = DragMode::PanView;
+		m_panAnchorX = pt.x();
+		m_panAnchorViewStart = m_viewStart;
+		setCursor(Qt::ClosedHandCursor);
+		event->accept();
+		return;
+	}
+
+	if (event->button() == Qt::LeftButton)
+	{
+		if (m_zoom > 1.005 && scrollTrackRect().adjusted(0.0, -3.0, 0.0, 3.0).contains(pt))
+		{
+			m_dragMode = DragMode::ScrollBar;
+			const QRectF trk = scrollTrackRect();
+			const double centerFrac = std::clamp((pt.x() - trk.left()) / std::max(1.0, trk.width()), 0.0, 1.0);
+			m_viewStart = centerFrac - 0.5 * viewSpan();
+			clampViewStart();
+			update();
+			event->accept();
+			return;
+		}
+
+		auto& sModel = (m_targetOsc == 0) ? m_inst->oscASampleStartModel() : m_inst->oscBSampleStartModel();
+		auto& eModel = (m_targetOsc == 0) ? m_inst->oscASampleEndModel() : m_inst->oscBSampleEndModel();
+		const double sx = normToX(sModel.value(), area);
+		const double ex = normToX(eModel.value(), area);
+		const QRectF startFlag(sx - 2.0, area.top(), 11.0, 14.0);
+		const QRectF endFlag(ex - 9.0, area.top(), 11.0, 14.0);
+
+		const double distS = std::abs(pt.x() - sx);
+		const double distE = std::abs(pt.x() - ex);
+		if (startFlag.contains(pt) || (distS <= 6.5 && distS <= distE))
+		{
+			m_dragMode = DragMode::TrimStart;
+		}
+		else if (endFlag.contains(pt) || distE <= 6.5)
+		{
+			m_dragMode = DragMode::TrimEnd;
+		}
+		else
+		{
+			m_dragMode = DragMode::ScrubPos;
+			const float clickNorm = static_cast<float>(xToNorm(pt.x(), area));
+			const float s0 = std::clamp(sModel.value(), 0.0f, 0.99f);
+			const float e0 = std::clamp(eModel.value(), s0 + 0.01f, 1.0f);
+			const float rel = std::clamp((clickNorm - s0) / std::max(0.01f, e0 - s0), 0.0f, 1.0f);
+			if (m_targetOsc == 0) { m_inst->oscAPosModel().setValue(rel); }
+			else { m_inst->oscBPosModel().setValue(rel); }
+			update();
+		}
+		event->accept();
+		return;
+	}
+
+	QWidget::mousePressEvent(event);
+}
+
+void WaveForgeSampleEditorWidget::mouseDoubleClickEvent(QMouseEvent* event)
+{
+	if (m_inst && event->button() == Qt::LeftButton)
+	{
+		const QRectF area = waveAreaRect();
+		const QPointF pt = event->position();
+		auto& sModel = (m_targetOsc == 0) ? m_inst->oscASampleStartModel() : m_inst->oscBSampleStartModel();
+		auto& eModel = (m_targetOsc == 0) ? m_inst->oscASampleEndModel() : m_inst->oscBSampleEndModel();
+		const double sx = normToX(sModel.value(), area);
+		const double ex = normToX(eModel.value(), area);
+		m_dragMode = DragMode::None;
+		if (std::abs(pt.x() - sx) <= 8.0)
+		{
+			sModel.setValue(0.0f);
+		}
+		else if (std::abs(pt.x() - ex) <= 8.0)
+		{
+			eModel.setValue(1.0f);
+		}
+		else
+		{
+			m_inst->toggleSamplePreview(m_targetOsc, false);
+		}
+		update();
+		event->accept();
+		return;
+	}
+	QWidget::mouseDoubleClickEvent(event);
+}
+
+void WaveForgeSampleEditorWidget::mouseMoveEvent(QMouseEvent* event)
+{
+	if (!m_inst)
+	{
+		QWidget::mouseMoveEvent(event);
+		return;
+	}
+
+	const QRectF area = waveAreaRect();
+	const QPointF pt = event->position();
+	auto& sModel = (m_targetOsc == 0) ? m_inst->oscASampleStartModel() : m_inst->oscBSampleStartModel();
+	auto& eModel = (m_targetOsc == 0) ? m_inst->oscASampleEndModel() : m_inst->oscBSampleEndModel();
+
+	if (m_dragMode == DragMode::None)
+	{
+		const double sx = normToX(sModel.value(), area);
+		const double ex = normToX(eModel.value(), area);
+		if (m_zoom > 1.005 && scrollTrackRect().adjusted(0.0, -3.0, 0.0, 3.0).contains(pt))
+		{
+			setCursor(Qt::PointingHandCursor);
+		}
+		else if (std::abs(pt.x() - sx) <= 6.5 || std::abs(pt.x() - ex) <= 6.5)
+		{
+			setCursor(Qt::SizeHorCursor);
+		}
+		else
+		{
+			setCursor(Qt::CrossCursor);
+		}
+		QWidget::mouseMoveEvent(event);
+		return;
+	}
+
+	if (m_dragMode == DragMode::PanView)
+	{
+		const double dx = pt.x() - m_panAnchorX;
+		m_viewStart = m_panAnchorViewStart - (dx / std::max(1.0, area.width())) * viewSpan();
+		clampViewStart();
+		update();
+	}
+	else if (m_dragMode == DragMode::ScrollBar)
+	{
+		const QRectF trk = scrollTrackRect();
+		const double centerFrac = std::clamp((pt.x() - trk.left()) / std::max(1.0, trk.width()), 0.0, 1.0);
+		m_viewStart = centerFrac - 0.5 * viewSpan();
+		clampViewStart();
+		update();
+	}
+	else if (m_dragMode == DragMode::TrimStart)
+	{
+		const float nextS = std::clamp(
+			static_cast<float>(xToNorm(pt.x(), area)),
+			0.0f,
+			std::max(0.0f, eModel.value() - 0.01f));
+		sModel.setValue(nextS);
+		update();
+	}
+	else if (m_dragMode == DragMode::TrimEnd)
+	{
+		const float nextE = std::clamp(
+			static_cast<float>(xToNorm(pt.x(), area)),
+			std::min(1.0f, sModel.value() + 0.01f),
+			1.0f);
+		eModel.setValue(nextE);
+		update();
+	}
+	else if (m_dragMode == DragMode::ScrubPos)
+	{
+		const float clickNorm = static_cast<float>(xToNorm(pt.x(), area));
+		const float s0 = std::clamp(sModel.value(), 0.0f, 0.99f);
+		const float e0 = std::clamp(eModel.value(), s0 + 0.01f, 1.0f);
+		const float rel = std::clamp((clickNorm - s0) / std::max(0.01f, e0 - s0), 0.0f, 1.0f);
+		if (m_targetOsc == 0) { m_inst->oscAPosModel().setValue(rel); }
+		else { m_inst->oscBPosModel().setValue(rel); }
+		update();
+	}
+	event->accept();
+}
+
+void WaveForgeSampleEditorWidget::mouseReleaseEvent(QMouseEvent* event)
+{
+	if (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton)
+	{
+		m_dragMode = DragMode::None;
+		setCursor(Qt::CrossCursor);
+	}
+	QWidget::mouseReleaseEvent(event);
+}
+
+void WaveForgeSampleEditorWidget::contextMenuEvent(QContextMenuEvent* event)
+{
+	if (!m_inst)
+	{
+		QWidget::contextMenuEvent(event);
+		return;
+	}
+	QMenu menu(this);
+	const bool playingThis = m_inst->dsp().isPreviewPlaying() && m_inst->dsp().previewOscSlot() == m_targetOsc;
+	QAction* prevAct = menu.addAction(playingThis ? tr("Stop Slice Preview") : tr("Preview Selected Slice"));
+	connect(prevAct, &QAction::triggered, this, [this]() {
+		if (m_inst) { m_inst->toggleSamplePreview(m_targetOsc, false); }
+	});
+
+	QAction* fitAct = menu.addAction(tr("Zoom to Selected Slice (Fit)"));
+	connect(fitAct, &QAction::triggered, this, &WaveForgeSampleEditorWidget::zoomToSelection);
+
+	QAction* rstZoomAct = menu.addAction(tr("Reset Zoom (1.0x)"));
+	connect(rstZoomAct, &QAction::triggered, this, &WaveForgeSampleEditorWidget::resetZoom);
+
+	menu.addSeparator();
+
+	QAction* normAct = menu.addAction(tr("Auto-Normalize Slice Gain (-1 dBFS)"));
+	connect(normAct, &QAction::triggered, this, [this]() {
+		if (m_inst) { m_inst->autoGainSampleSlice(m_targetOsc); }
+	});
+
+	QAction* rstTrimAct = menu.addAction(tr("Reset Trim to Full Sample (0% – 100%)"));
+	connect(rstTrimAct, &QAction::triggered, this, [this]() {
+		if (m_inst) { m_inst->resetSampleTrim(m_targetOsc); }
+	});
+
+	QAction* rstGainAct = menu.addAction(tr("Reset Sample Gain (0.0 dB)"));
+	connect(rstGainAct, &QAction::triggered, this, [this]() {
+		if (!m_inst) { return; }
+		if (m_targetOsc == 0) { m_inst->oscASampleGainDbModel().setValue(0.0f); }
+		else { m_inst->oscBSampleGainDbModel().setValue(0.0f); }
+	});
+
+	menu.addSeparator();
+	QAction* loadAct = menu.addAction(tr("Load Audio Sample for %1…")
+		.arg(m_targetOsc == 0 ? QStringLiteral("OSC A") : QStringLiteral("OSC B")));
+	connect(loadAct, &QAction::triggered, this, [this]() { emit requestBrowseSample(m_targetOsc); });
+
+	menu.exec(event->globalPos());
+	event->accept();
+}
+
+void WaveForgeSampleEditorWidget::dragEnterEvent(QDragEnterEvent* event)
+{
+	QString path;
+	if (isSupportedAudioDrop(event->mimeData(), path)
+		|| StringPairDrag::processDragEnterEvent(event, QStringLiteral("samplefile")))
+	{
+		m_dragHover = true;
+		event->acceptProposedAction();
+		update();
+		return;
+	}
+	QWidget::dragEnterEvent(event);
+}
+
+void WaveForgeSampleEditorWidget::dragLeaveEvent(QDragLeaveEvent* event)
+{
+	m_dragHover = false;
+	update();
+	QWidget::dragLeaveEvent(event);
+}
+
+void WaveForgeSampleEditorWidget::dropEvent(QDropEvent* event)
+{
+	m_dragHover = false;
+	QString path;
+	bool accepted = isSupportedAudioDrop(event->mimeData(), path);
+	if (!accepted && StringPairDrag::decodeKey(event) == QLatin1String("samplefile"))
+	{
+		path = StringPairDrag::decodeValue(event);
+		accepted = !path.isEmpty();
+	}
+	if (m_inst && accepted)
+	{
+		m_inst->loadGranularFile(m_targetOsc, path);
+		resetZoom();
+		event->acceptProposedAction();
+		return;
+	}
+	update();
+	QWidget::dropEvent(event);
+}
+
+void WaveForgeSampleEditorWidget::paintEvent(QPaintEvent*)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing, true);
+
+	const QColor oscAccent = (m_targetOsc == 0) ? QColor(56, 189, 248) : QColor(16, 185, 129);
+	const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+	p.setPen(QPen(m_dragHover ? oscAccent : QColor(38, 50, 69), m_dragHover ? 2.0 : 1.0));
+	p.setBrush(m_dragHover ? QColor(14, 30, 46) : QColor(11, 15, 22));
+	p.drawRoundedRect(box, 5, 5);
+
+	if (!m_inst) { return; }
+
+	QFont f = p.font();
+	f.setPointSize(7);
+	p.setFont(f);
+
+	const int engVal = std::clamp(
+		(m_targetOsc == 0) ? m_inst->oscAEngineModel().value() : m_inst->oscBEngineModel().value(), 0, 2);
+	const auto eng = static_cast<WaveForgeOscEngine>(engVal);
+	const bool isSmp = (eng == WaveForgeOscEngine::Sampler);
+	const bool isGran = (eng == WaveForgeOscEngine::Granular);
+	const WaveForgeGranularSample* sample = m_inst->activeGranular(m_targetOsc);
+
+	const float trimS = std::clamp(
+		(m_targetOsc == 0) ? m_inst->oscASampleStartModel().value() : m_inst->oscBSampleStartModel().value(), 0.0f, 0.99f);
+	const float trimE = std::clamp(
+		(m_targetOsc == 0) ? m_inst->oscASampleEndModel().value() : m_inst->oscBSampleEndModel().value(), trimS + 0.01f, 1.0f);
+	const float trimSpan = std::max(0.01f, trimE - trimS);
+	const float gainDb = (m_targetOsc == 0) ? m_inst->oscASampleGainDbModel().value() : m_inst->oscBSampleGainDbModel().value();
+	const float livePos = std::clamp((m_targetOsc == 0) ? m_inst->dsp().livePosA() : m_inst->dsp().livePosB(), 0.0f, 1.0f);
+	const float detOrXfade = std::clamp((m_targetOsc == 0) ? m_inst->oscADetuneModel().value() : m_inst->oscBDetuneModel().value(), 0.0f, 1.0f);
+	const float lenNorm = std::clamp((m_targetOsc == 0) ? m_inst->oscAWarpAmtModel().value() : m_inst->oscBWarpAmtModel().value(), 0.0f, 1.0f);
+	const int gMode = (m_targetOsc == 0) ? m_inst->oscAGranModeModel().value() : m_inst->oscBGranModeModel().value();
+	const int sMode = (m_targetOsc == 0) ? m_inst->oscASamplerModeModel().value() : m_inst->oscBSamplerModeModel().value();
+
+	const QRectF area = waveAreaRect();
+	const double midY = area.center().y();
+	const double halfH = std::max(8.0, area.height() * 0.46);
+
+	p.save();
+	p.setClipRect(area);
+
+	// Subtle grid & zero-crossing center line
+	p.setPen(QPen(QColor(30, 41, 59, 175), 0.8));
+	for (int g = 1; g <= 7; ++g)
+	{
+		const double gx = area.left() + area.width() * (static_cast<double>(g) * 0.125);
+		p.drawLine(QPointF(gx, area.top()), QPointF(gx, area.bottom()));
+	}
+	p.setPen(QPen(QColor(51, 65, 85, 165), 0.8, Qt::DashLine));
+	p.drawLine(QPointF(area.left(), midY), QPointF(area.right(), midY));
+
+	const double trimX0 = normToX(trimS, area);
+	const double trimX1 = normToX(trimE, area);
+
+	// Engine-specific active region / spray highlight inside [trimS .. trimE]
+	if (isSmp)
+	{
+		double winStart01 = static_cast<double>(trimS);
+		double winEnd01 = static_cast<double>(trimE);
+		if (sMode == static_cast<int>(WaveForgeSamplerMode::Scrub))
+		{
+			winEnd01 = static_cast<double>(trimS) + static_cast<double>(trimSpan) * std::max(0.05, static_cast<double>(lenNorm));
+		}
+		else
+		{
+			const double durSec = (sample && sample->sampleRate > 1.0 && sample->frames.size() > 1)
+				? (static_cast<double>(sample->frames.size() - 1) * static_cast<double>(trimSpan) / sample->sampleRate)
+				: 1.0;
+			const double minRel = std::min(1.0, 0.035 / std::max(0.035, durSec));
+			const double relStart = static_cast<double>(livePos) * std::max(0.0, 1.0 - minRel);
+			const double relRem = std::max(minRel, 1.0 - relStart);
+			const double relLen = minRel + static_cast<double>(lenNorm) * (relRem - minRel);
+			winStart01 = static_cast<double>(trimS) + relStart * static_cast<double>(trimSpan);
+			winEnd01 = std::min(static_cast<double>(trimE), winStart01 + relLen * static_cast<double>(trimSpan));
+		}
+		const double wx0 = normToX(winStart01, area);
+		const double wx1 = normToX(winEnd01, area);
+		p.fillRect(QRectF(wx0, area.top(), std::max(2.0, wx1 - wx0), area.height()), QColor(245, 158, 11, 28));
+		if (sMode == static_cast<int>(WaveForgeSamplerMode::Loop) && (wx1 - wx0) > 6.0)
+		{
+			const double xfW = (wx1 - wx0) * (0.015 + static_cast<double>(detOrXfade) * 0.435);
+			p.fillRect(QRectF(wx1 - xfW, area.top(), xfW, area.height()), QColor(56, 189, 248, 42));
+		}
+	}
+	else if (gMode != static_cast<int>(WaveForgeGranularMode::Freeze) && detOrXfade > 0.01f)
+	{
+		const double centerNorm = static_cast<double>(trimS) + static_cast<double>(livePos) * static_cast<double>(trimSpan);
+		const double sprayNorm = static_cast<double>(detOrXfade) * 0.18 * static_cast<double>(trimSpan);
+		const double lx = normToX(std::max(static_cast<double>(trimS), centerNorm - sprayNorm), area);
+		const double rx = normToX(std::min(static_cast<double>(trimE), centerNorm + sprayNorm), area);
+		QColor bandCol = oscAccent;
+		bandCol.setAlpha(32);
+		p.fillRect(QRectF(lx, area.top(), std::max(2.0, rx - lx), area.height()), bandCol);
+	}
+
+	// High-resolution zoomed stereo/mono peak waveform directly from sample->frames
+	if (sample && sample->frames.size() >= 2)
+	{
+		const size_t totalFrames = sample->frames.size();
+		const double maxIdx = static_cast<double>(totalFrames - 1);
+		const float baseSmpMul = (isSmp && std::isfinite(sample->samplerGain) && sample->samplerGain > 0.0f)
+			? std::clamp(sample->samplerGain, 0.1f, 6.0f)
+			: 1.0f;
+		const double gainMul = static_cast<double>(baseSmpMul)
+			* static_cast<double>(std::pow(10.0f, std::clamp(gainDb, -18.0f, 24.0f) * 0.05f));
+
+		const int cols = std::clamp(static_cast<int>(std::ceil(area.width())), 32, 1024);
+		const double vSpan = viewSpan();
+		const double framesPerCol = (vSpan * maxIdx) / static_cast<double>(cols);
+		const QColor waveCol = isSmp ? QColor(245, 158, 11) : oscAccent;
+
+		if (framesPerCol <= 1.75)
+		{
+			// Sample-level smooth curve when deeply zoomed in
+			QPainterPath linePath;
+			for (int c = 0; c <= cols; ++c)
+			{
+				const double u = static_cast<double>(c) / static_cast<double>(cols);
+				const double normPos = std::clamp(m_viewStart + u * vSpan, 0.0, 1.0);
+				const double fIdx = normPos * maxIdx;
+				const size_t i0 = std::min(totalFrames - 2, static_cast<size_t>(fIdx));
+				const double frac = fIdx - static_cast<double>(i0);
+				const double m0 = 0.5 * (sample->frames[i0][0] + sample->frames[i0][1]);
+				const double m1 = 0.5 * (sample->frames[i0 + 1][0] + sample->frames[i0 + 1][1]);
+				const double val = std::clamp((m0 + (m1 - m0) * frac) * gainMul, -1.0, 1.0);
+				const double px = area.left() + u * area.width();
+				const double py = midY - val * halfH;
+				if (c == 0) { linePath.moveTo(px, py); }
+				else { linePath.lineTo(px, py); }
+			}
+			p.setBrush(Qt::NoBrush);
+			p.setPen(QPen(waveCol.lighter(125), 1.4));
+			p.drawPath(linePath);
+		}
+		else
+		{
+			// Per-pixel min/max envelope polygon
+			std::vector<float> colMin(static_cast<size_t>(cols), 0.0f);
+			std::vector<float> colMax(static_cast<size_t>(cols), 0.0f);
+			for (int c = 0; c < cols; ++c)
+			{
+				const double u0 = static_cast<double>(c) / static_cast<double>(cols);
+				const double u1 = static_cast<double>(c + 1) / static_cast<double>(cols);
+				const size_t f0 = std::min(totalFrames - 1,
+					static_cast<size_t>(std::clamp(m_viewStart + u0 * vSpan, 0.0, 1.0) * maxIdx));
+				const size_t f1 = std::min(totalFrames - 1,
+					std::max(f0, static_cast<size_t>(std::clamp(m_viewStart + u1 * vSpan, 0.0, 1.0) * maxIdx)));
+				const size_t stride = std::max<size_t>(1, (f1 - f0) / 32);
+				float lo = 1.0f;
+				float hi = -1.0f;
+				for (size_t fi = f0; fi <= f1; fi += stride)
+				{
+					const auto& fr = sample->frames[fi];
+					const float mn = std::min(fr[0], fr[1]);
+					const float mx = std::max(fr[0], fr[1]);
+					lo = std::min(lo, mn);
+					hi = std::max(hi, mx);
+				}
+				// Always inspect exact peak frame at f1 so sharp transients never vanish between strides
+				{
+					const auto& frEnd = sample->frames[f1];
+					lo = std::min(lo, std::min(frEnd[0], frEnd[1]));
+					hi = std::max(hi, std::max(frEnd[0], frEnd[1]));
+				}
+				if (lo > hi) { lo = 0.0f; hi = 0.0f; }
+				colMin[static_cast<size_t>(c)] = static_cast<float>(std::clamp(static_cast<double>(lo) * gainMul, -1.0, 1.0));
+				colMax[static_cast<size_t>(c)] = static_cast<float>(std::clamp(static_cast<double>(hi) * gainMul, -1.0, 1.0));
+			}
+
+			QPainterPath poly;
+			for (int c = 0; c < cols; ++c)
+			{
+				const double px = area.left() + (static_cast<double>(c) / static_cast<double>(cols - 1)) * area.width();
+				const double py = midY - std::max(0.015, static_cast<double>(colMax[static_cast<size_t>(c)])) * halfH;
+				if (c == 0) { poly.moveTo(px, py); }
+				else { poly.lineTo(px, py); }
+			}
+			for (int c = cols - 1; c >= 0; --c)
+			{
+				const double px = area.left() + (static_cast<double>(c) / static_cast<double>(cols - 1)) * area.width();
+				const double py = midY - std::min(-0.015, static_cast<double>(colMin[static_cast<size_t>(c)])) * halfH;
+				poly.lineTo(px, py);
+			}
+			poly.closeSubpath();
+
+			QLinearGradient wg(area.left(), area.top(), area.left(), area.bottom());
+			QColor topC = waveCol;
+			topC.setAlpha(130);
+			QColor midC = waveCol;
+			midC.setAlpha(55);
+			wg.setColorAt(0.0, topC);
+			wg.setColorAt(0.5, midC);
+			wg.setColorAt(1.0, topC);
+			QColor edgeC = waveCol.lighter(125);
+			edgeC.setAlpha(205);
+			p.setPen(QPen(edgeC, 1.0));
+			p.setBrush(wg);
+			p.drawPath(poly);
+		}
+	}
+
+	// Darken unselected regions left of trimStart and right of trimEnd
+	if (trimX0 > area.left())
+	{
+		p.fillRect(QRectF(area.left(), area.top(), std::min(area.width(), trimX0 - area.left()), area.height()),
+			QColor(5, 8, 14, 185));
+	}
+	if (trimX1 < area.right())
+	{
+		const double rx0 = std::max(area.left(), trimX1);
+		p.fillRect(QRectF(rx0, area.top(), area.right() - rx0, area.height()),
+			QColor(5, 8, 14, 185));
+	}
+
+	// Live POS cursor & live GRN grains / SMP playhead in zoomed view
+	const double posNorm = static_cast<double>(trimS) + static_cast<double>(livePos) * static_cast<double>(trimSpan);
+	const double posX = normToX(posNorm, area);
+	if (isSmp)
+	{
+		p.setPen(QPen(QColor(251, 191, 36, 185), 1.3, Qt::DashLine));
+		p.drawLine(QPointF(posX, area.top()), QPointF(posX, area.bottom()));
+
+		const float smpPos = m_inst->dsp().visSamplerPos(m_targetOsc);
+		if (smpPos >= 0.0f)
+		{
+			const double playX = normToX(smpPos, area);
+			p.setPen(QPen(QColor(254, 243, 199, 95), 4.2));
+			p.drawLine(QPointF(playX, area.top()), QPointF(playX, area.bottom()));
+			p.setPen(QPen(QColor(255, 255, 255, 245), 1.8));
+			p.drawLine(QPointF(playX, area.top()), QPointF(playX, area.bottom()));
+		}
+	}
+	else
+	{
+		QColor glow = oscAccent;
+		glow.setAlpha(80);
+		p.setPen(QPen(glow, 3.8));
+		p.drawLine(QPointF(posX, area.top()), QPointF(posX, area.bottom()));
+		p.setPen(QPen(oscAccent.lighter(135), 1.5));
+		p.drawLine(QPointF(posX, area.top()), QPointF(posX, area.bottom()));
+
+		if (isGran)
+		{
+			for (int g = 0; g < WaveForgeDsp::kVisGrains; ++g)
+			{
+				const float env = m_inst->dsp().visGrainEnv(m_targetOsc, g);
+				if (env <= 0.03f) { continue; }
+				const double gx = normToX(std::clamp(m_inst->dsp().visGrainPos(m_targetOsc, g), 0.0f, 1.0f), area);
+				const double yOff = (static_cast<double>((g * 53) % 11) / 10.0 - 0.5) * (halfH * 1.45);
+				const double gy = midY + yOff;
+				const double r = 2.2 + static_cast<double>(env) * 3.8;
+				p.setPen(Qt::NoPen);
+				p.setBrush(QColor(251, 191, 36, static_cast<int>(env * 110.0f)));
+				p.drawEllipse(QPointF(gx, gy), r + 2.4, r + 2.4);
+				p.setBrush(QColor(254, 243, 199, static_cast<int>(135.0f + env * 120.0f)));
+				p.drawEllipse(QPointF(gx, gy), r * 0.58, r * 0.58);
+			}
+		}
+	}
+
+	// Live Slice Audition / Preview playhead
+	if (m_inst->dsp().isPreviewPlaying() && m_inst->dsp().previewOscSlot() == m_targetOsc)
+	{
+		const float prevPos = m_inst->dsp().visPreviewPos();
+		if (prevPos >= 0.0f)
+		{
+			const double px = normToX(prevPos, area);
+			p.setPen(QPen(QColor(52, 211, 153, 100), 4.4));
+			p.drawLine(QPointF(px, area.top()), QPointF(px, area.bottom()));
+			p.setPen(QPen(QColor(167, 243, 208, 255), 1.8));
+			p.drawLine(QPointF(px, area.top()), QPointF(px, area.bottom()));
+		}
+	}
+
+	// Crisp draggable [ Start and ] End trim bracket handles + top flags
+	auto drawTrimHandle = [&](double hx, bool isStart, const QColor& col) {
+		p.setPen(QPen(col, 1.6));
+		p.drawLine(QPointF(hx, area.top()), QPointF(hx, area.bottom()));
+		QPainterPath flag;
+		if (isStart)
+		{
+			flag.moveTo(hx, area.top());
+			flag.lineTo(hx + 8.0, area.top());
+			flag.lineTo(hx + 8.0, area.top() + 8.0);
+			flag.lineTo(hx, area.top() + 12.0);
+		}
+		else
+		{
+			flag.moveTo(hx, area.top());
+			flag.lineTo(hx - 8.0, area.top());
+			flag.lineTo(hx - 8.0, area.top() + 8.0);
+			flag.lineTo(hx, area.top() + 12.0);
+		}
+		flag.closeSubpath();
+		p.setPen(Qt::NoPen);
+		p.setBrush(col);
+		p.drawPath(flag);
+	};
+	drawTrimHandle(trimX0, true, QColor(56, 189, 248, 235));
+	drawTrimHandle(trimX1, false, QColor(251, 191, 36, 235));
+
+	p.restore();
+
+	// Zoom horizontal overview / pan scrollbar at the bottom when zoom > 1.0x
+	if (m_zoom > 1.005)
+	{
+		const QRectF trk = scrollTrackRect();
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(24, 33, 47));
+		p.drawRoundedRect(trk, 2.0, 2.0);
+
+		// Highlight trimmed portion inside scrollbar track
+		const double tsX = trk.left() + static_cast<double>(trimS) * trk.width();
+		const double teX = trk.left() + static_cast<double>(trimE) * trk.width();
+		p.setBrush(QColor(oscAccent.red(), oscAccent.green(), oscAccent.blue(), 70));
+		p.drawRect(QRectF(tsX, trk.top(), std::max(2.0, teX - tsX), trk.height()));
+
+		// Visible viewport thumb
+		const double vx = trk.left() + m_viewStart * trk.width();
+		const double vw = std::max(10.0, viewSpan() * trk.width());
+		p.setBrush(QColor(148, 163, 184, 195));
+		p.drawRoundedRect(QRectF(std::min(trk.right() - vw, vx), trk.top(), vw, trk.height()), 2.0, 2.0);
+	}
+
+	// Top header metadata readout
+	const double totalSec = (sample && sample->sampleRate > 1.0)
+		? (static_cast<double>(sample->frames.size()) / sample->sampleRate) : 0.0;
+	const double selStartSec = totalSec * static_cast<double>(trimS);
+	const double selEndSec = totalSec * static_cast<double>(trimE);
+	const double selDurSec = std::max(0.0, selEndSec - selStartSec);
+	const QString oscName = (m_targetOsc == 0) ? QStringLiteral("OSC A") : QStringLiteral("OSC B");
+	const QString engTag = isSmp ? QStringLiteral("SMP") : (isGran ? QStringLiteral("GRN") : QStringLiteral("WT→Sample"));
+	const QString smpLbl = m_inst->granularLabel(m_targetOsc);
+	const float pkDb = m_inst->computeSlicePeakDb(m_targetOsc);
+	const QString pkTxt = (pkDb <= -90.0f) ? tr("-∞ dB") : QStringLiteral("%1 dB").arg(QString::number(pkDb, 'f', 1));
+	const QString info = tr("%1 (%2) · %3 · %4s–%5s (%6s) · Pk %7")
+		.arg(oscName,
+			engTag,
+			smpLbl.isEmpty() ? tr("Ambient Pad") : smpLbl.left(14),
+			QString::number(selStartSec, 'f', 2),
+			QString::number(selEndSec, 'f', 2),
+			QString::number(selDurSec, 'f', 2),
+			pkTxt);
+
+	p.setPen(QColor(203, 213, 225, 225));
+	p.drawText(QRectF(box.left() + 6.0, box.top() + 1.5, box.width() - 12.0, 12.0),
+		Qt::AlignLeft | Qt::AlignVCenter, info);
+}
+
+// ============================================================================
 // WaveForgeView (Main Instrument Studio View v2)
 // ============================================================================
 
@@ -1773,6 +2668,7 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 				warpAmt.setValue(0.38f);
 				uni.setValue(4.0f);
 			}
+			selectSampleEditorOsc(slot);
 		}
 		else if (clamped == static_cast<int>(WaveForgeOscEngine::Sampler))
 		{
@@ -1784,6 +2680,7 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 				warpAmt.setValue(1.0f);
 				if (wasAutoGran) { uni.setValue(1.0f); }
 			}
+			selectSampleEditorOsc(slot);
 		}
 		syncFromModels();
 	};
@@ -1858,7 +2755,7 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		granLoadBtn->setStyleSheet(QStringLiteral(
 			"QPushButton { padding: 0px 4px; font-size: 9px; text-align: left; }"));
 		granLoadBtn->setContextMenuPolicy(Qt::CustomContextMenu);
-		granLoadBtn->setToolTip(tr("Click to pick a Factory Sample or load custom audio (.wav/.flac/.ogg/.mp3)"));
+		granLoadBtn->setToolTip(tr("Click to pick a Factory Sample, load custom audio, or open the SAMPLE Zoom & Slice Editor"));
 		connect(granLoadBtn, &QPushButton::clicked, this, [this, slot, granLoadBtn]() {
 			openGranularSampleMenu(slot, granLoadBtn);
 		});
@@ -1959,6 +2856,7 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		lay->addLayout(topRow);
 
 		waterfall = new WaveForgeWaterfallWidget(inst, slot, accent, card);
+		connect(waterfall, &WaveForgeWaterfallWidget::requestOpenSampleEditor, this, &WaveForgeView::openSampleEditorTab);
 		lay->addWidget(waterfall);
 
 		auto* knobRow = new QHBoxLayout();
@@ -2364,16 +3262,20 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 
 	auto* rightTabRow = new QHBoxLayout();
 	rightTabRow->setSpacing(4);
-	const QString rightLabels[3] = {tr("WAVE SEQ"), tr("MOD MATRIX"), tr("HARMONICS")};
-	for (int t = 0; t < 3; ++t)
+	const QString rightLabels[4] = {tr("WAVE SEQ"), tr("MOD MATRIX"), tr("HARMONICS"), tr("SAMPLE")};
+	for (int t = 0; t < 4; ++t)
 	{
 		auto* b = new QPushButton(rightLabels[t], rightCard);
 		b->setCheckable(true);
 		b->setChecked(t == 0);
 		b->setFixedHeight(20);
+		if (t == 3)
+		{
+			b->setToolTip(tr("Zoomable Sample Slice Trim, Sample Gain (-18..+24 dB / Auto-Normalize), & Audition Preview for GRN and SMP"));
+		}
 		m_rightTabBtns[static_cast<size_t>(t)] = b;
 		connect(b, &QPushButton::clicked, this, [this, t]() {
-			for (int i = 0; i < 3; ++i)
+			for (int i = 0; i < 4; ++i)
 			{
 				m_rightTabBtns[static_cast<size_t>(i)]->setChecked(i == t);
 			}
@@ -2603,6 +3505,163 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		m_lowerRightStack->addWidget(page);
 	}
 
+	// Right Page 3: Zoomable Sample Slice Trim, Gain (-18..+24 dB / Auto-Normalize) & Audition Preview
+	{
+		auto* page = new QWidget(m_lowerRightStack);
+		page->setObjectName(QStringLiteral("WFBox"));
+		auto* sl = new QVBoxLayout(page);
+		sl->setContentsMargins(0, 0, 0, 0);
+		sl->setSpacing(4);
+
+		auto* bar = new QHBoxLayout();
+		bar->setSpacing(3);
+
+		const QString barBtnCss = QStringLiteral("QPushButton { padding: 0px 5px; font-size: 9px; font-weight: bold; }");
+
+		m_smpEdOscABtn = new QPushButton(tr("OSC A"), page);
+		m_smpEdOscABtn->setCheckable(true);
+		m_smpEdOscABtn->setChecked(true);
+		m_smpEdOscABtn->setFixedHeight(19);
+		m_smpEdOscABtn->setStyleSheet(barBtnCss);
+		m_smpEdOscABtn->setToolTip(tr("Edit & preview OSC A sample slice (GRN / SMP)"));
+		bar->addWidget(m_smpEdOscABtn);
+
+		m_smpEdOscBBtn = new QPushButton(tr("OSC B"), page);
+		m_smpEdOscBBtn->setCheckable(true);
+		m_smpEdOscBBtn->setFixedHeight(19);
+		m_smpEdOscBBtn->setStyleSheet(barBtnCss);
+		m_smpEdOscBBtn->setToolTip(tr("Edit & preview OSC B sample slice (GRN / SMP)"));
+		bar->addWidget(m_smpEdOscBBtn);
+
+		connect(m_smpEdOscABtn, &QPushButton::clicked, this, [this]() { selectSampleEditorOsc(0); });
+		connect(m_smpEdOscBBtn, &QPushButton::clicked, this, [this]() { selectSampleEditorOsc(1); });
+
+		m_smpPreviewBtn = new QPushButton(tr("▶ Play"), page);
+		m_smpPreviewBtn->setCheckable(true);
+		m_smpPreviewBtn->setFixedSize(52, 19);
+		m_smpPreviewBtn->setToolTip(tr("Audition the selected [Start .. End] sample portion at 1.0x pitch with Sample Gain applied"));
+		m_smpPreviewBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { padding: 0px 4px; font-size: 9px; font-weight: bold; }"
+			"QPushButton:checked { background: #064e3b; color: #a7f3d0; border: 1px solid #10b981; }"));
+		connect(m_smpPreviewBtn, &QPushButton::clicked, this, [this]() {
+			if (!m_inst || !m_sampleEditor) { return; }
+			const bool loop = m_smpLoopBtn && m_smpLoopBtn->isChecked();
+			m_inst->toggleSamplePreview(m_sampleEditor->targetOsc(), loop);
+			updateTelemetry();
+		});
+		bar->addWidget(m_smpPreviewBtn);
+
+		m_smpLoopBtn = new QPushButton(tr("Loop"), page);
+		m_smpLoopBtn->setCheckable(true);
+		m_smpLoopBtn->setFixedHeight(19);
+		m_smpLoopBtn->setStyleSheet(barBtnCss);
+		m_smpLoopBtn->setToolTip(tr("Loop audition continuously while adjusting [Start .. End] trim or GAIN"));
+		connect(m_smpLoopBtn, &QPushButton::toggled, this, [this](bool on) {
+			if (m_inst) { m_inst->dsp().setPreviewLoop(on); }
+		});
+		bar->addWidget(m_smpLoopBtn);
+
+		bar->addStretch(1);
+
+		auto* zOutBtn = new QPushButton(QStringLiteral("−"), page);
+		zOutBtn->setFixedSize(20, 19);
+		zOutBtn->setStyleSheet(QStringLiteral("QPushButton { padding: 0px; font-size: 10px; font-weight: bold; }"));
+		zOutBtn->setToolTip(tr("Zoom out waveform"));
+		connect(zOutBtn, &QPushButton::clicked, this, [this]() {
+			if (m_sampleEditor) { m_sampleEditor->zoomBy(1.0 / 1.5, 0.5); }
+		});
+		bar->addWidget(zOutBtn);
+
+		m_smpZoomLbl = new QLabel(QStringLiteral("1.0x"), page);
+		m_smpZoomLbl->setFixedWidth(30);
+		m_smpZoomLbl->setAlignment(Qt::AlignCenter);
+		m_smpZoomLbl->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 9px; font-family: monospace;"));
+		bar->addWidget(m_smpZoomLbl);
+
+		auto* zInBtn = new QPushButton(QStringLiteral("+"), page);
+		zInBtn->setFixedSize(20, 19);
+		zInBtn->setStyleSheet(QStringLiteral("QPushButton { padding: 0px; font-size: 10px; font-weight: bold; }"));
+		zInBtn->setToolTip(tr("Zoom in waveform (or use mouse scroll wheel)"));
+		connect(zInBtn, &QPushButton::clicked, this, [this]() {
+			if (m_sampleEditor) { m_sampleEditor->zoomBy(1.5, 0.5); }
+		});
+		bar->addWidget(zInBtn);
+
+		auto* fitBtn = new QPushButton(tr("Fit"), page);
+		fitBtn->setFixedHeight(19);
+		fitBtn->setStyleSheet(barBtnCss);
+		fitBtn->setToolTip(tr("Zoom & center onto the selected [Start .. End] slice"));
+		connect(fitBtn, &QPushButton::clicked, this, [this]() {
+			if (m_sampleEditor) { m_sampleEditor->zoomToSelection(); }
+		});
+		bar->addWidget(fitBtn);
+
+		auto* allBtn = new QPushButton(tr("1x"), page);
+		allBtn->setFixedHeight(19);
+		allBtn->setStyleSheet(barBtnCss);
+		allBtn->setToolTip(tr("Reset waveform zoom to full sample view (1.0x)"));
+		connect(allBtn, &QPushButton::clicked, this, [this]() {
+			if (m_sampleEditor) { m_sampleEditor->resetZoom(); }
+		});
+		bar->addWidget(allBtn);
+
+		auto* fullTrimBtn = new QPushButton(tr("Full"), page);
+		fullTrimBtn->setFixedHeight(19);
+		fullTrimBtn->setStyleSheet(barBtnCss);
+		fullTrimBtn->setToolTip(tr("Reset sample trim handles to full sample (0% – 100%)"));
+		connect(fullTrimBtn, &QPushButton::clicked, this, [this]() {
+			if (!m_inst || !m_sampleEditor) { return; }
+			m_inst->resetSampleTrim(m_sampleEditor->targetOsc());
+			m_sampleEditor->resetZoom();
+		});
+		bar->addWidget(fullTrimBtn);
+
+		sl->addLayout(bar);
+
+		auto* body = new QHBoxLayout();
+		body->setSpacing(6);
+
+		m_sampleEditor = new WaveForgeSampleEditorWidget(inst, page);
+		connect(m_sampleEditor, &WaveForgeSampleEditorWidget::zoomChanged, this, [this](double z) {
+			if (m_smpZoomLbl)
+			{
+				m_smpZoomLbl->setText(z >= 10.0
+					? QStringLiteral("%1x").arg(QString::number(z, 'f', 0))
+					: QStringLiteral("%1x").arg(QString::number(z, 'f', 1)));
+			}
+		});
+		connect(m_sampleEditor, &WaveForgeSampleEditorWidget::requestBrowseSample, this, &WaveForgeView::openGranularFileDialog);
+		body->addWidget(m_sampleEditor, 1);
+
+		auto* gainCol = new QVBoxLayout();
+		gainCol->setContentsMargins(0, 2, 0, 0);
+		gainCol->setSpacing(3);
+		auto* gainKnobRow = new QHBoxLayout();
+		gainKnobRow->setContentsMargins(0, 0, 0, 0);
+		m_smpGainKnob = makeKnob(page, gainKnobRow, inst->oscASampleGainDbModel(), tr("GAIN"), QStringLiteral(" dB"));
+		m_smpGainKnob->setToolTip(tr("Sample Slice Gain (-18 to +24 dB) for boosting quiet granular tails or sample portions"));
+		gainCol->addLayout(gainKnobRow);
+
+		auto* autoBtn = new QPushButton(tr("Auto"), page);
+		autoBtn->setFixedSize(38, 17);
+		autoBtn->setToolTip(tr("Auto-Normalize selected [Start .. End] slice to -1.0 dBFS"));
+		autoBtn->setStyleSheet(QStringLiteral(
+			"QPushButton { padding: 0px 3px; font-size: 9px; font-weight: bold; color: #fde68a; border-color: #b45309; }"
+			"QPushButton:hover { background: #3b230a; color: #fffbeb; border-color: #f59e0b; }"));
+		connect(autoBtn, &QPushButton::clicked, this, [this]() {
+			if (!m_inst || !m_sampleEditor) { return; }
+			m_inst->autoGainSampleSlice(m_sampleEditor->targetOsc());
+			m_sampleEditor->update();
+		});
+		gainCol->addWidget(autoBtn, 0, Qt::AlignHCenter);
+		gainCol->addStretch(1);
+
+		body->addLayout(gainCol);
+		sl->addLayout(body);
+
+		m_lowerRightStack->addWidget(page);
+	}
+
 	rightLay->addWidget(m_lowerRightStack);
 	lowerRow->addWidget(rightCard, 11);
 
@@ -2799,11 +3858,13 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 WaveForgeView::~WaveForgeView()
 {
 	m_timer.stop();
+	if (m_inst) { m_inst->stopSamplePreview(); }
 }
 
 void WaveForgeView::modelChanged()
 {
 	m_inst = castModel<WaveForgeInstrument>();
+	if (m_sampleEditor) { m_sampleEditor->setInstrument(m_inst); }
 	if (m_inst)
 	{
 		connect(m_inst, &WaveForgeInstrument::wavetableChanged, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
@@ -2812,7 +3873,48 @@ void WaveForgeView::modelChanged()
 		connect(m_inst, &WaveForgeInstrument::tuningChanged, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
 		connect(m_inst, &WaveForgeInstrument::seqCurveChanged, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
 	}
+	selectSampleEditorOsc(m_sampleEditor ? m_sampleEditor->targetOsc() : 0);
 	syncFromModels();
+}
+
+void WaveForgeView::selectSampleEditorOsc(int oscSlot)
+{
+	const int s = std::clamp(oscSlot, 0, 1);
+	if (m_smpEdOscABtn)
+	{
+		QSignalBlocker b(m_smpEdOscABtn);
+		m_smpEdOscABtn->setChecked(s == 0);
+	}
+	if (m_smpEdOscBBtn)
+	{
+		QSignalBlocker b(m_smpEdOscBBtn);
+		m_smpEdOscBBtn->setChecked(s == 1);
+	}
+	if (m_sampleEditor)
+	{
+		m_sampleEditor->setTargetOsc(s);
+	}
+	if (m_smpGainKnob && m_inst)
+	{
+		m_smpGainKnob->setModel(s == 0 ? &m_inst->oscASampleGainDbModel() : &m_inst->oscBSampleGainDbModel());
+		m_smpGainKnob->setHintText(
+			s == 0 ? tr("OSC A Sample Gain:") : tr("OSC B Sample Gain:"),
+			QStringLiteral(" dB"));
+	}
+}
+
+void WaveForgeView::openSampleEditorTab(int oscSlot)
+{
+	selectSampleEditorOsc(oscSlot);
+	for (int i = 0; i < 4; ++i)
+	{
+		if (m_rightTabBtns[static_cast<size_t>(i)])
+		{
+			m_rightTabBtns[static_cast<size_t>(i)]->setChecked(i == 3);
+		}
+	}
+	if (m_lowerRightStack) { m_lowerRightStack->setCurrentIndex(3); }
+	if (m_sampleEditor) { m_sampleEditor->update(); }
 }
 
 void WaveForgeView::openWavFileDialog(int oscSlot)
@@ -2835,12 +3937,16 @@ void WaveForgeView::openGranularFileDialog(int oscSlot)
 	if (!m_inst) { return; }
 	const QString file = QFileDialog::getOpenFileName(
 		this,
-		tr("Load Granular Audio Sample"),
+		tr("Load Sample Audio"),
 		QString(),
 		tr("Audio Files (*.wav *.flac *.ogg *.mp3);;All Files (*)"));
 	if (!file.isEmpty())
 	{
 		m_inst->loadGranularFile(oscSlot, file);
+		if (m_sampleEditor && m_sampleEditor->targetOsc() == oscSlot)
+		{
+			m_sampleEditor->resetZoom();
+		}
 		syncFromModels();
 	}
 }
@@ -2929,6 +4035,20 @@ void WaveForgeView::openGranularSampleMenu(int oscSlot, QWidget* anchor)
 	if (!m_inst || !anchor) { return; }
 	QMenu menu(this);
 
+	QAction* editAct = menu.addAction(tr("Zoom, Trim && Preview in SAMPLE Tab…"));
+	connect(editAct, &QAction::triggered, this, [this, oscSlot]() { openSampleEditorTab(oscSlot); });
+
+	QAction* normAct = menu.addAction(tr("Auto-Normalize Slice Gain (-1 dBFS)"));
+	connect(normAct, &QAction::triggered, this, [this, oscSlot]() {
+		if (m_inst)
+		{
+			m_inst->autoGainSampleSlice(oscSlot);
+			syncFromModels();
+		}
+	});
+
+	menu.addSeparator();
+
 	QAction* browseAct = menu.addAction(tr("Browse Custom Audio…"));
 	connect(browseAct, &QAction::triggered, this, [this, oscSlot]() { openGranularFileDialog(oscSlot); });
 
@@ -2937,6 +4057,7 @@ void WaveForgeView::openGranularSampleMenu(int oscSlot, QWidget* anchor)
 		if (m_inst)
 		{
 			m_inst->loadRandomGranularSample(oscSlot);
+			if (m_sampleEditor && m_sampleEditor->targetOsc() == oscSlot) { m_sampleEditor->resetZoom(); }
 			syncFromModels();
 		}
 	});
@@ -2946,6 +4067,7 @@ void WaveForgeView::openGranularSampleMenu(int oscSlot, QWidget* anchor)
 		if (m_inst)
 		{
 			m_inst->resetGranularDefault(oscSlot);
+			if (m_sampleEditor && m_sampleEditor->targetOsc() == oscSlot) { m_sampleEditor->resetZoom(); }
 			syncFromModels();
 		}
 	});
@@ -2975,6 +4097,7 @@ void WaveForgeView::openGranularSampleMenu(int oscSlot, QWidget* anchor)
 					{
 						m_inst->loadGranularFile(oscSlot, absPath);
 					}
+					if (m_sampleEditor && m_sampleEditor->targetOsc() == oscSlot) { m_sampleEditor->resetZoom(); }
 					syncFromModels();
 				});
 			}
@@ -3205,6 +4328,18 @@ void WaveForgeView::syncFromModels()
 	syncBtn(m_seqCurveBtn, curveMode);
 	if (m_revertBtn) { m_revertBtn->setEnabled(m_inst->canRevertMutation()); }
 	if (m_harmonicEditor) { m_harmonicEditor->syncFromInstrument(); }
+	if (m_sampleEditor)
+	{
+		selectSampleEditorOsc(m_sampleEditor->targetOsc());
+		m_sampleEditor->update();
+	}
+	if (m_smpPreviewBtn)
+	{
+		const int edOsc = m_sampleEditor ? m_sampleEditor->targetOsc() : 0;
+		const bool playingThis = m_inst->dsp().isPreviewPlaying() && m_inst->dsp().previewOscSlot() == edOsc;
+		syncBtn(m_smpPreviewBtn, playingThis);
+		m_smpPreviewBtn->setText(playingThis ? tr("■ Stop") : tr("▶ Play"));
+	}
 	if (m_waterfallA) { m_waterfallA->update(); }
 	if (m_waterfallB) { m_waterfallB->update(); }
 	if (m_morphPad) { m_morphPad->update(); }
@@ -3229,11 +4364,34 @@ void WaveForgeView::updateTelemetry()
 	const bool smpA = (engAVal == static_cast<int>(WaveForgeOscEngine::Sampler));
 	const bool smpB = (engBVal == static_cast<int>(WaveForgeOscEngine::Sampler));
 
+	const bool prevPlaying = m_inst->dsp().isPreviewPlaying();
+	const int prevSlot = m_inst->dsp().previewOscSlot();
+	const float prevPos = prevPlaying ? m_inst->dsp().visPreviewPos() : -1.0f;
+	const bool prevChanged = (prevPlaying != m_lastPreviewPlaying) || (std::abs(prevPos - m_lastPreviewPos) > 1e-3f);
+	if (prevChanged)
+	{
+		m_lastPreviewPlaying = prevPlaying;
+		m_lastPreviewPos = prevPos;
+	}
+	if (m_smpPreviewBtn)
+	{
+		const int edOsc = m_sampleEditor ? m_sampleEditor->targetOsc() : 0;
+		const bool playingEd = prevPlaying && (prevSlot == edOsc);
+		if (m_smpPreviewBtn->isChecked() != playingEd)
+		{
+			QSignalBlocker b(m_smpPreviewBtn);
+			m_smpPreviewBtn->setChecked(playingEd);
+			m_smpPreviewBtn->setText(playingEd ? tr("■ Stop") : tr("▶ Play"));
+		}
+	}
+
 	const float posA = m_inst->dsp().livePosA();
 	const float smpPosA = smpA ? m_inst->dsp().visSamplerPos(0) : -1.0f;
-	if (m_waterfallA && (std::abs(posA - m_lastPosA) > 1e-3f
+	const bool dirtyA = std::abs(posA - m_lastPosA) > 1e-3f
 		|| (smpA && std::abs(smpPosA - m_lastSmpPosA) > 1e-3f)
-		|| (granA && (voices > 0 || voices != m_lastVoices))))
+		|| (granA && (voices > 0 || voices != m_lastVoices))
+		|| (prevChanged && (prevSlot == 0 || !prevPlaying));
+	if (m_waterfallA && dirtyA)
 	{
 		m_lastPosA = posA;
 		m_lastSmpPosA = smpPosA;
@@ -3242,13 +4400,24 @@ void WaveForgeView::updateTelemetry()
 
 	const float posB = m_inst->dsp().livePosB();
 	const float smpPosB = smpB ? m_inst->dsp().visSamplerPos(1) : -1.0f;
-	if (m_waterfallB && (std::abs(posB - m_lastPosB) > 1e-3f
+	const bool dirtyB = std::abs(posB - m_lastPosB) > 1e-3f
 		|| (smpB && std::abs(smpPosB - m_lastSmpPosB) > 1e-3f)
-		|| (granB && (voices > 0 || voices != m_lastVoices))))
+		|| (granB && (voices > 0 || voices != m_lastVoices))
+		|| (prevChanged && (prevSlot == 1 || !prevPlaying));
+	if (m_waterfallB && dirtyB)
 	{
 		m_lastPosB = posB;
 		m_lastSmpPosB = smpPosB;
 		m_waterfallB->update();
+	}
+
+	if (m_sampleEditor && m_sampleEditor->isVisible())
+	{
+		const int edOsc = m_sampleEditor->targetOsc();
+		if ((edOsc == 0 && dirtyA) || (edOsc == 1 && dirtyB) || prevChanged)
+		{
+			m_sampleEditor->update();
+		}
 	}
 
 	const float mx = m_inst->morphXModel().value();
@@ -3283,9 +4452,10 @@ void WaveForgeView::updateTelemetry()
 	}
 
 	const float peak = m_inst->dsp().outputPeak();
-	const int styleId = (voices > 0) ? 1 : 0;
+	const bool sounding = (voices > 0) || prevPlaying;
+	const int styleId = sounding ? 1 : 0;
 	const float db = (peak > 1e-4f) ? (20.0f * std::log10(peak)) : -60.0f;
-	const int peakTenths = (voices > 0) ? static_cast<int>(std::lround(db * 10.0f)) : -600;
+	const int peakTenths = sounding ? static_cast<int>(std::lround(db * 10.0f)) : -600;
 
 	if (m_statusPill)
 	{
@@ -3300,13 +4470,24 @@ void WaveForgeView::updateTelemetry()
 					"background: #0f172a; color: #94a3b8; border: 1px solid #334155; border-radius: 9px; "
 					"padding: 1px 8px; font-size: 10px; font-family: monospace;"));
 		}
-		if (voices != m_lastVoices || peakTenths != m_lastPeakTenths)
+		if (voices != m_lastVoices || peakTenths != m_lastPeakTenths || prevChanged)
 		{
 			m_lastVoices = voices;
 			m_lastPeakTenths = peakTenths;
-			m_statusPill->setText(voices > 0
-				? QStringLiteral("VOICES: %1 · %2 dB").arg(voices).arg(QString::number(peakTenths * 0.1f, 'f', 1))
-				: QStringLiteral("VOICES: 0"));
+			if (voices > 0)
+			{
+				m_statusPill->setText(
+					QStringLiteral("VOICES: %1 · %2 dB").arg(voices).arg(QString::number(peakTenths * 0.1f, 'f', 1)));
+			}
+			else if (prevPlaying)
+			{
+				m_statusPill->setText(
+					QStringLiteral("PREVIEW · %1 dB").arg(QString::number(peakTenths * 0.1f, 'f', 1)));
+			}
+			else
+			{
+				m_statusPill->setText(QStringLiteral("VOICES: 0"));
+			}
 		}
 	}
 }

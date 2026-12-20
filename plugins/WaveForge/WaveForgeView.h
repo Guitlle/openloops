@@ -51,16 +51,23 @@ public:
 
 	void refreshTooltip();
 
+signals:
+	void requestOpenSampleEditor(int oscSlot);
+
 protected:
 	void paintEvent(QPaintEvent* event) override;
 	void mousePressEvent(QMouseEvent* event) override;
+	void mouseDoubleClickEvent(QMouseEvent* event) override;
 	void mouseMoveEvent(QMouseEvent* event) override;
 	void mouseReleaseEvent(QMouseEvent* event) override;
+	void contextMenuEvent(QContextMenuEvent* event) override;
 	void dragEnterEvent(QDragEnterEvent* event) override;
 	void dragLeaveEvent(QDragLeaveEvent* event) override;
 	void dropEvent(QDropEvent* event) override;
 
 private:
+	enum class DragKind { None, Pos, TrimStart, TrimEnd };
+
 	WaveForgeOscEngine engineMode() const;
 	bool isSampleEngine() const;
 	void scrubPosition(const QPointF& pt);
@@ -68,7 +75,7 @@ private:
 	QPointer<WaveForgeInstrument> m_inst;
 	int m_oscSlot = 0;
 	QColor m_accent;
-	bool m_dragging = false;
+	DragKind m_dragKind = DragKind::None;
 	bool m_dragHover = false;
 };
 
@@ -165,6 +172,58 @@ private:
 	std::array<float, WaveForgeInstrument::kHarmonics> m_bars{};
 };
 
+class WaveForgeSampleEditorWidget : public QWidget
+{
+	Q_OBJECT
+public:
+	explicit WaveForgeSampleEditorWidget(WaveForgeInstrument* inst, QWidget* parent = nullptr);
+
+	void setInstrument(WaveForgeInstrument* inst);
+	void setTargetOsc(int oscSlot);
+	int targetOsc() const noexcept { return m_targetOsc; }
+
+	double zoomFactor() const noexcept { return m_zoom; }
+	void setZoomFactor(double nextZoom, double anchorNorm = 0.5);
+	void zoomBy(double ratio, double anchorNorm = 0.5);
+	void zoomToSelection();
+	void resetZoom();
+
+signals:
+	void zoomChanged(double zoom);
+	void requestBrowseSample(int oscSlot);
+
+protected:
+	void paintEvent(QPaintEvent* event) override;
+	void mousePressEvent(QMouseEvent* event) override;
+	void mouseDoubleClickEvent(QMouseEvent* event) override;
+	void mouseMoveEvent(QMouseEvent* event) override;
+	void mouseReleaseEvent(QMouseEvent* event) override;
+	void wheelEvent(QWheelEvent* event) override;
+	void contextMenuEvent(QContextMenuEvent* event) override;
+	void dragEnterEvent(QDragEnterEvent* event) override;
+	void dragLeaveEvent(QDragLeaveEvent* event) override;
+	void dropEvent(QDropEvent* event) override;
+
+private:
+	enum class DragMode { None, TrimStart, TrimEnd, ScrubPos, PanView, ScrollBar };
+
+	QRectF waveAreaRect() const;
+	QRectF scrollTrackRect() const;
+	double viewSpan() const noexcept { return 1.0 / std::clamp(m_zoom, 1.0, 64.0); }
+	void clampViewStart() noexcept;
+	double normToX(double norm01, const QRectF& area) const noexcept;
+	double xToNorm(double px, const QRectF& area) const noexcept;
+
+	QPointer<WaveForgeInstrument> m_inst;
+	int m_targetOsc = 0;
+	double m_zoom = 1.0;       // 1.0x .. 64.0x
+	double m_viewStart = 0.0;  // 0.0 .. (1.0 - 1.0/m_zoom)
+	DragMode m_dragMode = DragMode::None;
+	double m_panAnchorX = 0.0;
+	double m_panAnchorViewStart = 0.0;
+	bool m_dragHover = false;
+};
+
 class WaveForgeView : public InstrumentView
 {
 	Q_OBJECT
@@ -174,6 +233,9 @@ public:
 
 	QSize sizeHint() const override { return QSize(840, 478); }
 	QSize minimumSizeHint() const override { return QSize(840, 478); }
+
+public slots:
+	void openSampleEditorTab(int oscSlot);
 
 private slots:
 	void syncFromModels();
@@ -188,6 +250,7 @@ private slots:
 
 private:
 	void modelChanged() override;
+	void selectSampleEditorOsc(int oscSlot);
 
 	QPointer<WaveForgeInstrument> m_inst;
 
@@ -200,6 +263,8 @@ private:
 	float m_lastPosB = -1.0f;
 	float m_lastSmpPosA = -2.0f;
 	float m_lastSmpPosB = -2.0f;
+	float m_lastPreviewPos = -2.0f;
+	bool m_lastPreviewPlaying = false;
 	float m_lastMorphX = -1.0f;
 	float m_lastMorphY = -1.0f;
 	int m_lastSeqStep = -1;
@@ -259,8 +324,8 @@ private:
 	QPushButton* m_noiseBypBtn = nullptr;
 	QPushButton* m_loadTransBtn = nullptr;
 
-	// Lower-Right Deck: Wave Seq | Mod Matrix | Harmonic Editor
-	std::array<QPushButton*, 3> m_rightTabBtns{};
+	// Lower-Right Deck: Wave Seq | Mod Matrix | Harmonic Editor | Sample Zoom & Slice Editor
+	std::array<QPushButton*, 4> m_rightTabBtns{};
 	QStackedWidget* m_lowerRightStack = nullptr;
 
 	QPushButton* m_seqOnBtn = nullptr;
@@ -279,6 +344,14 @@ private:
 	QPushButton* m_harmOscABtn = nullptr;
 	QPushButton* m_harmOscBBtn = nullptr;
 	WaveForgeHarmonicEditorWidget* m_harmonicEditor = nullptr;
+
+	QPushButton* m_smpEdOscABtn = nullptr;
+	QPushButton* m_smpEdOscBBtn = nullptr;
+	QPushButton* m_smpPreviewBtn = nullptr;
+	QPushButton* m_smpLoopBtn = nullptr;
+	QLabel* m_smpZoomLbl = nullptr;
+	Knob* m_smpGainKnob = nullptr;
+	WaveForgeSampleEditorWidget* m_sampleEditor = nullptr;
 
 	// Bottom Performance Bar: 4 Named Macros | Voice/Glide/PB | Microtuning (.scl)
 	std::array<Knob*, WaveForgeInstrument::kMacroCount> m_macroKnobs{};

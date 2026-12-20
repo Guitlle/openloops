@@ -1313,7 +1313,10 @@ public:
 		float oscABlend = 0.75f;    // 0..1 (center vs side voices)
 		float oscAPhaseRand = 0.85f;// 0..1 (WT phase rand, Granular jitter, or Sampler tape inertia)
 		bool oscABypassFilter = false;
-		float oscALevel = 0.85f;    // 0..1
+		float oscALevel = 0.85f;    // 0..2
+		float oscASampleStart = 0.0f;  // 0..1 (GRN & SMP slice start)
+		float oscASampleEnd = 1.0f;    // 0..1 (GRN & SMP slice end)
+		float oscASampleGainDb = 0.0f; // -18..+24 dB (GRN & SMP slice gain trim)
 
 		// Oscillator B
 		WaveForgeOscEngine oscBEngine = WaveForgeOscEngine::Wavetable;
@@ -1332,7 +1335,10 @@ public:
 		float oscBBlend = 0.75f;    // 0..1
 		float oscBPhaseRand = 0.85f;// 0..1 (WT phase rand, Granular jitter, or Sampler tape inertia)
 		bool oscBBypassFilter = false;
-		float oscBLevel = 0.45f;    // 0..1
+		float oscBLevel = 0.45f;    // 0..2
+		float oscBSampleStart = 0.0f;  // 0..1 (GRN & SMP slice start)
+		float oscBSampleEnd = 1.0f;    // 0..1 (GRN & SMP slice end)
+		float oscBSampleGainDb = 0.0f; // -18..+24 dB (GRN & SMP slice gain trim)
 
 		// Sub & Noise / Attack Transient
 		float subLevel = 0.2f;      // 0..1
@@ -1454,6 +1460,14 @@ public:
 		m_voiceAgeCounter = 0;
 		m_rng = 0x7A41C39Du;
 		m_scopeWrite = 0;
+		m_rtPreviewActive = false;
+		m_rtPreviewSlot = 0;
+		m_rtPreviewFramePos = 0.0;
+		m_rtPreviewAge = 0;
+		m_rtPreviewAckSeq.store(m_previewReqSeq.load(std::memory_order_relaxed), std::memory_order_relaxed);
+		m_previewPlaying.store(false, std::memory_order_relaxed);
+		m_previewPlayingSlot.store(-1, std::memory_order_relaxed);
+		m_visPreviewPos.store(-1.0f, std::memory_order_relaxed);
 		m_activeVoices.store(0, std::memory_order_relaxed);
 		m_activeSeqStep.store(0, std::memory_order_relaxed);
 		m_activeSeqPhaseNorm.store(0.0f, std::memory_order_relaxed);
@@ -1797,7 +1811,8 @@ public:
 			}
 			m_visSamplerPosA.store(-1.0f, std::memory_order_relaxed);
 			m_visSamplerPosB.store(-1.0f, std::memory_order_relaxed);
-			const float decayed = m_outputPeak.load(std::memory_order_relaxed) * peakDecay;
+			const float previewPeak = renderPreviewSlice(outBuf, frames, sr, p, targetMasterLin);
+			const float decayed = std::max(previewPeak, m_outputPeak.load(std::memory_order_relaxed) * peakDecay);
 			m_outputPeak.store(decayed < 1e-5f ? 0.0f : decayed, std::memory_order_relaxed);
 			return;
 		}
@@ -2214,7 +2229,9 @@ public:
 						const float sprayB = std::clamp(p.oscBDetune * detScale, 0.0f, 1.0f);
 						renderGranularOsc(
 							v.grainsB, v.grainSpawnTimerB, gSrcB, freqB, posB, warpB,
-							uniB, sprayB, p.oscBSpread, p.oscBPhaseRand, p.oscBGranMode, sr, bL, bR);
+							uniB, sprayB, p.oscBSpread, p.oscBPhaseRand,
+							p.oscBSampleStart, p.oscBSampleEnd, p.oscBSampleGainDb,
+							p.oscBGranMode, sr, bL, bR);
 						bMono = 0.5f * (bL + bR);
 					}
 					else if (bIsSmp)
@@ -2224,7 +2241,9 @@ public:
 						renderSamplerOsc(
 							v.samplerB, sSrcB, freqB, posB, warpB, uniB,
 							detRatioB, uniPanLB, uniPanRB, detScale, hasDetuneMod,
-							p.oscBDetune, p.oscBPhaseRand, p.oscBSamplerMode, sr, bL, bR);
+							p.oscBDetune, p.oscBPhaseRand,
+							p.oscBSampleStart, p.oscBSampleEnd, p.oscBSampleGainDb,
+							p.oscBSamplerMode, sr, bL, bR);
 						bMono = 0.5f * (bL + bR);
 					}
 					else
@@ -2266,7 +2285,9 @@ public:
 						const float sprayA = std::clamp(p.oscADetune * detScale, 0.0f, 1.0f);
 						renderGranularOsc(
 							v.grainsA, v.grainSpawnTimerA, gSrcA, freqA, posA, warpA,
-							uniA, sprayA, p.oscASpread, p.oscAPhaseRand, p.oscAGranMode, sr, aL, aR);
+							uniA, sprayA, p.oscASpread, p.oscAPhaseRand,
+							p.oscASampleStart, p.oscASampleEnd, p.oscASampleGainDb,
+							p.oscAGranMode, sr, aL, aR);
 					}
 					else if (aIsSmp)
 					{
@@ -2275,7 +2296,9 @@ public:
 						renderSamplerOsc(
 							v.samplerA, sSrcA, freqA, posA, warpA, uniA,
 							detRatioA, uniPanLA, uniPanRA, detScale, hasDetuneMod,
-							p.oscADetune, p.oscAPhaseRand, p.oscASamplerMode, sr, aL, aR);
+							p.oscADetune, p.oscAPhaseRand,
+							p.oscASampleStart, p.oscASampleEnd, p.oscASampleGainDb,
+							p.oscASamplerMode, sr, aL, aR);
 					}
 					else
 					{
@@ -2443,6 +2466,9 @@ public:
 			}
 		}
 
+		// Mix lock-free sample slice preview on top of active voices if auditioning
+		blockPeak = std::max(blockPeak, renderPreviewSlice(outBuf, frames, sr, p, m_smoothMasterLin));
+
 		// Recount active voices after release tails finish & capture newest voice's grain cloud / sampler cursor for UI
 		int remaining = 0;
 		const Voice* newest = nullptr;
@@ -2527,6 +2553,37 @@ public:
 
 		const float prevPeak = m_outputPeak.load(std::memory_order_relaxed);
 		m_outputPeak.store(std::max(blockPeak, prevPeak * peakDecay), std::memory_order_relaxed);
+	}
+
+	// Lock-free Sample Slice Audition / Preview controls (GUI thread -> RT thread)
+	void startPreview(int oscSlot, bool loop) noexcept LMMS_NONBLOCKING
+	{
+		const int s = std::clamp(oscSlot, 0, 1);
+		m_previewLoop.store(loop, std::memory_order_relaxed);
+		m_previewReqSlot.store(s, std::memory_order_relaxed);
+		m_previewPlayingSlot.store(s, std::memory_order_relaxed);
+		m_previewPlaying.store(true, std::memory_order_relaxed);
+		m_previewReqSeq.fetch_add(1u, std::memory_order_release);
+	}
+	void stopPreview() noexcept LMMS_NONBLOCKING
+	{
+		m_previewReqSlot.store(-1, std::memory_order_relaxed);
+		m_previewPlaying.store(false, std::memory_order_relaxed);
+		m_previewPlayingSlot.store(-1, std::memory_order_relaxed);
+		m_visPreviewPos.store(-1.0f, std::memory_order_relaxed);
+		m_previewReqSeq.fetch_add(1u, std::memory_order_release);
+	}
+	void setPreviewLoop(bool loop) noexcept LMMS_NONBLOCKING
+	{
+		m_previewLoop.store(loop, std::memory_order_relaxed);
+	}
+	bool isPreviewPlaying() const noexcept { return m_previewPlaying.load(std::memory_order_relaxed); }
+	int previewOscSlot() const noexcept { return m_previewPlayingSlot.load(std::memory_order_relaxed); }
+	float visPreviewPos() const noexcept { return m_visPreviewPos.load(std::memory_order_relaxed); }
+	bool hasPendingOrActivePreview() const noexcept
+	{
+		return m_previewPlaying.load(std::memory_order_relaxed)
+			|| (m_previewReqSeq.load(std::memory_order_acquire) != m_rtPreviewAckSeq.load(std::memory_order_relaxed));
 	}
 
 	// Lock-free UI telemetry accessors
@@ -3293,6 +3350,37 @@ private:
 		return SampleFrame(evalCh(f0[0], f1[0], f2[0], f3[0]), evalCh(f0[1], f1[1], f2[1], f3[1]));
 	}
 
+	static inline void sanitizeSampleRegion(
+		size_t numFrames,
+		float trimStart01,
+		float trimEnd01,
+		double& regStart,
+		double& regEnd,
+		double& regSpan) noexcept LMMS_NONBLOCKING
+	{
+		const double maxIdx = (numFrames > 1) ? static_cast<double>(numFrames - 1) : 0.0;
+		const float rawS = std::isfinite(trimStart01) ? trimStart01 : 0.0f;
+		const float rawE = std::isfinite(trimEnd01) ? trimEnd01 : 1.0f;
+		if (rawS <= 0.0f && rawE >= 1.0f)
+		{
+			regStart = 0.0;
+			regEnd = maxIdx;
+			regSpan = std::max(1.0, maxIdx);
+			return;
+		}
+		const float s0 = std::clamp(rawS, 0.0f, 0.995f);
+		const float e0 = std::clamp(rawE, s0 + 0.005f, 1.0f);
+		regStart = std::clamp(static_cast<double>(s0) * maxIdx, 0.0, std::max(0.0, maxIdx - 1.0));
+		regEnd = std::clamp(std::max(regStart + 1.0, static_cast<double>(e0) * maxIdx), regStart, maxIdx);
+		regSpan = std::max(1.0, regEnd - regStart);
+	}
+
+	static inline float sampleGainDbToLinear(float gainDb) noexcept LMMS_NONBLOCKING
+	{
+		if (!std::isfinite(gainDb) || std::abs(gainDb) < 1e-3f) { return 1.0f; }
+		return std::pow(10.0f, std::clamp(gainDb, -18.0f, 24.0f) * 0.05f);
+	}
+
 	void renderSamplerOsc(
 		SamplerState& st,
 		const WaveForgeGranularSample& sample,
@@ -3307,6 +3395,9 @@ private:
 		bool hasDetuneMod,
 		float xfadeNorm,
 		float tapeNorm,
+		float trimStart01,
+		float trimEnd01,
+		float sampleGainDb,
 		WaveForgeSamplerMode mode,
 		double sr,
 		float& outL,
@@ -3316,15 +3407,21 @@ private:
 		outR = 0.0f;
 		const size_t len = sample.frames.size();
 		if (len == 0 || st.stopped) { return; }
+		const float extraGain = sampleGainDbToLinear(sampleGainDb);
 		if (len == 1)
 		{
-			outL = sample.frames[0][0];
-			outR = sample.frames[0][1];
+			outL = sample.frames[0][0] * extraGain;
+			outR = sample.frames[0][1] * extraGain;
 			return;
 		}
 
 		const double safeSr = std::max(8000.0, sr);
 		const double maxIdx = static_cast<double>(len - 1);
+		double regStart = 0.0;
+		double regEnd = maxIdx;
+		double regSpan = std::max(1.0, maxIdx);
+		sanitizeSampleRegion(len, trimStart01, trimEnd01, regStart, regEnd, regSpan);
+
 		const float cleanPos = std::clamp(std::isfinite(pos01) ? pos01 : 0.0f, 0.0f, 1.0f);
 		const float ln = std::clamp(std::isfinite(lenNorm) ? lenNorm : 1.0f, 0.0f, 1.0f);
 		const int uni = std::clamp(unison, 1, kMaxUnison);
@@ -3337,12 +3434,12 @@ private:
 			st.ageSamples = 0;
 			st.startLatch = cleanPos;
 
-			const double minWin = std::min(maxIdx, std::max(64.0, 0.035 * safeSr));
-			const double initStart = static_cast<double>(cleanPos) * std::max(0.0, maxIdx - minWin);
-			const double initRem = std::max(minWin, maxIdx - initStart);
+			const double minWin = std::min(regSpan, std::max(64.0, 0.035 * safeSr));
+			const double initStart = regStart + static_cast<double>(cleanPos) * std::max(0.0, regSpan - minWin);
+			const double initRem = std::max(minWin, regEnd - initStart);
 			const double initWinLen = std::max(1.0, minWin + static_cast<double>(ln) * (initRem - minWin));
-			const double initEnd = std::min(maxIdx, initStart + initWinLen);
-			const double scrubRange = std::max(1.0, maxIdx * std::max(0.05, static_cast<double>(ln)));
+			const double initEnd = std::min(regEnd, initStart + initWinLen);
+			const double scrubRange = std::max(1.0, regSpan * std::max(0.05, static_cast<double>(ln)));
 
 			for (int u = 0; u < kMaxUnison; ++u)
 			{
@@ -3359,7 +3456,7 @@ private:
 				}
 				else if (mode == WaveForgeSamplerMode::Scrub)
 				{
-					st.pos[static_cast<size_t>(u)] = std::clamp(static_cast<double>(cleanPos) * scrubRange, 0.0, maxIdx);
+					st.pos[static_cast<size_t>(u)] = std::clamp(regStart + static_cast<double>(cleanPos) * scrubRange, regStart, regEnd);
 					st.dir[static_cast<size_t>(u)] = 1.0;
 				}
 				else
@@ -3373,14 +3470,15 @@ private:
 		float sumL = 0.0f;
 		float sumR = 0.0f;
 
-		const float smpGain = (std::isfinite(sample.samplerGain) && sample.samplerGain > 0.0f)
+		const float baseSmpGain = (std::isfinite(sample.samplerGain) && sample.samplerGain > 0.0f)
 			? std::clamp(sample.samplerGain, 0.1f, 6.0f)
 			: 1.0f;
+		const float smpGain = baseSmpGain * extraGain;
 
 		if (mode == WaveForgeSamplerMode::Scrub)
 		{
-			const double scrubRange = std::max(1.0, maxIdx * std::max(0.05, static_cast<double>(ln)));
-			const double baseTarget = static_cast<double>(cleanPos) * scrubRange;
+			const double scrubRange = std::max(1.0, regSpan * std::max(0.05, static_cast<double>(ln)));
+			const double baseTarget = regStart + static_cast<double>(cleanPos) * scrubRange;
 			const double tauSec = 0.003 + static_cast<double>(tape * tape) * 0.055; // 3 ms .. 58 ms platter inertia
 			const double omega = 2.0 / (tauSec * safeSr);
 			const double omegaSq = omega * omega;
@@ -3394,13 +3492,13 @@ private:
 					: 0.0;
 				const double targetU = std::clamp(
 					baseTarget + uNorm * static_cast<double>(tape) * 0.0025 * safeSr,
-					0.0,
-					maxIdx);
+					regStart,
+					regEnd);
 				double p = st.pos[uz];
 				double vel = st.scrubVel[uz];
 				const double acc = omegaSq * (targetU - p) - twoOmega * vel;
 				vel = std::clamp(vel + acc, -16.0, 16.0);
-				p = std::clamp(p + vel, 0.0, maxIdx);
+				p = std::clamp(p + vel, regStart, regEnd);
 				st.pos[uz] = p;
 				st.scrubVel[uz] = vel;
 
@@ -3422,11 +3520,11 @@ private:
 		const float effStart01 = (mode == WaveForgeSamplerMode::OneShot || mode == WaveForgeSamplerMode::Reverse)
 			? st.startLatch
 			: cleanPos;
-		const double minWin = std::min(maxIdx, std::max(64.0, 0.035 * safeSr));
-		const double startIdx = static_cast<double>(effStart01) * std::max(0.0, maxIdx - minWin);
-		const double remAfterStart = std::max(minWin, maxIdx - startIdx);
+		const double minWin = std::min(regSpan, std::max(64.0, 0.035 * safeSr));
+		const double startIdx = regStart + static_cast<double>(effStart01) * std::max(0.0, regSpan - minWin);
+		const double remAfterStart = std::max(minWin, regEnd - startIdx);
 		const double effWinLen = std::max(1.0, minWin + static_cast<double>(ln) * (remAfterStart - minWin));
-		const double endIdx = std::min(maxIdx, startIdx + effWinLen);
+		const double endIdx = std::min(regEnd, startIdx + effWinLen);
 
 		const float rootHz = (sample.rootFreqHz > 10.0f && std::isfinite(sample.rootFreqHz))
 			? sample.rootFreqHz : 261.6256f;
@@ -3590,6 +3688,9 @@ private:
 		float spray,
 		float spread,
 		float pitchJitter,
+		float trimStart01,
+		float trimEnd01,
+		float sampleGainDb,
 		WaveForgeGranularMode mode,
 		double sr,
 		float& outL,
@@ -3599,10 +3700,11 @@ private:
 		outR = 0.0f;
 		const size_t len = sample.frames.size();
 		if (len == 0) { return; }
+		const float gainLin = sampleGainDbToLinear(sampleGainDb);
 		if (len == 1)
 		{
-			outL = sample.frames[0][0];
-			outR = sample.frames[0][1];
+			outL = sample.frames[0][0] * gainLin;
+			outR = sample.frames[0][1] * gainLin;
 			return;
 		}
 
@@ -3613,6 +3715,11 @@ private:
 		const int dens = std::clamp(density, 1, 8);
 		const float spawnInterval = grainSamples / static_cast<float>(dens);
 		const double maxIdx = static_cast<double>(len - 1);
+		double regStart = 0.0;
+		double regEnd = maxIdx;
+		double regSpan = std::max(1.0, maxIdx);
+		sanitizeSampleRegion(len, trimStart01, trimEnd01, regStart, regEnd, regSpan);
+		const double regUpper = std::max(regStart, std::min(maxIdx - 1e-4, regEnd - 1e-4));
 
 		if (spawnTimer <= 0.0f)
 		{
@@ -3639,15 +3746,19 @@ private:
 				g.envInc = 1.0f / grainSamples;
 
 				const float center = std::clamp(std::isfinite(pos01) ? pos01 : 0.5f, 0.0f, 1.0f);
-				double startPos = static_cast<double>(center) * maxIdx;
+				double startPos = regStart + static_cast<double>(center) * regSpan;
 				if (mode != WaveForgeGranularMode::Freeze && spray > 0.001f)
 				{
 					const float offset = (nextRand01() * 2.0f - 1.0f) * std::clamp(spray, 0.0f, 1.0f) * 0.18f;
-					startPos += static_cast<double>(offset) * maxIdx;
-					while (startPos < 0.0) { startPos += maxIdx; }
-					while (startPos >= maxIdx) { startPos -= maxIdx; }
+					startPos += static_cast<double>(offset) * regSpan;
+					if (regSpan > 1e-4)
+					{
+						double rel = std::fmod(startPos - regStart, regSpan);
+						if (rel < 0.0) { rel += regSpan; }
+						startPos = regStart + rel;
+					}
 				}
-				g.samplePos = std::clamp(startPos, 0.0, maxIdx - 1e-4);
+				g.samplePos = std::clamp(startPos, regStart, regUpper);
 
 				const float rootHz = (sample.rootFreqHz > 10.0f && std::isfinite(sample.rootFreqHz))
 					? sample.rootFreqHz : 261.6256f;
@@ -3714,8 +3825,8 @@ private:
 			const float w1 = m_hannTable[static_cast<size_t>(hIdx + 1)];
 			const float win = (w0 + (w1 - w0) * hFrac) * g.gain;
 
-			// Keep sample position cleanly inside [0, maxIdx) with C0-continuous ping-pong reflection
-			const double sp = std::clamp(g.samplePos, 0.0, maxIdx - 1e-4);
+			// Keep sample position cleanly inside [regStart, regEnd) with C0-continuous ping-pong reflection
+			const double sp = std::clamp(g.samplePos, regStart, regUpper);
 
 			const size_t i0 = std::min(static_cast<size_t>(sp), len - 2);
 			const float frac = static_cast<float>(sp - static_cast<double>(i0));
@@ -3728,25 +3839,162 @@ private:
 			sumR += sR * win * g.panR;
 
 			g.samplePos += g.sampleStep;
-			if (g.samplePos < 0.0)
+			if (g.samplePos < regStart)
 			{
-				g.samplePos = -g.samplePos;
+				g.samplePos = 2.0 * regStart - g.samplePos;
 				g.sampleStep = -g.sampleStep;
 			}
-			else if (g.samplePos >= maxIdx)
+			else if (g.samplePos >= regEnd)
 			{
-				g.samplePos = 2.0 * maxIdx - g.samplePos;
+				g.samplePos = 2.0 * regEnd - g.samplePos;
 				g.sampleStep = -g.sampleStep;
 			}
-			g.samplePos = std::clamp(g.samplePos, 0.0, maxIdx - 1e-4);
+			g.samplePos = std::clamp(g.samplePos, regStart, regUpper);
 
 			g.envPhase += g.envInc;
 			if (g.envPhase >= 1.0f) { g.active = false; }
 		}
 
-		const float norm = 1.0f / std::sqrt(std::max(1.0f, static_cast<float>(dens) * 0.55f));
+		const float norm = (1.0f / std::sqrt(std::max(1.0f, static_cast<float>(dens) * 0.55f))) * gainLin;
 		outL = sumL * norm;
 		outR = sumR * norm;
+	}
+
+	float renderPreviewSlice(
+		SampleFrame* outBuf,
+		int frames,
+		double sr,
+		const Params& p,
+		float masterLin) noexcept LMMS_NONBLOCKING
+	{
+		const uint32_t reqSeq = m_previewReqSeq.load(std::memory_order_acquire);
+		if (reqSeq != m_rtPreviewAckSeq.load(std::memory_order_relaxed))
+		{
+			m_rtPreviewAckSeq.store(reqSeq, std::memory_order_relaxed);
+			const int reqSlot = m_previewReqSlot.load(std::memory_order_relaxed);
+			if (reqSlot < 0)
+			{
+				m_rtPreviewActive = false;
+				m_previewPlaying.store(false, std::memory_order_relaxed);
+				m_previewPlayingSlot.store(-1, std::memory_order_relaxed);
+				m_visPreviewPos.store(-1.0f, std::memory_order_relaxed);
+				return 0.0f;
+			}
+			m_rtPreviewSlot = std::clamp(reqSlot, 0, 1);
+			const WaveForgeGranularSample* src = (m_rtPreviewSlot == 0)
+				? ((p.granularA && !p.granularA->frames.empty()) ? p.granularA : &m_defaultGranular)
+				: ((p.granularB && !p.granularB->frames.empty()) ? p.granularB : &m_defaultGranular);
+			if (!src || src->frames.size() < 2)
+			{
+				m_rtPreviewActive = false;
+				m_previewPlaying.store(false, std::memory_order_relaxed);
+				m_previewPlayingSlot.store(-1, std::memory_order_relaxed);
+				m_visPreviewPos.store(-1.0f, std::memory_order_relaxed);
+				return 0.0f;
+			}
+			double regStart = 0.0;
+			double regEnd = static_cast<double>(src->frames.size() - 1);
+			double regSpan = std::max(1.0, regEnd);
+			sanitizeSampleRegion(
+				src->frames.size(),
+				(m_rtPreviewSlot == 0) ? p.oscASampleStart : p.oscBSampleStart,
+				(m_rtPreviewSlot == 0) ? p.oscASampleEnd : p.oscBSampleEnd,
+				regStart, regEnd, regSpan);
+			m_rtPreviewActive = true;
+			m_rtPreviewFramePos = regStart;
+			m_rtPreviewAge = 0;
+			m_previewPlaying.store(true, std::memory_order_relaxed);
+			m_previewPlayingSlot.store(m_rtPreviewSlot, std::memory_order_relaxed);
+		}
+
+		if (!m_rtPreviewActive || frames <= 0) { return 0.0f; }
+
+		const WaveForgeGranularSample* src = (m_rtPreviewSlot == 0)
+			? ((p.granularA && !p.granularA->frames.empty()) ? p.granularA : &m_defaultGranular)
+			: ((p.granularB && !p.granularB->frames.empty()) ? p.granularB : &m_defaultGranular);
+		if (!src || src->frames.size() < 2)
+		{
+			m_rtPreviewActive = false;
+			m_previewPlaying.store(false, std::memory_order_relaxed);
+			m_previewPlayingSlot.store(-1, std::memory_order_relaxed);
+			m_visPreviewPos.store(-1.0f, std::memory_order_relaxed);
+			return 0.0f;
+		}
+
+		const double safeSr = std::max(8000.0, sr);
+		const double maxIdx = static_cast<double>(src->frames.size() - 1);
+		double regStart = 0.0;
+		double regEnd = maxIdx;
+		double regSpan = std::max(1.0, maxIdx);
+		sanitizeSampleRegion(
+			src->frames.size(),
+			(m_rtPreviewSlot == 0) ? p.oscASampleStart : p.oscBSampleStart,
+			(m_rtPreviewSlot == 0) ? p.oscASampleEnd : p.oscBSampleEnd,
+			regStart, regEnd, regSpan);
+
+		const float gainDb = (m_rtPreviewSlot == 0) ? p.oscASampleGainDb : p.oscBSampleGainDb;
+		const bool isSmp = ((m_rtPreviewSlot == 0) ? p.oscAEngine : p.oscBEngine) == WaveForgeOscEngine::Sampler;
+		const float baseSmpGain = (isSmp && std::isfinite(src->samplerGain) && src->samplerGain > 0.0f)
+			? std::clamp(src->samplerGain, 0.1f, 6.0f)
+			: 1.0f;
+		const float oscLvl = std::clamp((m_rtPreviewSlot == 0) ? p.oscALevel : p.oscBLevel, 0.25f, 2.0f);
+		const float gain = sampleGainDbToLinear(gainDb) * baseSmpGain * oscLvl * std::clamp(masterLin * 1.45f, 0.15f, 1.5f);
+
+		const double srcSr = (src->sampleRate > 1000.0 && std::isfinite(src->sampleRate))
+			? src->sampleRate : safeSr;
+		const double step = std::clamp(srcSr / safeSr, 0.125, 8.0);
+		const double fadeLen = std::min(regSpan * 0.25, std::max(32.0, 0.0035 * safeSr));
+		const uint64_t attackFadeSamples = static_cast<uint64_t>(std::max(16.0, 0.003 * safeSr));
+		const bool loop = m_previewLoop.load(std::memory_order_relaxed);
+
+		if (m_rtPreviewFramePos < regStart) { m_rtPreviewFramePos = regStart; }
+
+		float peak = 0.0f;
+		for (int i = 0; i < frames; ++i)
+		{
+			if (m_rtPreviewFramePos >= regEnd)
+			{
+				if (loop)
+				{
+					m_rtPreviewFramePos = regStart + std::fmod(m_rtPreviewFramePos - regStart, regSpan);
+					m_rtPreviewAge = 0;
+				}
+				else
+				{
+					m_rtPreviewActive = false;
+					m_previewPlaying.store(false, std::memory_order_relaxed);
+					m_previewPlayingSlot.store(-1, std::memory_order_relaxed);
+					m_visPreviewPos.store(-1.0f, std::memory_order_relaxed);
+					return peak;
+				}
+			}
+
+			const SampleFrame s = sampleHermite(src->frames, m_rtPreviewFramePos);
+			float env = (m_rtPreviewAge >= attackFadeSamples)
+				? 1.0f
+				: (static_cast<float>(m_rtPreviewAge) / static_cast<float>(attackFadeSamples));
+			if (fadeLen > 1.0 && (regEnd - m_rtPreviewFramePos) < fadeLen)
+			{
+				const float tail = std::clamp(static_cast<float>((regEnd - m_rtPreviewFramePos) / fadeLen), 0.0f, 1.0f);
+				env *= tail;
+			}
+
+			float outL = outBuf[i][0] + s[0] * gain * env;
+			float outR = outBuf[i][1] + s[1] * gain * env;
+			if (std::abs(outL) > 0.92f) { outL = 0.92f * fastTanh(outL * (1.0f / 0.92f)); }
+			if (std::abs(outR) > 0.92f) { outR = 0.92f * fastTanh(outR * (1.0f / 0.92f)); }
+			outBuf[i][0] = outL;
+			outBuf[i][1] = outR;
+			peak = std::max(peak, std::max(std::abs(outL), std::abs(outR)));
+
+			m_rtPreviewFramePos += step;
+			++m_rtPreviewAge;
+		}
+
+		m_visPreviewPos.store(
+			std::clamp(static_cast<float>(m_rtPreviewFramePos / std::max(1.0, maxIdx)), 0.0f, 1.0f),
+			std::memory_order_relaxed);
+		return peak;
 	}
 
 	float nextRand01() noexcept LMMS_NONBLOCKING
@@ -3788,6 +4036,19 @@ private:
 	uint64_t m_voiceAgeCounter = 0;
 	uint32_t m_rng = 0x7A41C39Du;
 	int m_scopeWrite = 0;
+
+	// Lock-free Sample Slice Preview / Audition state
+	std::atomic<uint32_t> m_previewReqSeq{0};
+	std::atomic<uint32_t> m_rtPreviewAckSeq{0};
+	std::atomic<int> m_previewReqSlot{-1};
+	std::atomic<bool> m_previewLoop{false};
+	std::atomic<bool> m_previewPlaying{false};
+	std::atomic<int> m_previewPlayingSlot{-1};
+	std::atomic<float> m_visPreviewPos{-1.0f};
+	bool m_rtPreviewActive = false;
+	int m_rtPreviewSlot = 0;
+	double m_rtPreviewFramePos = 0.0;
+	uint64_t m_rtPreviewAge = 0;
 
 	std::atomic<int> m_activeVoices{0};
 	std::atomic<int> m_activeSeqStep{0};
