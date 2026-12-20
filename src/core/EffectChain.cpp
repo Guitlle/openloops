@@ -405,11 +405,13 @@ void EffectChain::loadSettings( const QDomElement & _this )
 {
 	clear();
 
-	// TODO This method should probably also lock the audio engine
-
-	m_enabledModel.loadSettings( _this, "enabled" );
-
 	const int plugin_cnt = _this.attribute( "numofeffects" ).toInt();
+
+	EffectList stagedEffects;
+	if (plugin_cnt > 0)
+	{
+		stagedEffects.reserve(static_cast<size_t>(plugin_cnt));
+	}
 
 	QDomNode node = _this.firstChild();
 	int fx_loaded = 0;
@@ -458,10 +460,23 @@ void EffectChain::loadSettings( const QDomElement & _this )
 				}
 			}
 
-			m_effects.push_back( e );
+			stagedEffects.push_back( e );
 			++fx_loaded;
 		}
 		node = node.nextSibling();
+	}
+
+	if (auto* ae = Engine::audioEngine())
+	{
+		ae->requestChangeInModel();
+		m_effects = std::move(stagedEffects);
+		m_enabledModel.loadSettings( _this, "enabled" );
+		ae->doneChangeInModel();
+	}
+	else
+	{
+		m_effects = std::move(stagedEffects);
+		m_enabledModel.loadSettings( _this, "enabled" );
 	}
 
 	if (!convertedNotices.isEmpty() && gui::getGUI() != nullptr)

@@ -134,6 +134,7 @@ public:
 	// Parameter model accessors (all automatable & ModulatorRack-targetable)
 	IntModel& oscAEngineModel() { return m_oscAEngine; }
 	IntModel& oscAGranModeModel() { return m_oscAGranMode; }
+	IntModel& oscASamplerModeModel() { return m_oscASamplerMode; }
 	IntModel& oscABankModel() { return m_oscABank; }
 	FloatModel& oscAPosModel() { return m_oscAPos; }
 	IntModel& oscAWarpModeModel() { return m_oscAWarpMode; }
@@ -150,6 +151,7 @@ public:
 
 	IntModel& oscBEngineModel() { return m_oscBEngine; }
 	IntModel& oscBGranModeModel() { return m_oscBGranMode; }
+	IntModel& oscBSamplerModeModel() { return m_oscBSamplerMode; }
 	IntModel& oscBBankModel() { return m_oscBBank; }
 	FloatModel& oscBPosModel() { return m_oscBPos; }
 	IntModel& oscBWarpModeModel() { return m_oscBWarpMode; }
@@ -282,6 +284,7 @@ private:
 	// OSC A models
 	IntModel m_oscAEngine;
 	IntModel m_oscAGranMode;
+	IntModel m_oscASamplerMode;
 	IntModel m_oscABank;
 	FloatModel m_oscAPos;
 	IntModel m_oscAWarpMode;
@@ -299,6 +302,7 @@ private:
 	// OSC B models
 	IntModel m_oscBEngine;
 	IntModel m_oscBGranMode;
+	IntModel m_oscBSamplerMode;
 	IntModel m_oscBBank;
 	FloatModel m_oscBPos;
 	IntModel m_oscBWarpMode;

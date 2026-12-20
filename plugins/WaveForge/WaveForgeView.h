@@ -61,7 +61,8 @@ protected:
 	void dropEvent(QDropEvent* event) override;
 
 private:
-	bool isGranular() const;
+	WaveForgeOscEngine engineMode() const;
+	bool isSampleEngine() const;
 	void scrubPosition(const QPointF& pt);
 
 	QPointer<WaveForgeInstrument> m_inst;
@@ -197,6 +198,8 @@ private:
 	int m_lastPeakTenths = -9999;
 	float m_lastPosA = -1.0f;
 	float m_lastPosB = -1.0f;
+	float m_lastSmpPosA = -2.0f;
+	float m_lastSmpPosB = -2.0f;
 	float m_lastMorphX = -1.0f;
 	float m_lastMorphY = -1.0f;
 	int m_lastSeqStep = -1;
@@ -204,12 +207,13 @@ private:
 	QComboBox* m_mutateAmtCombo = nullptr;
 	QPushButton* m_revertBtn = nullptr;
 
-	// OSC A & B controls (dual WT / GRN engines)
+	// OSC A & B controls (triple WT / GRN / SMP engines)
 	QPushButton* m_engineABtn = nullptr;
 	QComboBox* m_bankACombo = nullptr;
 	QPushButton* m_granLoadABtn = nullptr;
 	QComboBox* m_warpACombo = nullptr;
 	QComboBox* m_granModeACombo = nullptr;
+	QComboBox* m_smpModeACombo = nullptr;
 	QPushButton* m_bypassABtn = nullptr;
 	WaveForgeWaterfallWidget* m_waterfallA = nullptr;
 	Knob* m_oscAWarpKnob = nullptr;
@@ -222,6 +226,7 @@ private:
 	QPushButton* m_granLoadBBtn = nullptr;
 	QComboBox* m_warpBCombo = nullptr;
 	QComboBox* m_granModeBCombo = nullptr;
+	QComboBox* m_smpModeBCombo = nullptr;
 	QPushButton* m_bypassBBtn = nullptr;
 	WaveForgeWaterfallWidget* m_waterfallB = nullptr;
 	Knob* m_oscBWarpKnob = nullptr;

@@ -181,9 +181,14 @@ WaveForgeWaterfallWidget::WaveForgeWaterfallWidget(
 
 void WaveForgeWaterfallWidget::refreshTooltip()
 {
-	if (isGranular())
+	const auto eng = engineMode();
+	if (eng == WaveForgeOscEngine::Granular)
 	{
 		setToolTip(tr("Drag horizontally to scrub Granular Position · Drop any .wav/.flac/.ogg/.mp3 here to load sample"));
+	}
+	else if (eng == WaveForgeOscEngine::Sampler)
+	{
+		setToolTip(tr("Drag horizontally to scrub Sampler Start / Tape Playhead · Drop any .wav/.flac/.ogg/.mp3 here to load sample"));
 	}
 	else
 	{
@@ -191,18 +196,25 @@ void WaveForgeWaterfallWidget::refreshTooltip()
 	}
 }
 
-bool WaveForgeWaterfallWidget::isGranular() const
+WaveForgeOscEngine WaveForgeWaterfallWidget::engineMode() const
 {
-	if (!m_inst) { return false; }
-	const int eng = (m_oscSlot == 0) ? m_inst->oscAEngineModel().value() : m_inst->oscBEngineModel().value();
-	return eng == static_cast<int>(WaveForgeOscEngine::Granular);
+	if (!m_inst) { return WaveForgeOscEngine::Wavetable; }
+	const int eng = std::clamp(
+		(m_oscSlot == 0) ? m_inst->oscAEngineModel().value() : m_inst->oscBEngineModel().value(),
+		0, 2);
+	return static_cast<WaveForgeOscEngine>(eng);
+}
+
+bool WaveForgeWaterfallWidget::isSampleEngine() const
+{
+	return engineMode() != WaveForgeOscEngine::Wavetable;
 }
 
 void WaveForgeWaterfallWidget::scrubPosition(const QPointF& pt)
 {
 	if (!m_inst) { return; }
 	float pos = 0.0f;
-	if (isGranular())
+	if (isSampleEngine())
 	{
 		const double w = std::max(1.0, static_cast<double>(width() - 12));
 		pos = std::clamp(static_cast<float>((pt.x() - 6.0) / w), 0.0f, 1.0f);
@@ -279,7 +291,7 @@ void WaveForgeWaterfallWidget::dropEvent(QDropEvent* event)
 	}
 	if (m_inst && accepted)
 	{
-		if (isGranular()) { m_inst->loadGranularFile(m_oscSlot, path); }
+		if (isSampleEngine()) { m_inst->loadGranularFile(m_oscSlot, path); }
 		else { m_inst->loadWavetableFile(m_oscSlot, path); }
 		event->acceptProposedAction();
 		update();
@@ -305,13 +317,17 @@ void WaveForgeWaterfallWidget::paintEvent(QPaintEvent*)
 	f.setPointSize(7);
 	p.setFont(f);
 
-	if (isGranular())
+	const WaveForgeOscEngine eng = engineMode();
+	if (eng == WaveForgeOscEngine::Granular || eng == WaveForgeOscEngine::Sampler)
 	{
+		const bool isSmp = (eng == WaveForgeOscEngine::Sampler);
 		const WaveForgeGranularSample* sample = m_inst->activeGranular(m_oscSlot);
 		const float basePos = (m_oscSlot == 0) ? m_inst->oscAPosModel().baseValue() : m_inst->oscBPosModel().baseValue();
 		const float livePos = std::clamp((m_oscSlot == 0) ? m_inst->dsp().livePosA() : m_inst->dsp().livePosB(), 0.0f, 1.0f);
-		const float spray = std::clamp((m_oscSlot == 0) ? m_inst->oscADetuneModel().value() : m_inst->oscBDetuneModel().value(), 0.0f, 1.0f);
+		const float detOrXfade = std::clamp((m_oscSlot == 0) ? m_inst->oscADetuneModel().value() : m_inst->oscBDetuneModel().value(), 0.0f, 1.0f);
+		const float lenNorm = std::clamp((m_oscSlot == 0) ? m_inst->oscAWarpAmtModel().value() : m_inst->oscBWarpAmtModel().value(), 0.0f, 1.0f);
 		const int gMode = (m_oscSlot == 0) ? m_inst->oscAGranModeModel().value() : m_inst->oscBGranModeModel().value();
+		const int sMode = (m_oscSlot == 0) ? m_inst->oscASamplerModeModel().value() : m_inst->oscBSamplerModeModel().value();
 
 		const QRectF area = box.adjusted(6.0, 15.0, -6.0, -6.0);
 		const double midY = area.center().y();
@@ -327,10 +343,46 @@ void WaveForgeWaterfallWidget::paintEvent(QPaintEvent*)
 		p.setPen(QPen(QColor(51, 65, 85, 160), 0.8, Qt::DashLine));
 		p.drawLine(QPointF(area.left(), midY), QPointF(area.right(), midY));
 
-		// Translucent spray scatter zone around livePos (hidden in Freeze mode)
-		if (gMode != static_cast<int>(WaveForgeGranularMode::Freeze) && spray > 0.01f)
+		if (isSmp)
 		{
-			const double span = static_cast<double>(spray) * 0.18 * area.width();
+			// Active linear playback / scrub window highlight
+			double winStart01 = 0.0;
+			double winEnd01 = 1.0;
+			if (sMode == static_cast<int>(WaveForgeSamplerMode::Scrub))
+			{
+				winStart01 = 0.0;
+				winEnd01 = std::max(0.05, static_cast<double>(lenNorm));
+			}
+			else
+			{
+				const double durSec = (sample && sample->sampleRate > 1.0 && sample->frames.size() > 1)
+					? (static_cast<double>(sample->frames.size() - 1) / sample->sampleRate)
+					: 1.0;
+				const double minWin01 = std::min(1.0, 0.035 / std::max(0.035, durSec));
+				winStart01 = static_cast<double>(livePos) * std::max(0.0, 1.0 - minWin01);
+				const double rem01 = std::max(minWin01, 1.0 - winStart01);
+				const double effLen01 = minWin01 + static_cast<double>(lenNorm) * (rem01 - minWin01);
+				winEnd01 = std::min(1.0, winStart01 + effLen01);
+			}
+			const double wx0 = area.left() + winStart01 * area.width();
+			const double wx1 = area.left() + winEnd01 * area.width();
+			p.fillRect(QRectF(wx0, area.top(), std::max(2.0, wx1 - wx0), area.height()), QColor(245, 158, 11, 26));
+
+			// Dual-tap crossfade region shading in Loop mode
+			if (sMode == static_cast<int>(WaveForgeSamplerMode::Loop) && (wx1 - wx0) > 6.0)
+			{
+				const double xfFrac = 0.015 + static_cast<double>(detOrXfade) * 0.435;
+				const double xfW = (wx1 - wx0) * xfFrac;
+				p.fillRect(QRectF(wx1 - xfW, area.top(), xfW, area.height()), QColor(56, 189, 248, 38));
+			}
+			p.setPen(QPen(QColor(245, 158, 11, 145), 1.0));
+			p.drawLine(QPointF(wx0, area.top()), QPointF(wx0, area.bottom()));
+			p.drawLine(QPointF(wx1, area.top()), QPointF(wx1, area.bottom()));
+		}
+		else if (gMode != static_cast<int>(WaveForgeGranularMode::Freeze) && detOrXfade > 0.01f)
+		{
+			// Translucent spray scatter zone around livePos (hidden in Freeze mode)
+			const double span = static_cast<double>(detOrXfade) * 0.18 * area.width();
 			const double cx = area.left() + static_cast<double>(livePos) * area.width();
 			const double leftX = std::max(area.left(), cx - span);
 			const double rightX = std::min(area.right(), cx + span);
@@ -359,17 +411,18 @@ void WaveForgeWaterfallWidget::paintEvent(QPaintEvent*)
 			}
 			wavePath.closeSubpath();
 
+			const QColor waveCol = isSmp ? QColor(245, 158, 11) : m_accent;
 			QLinearGradient wg(area.left(), area.top(), area.left(), area.bottom());
-			QColor topC = m_accent;
+			QColor topC = waveCol;
 			topC.setAlpha(115);
-			QColor midC = m_accent;
+			QColor midC = waveCol;
 			midC.setAlpha(55);
 			wg.setColorAt(0.0, topC);
 			wg.setColorAt(0.5, midC);
 			wg.setColorAt(1.0, topC);
 
-			QColor edgeC = m_accent.lighter(120);
-			edgeC.setAlpha(185);
+			QColor edgeC = waveCol.lighter(120);
+			edgeC.setAlpha(190);
 			p.setPen(QPen(edgeC, 1.0));
 			p.setBrush(wg);
 			p.drawPath(wavePath);
@@ -380,48 +433,72 @@ void WaveForgeWaterfallWidget::paintEvent(QPaintEvent*)
 		p.setPen(QPen(QColor(248, 250, 252, 110), 1.0, Qt::DotLine));
 		p.drawLine(QPointF(baseX, area.top()), QPointF(baseX, area.bottom()));
 
-		// Live glowing playhead line
-		const double liveX = area.left() + static_cast<double>(livePos) * area.width();
-		QColor glowCol = m_accent;
-		glowCol.setAlpha(75);
-		p.setPen(QPen(glowCol, 4.0));
-		p.drawLine(QPointF(liveX, area.top()), QPointF(liveX, area.bottom()));
-		p.setPen(QPen(m_accent.lighter(135), 1.6));
-		p.drawLine(QPointF(liveX, area.top()), QPointF(liveX, area.bottom()));
-
-		// Live spawning grain cloud dots
-		for (int g = 0; g < WaveForgeDsp::kVisGrains; ++g)
+		if (isSmp)
 		{
-			const float env = m_inst->dsp().visGrainEnv(m_oscSlot, g);
-			if (env <= 0.03f) { continue; }
-			const float gPos = std::clamp(m_inst->dsp().visGrainPos(m_oscSlot, g), 0.0f, 1.0f);
-			const double gx = area.left() + static_cast<double>(gPos) * area.width();
-			// Spread grain dots vertically deterministically by slot index for organic cloud visual
-			const double yOff = (static_cast<double>((g * 53) % 11) / 10.0 - 0.5) * (halfH * 1.45);
-			const double gy = midY + yOff;
-			const double r = 2.0 + static_cast<double>(env) * 3.8;
+			// Start / Scrub Target marker
+			const double target01 = (sMode == static_cast<int>(WaveForgeSamplerMode::Scrub))
+				? (static_cast<double>(livePos) * std::max(0.05, static_cast<double>(lenNorm)))
+				: static_cast<double>(livePos);
+			const double targetX = area.left() + std::clamp(target01, 0.0, 1.0) * area.width();
+			p.setPen(QPen(QColor(251, 191, 36, 175), 1.3));
+			p.drawLine(QPointF(targetX, area.top()), QPointF(targetX, area.bottom()));
 
-			p.setPen(Qt::NoPen);
-			p.setBrush(QColor(251, 191, 36, static_cast<int>(env * 105.0f)));
-			p.drawEllipse(QPointF(gx, gy), r + 2.4, r + 2.4);
-			p.setBrush(QColor(254, 243, 199, static_cast<int>(130.0f + env * 125.0f)));
-			p.drawEllipse(QPointF(gx, gy), r * 0.58, r * 0.58);
+			// Live linear playhead cursor when voice is playing
+			const float smpPos = m_inst->dsp().visSamplerPos(m_oscSlot);
+			if (smpPos >= 0.0f)
+			{
+				const double playX = area.left() + static_cast<double>(std::clamp(smpPos, 0.0f, 1.0f)) * area.width();
+				p.setPen(QPen(QColor(254, 243, 199, 95), 4.2));
+				p.drawLine(QPointF(playX, area.top()), QPointF(playX, area.bottom()));
+				p.setPen(QPen(QColor(255, 255, 255, 245), 1.8));
+				p.drawLine(QPointF(playX, area.top()), QPointF(playX, area.bottom()));
+			}
+		}
+		else
+		{
+			// Live glowing granular center line
+			const double liveX = area.left() + static_cast<double>(livePos) * area.width();
+			QColor glowCol = m_accent;
+			glowCol.setAlpha(75);
+			p.setPen(QPen(glowCol, 4.0));
+			p.drawLine(QPointF(liveX, area.top()), QPointF(liveX, area.bottom()));
+			p.setPen(QPen(m_accent.lighter(135), 1.6));
+			p.drawLine(QPointF(liveX, area.top()), QPointF(liveX, area.bottom()));
+
+			// Live spawning grain cloud dots
+			for (int g = 0; g < WaveForgeDsp::kVisGrains; ++g)
+			{
+				const float env = m_inst->dsp().visGrainEnv(m_oscSlot, g);
+				if (env <= 0.03f) { continue; }
+				const float gPos = std::clamp(m_inst->dsp().visGrainPos(m_oscSlot, g), 0.0f, 1.0f);
+				const double gx = area.left() + static_cast<double>(gPos) * area.width();
+				const double yOff = (static_cast<double>((g * 53) % 11) / 10.0 - 0.5) * (halfH * 1.45);
+				const double gy = midY + yOff;
+				const double r = 2.0 + static_cast<double>(env) * 3.8;
+
+				p.setPen(Qt::NoPen);
+				p.setBrush(QColor(251, 191, 36, static_cast<int>(env * 105.0f)));
+				p.drawEllipse(QPointF(gx, gy), r + 2.4, r + 2.4);
+				p.setBrush(QColor(254, 243, 199, static_cast<int>(130.0f + env * 125.0f)));
+				p.drawEllipse(QPointF(gx, gy), r * 0.58, r * 0.58);
+			}
 		}
 
 		if (m_dragHover)
 		{
 			p.setPen(m_accent.lighter(130));
-			p.drawText(box, Qt::AlignCenter, tr("DROP AUDIO FOR GRANULAR"));
+			p.drawText(box, Qt::AlignCenter, isSmp ? tr("DROP AUDIO FOR SAMPLER") : tr("DROP AUDIO FOR GRANULAR"));
 		}
 		else
 		{
 			const QString lbl = m_inst->granularLabel(m_oscSlot);
 			const double durSec = (sample && sample->sampleRate > 1.0)
 				? (static_cast<double>(sample->frames.size()) / sample->sampleRate) : 0.0;
+			const QString prefix = isSmp ? QStringLiteral("SMP") : QStringLiteral("GRN");
 			const QString tag = lbl.isEmpty()
-				? tr("GRN · Ambient Pad (%1s)").arg(QString::number(durSec, 'f', 1))
-				: tr("GRN · %1 (%2s)").arg(lbl.left(18), QString::number(durSec, 'f', 1));
-			p.setPen(QColor(226, 232, 240, 215));
+				? tr("%1 · Ambient Pad (%2s)").arg(prefix, QString::number(durSec, 'f', 1))
+				: tr("%1 · %2 (%3s)").arg(prefix, lbl.left(18), QString::number(durSec, 'f', 1));
+			p.setPen(isSmp ? QColor(253, 230, 138, 225) : QColor(226, 232, 240, 215));
 			p.drawText(QRectF(box.left() + 6.0, box.top() + 2.0, box.width() - 12.0, 12.0),
 				Qt::AlignLeft | Qt::AlignVCenter, tag);
 		}
@@ -1681,9 +1758,40 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 	auto* upperRow = new QHBoxLayout();
 	upperRow->setSpacing(6);
 
+	auto setOscEngineFromUi = [this](int slot, int nextEng) {
+		if (!m_inst) { return; }
+		auto& engModel = (slot == 0) ? m_inst->oscAEngineModel() : m_inst->oscBEngineModel();
+		auto& warpAmt = (slot == 0) ? m_inst->oscAWarpAmtModel() : m_inst->oscBWarpAmtModel();
+		auto& uni = (slot == 0) ? m_inst->oscAUnisonModel() : m_inst->oscBUnisonModel();
+		const int prevEng = engModel.value();
+		const int clamped = std::clamp(nextEng, 0, 2);
+		engModel.setValue(clamped);
+		if (clamped == static_cast<int>(WaveForgeOscEngine::Granular))
+		{
+			if (warpAmt.value() < 0.05f && uni.value() <= 1.5f)
+			{
+				warpAmt.setValue(0.38f);
+				uni.setValue(4.0f);
+			}
+		}
+		else if (clamped == static_cast<int>(WaveForgeOscEngine::Sampler))
+		{
+			const bool wasAutoGran = (prevEng == static_cast<int>(WaveForgeOscEngine::Granular)
+				&& std::abs(warpAmt.value() - 0.38f) < 0.015f
+				&& std::abs(uni.value() - 4.0f) < 0.05f);
+			if (warpAmt.value() < 0.08f || wasAutoGran)
+			{
+				warpAmt.setValue(1.0f);
+				if (wasAutoGran) { uni.setValue(1.0f); }
+			}
+		}
+		syncFromModels();
+	};
+
 	auto buildOscCard = [&](int slot, const QString& titleTxt, const QColor& accent,
 		QPushButton*& engineBtn, QComboBox*& bankCombo, QPushButton*& granLoadBtn,
-		QComboBox*& warpCombo, QComboBox*& granModeCombo, QPushButton*& bypBtn, WaveForgeWaterfallWidget*& waterfall) {
+		QComboBox*& warpCombo, QComboBox*& granModeCombo, QComboBox*& smpModeCombo,
+		QPushButton*& bypBtn, WaveForgeWaterfallWidget*& waterfall) {
 		auto* card = new QFrame(this);
 		card->setObjectName(QStringLiteral("WFCard"));
 		auto* lay = new QVBoxLayout(card);
@@ -1700,27 +1808,34 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		engineBtn = new QPushButton(tr("WT"), card);
 		engineBtn->setCheckable(true);
 		engineBtn->setFixedSize(32, 19);
+		engineBtn->setContextMenuPolicy(Qt::CustomContextMenu);
 		engineBtn->setStyleSheet(QStringLiteral(
 			"QPushButton { padding: 0px 2px; font-size: 9px; font-weight: bold; }"
 			"QPushButton:checked { background: #1e3a5f; color: %1; border: 1px solid %1; }")
 			.arg(accent.name()));
-		engineBtn->setToolTip(tr("Toggle %1 between Wavetable (WT) and Granular (GRN) synthesis").arg(titleTxt));
-		connect(engineBtn, &QPushButton::clicked, this, [this, slot](bool toGran) {
+		engineBtn->setToolTip(tr("Click to cycle %1: Wavetable (WT) → Granular (GRN) → Linear Sampler (SMP) · Right-click to pick").arg(titleTxt));
+		connect(engineBtn, &QPushButton::clicked, this, [this, slot, setOscEngineFromUi]() {
 			if (!m_inst) { return; }
-			auto& engModel = (slot == 0) ? m_inst->oscAEngineModel() : m_inst->oscBEngineModel();
-			engModel.setValue(toGran ? static_cast<int>(WaveForgeOscEngine::Granular)
-				: static_cast<int>(WaveForgeOscEngine::Wavetable));
-			if (toGran)
-			{
-				auto& warpAmt = (slot == 0) ? m_inst->oscAWarpAmtModel() : m_inst->oscBWarpAmtModel();
-				auto& uni = (slot == 0) ? m_inst->oscAUnisonModel() : m_inst->oscBUnisonModel();
-				if (warpAmt.value() < 0.05f && uni.value() <= 1.5f)
-				{
-					warpAmt.setValue(0.38f);
-					uni.setValue(4.0f);
-				}
-			}
-			syncFromModels();
+			const int cur = (slot == 0) ? m_inst->oscAEngineModel().value() : m_inst->oscBEngineModel().value();
+			setOscEngineFromUi(slot, (cur + 1) % 3);
+		});
+		connect(engineBtn, &QPushButton::customContextMenuRequested, this, [this, slot, engineBtn, setOscEngineFromUi](const QPoint&) {
+			if (!m_inst) { return; }
+			const int cur = (slot == 0) ? m_inst->oscAEngineModel().value() : m_inst->oscBEngineModel().value();
+			QMenu menu(this);
+			QAction* wtAct = menu.addAction(tr("Wavetable (WT)"));
+			wtAct->setCheckable(true);
+			wtAct->setChecked(cur == 0);
+			QAction* grnAct = menu.addAction(tr("Granular Cloud (GRN)"));
+			grnAct->setCheckable(true);
+			grnAct->setChecked(cur == 1);
+			QAction* smpAct = menu.addAction(tr("Linear Sampler (SMP)"));
+			smpAct->setCheckable(true);
+			smpAct->setChecked(cur == 2);
+			QAction* chosen = menu.exec(engineBtn->mapToGlobal(QPoint(0, engineBtn->height())));
+			if (chosen == wtAct) { setOscEngineFromUi(slot, 0); }
+			else if (chosen == grnAct) { setOscEngineFromUi(slot, 1); }
+			else if (chosen == smpAct) { setOscEngineFromUi(slot, 2); }
 		});
 		topRow->addWidget(engineBtn);
 
@@ -1809,6 +1924,26 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		granModeCombo->setVisible(false);
 		topRow->addWidget(granModeCombo);
 
+		smpModeCombo = new QComboBox(card);
+		configureComboNoScroll(smpModeCombo);
+		smpModeCombo->addItem(tr("1-Shot"), static_cast<int>(WaveForgeSamplerMode::OneShot));
+		smpModeCombo->addItem(tr("Loop"), static_cast<int>(WaveForgeSamplerMode::Loop));
+		smpModeCombo->addItem(tr("PingPng"), static_cast<int>(WaveForgeSamplerMode::PingPong));
+		smpModeCombo->addItem(tr("Reverse"), static_cast<int>(WaveForgeSamplerMode::Reverse));
+		smpModeCombo->addItem(tr("Scrub"), static_cast<int>(WaveForgeSamplerMode::Scrub));
+		smpModeCombo->setFixedWidth(66);
+		smpModeCombo->setToolTip(tr("Linear Sampler playback mode (1-Shot, Crossfaded Loop, Ping-Pong, Reverse, or Vinyl/Tape Scrub)"));
+		connect(smpModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, slot, smpModeCombo](int idx) {
+			if (!m_inst || idx < 0) { return; }
+			const int modeVal = smpModeCombo->itemData(idx).toInt();
+			if (slot == 0) { m_inst->oscASamplerModeModel().setValue(modeVal); }
+			else { m_inst->oscBSamplerModeModel().setValue(modeVal); }
+			if (slot == 0 && m_waterfallA) { m_waterfallA->update(); }
+			if (slot == 1 && m_waterfallB) { m_waterfallB->update(); }
+		});
+		smpModeCombo->setVisible(false);
+		topRow->addWidget(smpModeCombo);
+
 		bypBtn = new QPushButton(tr("BYP"), card);
 		bypBtn->setCheckable(true);
 		bypBtn->setFixedSize(30, 19);
@@ -1851,9 +1986,9 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 	};
 
 	upperRow->addWidget(buildOscCard(0, tr("OSC A"), QColor(56, 189, 248),
-		m_engineABtn, m_bankACombo, m_granLoadABtn, m_warpACombo, m_granModeACombo, m_bypassABtn, m_waterfallA), 5);
+		m_engineABtn, m_bankACombo, m_granLoadABtn, m_warpACombo, m_granModeACombo, m_smpModeACombo, m_bypassABtn, m_waterfallA), 5);
 	upperRow->addWidget(buildOscCard(1, tr("OSC B"), QColor(16, 185, 129),
-		m_engineBBtn, m_bankBCombo, m_granLoadBBtn, m_warpBCombo, m_granModeBCombo, m_bypassBBtn, m_waterfallB), 5);
+		m_engineBBtn, m_bankBCombo, m_granLoadBBtn, m_warpBCombo, m_granModeBCombo, m_smpModeBCombo, m_bypassBBtn, m_waterfallB), 5);
 
 	// 2D Morph Pad Card (preserves user's MORPH X / MORPH Y knobs)
 	auto* morphCard = new QFrame(this);
@@ -2870,47 +3005,61 @@ void WaveForgeView::syncFromModels()
 		btn->setChecked(checked);
 	};
 
-	const bool granA = (m_inst->oscAEngineModel().value() == static_cast<int>(WaveForgeOscEngine::Granular));
-	const bool granB = (m_inst->oscBEngineModel().value() == static_cast<int>(WaveForgeOscEngine::Granular));
+	const auto engA = static_cast<WaveForgeOscEngine>(std::clamp(m_inst->oscAEngineModel().value(), 0, 2));
+	const auto engB = static_cast<WaveForgeOscEngine>(std::clamp(m_inst->oscBEngineModel().value(), 0, 2));
 
 	auto syncOscEngineUi = [this, &syncCombo, &syncComboData, &syncBtn](
-		int slot, bool isGran,
+		int slot, WaveForgeOscEngine eng, const QColor& accent,
 		QPushButton* engBtn, QComboBox* bankCombo, QPushButton* loadBtn,
-		QComboBox* warpCombo, QComboBox* granModeCombo, QPushButton* bypBtn,
+		QComboBox* warpCombo, QComboBox* granModeCombo, QComboBox* smpModeCombo, QPushButton* bypBtn,
 		WaveForgeWaterfallWidget* waterfall,
 		Knob* warpKnob, Knob* uniKnob, Knob* detKnob, Knob* phaseKnob) {
+		const bool isWt = (eng == WaveForgeOscEngine::Wavetable);
+		const bool isGran = (eng == WaveForgeOscEngine::Granular);
+		const bool isSmp = (eng == WaveForgeOscEngine::Sampler);
 		if (engBtn)
 		{
-			syncBtn(engBtn, isGran);
-			engBtn->setText(isGran ? tr("GRN") : tr("WT"));
+			syncBtn(engBtn, !isWt);
+			engBtn->setText(isSmp ? tr("SMP") : (isGran ? tr("GRN") : tr("WT")));
+			engBtn->setStyleSheet(isSmp
+				? QStringLiteral(
+					"QPushButton { padding: 0px 2px; font-size: 9px; font-weight: bold; }"
+					"QPushButton:checked { background: #3b230a; color: #fde68a; border: 1px solid #f59e0b; }")
+				: QStringLiteral(
+					"QPushButton { padding: 0px 2px; font-size: 9px; font-weight: bold; }"
+					"QPushButton:checked { background: #1e3a5f; color: %1; border: 1px solid %1; }")
+					.arg(accent.name()));
 		}
-		if (bankCombo) { bankCombo->setVisible(!isGran); }
-		if (warpCombo) { warpCombo->setVisible(!isGran); }
+		if (bankCombo) { bankCombo->setVisible(isWt); }
+		if (warpCombo) { warpCombo->setVisible(isWt); }
 		if (loadBtn)
 		{
-			loadBtn->setVisible(isGran);
+			loadBtn->setVisible(isGran || isSmp);
 			const QString label = m_inst->granularLabel(slot);
 			const QString rawText = label.isEmpty() ? tr("Load Audio…") : label;
 			const int maxW = std::max(84, loadBtn->width() - 10);
 			loadBtn->setText(loadBtn->fontMetrics().elidedText(rawText, Qt::ElideMiddle, maxW));
 		}
 		if (granModeCombo) { granModeCombo->setVisible(isGran); }
+		if (smpModeCombo) { smpModeCombo->setVisible(isSmp); }
 
 		const int bankVal = (slot == 0) ? m_inst->oscABankModel().value() : m_inst->oscBBankModel().value();
 		const int warpVal = (slot == 0) ? m_inst->oscAWarpModeModel().value() : m_inst->oscBWarpModeModel().value();
 		const int granModeVal = (slot == 0) ? m_inst->oscAGranModeModel().value() : m_inst->oscBGranModeModel().value();
+		const int smpModeVal = (slot == 0) ? m_inst->oscASamplerModeModel().value() : m_inst->oscBSamplerModeModel().value();
 		const bool bypVal = (slot == 0) ? m_inst->oscABypassFilterModel().value() : m_inst->oscBBypassFilterModel().value();
 		syncCombo(bankCombo, bankVal);
 		syncComboData(warpCombo, warpVal);
 		syncComboData(granModeCombo, granModeVal);
+		syncComboData(smpModeCombo, smpModeVal);
 		syncBtn(bypBtn, bypVal);
 
 		if (warpKnob)
 		{
-			const QString lbl = isGran ? tr("SIZE") : tr("WARP");
+			const QString lbl = isSmp ? tr("LEN") : (isGran ? tr("SIZE") : tr("WARP"));
 			warpKnob->setLabel(lbl);
 			warpKnob->setAccessibleName(lbl);
-			warpKnob->setHintText(isGran ? tr("Grain Size:") : tr("WARP:"), QString());
+			warpKnob->setHintText(isSmp ? tr("Window Length:") : (isGran ? tr("Grain Size:") : tr("WARP:")), QString());
 		}
 		if (uniKnob)
 		{
@@ -2921,30 +3070,30 @@ void WaveForgeView::syncFromModels()
 		}
 		if (detKnob)
 		{
-			const QString lbl = isGran ? tr("SPRAY") : tr("DETUNE");
+			const QString lbl = isSmp ? tr("XFADE") : (isGran ? tr("SPRAY") : tr("DETUNE"));
 			detKnob->setLabel(lbl);
 			detKnob->setAccessibleName(lbl);
-			detKnob->setHintText(isGran ? tr("Grain Spray:") : tr("DETUNE:"), QString());
+			detKnob->setHintText(isSmp ? tr("Loop Crossfade:") : (isGran ? tr("Grain Spray:") : tr("DETUNE:")), QString());
 		}
 		if (phaseKnob)
 		{
-			const QString lbl = isGran ? tr("JIT") : tr("PH-RND");
+			const QString lbl = isSmp ? tr("TAPE") : (isGran ? tr("JIT") : tr("PH-RND"));
 			phaseKnob->setLabel(lbl);
 			phaseKnob->setAccessibleName(lbl);
-			phaseKnob->setHintText(isGran ? tr("Pitch Jitter:") : tr("PH-RND:"), QString());
+			phaseKnob->setHintText(isSmp ? tr("Tape Inertia:") : (isGran ? tr("Pitch Jitter:") : tr("PH-RND:")), QString());
 		}
 		if (waterfall)
 		{
-			waterfall->setCursor(isGran ? Qt::SizeHorCursor : Qt::SizeVerCursor);
+			waterfall->setCursor((isGran || isSmp) ? Qt::SizeHorCursor : Qt::SizeVerCursor);
 			waterfall->refreshTooltip();
 		}
 	};
 
-	syncOscEngineUi(0, granA,
-		m_engineABtn, m_bankACombo, m_granLoadABtn, m_warpACombo, m_granModeACombo, m_bypassABtn, m_waterfallA,
+	syncOscEngineUi(0, engA, QColor(56, 189, 248),
+		m_engineABtn, m_bankACombo, m_granLoadABtn, m_warpACombo, m_granModeACombo, m_smpModeACombo, m_bypassABtn, m_waterfallA,
 		m_oscAWarpKnob, m_oscAUniKnob, m_oscADetKnob, m_oscAPhaseKnob);
-	syncOscEngineUi(1, granB,
-		m_engineBBtn, m_bankBCombo, m_granLoadBBtn, m_warpBCombo, m_granModeBCombo, m_bypassBBtn, m_waterfallB,
+	syncOscEngineUi(1, engB, QColor(16, 185, 129),
+		m_engineBBtn, m_bankBCombo, m_granLoadBBtn, m_warpBCombo, m_granModeBCombo, m_smpModeBCombo, m_bypassBBtn, m_waterfallB,
 		m_oscBWarpKnob, m_oscBUniKnob, m_oscBDetKnob, nullptr);
 
 	syncCombo(m_morphModeCombo, m_inst->morphModeModel().value());
@@ -3073,20 +3222,32 @@ void WaveForgeView::updateTelemetry()
 	if (!isVisible()) { return; }
 
 	const int voices = m_inst->dsp().activeVoices();
-	const bool granA = (m_inst->oscAEngineModel().value() == static_cast<int>(WaveForgeOscEngine::Granular));
-	const bool granB = (m_inst->oscBEngineModel().value() == static_cast<int>(WaveForgeOscEngine::Granular));
+	const int engAVal = m_inst->oscAEngineModel().value();
+	const int engBVal = m_inst->oscBEngineModel().value();
+	const bool granA = (engAVal == static_cast<int>(WaveForgeOscEngine::Granular));
+	const bool granB = (engBVal == static_cast<int>(WaveForgeOscEngine::Granular));
+	const bool smpA = (engAVal == static_cast<int>(WaveForgeOscEngine::Sampler));
+	const bool smpB = (engBVal == static_cast<int>(WaveForgeOscEngine::Sampler));
 
 	const float posA = m_inst->dsp().livePosA();
-	if (m_waterfallA && (std::abs(posA - m_lastPosA) > 1e-3f || (granA && (voices > 0 || voices != m_lastVoices))))
+	const float smpPosA = smpA ? m_inst->dsp().visSamplerPos(0) : -1.0f;
+	if (m_waterfallA && (std::abs(posA - m_lastPosA) > 1e-3f
+		|| (smpA && std::abs(smpPosA - m_lastSmpPosA) > 1e-3f)
+		|| (granA && (voices > 0 || voices != m_lastVoices))))
 	{
 		m_lastPosA = posA;
+		m_lastSmpPosA = smpPosA;
 		m_waterfallA->update();
 	}
 
 	const float posB = m_inst->dsp().livePosB();
-	if (m_waterfallB && (std::abs(posB - m_lastPosB) > 1e-3f || (granB && (voices > 0 || voices != m_lastVoices))))
+	const float smpPosB = smpB ? m_inst->dsp().visSamplerPos(1) : -1.0f;
+	if (m_waterfallB && (std::abs(posB - m_lastPosB) > 1e-3f
+		|| (smpB && std::abs(smpPosB - m_lastSmpPosB) > 1e-3f)
+		|| (granB && (voices > 0 || voices != m_lastVoices))))
 	{
 		m_lastPosB = posB;
+		m_lastSmpPosB = smpPosB;
 		m_waterfallB->update();
 	}
 

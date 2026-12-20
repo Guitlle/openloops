@@ -433,10 +433,21 @@ bool runWaveForgeRt(
 		if (block == 4) { dsp.noteOff(3); } // Last-note-priority legato return
 		if (block == 6) { dsp.setVoiceFrequency(2, 246.94f); p.pitchBendSemis = 2.0f; }
 		if (block == 10) { dsp.noteOff(1); dsp.noteOff(2); p.pitchBendSemis = 0.0f; }
-		p.oscAEngine = (block >= 4) ? WaveForgeOscEngine::Granular : WaveForgeOscEngine::Wavetable;
-		p.oscBEngine = (block >= 2) ? WaveForgeOscEngine::Granular : WaveForgeOscEngine::Wavetable;
+		if (block == 11) { dsp.noteOn(4, 196.0f, 0.92f, 0.0f); }
+		p.oscAEngine = (block < 4) ? WaveForgeOscEngine::Wavetable
+			: ((block < 9) ? WaveForgeOscEngine::Granular : WaveForgeOscEngine::Sampler);
+		p.oscBEngine = (block < 2) ? WaveForgeOscEngine::Wavetable
+			: ((block < 7) ? WaveForgeOscEngine::Granular : WaveForgeOscEngine::Sampler);
+		if (block == 8)
+		{
+			// Exercise WT OSC A FM B->A modulated by SMP OSC B under RTSan
+			p.oscAEngine = WaveForgeOscEngine::Wavetable;
+			p.oscAWarpMode = WaveForgeWarpMode::FmBtoA;
+		}
 		p.oscAGranMode = static_cast<WaveForgeGranularMode>(block % 6);
 		p.oscBGranMode = static_cast<WaveForgeGranularMode>((block + 3) % 6);
+		p.oscASamplerMode = static_cast<WaveForgeSamplerMode>(block % 5);
+		p.oscBSamplerMode = static_cast<WaveForgeSamplerMode>((block + 2) % 5);
 		p.wseqCurveMode = (block >= 8);
 		p.filterMode = (block < 4) ? WaveForgeFilterMode::Lp24
 			: ((block < 8) ? WaveForgeFilterMode::Formant

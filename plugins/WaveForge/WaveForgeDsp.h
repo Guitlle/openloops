@@ -45,7 +45,8 @@ enum class WaveForgeVoiceMode : int
 enum class WaveForgeOscEngine : int
 {
 	Wavetable = 0,
-	Granular = 1
+	Granular = 1,
+	Sampler = 2
 };
 
 enum class WaveForgeGranularMode : int
@@ -56,6 +57,15 @@ enum class WaveForgeGranularMode : int
 	Reverse = 3,
 	Chaos = 4,
 	Freeze = 5
+};
+
+enum class WaveForgeSamplerMode : int
+{
+	OneShot = 0,
+	Loop = 1,
+	PingPong = 2,
+	Reverse = 3,
+	Scrub = 4
 };
 
 enum class WaveForgeWarpMode : int
@@ -196,6 +206,7 @@ struct WaveForgeGranularSample
 	std::array<float, kOverviewBins> peakOverview{};
 	double sampleRate = 44100.0;
 	float rootFreqHz = 261.6256f; // C4 reference
+	float samplerGain = 1.0f;     // Clean boost for quiet recordings in Linear Sampler (SMP) mode
 
 	void rebuildOverview() noexcept
 	{
@@ -1288,36 +1299,38 @@ public:
 		// Oscillator A
 		WaveForgeOscEngine oscAEngine = WaveForgeOscEngine::Wavetable;
 		WaveForgeGranularMode oscAGranMode = WaveForgeGranularMode::Smooth;
+		WaveForgeSamplerMode oscASamplerMode = WaveForgeSamplerMode::OneShot;
 		const WaveForgeWavetableBank* bankA = nullptr;
 		const WaveForgeGranularSample* granularA = nullptr;
-		float oscAPos = 0.2f;       // 0..1 (WT frame or Granular position)
+		float oscAPos = 0.2f;       // 0..1 (WT frame, Granular center, or Sampler start/scrub pos)
 		WaveForgeWarpMode oscAWarpMode = WaveForgeWarpMode::Off;
-		float oscAWarpAmt = 0.0f;   // 0..1 (WT warp or Granular grain size)
+		float oscAWarpAmt = 0.0f;   // 0..1 (WT warp, Granular grain size, or Sampler window length)
 		int oscAOctave = 0;         // -2..+2
 		int oscASemi = 0;           // -12..+12
-		int oscAUnison = 1;         // 1..8 (WT unison or Granular density)
-		float oscADetune = 0.25f;   // 0..1 (WT detune or Granular spray)
+		int oscAUnison = 1;         // 1..8 (WT/Sampler unison or Granular density)
+		float oscADetune = 0.25f;   // 0..1 (WT detune, Granular spray, or Sampler loop xfade)
 		float oscASpread = 0.65f;   // 0..1
 		float oscABlend = 0.75f;    // 0..1 (center vs side voices)
-		float oscAPhaseRand = 0.85f;// 0..1 (WT phase rand or Granular pitch jitter)
+		float oscAPhaseRand = 0.85f;// 0..1 (WT phase rand, Granular jitter, or Sampler tape inertia)
 		bool oscABypassFilter = false;
 		float oscALevel = 0.85f;    // 0..1
 
 		// Oscillator B
 		WaveForgeOscEngine oscBEngine = WaveForgeOscEngine::Wavetable;
 		WaveForgeGranularMode oscBGranMode = WaveForgeGranularMode::Smooth;
+		WaveForgeSamplerMode oscBSamplerMode = WaveForgeSamplerMode::OneShot;
 		const WaveForgeWavetableBank* bankB = nullptr;
 		const WaveForgeGranularSample* granularB = nullptr;
-		float oscBPos = 0.5f;       // 0..1 (WT frame or Granular position)
+		float oscBPos = 0.5f;       // 0..1 (WT frame, Granular center, or Sampler start/scrub pos)
 		WaveForgeWarpMode oscBWarpMode = WaveForgeWarpMode::Off;
-		float oscBWarpAmt = 0.0f;   // 0..1 (WT warp or Granular grain size)
+		float oscBWarpAmt = 0.0f;   // 0..1 (WT warp, Granular grain size, or Sampler window length)
 		int oscBOctave = 0;         // -2..+2
 		int oscBSemi = 0;           // -12..+12
-		int oscBUnison = 1;         // 1..8 (WT unison or Granular density)
-		float oscBDetune = 0.25f;   // 0..1 (WT detune or Granular spray)
+		int oscBUnison = 1;         // 1..8 (WT/Sampler unison or Granular density)
+		float oscBDetune = 0.25f;   // 0..1 (WT detune, Granular spray, or Sampler loop xfade)
 		float oscBSpread = 0.65f;   // 0..1
 		float oscBBlend = 0.75f;    // 0..1
-		float oscBPhaseRand = 0.85f;// 0..1 (WT phase rand or Granular pitch jitter)
+		float oscBPhaseRand = 0.85f;// 0..1 (WT phase rand, Granular jitter, or Sampler tape inertia)
 		bool oscBBypassFilter = false;
 		float oscBLevel = 0.45f;    // 0..1
 
@@ -1455,6 +1468,8 @@ public:
 			m_visGrainPosB[static_cast<size_t>(g)].store(0.0f, std::memory_order_relaxed);
 			m_visGrainEnvB[static_cast<size_t>(g)].store(0.0f, std::memory_order_relaxed);
 		}
+		m_visSamplerPosA.store(-1.0f, std::memory_order_relaxed);
+		m_visSamplerPosB.store(-1.0f, std::memory_order_relaxed);
 	}
 
 	void setUnisonPhaseRandom(float phaseRandA, float phaseRandB) noexcept LMMS_NONBLOCKING
@@ -1780,6 +1795,8 @@ public:
 				m_visGrainEnvA[static_cast<size_t>(g)].store(0.0f, std::memory_order_relaxed);
 				m_visGrainEnvB[static_cast<size_t>(g)].store(0.0f, std::memory_order_relaxed);
 			}
+			m_visSamplerPosA.store(-1.0f, std::memory_order_relaxed);
+			m_visSamplerPosB.store(-1.0f, std::memory_order_relaxed);
 			const float decayed = m_outputPeak.load(std::memory_order_relaxed) * peakDecay;
 			m_outputPeak.store(decayed < 1e-5f ? 0.0f : decayed, std::memory_order_relaxed);
 			return;
@@ -2182,7 +2199,8 @@ public:
 				float bR = 0.0f;
 				float bMono = 0.0f;
 				const bool bIsGran = (p.oscBEngine == WaveForgeOscEngine::Granular);
-				const bool bHasSrc = bIsGran ? true : (p.bankB != nullptr);
+				const bool bIsSmp = (p.oscBEngine == WaveForgeOscEngine::Sampler);
+				const bool bHasSrc = (bIsGran || bIsSmp) ? true : (p.bankB != nullptr);
 				const bool needB = bHasSrc && (p.oscBLevel > 0.001f
 					|| p.oscAWarpMode == WaveForgeWarpMode::FmBtoA
 					|| p.oscAWarpMode == WaveForgeWarpMode::RmBtoA);
@@ -2197,6 +2215,16 @@ public:
 						renderGranularOsc(
 							v.grainsB, v.grainSpawnTimerB, gSrcB, freqB, posB, warpB,
 							uniB, sprayB, p.oscBSpread, p.oscBPhaseRand, p.oscBGranMode, sr, bL, bR);
+						bMono = 0.5f * (bL + bR);
+					}
+					else if (bIsSmp)
+					{
+						const WaveForgeGranularSample& sSrcB = (p.granularB && !p.granularB->frames.empty())
+							? *p.granularB : m_defaultGranular;
+						renderSamplerOsc(
+							v.samplerB, sSrcB, freqB, posB, warpB, uniB,
+							detRatioB, uniPanLB, uniPanRB, detScale, hasDetuneMod,
+							p.oscBDetune, p.oscBPhaseRand, p.oscBSamplerMode, sr, bL, bR);
 						bMono = 0.5f * (bL + bR);
 					}
 					else
@@ -2226,7 +2254,8 @@ public:
 				float aL = 0.0f;
 				float aR = 0.0f;
 				const bool aIsGran = (p.oscAEngine == WaveForgeOscEngine::Granular);
-				const bool aHasSrc = aIsGran ? true : (p.bankA != nullptr);
+				const bool aIsSmp = (p.oscAEngine == WaveForgeOscEngine::Sampler);
+				const bool aHasSrc = (aIsGran || aIsSmp) ? true : (p.bankA != nullptr);
 				if (aHasSrc && p.oscALevel > 0.001f)
 				{
 					const float freqA = v.baseFreqHz * pitchMulA * seqPitchMul * voicePitchMul * modPitchAMul;
@@ -2238,6 +2267,15 @@ public:
 						renderGranularOsc(
 							v.grainsA, v.grainSpawnTimerA, gSrcA, freqA, posA, warpA,
 							uniA, sprayA, p.oscASpread, p.oscAPhaseRand, p.oscAGranMode, sr, aL, aR);
+					}
+					else if (aIsSmp)
+					{
+						const WaveForgeGranularSample& sSrcA = (p.granularA && !p.granularA->frames.empty())
+							? *p.granularA : m_defaultGranular;
+						renderSamplerOsc(
+							v.samplerA, sSrcA, freqA, posA, warpA, uniA,
+							detRatioA, uniPanLA, uniPanRA, detScale, hasDetuneMod,
+							p.oscADetune, p.oscAPhaseRand, p.oscASamplerMode, sr, aL, aR);
 					}
 					else
 					{
@@ -2405,7 +2443,7 @@ public:
 			}
 		}
 
-		// Recount active voices after release tails finish & capture newest voice's grain cloud for UI
+		// Recount active voices after release tails finish & capture newest voice's grain cloud / sampler cursor for UI
 		int remaining = 0;
 		const Voice* newest = nullptr;
 		for (const auto& v : m_voices)
@@ -2456,12 +2494,25 @@ public:
 				envOut[static_cast<size_t>(outIdx++)].store(0.0f, std::memory_order_relaxed);
 			}
 		};
+		auto publishSamplerPos = [](const SamplerState& st, const WaveForgeGranularSample* src,
+			std::atomic<float>& outPos, bool enabled) noexcept LMMS_NONBLOCKING
+		{
+			if (!enabled || !src || src->frames.size() < 2 || !st.initialized || st.stopped)
+			{
+				outPos.store(-1.0f, std::memory_order_relaxed);
+				return;
+			}
+			const double invMax = 1.0 / static_cast<double>(src->frames.size() - 1);
+			outPos.store(std::clamp(static_cast<float>(st.pos[0] * invMax), 0.0f, 1.0f), std::memory_order_relaxed);
+		};
 		if (newest)
 		{
 			const WaveForgeGranularSample* gA = (p.granularA && !p.granularA->frames.empty()) ? p.granularA : &m_defaultGranular;
 			const WaveForgeGranularSample* gB = (p.granularB && !p.granularB->frames.empty()) ? p.granularB : &m_defaultGranular;
 			publishGrains(newest->grainsA, gA, m_visGrainPosA, m_visGrainEnvA, p.oscAEngine == WaveForgeOscEngine::Granular);
 			publishGrains(newest->grainsB, gB, m_visGrainPosB, m_visGrainEnvB, p.oscBEngine == WaveForgeOscEngine::Granular);
+			publishSamplerPos(newest->samplerA, gA, m_visSamplerPosA, p.oscAEngine == WaveForgeOscEngine::Sampler);
+			publishSamplerPos(newest->samplerB, gB, m_visSamplerPosB, p.oscBEngine == WaveForgeOscEngine::Sampler);
 		}
 		else
 		{
@@ -2470,6 +2521,8 @@ public:
 				m_visGrainEnvA[static_cast<size_t>(g)].store(0.0f, std::memory_order_relaxed);
 				m_visGrainEnvB[static_cast<size_t>(g)].store(0.0f, std::memory_order_relaxed);
 			}
+			m_visSamplerPosA.store(-1.0f, std::memory_order_relaxed);
+			m_visSamplerPosB.store(-1.0f, std::memory_order_relaxed);
 		}
 
 		const float prevPeak = m_outputPeak.load(std::memory_order_relaxed);
@@ -2483,6 +2536,12 @@ public:
 	float livePosA() const noexcept { return m_livePosA.load(std::memory_order_relaxed); }
 	float livePosB() const noexcept { return m_livePosB.load(std::memory_order_relaxed); }
 	float outputPeak() const noexcept { return m_outputPeak.load(std::memory_order_relaxed); }
+	float visSamplerPos(int oscSlot) const noexcept
+	{
+		return (oscSlot == 0)
+			? m_visSamplerPosA.load(std::memory_order_relaxed)
+			: m_visSamplerPosB.load(std::memory_order_relaxed);
+	}
 	float visGrainPos(int oscSlot, int idx) const noexcept
 	{
 		if (idx < 0 || idx >= kVisGrains) { return 0.0f; }
@@ -2610,6 +2669,19 @@ private:
 		float gain = 1.0f;
 	};
 
+	struct SamplerState
+	{
+		bool initialized = false;
+		bool stopped = false;
+		int ageSamples = 0;
+		float startLatch = 0.0f;
+		std::array<bool, kMaxUnison> voiceStopped{};
+		std::array<bool, kMaxUnison> loopWrapped{};
+		std::array<double, kMaxUnison> pos{};
+		std::array<double, kMaxUnison> dir{1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+		std::array<double, kMaxUnison> scrubVel{};
+	};
+
 	struct Voice
 	{
 		bool active = false;
@@ -2629,6 +2701,8 @@ private:
 		std::array<Grain, kMaxGrainsPerOsc> grainsB{};
 		float grainSpawnTimerA = 0.0f;
 		float grainSpawnTimerB = 0.0f;
+		SamplerState samplerA{};
+		SamplerState samplerB{};
 		float subPhase = 0.0f;
 		float noiseLp = 0.0f;
 		float pink0 = 0.0f;
@@ -3187,7 +3261,322 @@ private:
 			v.grainSpawnTimerB = 0.0f;
 			v.subPhase = 0.0f;
 		}
+		v.samplerA = SamplerState{};
+		v.samplerB = SamplerState{};
 		v.transientPos = 0.0;
+	}
+
+	static inline SampleFrame sampleHermite(const std::vector<SampleFrame>& frames, double idx) noexcept LMMS_NONBLOCKING
+	{
+		const int n = static_cast<int>(frames.size());
+		if (n <= 0) { return SampleFrame(0.0f, 0.0f); }
+		if (n == 1) { return frames[0]; }
+		const double clamped = std::clamp(idx, 0.0, static_cast<double>(n - 1));
+		const int i1 = std::clamp(static_cast<int>(clamped), 0, n - 1);
+		const float t = static_cast<float>(clamped - static_cast<double>(i1));
+		const int i0 = std::max(0, i1 - 1);
+		const int i2 = std::min(n - 1, i1 + 1);
+		const int i3 = std::min(n - 1, i1 + 2);
+
+		const auto& f0 = frames[static_cast<size_t>(i0)];
+		const auto& f1 = frames[static_cast<size_t>(i1)];
+		const auto& f2 = frames[static_cast<size_t>(i2)];
+		const auto& f3 = frames[static_cast<size_t>(i3)];
+
+		auto evalCh = [t](float y0, float y1, float y2, float y3) noexcept -> float {
+			const float c0 = y1;
+			const float c1 = 0.5f * (y2 - y0);
+			const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+			const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+			return ((c3 * t + c2) * t + c1) * t + c0;
+		};
+		return SampleFrame(evalCh(f0[0], f1[0], f2[0], f3[0]), evalCh(f0[1], f1[1], f2[1], f3[1]));
+	}
+
+	void renderSamplerOsc(
+		SamplerState& st,
+		const WaveForgeGranularSample& sample,
+		float freqHz,
+		float pos01,
+		float lenNorm,
+		int unison,
+		const std::array<float, kMaxUnison>& detRatio,
+		const std::array<float, kMaxUnison>& panL,
+		const std::array<float, kMaxUnison>& panR,
+		float detScale,
+		bool hasDetuneMod,
+		float xfadeNorm,
+		float tapeNorm,
+		WaveForgeSamplerMode mode,
+		double sr,
+		float& outL,
+		float& outR) noexcept LMMS_NONBLOCKING
+	{
+		outL = 0.0f;
+		outR = 0.0f;
+		const size_t len = sample.frames.size();
+		if (len == 0 || st.stopped) { return; }
+		if (len == 1)
+		{
+			outL = sample.frames[0][0];
+			outR = sample.frames[0][1];
+			return;
+		}
+
+		const double safeSr = std::max(8000.0, sr);
+		const double maxIdx = static_cast<double>(len - 1);
+		const float cleanPos = std::clamp(std::isfinite(pos01) ? pos01 : 0.0f, 0.0f, 1.0f);
+		const float ln = std::clamp(std::isfinite(lenNorm) ? lenNorm : 1.0f, 0.0f, 1.0f);
+		const int uni = std::clamp(unison, 1, kMaxUnison);
+		const float tape = std::clamp(std::isfinite(tapeNorm) ? tapeNorm : 0.5f, 0.0f, 1.0f);
+
+		if (!st.initialized)
+		{
+			st.initialized = true;
+			st.stopped = false;
+			st.ageSamples = 0;
+			st.startLatch = cleanPos;
+
+			const double minWin = std::min(maxIdx, std::max(64.0, 0.035 * safeSr));
+			const double initStart = static_cast<double>(cleanPos) * std::max(0.0, maxIdx - minWin);
+			const double initRem = std::max(minWin, maxIdx - initStart);
+			const double initWinLen = std::max(1.0, minWin + static_cast<double>(ln) * (initRem - minWin));
+			const double initEnd = std::min(maxIdx, initStart + initWinLen);
+			const double scrubRange = std::max(1.0, maxIdx * std::max(0.05, static_cast<double>(ln)));
+
+			for (int u = 0; u < kMaxUnison; ++u)
+			{
+				st.voiceStopped[static_cast<size_t>(u)] = false;
+				st.loopWrapped[static_cast<size_t>(u)] = false;
+				st.scrubVel[static_cast<size_t>(u)] = 0.0;
+				const double uSpread = (u > 0)
+					? std::min(0.15 * initWinLen, static_cast<double>(u) * static_cast<double>(tape) * 0.0035 * safeSr)
+					: 0.0;
+				if (mode == WaveForgeSamplerMode::Reverse)
+				{
+					st.pos[static_cast<size_t>(u)] = std::clamp(initEnd - uSpread, initStart, initEnd);
+					st.dir[static_cast<size_t>(u)] = -1.0;
+				}
+				else if (mode == WaveForgeSamplerMode::Scrub)
+				{
+					st.pos[static_cast<size_t>(u)] = std::clamp(static_cast<double>(cleanPos) * scrubRange, 0.0, maxIdx);
+					st.dir[static_cast<size_t>(u)] = 1.0;
+				}
+				else
+				{
+					st.pos[static_cast<size_t>(u)] = std::clamp(initStart + uSpread, initStart, initEnd);
+					st.dir[static_cast<size_t>(u)] = 1.0;
+				}
+			}
+		}
+
+		float sumL = 0.0f;
+		float sumR = 0.0f;
+
+		const float smpGain = (std::isfinite(sample.samplerGain) && sample.samplerGain > 0.0f)
+			? std::clamp(sample.samplerGain, 0.1f, 6.0f)
+			: 1.0f;
+
+		if (mode == WaveForgeSamplerMode::Scrub)
+		{
+			const double scrubRange = std::max(1.0, maxIdx * std::max(0.05, static_cast<double>(ln)));
+			const double baseTarget = static_cast<double>(cleanPos) * scrubRange;
+			const double tauSec = 0.003 + static_cast<double>(tape * tape) * 0.055; // 3 ms .. 58 ms platter inertia
+			const double omega = 2.0 / (tauSec * safeSr);
+			const double omegaSq = omega * omega;
+			const double twoOmega = 2.0 * omega;
+
+			for (int u = 0; u < uni; ++u)
+			{
+				const size_t uz = static_cast<size_t>(u);
+				const double uNorm = (uni > 1)
+					? ((2.0 * static_cast<double>(u) / static_cast<double>(uni - 1)) - 1.0)
+					: 0.0;
+				const double targetU = std::clamp(
+					baseTarget + uNorm * static_cast<double>(tape) * 0.0025 * safeSr,
+					0.0,
+					maxIdx);
+				double p = st.pos[uz];
+				double vel = st.scrubVel[uz];
+				const double acc = omegaSq * (targetU - p) - twoOmega * vel;
+				vel = std::clamp(vel + acc, -16.0, 16.0);
+				p = std::clamp(p + vel, 0.0, maxIdx);
+				st.pos[uz] = p;
+				st.scrubVel[uz] = vel;
+
+				// Magnetic tape-head DC gate: zero DC thump when platter glides to standstill
+				const float motionGain = std::clamp(static_cast<float>(std::abs(vel) * 32.0), 0.0f, 1.0f);
+				if (motionGain > 1e-4f)
+				{
+					const SampleFrame f = sampleHermite(sample.frames, p);
+					sumL += f[0] * motionGain * panL[uz];
+					sumR += f[1] * motionGain * panR[uz];
+				}
+			}
+			++st.ageSamples;
+			outL = sumL * smpGain;
+			outR = sumR * smpGain;
+			return;
+		}
+
+		const float effStart01 = (mode == WaveForgeSamplerMode::OneShot || mode == WaveForgeSamplerMode::Reverse)
+			? st.startLatch
+			: cleanPos;
+		const double minWin = std::min(maxIdx, std::max(64.0, 0.035 * safeSr));
+		const double startIdx = static_cast<double>(effStart01) * std::max(0.0, maxIdx - minWin);
+		const double remAfterStart = std::max(minWin, maxIdx - startIdx);
+		const double effWinLen = std::max(1.0, minWin + static_cast<double>(ln) * (remAfterStart - minWin));
+		const double endIdx = std::min(maxIdx, startIdx + effWinLen);
+
+		const float rootHz = (sample.rootFreqHz > 10.0f && std::isfinite(sample.rootFreqHz))
+			? sample.rootFreqHz : 261.6256f;
+		const double srcSr = (sample.sampleRate > 1000.0 && std::isfinite(sample.sampleRate))
+			? sample.sampleRate : safeSr;
+		const double baseStep = std::clamp(
+			(static_cast<double>(std::max(12.0f, freqHz)) / static_cast<double>(rootHz)) * (srcSr / safeSr),
+			0.03125,
+			16.0);
+
+		const bool needAttackDeclick = (mode == WaveForgeSamplerMode::Reverse) || (startIdx > 4.0);
+		const int declickSamples = std::max(16, static_cast<int>(0.002 * safeSr));
+		const float attackGain = (!needAttackDeclick || st.ageSamples >= declickSamples)
+			? 1.0f
+			: (static_cast<float>(st.ageSamples) / static_cast<float>(declickSamples));
+
+		const float xf = std::clamp(std::isfinite(xfadeNorm) ? xfadeNorm : 0.25f, 0.0f, 1.0f);
+		const double xfLen = std::clamp(
+			effWinLen * (0.015 + static_cast<double>(xf) * 0.435),
+			std::min(32.0, effWinLen * 0.45),
+			effWinLen * 0.45);
+		const double loopSpan = std::max(1.0, effWinLen - xfLen);
+		const double tailFadeLen = std::min(effWinLen * 0.25, std::max(32.0, 0.004 * safeSr));
+
+		bool anyAlive = false;
+		for (int u = 0; u < uni; ++u)
+		{
+			const size_t uz = static_cast<size_t>(u);
+			if (st.voiceStopped[uz]) { continue; }
+
+			const float dr = hasDetuneMod
+				? (1.0f + (detRatio[uz] - 1.0f) * detScale)
+				: detRatio[uz];
+			const double step = std::max(1e-4, baseStep * static_cast<double>(std::max(0.125f, dr)));
+			double p = st.pos[uz];
+
+			switch (mode)
+			{
+				case WaveForgeSamplerMode::OneShot:
+				{
+					if (p >= endIdx)
+					{
+						st.voiceStopped[uz] = true;
+						break;
+					}
+					anyAlive = true;
+					const SampleFrame f = sampleHermite(sample.frames, p);
+					float tailGain = 1.0f;
+					if (endIdx - p < tailFadeLen)
+					{
+						tailGain = std::clamp(static_cast<float>((endIdx - p) / tailFadeLen), 0.0f, 1.0f);
+					}
+					const float g = attackGain * tailGain;
+					sumL += f[0] * g * panL[uz];
+					sumR += f[1] * g * panR[uz];
+					p += step;
+					if (p >= endIdx) { st.voiceStopped[uz] = true; }
+					st.pos[uz] = p;
+					break;
+				}
+				case WaveForgeSamplerMode::Reverse:
+				{
+					if (p <= startIdx)
+					{
+						st.voiceStopped[uz] = true;
+						break;
+					}
+					anyAlive = true;
+					const SampleFrame f = sampleHermite(sample.frames, p);
+					float tailGain = 1.0f;
+					if (p - startIdx < tailFadeLen)
+					{
+						tailGain = std::clamp(static_cast<float>((p - startIdx) / tailFadeLen), 0.0f, 1.0f);
+					}
+					const float g = attackGain * tailGain;
+					sumL += f[0] * g * panL[uz];
+					sumR += f[1] * g * panR[uz];
+					p -= step;
+					if (p <= startIdx) { st.voiceStopped[uz] = true; }
+					st.pos[uz] = p;
+					break;
+				}
+				case WaveForgeSamplerMode::Loop:
+				{
+					anyAlive = true;
+					if (p < startIdx) { p = startIdx; }
+					if (p >= endIdx)
+					{
+						p = (startIdx + xfLen) + std::fmod(p - endIdx, loopSpan);
+						st.loopWrapped[uz] = true;
+					}
+					p = std::clamp(p, startIdx, endIdx);
+
+					SampleFrame f = sampleHermite(sample.frames, p);
+					if (xfLen > 4.0 && p >= endIdx - xfLen)
+					{
+						const double t = std::clamp((p - (endIdx - xfLen)) / xfLen, 0.0, 1.0);
+						const float wB = 0.5f - 0.5f * std::cos(static_cast<float>(t) * std::numbers::pi_v<float>);
+						const float wA = 1.0f - wB;
+						const double tapBPos = std::clamp(startIdx + t * xfLen, 0.0, maxIdx);
+						const SampleFrame fB = sampleHermite(sample.frames, tapBPos);
+						f[0] = f[0] * wA + fB[0] * wB;
+						f[1] = f[1] * wA + fB[1] * wB;
+					}
+					sumL += f[0] * attackGain * panL[uz];
+					sumR += f[1] * attackGain * panR[uz];
+
+					p += step;
+					if (p >= endIdx)
+					{
+						p = (startIdx + xfLen) + std::fmod(p - endIdx, loopSpan);
+						st.loopWrapped[uz] = true;
+					}
+					st.pos[uz] = std::clamp(p, startIdx, endIdx);
+					break;
+				}
+				case WaveForgeSamplerMode::PingPong:
+				default:
+				{
+					anyAlive = true;
+					double d = (st.dir[uz] >= 0.0) ? 1.0 : -1.0;
+					if (p < startIdx) { p = startIdx; d = 1.0; }
+					if (p > endIdx) { p = endIdx; d = -1.0; }
+
+					const SampleFrame f = sampleHermite(sample.frames, p);
+					sumL += f[0] * attackGain * panL[uz];
+					sumR += f[1] * attackGain * panR[uz];
+
+					p += d * step;
+					if (p >= endIdx)
+					{
+						p = 2.0 * endIdx - p;
+						d = -1.0;
+					}
+					if (p <= startIdx)
+					{
+						p = 2.0 * startIdx - p;
+						d = 1.0;
+					}
+					st.pos[uz] = std::clamp(p, startIdx, endIdx);
+					st.dir[uz] = d;
+					break;
+				}
+			}
+		}
+
+		++st.ageSamples;
+		if (!anyAlive) { st.stopped = true; }
+		outL = sumL * smpGain;
+		outR = sumR * smpGain;
 	}
 
 	void renderGranularOsc(
@@ -3411,6 +3800,8 @@ private:
 	std::array<std::atomic<float>, kVisGrains> m_visGrainEnvA{};
 	std::array<std::atomic<float>, kVisGrains> m_visGrainPosB{};
 	std::array<std::atomic<float>, kVisGrains> m_visGrainEnvB{};
+	std::atomic<float> m_visSamplerPosA{-1.0f};
+	std::atomic<float> m_visSamplerPosB{-1.0f};
 };
 
 } // namespace lmms

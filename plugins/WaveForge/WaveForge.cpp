@@ -238,8 +238,9 @@ QList<QPair<QString, QStringList>> WaveForgeInstrument::bundledGranularCategorie
 
 WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	: Instrument(instrumentTrack, &waveforge_plugin_descriptor, nullptr, Flag::IsSingleStreamed)
-	, m_oscAEngine(0, 0, 1, this, tr("OSC A Engine"))
+	, m_oscAEngine(0, 0, 2, this, tr("OSC A Engine"))
 	, m_oscAGranMode(0, 0, 5, this, tr("OSC A Granular Mode"))
+	, m_oscASamplerMode(0, 0, 4, this, tr("OSC A Sampler Mode"))
 	, m_oscABank(0, 0, kFactoryBankCount, this, tr("OSC A Bank"))
 	, m_oscAPos(0.25f, 0.0f, 1.0f, 0.005f, this, tr("OSC A Position"))
 	, m_oscAWarpMode(0, 0, 9, this, tr("OSC A Warp Mode"))
@@ -253,8 +254,9 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	, m_oscAPhaseRand(0.85f, 0.0f, 1.0f, 0.005f, this, tr("OSC A Phase Rand"))
 	, m_oscABypassFilter(false, this, tr("OSC A Bypass Filter"))
 	, m_oscALevel(0.85f, 0.0f, 1.0f, 0.005f, this, tr("OSC A Level"))
-	, m_oscBEngine(0, 0, 1, this, tr("OSC B Engine"))
+	, m_oscBEngine(0, 0, 2, this, tr("OSC B Engine"))
 	, m_oscBGranMode(0, 0, 5, this, tr("OSC B Granular Mode"))
+	, m_oscBSamplerMode(0, 0, 4, this, tr("OSC B Sampler Mode"))
 	, m_oscBBank(1, 0, kFactoryBankCount, this, tr("OSC B Bank"))
 	, m_oscBPos(0.45f, 0.0f, 1.0f, 0.005f, this, tr("OSC B Position"))
 	, m_oscBWarpMode(0, 0, 9, this, tr("OSC B Warp Mode"))
@@ -337,6 +339,7 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	// Portable symbolic objectNames for ModulatorRack .xpf preset binding
 	m_oscAEngine.setObjectName(QStringLiteral("osc_a_engine"));
 	m_oscAGranMode.setObjectName(QStringLiteral("osc_a_gran_mode"));
+	m_oscASamplerMode.setObjectName(QStringLiteral("osc_a_smp_mode"));
 	m_oscABank.setObjectName(QStringLiteral("osc_a_bank"));
 	m_oscAPos.setObjectName(QStringLiteral("osc_a_pos"));
 	m_oscAWarpMode.setObjectName(QStringLiteral("osc_a_warp_mode"));
@@ -353,6 +356,7 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 
 	m_oscBEngine.setObjectName(QStringLiteral("osc_b_engine"));
 	m_oscBGranMode.setObjectName(QStringLiteral("osc_b_gran_mode"));
+	m_oscBSamplerMode.setObjectName(QStringLiteral("osc_b_smp_mode"));
 	m_oscBBank.setObjectName(QStringLiteral("osc_b_bank"));
 	m_oscBPos.setObjectName(QStringLiteral("osc_b_pos"));
 	m_oscBWarpMode.setObjectName(QStringLiteral("osc_b_warp_mode"));
@@ -931,14 +935,28 @@ bool WaveForgeInstrument::loadGranularFile(int oscSlot, const QString& filePath)
 			f[0] *= inv;
 			f[1] *= inv;
 		}
+		peak = 0.96f;
 	}
-	sample->rootFreqHz = WaveForgeTableBuilder::estimateGranularRootFreq(sample->frames, sample->sampleRate);
+	sample->samplerGain = (peak > 1e-4f && peak < 0.65f)
+		? std::min(5.0f, 0.88f / peak)
+		: 1.0f;
+	const QString parentDir = QFileInfo(absPath).dir().dirName();
+	const bool isUnpitchedLoopDir =
+		parentDir.compare(QStringLiteral("beats"), Qt::CaseInsensitive) == 0
+		|| parentDir.compare(QStringLiteral("drums"), Qt::CaseInsensitive) == 0
+		|| parentDir.compare(QStringLiteral("latin"), Qt::CaseInsensitive) == 0;
+	sample->rootFreqHz = isUnpitchedLoopDir
+		? 261.6256f
+		: WaveForgeTableBuilder::estimateGranularRootFreq(sample->frames, sample->sampleRate);
 	sample->rebuildOverview();
 
 	const QString label = QFileInfo(absPath).completeBaseName();
 	const QString stored = isFactoryPrefix ? filePath : PathUtil::toShortestRelative(filePath);
-	if (oscSlot == 0) { m_oscAEngine.setValue(static_cast<int>(WaveForgeOscEngine::Granular)); }
-	else { m_oscBEngine.setValue(static_cast<int>(WaveForgeOscEngine::Granular)); }
+	IntModel& engModel = (oscSlot == 0) ? m_oscAEngine : m_oscBEngine;
+	if (engModel.value() == static_cast<int>(WaveForgeOscEngine::Wavetable))
+	{
+		engModel.setValue(static_cast<int>(WaveForgeOscEngine::Granular));
+	}
 	publishGranularSample(oscSlot, std::move(sample), label, stored);
 	return true;
 }
@@ -1031,9 +1049,10 @@ bool WaveForgeInstrument::captureFromMonoBuffer(
 {
 	if (!samples || count < 16) { return false; }
 
-	const bool isGran = ((oscSlot == 0) ? m_oscAEngine.value() : m_oscBEngine.value())
-		== static_cast<int>(WaveForgeOscEngine::Granular);
-	if (isGran)
+	const int curEng = (oscSlot == 0) ? m_oscAEngine.value() : m_oscBEngine.value();
+	const bool isSampleEng = (curEng == static_cast<int>(WaveForgeOscEngine::Granular)
+		|| curEng == static_cast<int>(WaveForgeOscEngine::Sampler));
+	if (isSampleEng)
 	{
 		const size_t nFrames = std::min<size_t>(count, static_cast<size_t>(WaveForgeGranularSample::kMaxFrames));
 		auto sample = std::make_shared<WaveForgeGranularSample>();
@@ -1104,24 +1123,30 @@ void WaveForgeInstrument::smartMutate(float amount01, uint32_t seedOverride)
 
 	const bool aGran = (m_oscAEngine.value() == static_cast<int>(WaveForgeOscEngine::Granular));
 	const bool bGran = (m_oscBEngine.value() == static_cast<int>(WaveForgeOscEngine::Granular));
+	const bool aSmp = (m_oscAEngine.value() == static_cast<int>(WaveForgeOscEngine::Sampler));
+	const bool bSmp = (m_oscBEngine.value() == static_cast<int>(WaveForgeOscEngine::Sampler));
 
-	if (!aGran && rand01(rng) < amt * 0.65f)
+	if (!aGran && !aSmp && rand01(rng) < amt * 0.65f)
 	{
 		selectFactoryBank(0, static_cast<int>(xorshift32(rng) % static_cast<uint32_t>(kFactoryBankCount)));
 	}
-	if (!bGran && rand01(rng) < amt * 0.70f)
+	if (!bGran && !bSmp && rand01(rng) < amt * 0.70f)
 	{
 		selectFactoryBank(1, static_cast<int>(xorshift32(rng) % static_cast<uint32_t>(kFactoryBankCount)));
 	}
 
-	perturbFloat(m_oscAPos, amt, rng, 0.0f, 1.0f);
-	perturbFloat(m_oscBPos, amt, rng, 0.0f, 1.0f);
-	perturbFloat(m_oscAWarpAmt, amt * 0.85f, rng, aGran ? 0.15f : 0.0f, aGran ? 0.85f : 0.82f);
-	perturbFloat(m_oscBWarpAmt, amt * 0.85f, rng, bGran ? 0.15f : 0.0f, bGran ? 0.85f : 0.78f);
+	perturbFloat(m_oscAPos, amt, rng, 0.0f, aSmp ? 0.65f : 1.0f);
+	perturbFloat(m_oscBPos, amt, rng, 0.0f, bSmp ? 0.65f : 1.0f);
+	perturbFloat(m_oscAWarpAmt, amt * 0.85f, rng, (aGran || aSmp) ? 0.25f : 0.0f, aSmp ? 1.0f : (aGran ? 0.85f : 0.82f));
+	perturbFloat(m_oscBWarpAmt, amt * 0.85f, rng, (bGran || bSmp) ? 0.25f : 0.0f, bSmp ? 1.0f : (bGran ? 0.85f : 0.78f));
 
 	if (aGran)
 	{
 		if (rand01(rng) < amt * 0.5f) { m_oscAGranMode.setValue(static_cast<int>(xorshift32(rng) % 6u)); }
+	}
+	else if (aSmp)
+	{
+		if (rand01(rng) < amt * 0.4f) { m_oscASamplerMode.setValue(static_cast<int>(xorshift32(rng) % 4u)); }
 	}
 	else if (rand01(rng) < amt * 0.55f)
 	{
@@ -1130,6 +1155,10 @@ void WaveForgeInstrument::smartMutate(float amount01, uint32_t seedOverride)
 	if (bGran)
 	{
 		if (rand01(rng) < amt * 0.5f) { m_oscBGranMode.setValue(static_cast<int>(xorshift32(rng) % 6u)); }
+	}
+	else if (bSmp)
+	{
+		if (rand01(rng) < amt * 0.4f) { m_oscBSamplerMode.setValue(static_cast<int>(xorshift32(rng) % 4u)); }
 	}
 	else if (rand01(rng) < amt * 0.45f)
 	{
@@ -1454,8 +1483,8 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	if (count == 0 && m_dsp.activeVoices() == 0)
 	{
 		WaveForgeDsp::Params idleP;
-		idleP.oscAEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscAEngine.value(), 0, 1));
-		idleP.oscBEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscBEngine.value(), 0, 1));
+		idleP.oscAEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscAEngine.value(), 0, 2));
+		idleP.oscBEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscBEngine.value(), 0, 2));
 		idleP.granularA = m_activeGranularA.load(std::memory_order_acquire);
 		idleP.granularB = m_activeGranularB.load(std::memory_order_acquire);
 		idleP.oscAPos = m_oscAPos.value();
@@ -1500,8 +1529,9 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	}
 
 	WaveForgeDsp::Params p;
-	p.oscAEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscAEngine.value(), 0, 1));
+	p.oscAEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscAEngine.value(), 0, 2));
 	p.oscAGranMode = static_cast<WaveForgeGranularMode>(std::clamp(m_oscAGranMode.value(), 0, 5));
+	p.oscASamplerMode = static_cast<WaveForgeSamplerMode>(std::clamp(m_oscASamplerMode.value(), 0, 4));
 	p.bankA = m_activeBankA.load(std::memory_order_acquire);
 	p.granularA = m_activeGranularA.load(std::memory_order_acquire);
 	p.oscAPos = m_oscAPos.value();
@@ -1517,8 +1547,9 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	p.oscABypassFilter = m_oscABypassFilter.value();
 	p.oscALevel = m_oscALevel.value();
 
-	p.oscBEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscBEngine.value(), 0, 1));
+	p.oscBEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscBEngine.value(), 0, 2));
 	p.oscBGranMode = static_cast<WaveForgeGranularMode>(std::clamp(m_oscBGranMode.value(), 0, 5));
+	p.oscBSamplerMode = static_cast<WaveForgeSamplerMode>(std::clamp(m_oscBSamplerMode.value(), 0, 4));
 	p.bankB = m_activeBankB.load(std::memory_order_acquire);
 	p.granularB = m_activeGranularB.load(std::memory_order_acquire);
 	p.oscBPos = m_oscBPos.value();
@@ -1752,6 +1783,7 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 {
 	m_oscAEngine.saveSettings(doc, el, "osc_a_engine");
 	m_oscAGranMode.saveSettings(doc, el, "osc_a_gran_mode");
+	m_oscASamplerMode.saveSettings(doc, el, "osc_a_smp_mode");
 	m_oscABank.saveSettings(doc, el, "osc_a_bank");
 	m_oscAPos.saveSettings(doc, el, "osc_a_pos");
 	m_oscAWarpMode.saveSettings(doc, el, "osc_a_warp_mode");
@@ -1768,6 +1800,7 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 
 	m_oscBEngine.saveSettings(doc, el, "osc_b_engine");
 	m_oscBGranMode.saveSettings(doc, el, "osc_b_gran_mode");
+	m_oscBSamplerMode.saveSettings(doc, el, "osc_b_smp_mode");
 	m_oscBBank.saveSettings(doc, el, "osc_b_bank");
 	m_oscBPos.saveSettings(doc, el, "osc_b_pos");
 	m_oscBWarpMode.saveSettings(doc, el, "osc_b_warp_mode");
@@ -1893,6 +1926,7 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 	};
 
 	loadOpt(m_oscAGranMode, QStringLiteral("osc_a_gran_mode"), 0);
+	loadOpt(m_oscASamplerMode, QStringLiteral("osc_a_smp_mode"), 0);
 	m_oscABank.loadSettings(el, "osc_a_bank");
 	m_oscAPos.loadSettings(el, "osc_a_pos");
 	m_oscAWarpMode.loadSettings(el, "osc_a_warp_mode");
@@ -1908,6 +1942,7 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 	m_oscALevel.loadSettings(el, "osc_a_level");
 
 	loadOpt(m_oscBGranMode, QStringLiteral("osc_b_gran_mode"), 0);
+	loadOpt(m_oscBSamplerMode, QStringLiteral("osc_b_smp_mode"), 0);
 	m_oscBBank.loadSettings(el, "osc_b_bank");
 	m_oscBPos.loadSettings(el, "osc_b_pos");
 	m_oscBWarpMode.loadSettings(el, "osc_b_warp_mode");
@@ -2079,7 +2114,7 @@ void WaveForgeInstrument::loadFile(const QString& file)
 		loadScalaFile(file);
 		return;
 	}
-	if (m_oscAEngine.value() == static_cast<int>(WaveForgeOscEngine::Granular))
+	if (m_oscAEngine.value() != static_cast<int>(WaveForgeOscEngine::Wavetable))
 	{
 		loadGranularFile(0, file);
 		return;
