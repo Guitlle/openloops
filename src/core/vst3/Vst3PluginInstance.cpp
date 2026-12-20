@@ -12,6 +12,7 @@
  */
 
 #include "Vst3PluginInstance.h"
+#include "Hardware.h"
 
 #include <algorithm>
 #include <atomic>
@@ -832,6 +833,7 @@ public:
 	}
 	tresult PLUGIN_API addEvent(Event& e) override
 	{
+		if (m_events.size() >= m_events.capacity()) { return kOutOfMemory; }
 		m_events.push_back(e);
 		return kResultOk;
 	}
@@ -849,7 +851,7 @@ public:
 		ParamValue value = 0.0;
 	};
 
-	HostParamValueQueue() { m_points.reserve(16); }
+	HostParamValueQueue() { m_points.reserve(64); }
 
 	void reset(ParamID id)
 	{
@@ -883,7 +885,7 @@ public:
 	}
 	tresult PLUGIN_API addPoint(int32 sampleOffset, ParamValue value, int32& index) override
 	{
-		// Keep points ordered by sampleOffset
+		// Keep points ordered by sampleOffset without RT heap allocation
 		for (size_t i = 0; i < m_points.size(); ++i)
 		{
 			if (m_points[i].sampleOffset == sampleOffset)
@@ -894,11 +896,13 @@ public:
 			}
 			if (m_points[i].sampleOffset > sampleOffset)
 			{
+				if (m_points.size() >= m_points.capacity()) { return kOutOfMemory; }
 				m_points.insert(m_points.begin() + static_cast<ptrdiff_t>(i), Point{sampleOffset, value});
 				index = static_cast<int32>(i);
 				return kResultOk;
 			}
 		}
+		if (m_points.size() >= m_points.capacity()) { return kOutOfMemory; }
 		index = static_cast<int32>(m_points.size());
 		m_points.push_back(Point{sampleOffset, value});
 		return kResultOk;
@@ -914,7 +918,7 @@ class HostParameterChanges final : public IParameterChanges
 public:
 	HostParameterChanges()
 	{
-		m_queues.resize(64);
+		m_queues.resize(256);
 	}
 
 	void clear() { m_usedCount = 0; }
@@ -951,7 +955,7 @@ public:
 		}
 		if (m_usedCount >= m_queues.size())
 		{
-			m_queues.resize(m_queues.size() * 2);
+			return nullptr;
 		}
 		index = static_cast<int32>(m_usedCount);
 		auto& q = m_queues[m_usedCount++];
@@ -1430,7 +1434,12 @@ bool Vst3PluginInstance::activate(double sampleRate, uint32_t maxFrames)
 	deactivate();
 
 	m_sampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
-	m_maxFrames = std::max<uint32_t>(maxFrames, 64u);
+	m_maxFrames = std::max<uint32_t>(maxFrames, 1024u);
+	m_pendingEvents.reserve(512);
+	m_pendingParams.reserve(512);
+	m_rtEventsScratch.reserve(512);
+	m_rtParamsScratch.reserve(512);
+	m_pendingOutParams.reserve(512);
 
 	ProcessSetup setup{};
 	setup.processMode = kRealtime;
@@ -1671,11 +1680,13 @@ void Vst3PluginInstance::process(
 		std::fill_n(extra.data(), clampedFrames, 0.0f);
 	}
 
-	// Drain staged events & parameter points
+	disableDenormals();
+
+	// Drain staged events & parameter points without blocking the RT audio thread
 	m_rtEventsScratch.clear();
 	m_rtParamsScratch.clear();
+	if (std::unique_lock<std::mutex> lock(m_queueMutex, std::try_to_lock); lock.owns_lock())
 	{
-		std::lock_guard<std::mutex> lock(m_queueMutex);
 		m_rtEventsScratch.swap(m_pendingEvents);
 		m_rtParamsScratch.swap(m_pendingParams);
 	}
@@ -1812,20 +1823,23 @@ void Vst3PluginInstance::process(
 		outBuf[i][1] = 0.0f;
 	}
 
-	// Capture any plugin-originated output parameter changes for main-thread sync
+	// Capture any plugin-originated output parameter changes without blocking or allocating on RT thread
 	const int32 outParamCount = m_impl->outParamChanges.getParameterCount();
 	if (outParamCount > 0)
 	{
-		std::lock_guard<std::mutex> lock(m_outParamMutex);
-		for (int32 i = 0; i < outParamCount; ++i)
+		if (std::unique_lock<std::mutex> lock(m_outParamMutex, std::try_to_lock); lock.owns_lock())
 		{
-			auto* q = m_impl->outParamChanges.getParameterData(i);
-			if (!q || q->getPointCount() <= 0) { continue; }
-			int32 offset = 0;
-			ParamValue val = 0.0;
-			if (q->getPoint(q->getPointCount() - 1, offset, val) == kResultOk)
+			for (int32 i = 0; i < outParamCount; ++i)
 			{
-				m_pendingOutParams.push_back(PendingParamPoint{q->getParameterId(), val, offset});
+				if (m_pendingOutParams.size() >= m_pendingOutParams.capacity()) { break; }
+				auto* q = m_impl->outParamChanges.getParameterData(i);
+				if (!q || q->getPointCount() <= 0) { continue; }
+				int32 offset = 0;
+				ParamValue val = 0.0;
+				if (q->getPoint(q->getPointCount() - 1, offset, val) == kResultOk)
+				{
+					m_pendingOutParams.push_back(PendingParamPoint{q->getParameterId(), val, offset});
+				}
 			}
 		}
 	}

@@ -117,7 +117,7 @@ void ClapControlBase::reload(double sampleRate, uint32_t framesPerPeriod)
 	auto newInstance = mgr->createInstance(m_pluginId.toStdString());
 	if (!newInstance || !newInstance->isValid()) { return; }
 
-	const uint32_t maxFrames = std::max(framesPerPeriod, 64u);
+	const uint32_t maxFrames = std::max(framesPerPeriod, 1024u);
 	// Per CLAP spec, activate() runs on the main thread while start_processing()
 	// must be called lazily on the audio thread before the first process() block.
 	newInstance->activate(sampleRate, 1, maxFrames);
@@ -146,7 +146,7 @@ void ClapControlBase::reconfigureAudio(double sampleRate, uint32_t framesPerPeri
 		return;
 	}
 
-	const uint32_t maxFrames = std::max(framesPerPeriod, 64u);
+	const uint32_t maxFrames = std::max(framesPerPeriod, 1024u);
 	if (std::fabs(m_instance->sampleRate() - sampleRate) < 0.5
 		&& maxFrames <= m_instance->maxFrames())
 	{
@@ -234,12 +234,16 @@ void ClapControlBase::buildParamModels()
 		m_params.push_back(std::move(binding));
 
 		QObject::connect(modelPtr, &FloatModel::dataChanged, modelPtr, [this, idx]() {
+			m_paramsDirty.store(true, std::memory_order_release);
 			if (!m_updatingFromPlugin)
 			{
 				recordLastTweaked(idx);
 			}
 		});
 	}
+	m_dynamicParamIndices.clear();
+	m_dynamicParamIndices.reserve(64);
+	m_paramsDirty.store(true, std::memory_order_release);
 
 	// Sync parameter changes emitted from native CLAP plugin GUIs back to our FloatModels
 	// and record them as the last-tweaked parameter for 1-click automation.
@@ -407,15 +411,20 @@ bool ClapControlBase::saveUserPreset(const QString& presetName, QString* outPath
 
 void ClapControlBase::syncModelsToClap(f_cnt_t frames)
 {
-	if (!m_instance) { return; }
+	if (!m_instance || m_params.empty()) { return; }
 
-	for (auto& p : m_params)
-	{
-		if (p.info.isReadOnly() || !p.model) { continue; }
+	auto syncOne = [&](ParamBinding& p) -> bool {
+		if (p.info.isReadOnly() || !p.model) { return false; }
+
+		const bool hasCtrl = (p.model->controllerConnection() != nullptr && p.model->useControllerValue());
+		const ValueBuffer* vb = (frames > 0) ? p.model->valueBuffer() : nullptr;
+		const float modNorm = p.info.isModulatable() ? p.model->modulationOffsetNorm() : 0.0f;
+		const bool isDynamic = hasCtrl || (vb != nullptr) || (std::fabs(modNorm) > 1e-7f)
+			|| (std::fabs(p.lastSentModAmount) > 1e-7);
 
 		if (p.info.isModulatable())
 		{
-			if (frames > 0 && p.model->controllerConnection() && p.model->useControllerValue())
+			if (frames > 0 && hasCtrl)
 			{
 				for (f_cnt_t f = 0; f < frames; ++f)
 				{
@@ -436,33 +445,29 @@ void ClapControlBase::syncModelsToClap(f_cnt_t frames)
 					m_instance->setParamValue(p.info.id, static_cast<double>(baseV), 0);
 				}
 			}
-			const double modAmount = static_cast<double>(p.model->modulationOffsetNorm())
-				* (p.info.maxValue - p.info.minValue);
+			const double modAmount = static_cast<double>(modNorm) * (p.info.maxValue - p.info.minValue);
 			if (std::fabs(modAmount - p.lastSentModAmount) > 1e-7)
 			{
 				p.lastSentModAmount = modAmount;
 				m_instance->pushParamMod(p.info.id, modAmount, 0);
 			}
-			continue;
+			return isDynamic;
 		}
 
-		if (frames > 0)
+		if (vb != nullptr)
 		{
-			if (const ValueBuffer* vb = p.model->valueBuffer())
+			const f_cnt_t n = std::min<f_cnt_t>(frames, static_cast<f_cnt_t>(vb->length()));
+			const float* vals = vb->values();
+			for (f_cnt_t f = 0; f < n; ++f)
 			{
-				const f_cnt_t n = std::min<f_cnt_t>(frames, static_cast<f_cnt_t>(vb->length()));
-				const float* vals = vb->values();
-				for (f_cnt_t f = 0; f < n; ++f)
+				const float v = vals[f];
+				if (v != p.lastSentValue)
 				{
-					const float v = vals[f];
-					if (v != p.lastSentValue)
-					{
-						p.lastSentValue = v;
-						m_instance->setParamValue(p.info.id, static_cast<double>(v), static_cast<uint32_t>(f));
-					}
+					p.lastSentValue = v;
+					m_instance->setParamValue(p.info.id, static_cast<double>(v), static_cast<uint32_t>(f));
 				}
-				continue;
 			}
+			return isDynamic;
 		}
 
 		const float v = p.model->value();
@@ -470,6 +475,31 @@ void ClapControlBase::syncModelsToClap(f_cnt_t frames)
 		{
 			p.lastSentValue = v;
 			m_instance->setParamValue(p.info.id, static_cast<double>(v), 0);
+		}
+		return isDynamic;
+	};
+
+	const bool fullScan = m_paramsDirty.exchange(false, std::memory_order_acq_rel)
+		|| ((++m_syncDivider & 15u) == 0u);
+	if (fullScan)
+	{
+		m_dynamicParamIndices.clear();
+		for (size_t i = 0; i < m_params.size(); ++i)
+		{
+			if (syncOne(m_params[i]) && m_dynamicParamIndices.size() < m_dynamicParamIndices.capacity())
+			{
+				m_dynamicParamIndices.push_back(i);
+			}
+		}
+	}
+	else
+	{
+		for (const size_t idx : m_dynamicParamIndices)
+		{
+			if (idx < m_params.size())
+			{
+				syncOne(m_params[idx]);
+			}
 		}
 	}
 }

@@ -138,6 +138,9 @@ private:
 	mutable std::vector<Vst3PresetInfo> m_presetCache;
 	mutable bool m_presetCacheValid = false;
 	bool m_updatingFromPlugin = false;
+	std::atomic<bool> m_paramsDirty{true};
+	uint32_t m_syncDivider = 0;
+	std::vector<size_t> m_dynamicParamIndices;
 };
 
 } // namespace lmms

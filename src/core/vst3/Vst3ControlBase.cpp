@@ -236,12 +236,16 @@ void Vst3ControlBase::buildParamModels()
 		m_params.push_back(std::move(binding));
 
 		QObject::connect(modelPtr, &FloatModel::dataChanged, modelPtr, [this, idx]() {
+			m_paramsDirty.store(true, std::memory_order_release);
 			if (!m_updatingFromPlugin)
 			{
 				recordLastTweaked(idx);
 			}
 		});
 	}
+	m_dynamicParamIndices.clear();
+	m_dynamicParamIndices.reserve(64);
+	m_paramsDirty.store(true, std::memory_order_release);
 
 	// Sync parameter edits originating from VST3 plugin UI (IComponentHandler::performEdit)
 	m_instance->setParamChangedCallback([this](Steinberg::Vst::ParamID paramId, double value) {
@@ -296,29 +300,29 @@ void Vst3ControlBase::buildParamModels()
 
 void Vst3ControlBase::syncModelsToVst3(f_cnt_t frames)
 {
-	if (!m_instance) { return; }
+	if (!m_instance || m_params.empty()) { return; }
 
-	for (auto& p : m_params)
-	{
-		if (p.info.isReadOnly() || !p.model) { continue; }
+	auto syncOne = [&](ParamBinding& p) -> bool {
+		if (p.info.isReadOnly() || !p.model) { return false; }
 
-		if (frames > 0)
+		const ValueBuffer* vb = (frames > 0) ? p.model->valueBuffer() : nullptr;
+		const bool hasCtrl = (p.model->controllerConnection() != nullptr && p.model->useControllerValue());
+		const bool isDynamic = hasCtrl || (vb != nullptr) || (std::fabs(p.model->modulationOffsetNorm()) > 1e-7f);
+
+		if (vb != nullptr)
 		{
-			if (const ValueBuffer* vb = p.model->valueBuffer())
+			const f_cnt_t n = std::min<f_cnt_t>(frames, static_cast<f_cnt_t>(vb->length()));
+			const float* vals = vb->values();
+			for (f_cnt_t f = 0; f < n; ++f)
 			{
-				const f_cnt_t n = std::min<f_cnt_t>(frames, static_cast<f_cnt_t>(vb->length()));
-				const float* vals = vb->values();
-				for (f_cnt_t f = 0; f < n; ++f)
+				const float v = std::clamp(vals[f], 0.0f, 1.0f);
+				if (v != p.lastSentValue)
 				{
-					const float v = std::clamp(vals[f], 0.0f, 1.0f);
-					if (v != p.lastSentValue)
-					{
-						p.lastSentValue = v;
-						m_instance->setParamNormalized(p.info.id, static_cast<double>(v), static_cast<int32_t>(f));
-					}
+					p.lastSentValue = v;
+					m_instance->setParamNormalized(p.info.id, static_cast<double>(v), static_cast<int32_t>(f));
 				}
-				continue;
 			}
+			return isDynamic;
 		}
 
 		const float v = std::clamp(p.model->value(), 0.0f, 1.0f);
@@ -326,6 +330,31 @@ void Vst3ControlBase::syncModelsToVst3(f_cnt_t frames)
 		{
 			p.lastSentValue = v;
 			m_instance->setParamNormalized(p.info.id, static_cast<double>(v), 0);
+		}
+		return isDynamic;
+	};
+
+	const bool fullScan = m_paramsDirty.exchange(false, std::memory_order_acq_rel)
+		|| ((++m_syncDivider & 15u) == 0u);
+	if (fullScan)
+	{
+		m_dynamicParamIndices.clear();
+		for (size_t i = 0; i < m_params.size(); ++i)
+		{
+			if (syncOne(m_params[i]) && m_dynamicParamIndices.size() < m_dynamicParamIndices.capacity())
+			{
+				m_dynamicParamIndices.push_back(i);
+			}
+		}
+	}
+	else
+	{
+		for (const size_t idx : m_dynamicParamIndices)
+		{
+			if (idx < m_params.size())
+			{
+				syncOne(m_params[idx]);
+			}
 		}
 	}
 }

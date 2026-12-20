@@ -12,6 +12,7 @@
  */
 
 #include "ClapPluginInstance.h"
+#include "Hardware.h"
 #include "ClapLibraryHandle.h"
 
 #include <algorithm>
@@ -620,6 +621,7 @@ void ClapPluginInstance::process(
 	}
 
 	AudioThreadScope audioScope;
+	disableDenormals();
 	m_audioThreadId.store(std::this_thread::get_id(), std::memory_order_relaxed);
 
 	if (cur == State::Activated && !startProcessing())
@@ -1065,9 +1067,11 @@ std::vector<uint8_t> ClapPluginInstance::saveState() const
 {
 	std::vector<uint8_t> buffer;
 	if (!m_plugin || !m_extState || !m_extState->save) { return buffer; }
-
-	// Serialize against audio-thread process() (which uses non-blocking try_to_lock)
-	std::lock_guard<std::mutex> lock(m_processMutex);
+	// Per CLAP spec (clap/ext/state.h), state->save() is [main-thread] and safe to run
+	// concurrently with [audio-thread] process(); locking m_processMutex here would drop
+	// audio blocks to silence during autosave and undo checkpoints on heavy synths like Surge XT.
+	const auto st = m_state.load(std::memory_order_acquire);
+	if (st == State::Created) { return buffer; }
 
 	clap_ostream_t stream{};
 	stream.ctx = &buffer;

@@ -112,6 +112,9 @@ private:
 	PresetChangedCallback m_presetChangedCb;
 	QString m_currentPresetName;
 	bool m_updatingFromPlugin = false;
+	std::atomic<bool> m_paramsDirty{true};
+	uint32_t m_syncDivider = 0;
+	std::vector<size_t> m_dynamicParamIndices;
 };
 
 } // namespace lmms
