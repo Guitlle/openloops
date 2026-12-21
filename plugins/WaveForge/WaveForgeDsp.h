@@ -3123,8 +3123,11 @@ private:
 		if (mode == WaveForgeFilterMode::CombPos || mode == WaveForgeFilterMode::CombNeg)
 		{
 			v.combDirty = true;
+			// Comb- (negative feedback) resonates at odd harmonics of sr / (2 * delay),
+			// so halve the delay length to keep Comb- tuned in exact unison with Comb+ and CUTOFF.
+			const float delayScale = (mode == WaveForgeFilterMode::CombNeg) ? 0.5f : 1.0f;
 			const float delaySamples = std::clamp(
-				srF / std::max(24.0f, cutHz),
+				(srF * delayScale) / std::max(24.0f, cutHz),
 				2.0f,
 				static_cast<float>(kCombMaxDelay - 3));
 			const int dInt = static_cast<int>(delaySamples);
@@ -3176,7 +3179,9 @@ private:
 		}
 
 		const float g = std::tan(std::numbers::pi_v<float> * std::clamp(cutHz, 24.0f, srF * 0.44f) / srF);
-		const float k = 2.0f - 1.92f * res01;
+		const float k = (mode == WaveForgeFilterMode::Bp12)
+			? std::max(0.04f, 2.0f - 2.06f * res01)
+			: (2.0f - 1.92f * res01);
 
 		float lpL = 0.0f, bpL = 0.0f, hpL = 0.0f;
 		float lpR = 0.0f, bpR = 0.0f, hpR = 0.0f;
@@ -3208,8 +3213,13 @@ private:
 				break;
 			}
 			case WaveForgeFilterMode::Bp12:
-				l = bpL; r = bpR;
+			{
+				// Keep high-Q bandpass noise RMS level while allowing sharp pitched whistling
+				const float bpNorm = std::min(1.0f, 0.35f + 0.65f * std::sqrt(k));
+				l = bpL * bpNorm;
+				r = bpR * bpNorm;
 				break;
+			}
 			case WaveForgeFilterMode::Notch:
 				l = lpL + hpL; r = lpR + hpR;
 				break;

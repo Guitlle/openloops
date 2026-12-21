@@ -3829,6 +3829,136 @@ private slots:
 
 		delete track;
 	}
+
+	void filterKeytrackAndPitchedNoiseVerification()
+	{
+		WaveForgeWavetableBank bankA{};
+		WaveForgeTableBuilder::buildFactoryBank(0, bankA);
+
+		constexpr double kSr = 48000.0;
+		constexpr int kTotalFrames = 24000; // 0.5s
+		constexpr int kSkipFrames = 2400;   // skip initial transient
+		constexpr float kC4Hz = 261.6256f;
+		constexpr float kC5Hz = 523.2511f;
+
+		auto makeNoiseParams = [&](WaveForgeFilterMode mode, float res, float keytrack) {
+			WaveForgeDsp::Params p{};
+			p.bankA = &bankA;
+			p.bankB = &bankA;
+			p.oscALevel = 0.0f;
+			p.oscBLevel = 0.0f;
+			p.subLevel = 0.0f;
+			p.noiseLevel = 0.85f;
+			p.noiseMode = WaveForgeNoiseMode::White;
+			p.noiseBypassFilter = false;
+			p.filterMode = mode;
+			p.filterCutoffHz = kC4Hz;
+			p.filterRes = res;
+			p.filterKeytrack = keytrack;
+			p.filterEnvAmt = 0.0f;
+			p.ampAttackSec = 0.001f;
+			p.ampSustain = 1.0f;
+			return p;
+		};
+
+		auto renderNoise = [&](const WaveForgeDsp::Params& p, float noteHz,
+		                       double& outPeak, bool& outAllFinite) {
+			WaveForgeDsp dsp;
+			dsp.noteOn(1u, noteHz, 1.0f, 0.0f);
+			std::vector<SampleFrame> buf(kTotalFrames);
+			dsp.render(buf.data(), kTotalFrames, kSr, 120.0, p);
+			outPeak = 0.0;
+			outAllFinite = true;
+			for (const auto& f : buf)
+			{
+				if (!std::isfinite(f[0]) || !std::isfinite(f[1]))
+				{
+					outAllFinite = false;
+					break;
+				}
+				outPeak = std::max(outPeak, static_cast<double>(std::max(std::abs(f[0]), std::abs(f[1]))));
+			}
+			return buf;
+		};
+
+		auto dftMagAtHz = [&](const std::vector<SampleFrame>& buf, double targetHz) -> double {
+			const double omega = 2.0 * std::numbers::pi_v<double> * targetHz / kSr;
+			double re = 0.0;
+			double im = 0.0;
+			const int n = static_cast<int>(buf.size()) - kSkipFrames;
+			for (int i = 0; i < n; ++i)
+			{
+				const double s = static_cast<double>(buf[kSkipFrames + i][0]);
+				const double ph = omega * static_cast<double>(i);
+				re += s * std::cos(ph);
+				im += s * std::sin(ph);
+			}
+			return std::hypot(re, im) / static_cast<double>(n);
+		};
+
+		// 1. BP 12 with high RES + KEYTRK = 1.0 shifts spectral peak from C4 to C5,
+		//    while KEYTRK = 0.0 keeps the spectral peak fixed at CUTOFF (C4).
+		double peak = 0.0;
+		bool finite = false;
+
+		const auto bpKey1 = makeNoiseParams(WaveForgeFilterMode::Bp12, 0.92f, 1.0f);
+		const auto bufBpC4 = renderNoise(bpKey1, kC4Hz, peak, finite);
+		QVERIFY(finite && peak > 0.01 && peak < 2.0);
+		const auto bufBpC5 = renderNoise(bpKey1, kC5Hz, peak, finite);
+		QVERIFY(finite && peak > 0.01 && peak < 2.0);
+
+		const double bpC4AtC4 = dftMagAtHz(bufBpC4, kC4Hz);
+		const double bpC4AtC5 = dftMagAtHz(bufBpC4, kC5Hz);
+		const double bpC5AtC4 = dftMagAtHz(bufBpC5, kC4Hz);
+		const double bpC5AtC5 = dftMagAtHz(bufBpC5, kC5Hz);
+		QVERIFY2(bpC4AtC4 > bpC4AtC5 * 3.0,
+			qPrintable(QStringLiteral("BP12 KEYTRK=1 on C4 should peak at C4: C4=%1, C5=%2")
+				.arg(bpC4AtC4).arg(bpC4AtC5)));
+		QVERIFY2(bpC5AtC5 > bpC5AtC4 * 3.0,
+			qPrintable(QStringLiteral("BP12 KEYTRK=1 on C5 should peak at C5: C4=%1, C5=%2")
+				.arg(bpC5AtC4).arg(bpC5AtC5)));
+
+		const auto bpKey0 = makeNoiseParams(WaveForgeFilterMode::Bp12, 0.92f, 0.0f);
+		const auto bufBpNoKtC4 = renderNoise(bpKey0, kC4Hz, peak, finite);
+		QVERIFY(finite);
+		const auto bufBpNoKtC5 = renderNoise(bpKey0, kC5Hz, peak, finite);
+		QVERIFY(finite);
+		const double bpNoKtC4AtC4 = dftMagAtHz(bufBpNoKtC4, kC4Hz);
+		const double bpNoKtC4AtC5 = dftMagAtHz(bufBpNoKtC4, kC5Hz);
+		const double bpNoKtC5AtC4 = dftMagAtHz(bufBpNoKtC5, kC4Hz);
+		const double bpNoKtC5AtC5 = dftMagAtHz(bufBpNoKtC5, kC5Hz);
+		QVERIFY2(bpNoKtC4AtC4 > bpNoKtC4AtC5 * 3.0 && bpNoKtC5AtC4 > bpNoKtC5AtC5 * 3.0,
+			qPrintable(QStringLiteral("BP12 KEYTRK=0 should stay peaked at C4 across notes: C4(%1 vs %2), C5(%3 vs %4)")
+				.arg(bpNoKtC4AtC4).arg(bpNoKtC4AtC5).arg(bpNoKtC5AtC4).arg(bpNoKtC5AtC5)));
+
+		// 2. Comb- resonates in unison with CUTOFF (not 1 octave flat) and tracks C4 -> C5 with KEYTRK = 1.0
+		const auto combNeg = makeNoiseParams(WaveForgeFilterMode::CombNeg, 0.90f, 1.0f);
+		const auto bufCombC4 = renderNoise(combNeg, kC4Hz, peak, finite);
+		QVERIFY(finite && peak > 0.01 && peak < 2.0);
+		const auto bufCombC5 = renderNoise(combNeg, kC5Hz, peak, finite);
+		QVERIFY(finite && peak > 0.01 && peak < 2.0);
+
+		const double combC4AtFund = dftMagAtHz(bufCombC4, kC4Hz);
+		const double combC4AtSubOct = dftMagAtHz(bufCombC4, kC4Hz * 0.5);
+		QVERIFY2(combC4AtFund > combC4AtSubOct * 3.0,
+			qPrintable(QStringLiteral("Comb- on C4 should resonate at 261.6 Hz, not 1 octave flat: f0=%1, f0/2=%2")
+				.arg(combC4AtFund).arg(combC4AtSubOct)));
+
+		const double combC5AtFund = dftMagAtHz(bufCombC5, kC5Hz);
+		const double combC5AtSubOct = dftMagAtHz(bufCombC5, kC5Hz * 0.5);
+		QVERIFY2(combC5AtFund > combC5AtSubOct * 3.0,
+			qPrintable(QStringLiteral("Comb- on C5 should resonate at 523.3 Hz, not 1 octave flat: f0=%1, f0/2=%2")
+				.arg(combC5AtFund).arg(combC5AtSubOct)));
+
+		// 3. Max knob RES (0.95) stability check for both BP 12 and Comb-
+		renderNoise(makeNoiseParams(WaveForgeFilterMode::Bp12, 0.95f, 1.0f), kC5Hz, peak, finite);
+		QVERIFY2(finite && peak < 2.0,
+			qPrintable(QStringLiteral("BP12 unstable at RES=0.95: finite=%1 peak=%2").arg(finite).arg(peak)));
+
+		renderNoise(makeNoiseParams(WaveForgeFilterMode::CombNeg, 0.95f, 1.0f), kC5Hz, peak, finite);
+		QVERIFY2(finite && peak < 2.0,
+			qPrintable(QStringLiteral("Comb- unstable at RES=0.95: finite=%1 peak=%2").arg(finite).arg(peak)));
+	}
 };
 
 QTEST_MAIN(WaveForgeTest)
