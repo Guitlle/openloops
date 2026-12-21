@@ -296,6 +296,10 @@ void ModulatorRack::restoreSnapshot(const UndoSnapshot& snap)
 	}
 	m_modulators = snap.modulators;
 	m_routes = snap.routes;
+	resolveTargetIds();
+	std::erase_if(m_routes, [](const ModulatorRoute& r) {
+		return r.target.isNull() && r.savedTargetId == 0 && r.savedTargetParam.isEmpty();
+	});
 	if (auto* router = ModulationRouter::instance();
 		router && router->mappingRack() == this && !findModulator(router->mappingModId()))
 	{

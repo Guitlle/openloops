@@ -25,6 +25,7 @@
 #include "Engine.h"
 #include "JournallingObject.h"
 #include "MidiClip.h"
+#include "ModulatorRack.h"
 #include "SampleClip.h"
 #include "Song.h"
 #include "Track.h"
@@ -177,9 +178,10 @@ bool ProjectJournal::applyEntryUndo(size_t entryIdx)
 
 			DataFile beforeCopy = step.beforeState;
 			jo->restoreState(beforeCopy.content().firstChildElement());
-			if (!beforeCopy.content().elementsByTagName(QStringLiteral("automationclip")).isEmpty())
+			AutomationClip::resolveAllIDs();
+			if (auto* router = ModulationRouter::instance())
 			{
-				AutomationClip::resolveAllIDs();
+				router->resolveAllTargets();
 			}
 			appliedAny = true;
 		}
@@ -218,9 +220,10 @@ bool ProjectJournal::applyEntryRedo(size_t entryIdx)
 
 			DataFile afterCopy = step.afterState;
 			jo->restoreState(afterCopy.content().firstChildElement());
-			if (!afterCopy.content().elementsByTagName(QStringLiteral("automationclip")).isEmpty())
+			AutomationClip::resolveAllIDs();
+			if (auto* router = ModulationRouter::instance())
 			{
-				AutomationClip::resolveAllIDs();
+				router->resolveAllTargets();
 			}
 			appliedAny = true;
 		}

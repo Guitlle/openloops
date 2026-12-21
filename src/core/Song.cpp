@@ -1654,7 +1654,7 @@ void Song::stop()
 	switch (timeline.stopBehaviour())
 	{
 		case Timeline::StopBehaviour::BackToZero:
-			if (m_playMode == PlayMode::MidiClip)
+			if (m_playMode == PlayMode::MidiClip && m_midiClipToPlay != nullptr)
 			{
 				timeline.setTicks(std::max(0, -m_midiClipToPlay->startTimeOffset()));
 			}

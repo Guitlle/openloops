@@ -512,8 +512,12 @@ void Mixer::deleteChannel( int index )
 		deleteChannelSend(ch->m_receives.front());
 	}
 
-	// if m_lastSoloed was our index, reset it
-	if (m_lastSoloed == index) { m_lastSoloed = -1; }
+	// if m_lastSoloed was our index, deactivate solo first so remaining channels aren't left permanently muted
+	if (m_lastSoloed == index)
+	{
+		deactivateSolo();
+		m_lastSoloed = -1;
+	}
 	// if m_lastSoloed is > delete index, it will move left
 	else if (m_lastSoloed > index) { --m_lastSoloed; }
 
@@ -988,6 +992,7 @@ void Mixer::clear()
 		deleteChannel(1);
 	}
 
+	m_lastSoloed = -1;
 	clearChannel(0);
 }
 

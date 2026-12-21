@@ -293,6 +293,11 @@ void FloatModelEditorBase::mouseMoveEvent(QMouseEvent * me)
 			me->accept();
 			return;
 		}
+		m_modMappingDrag = false;
+		m_modMappingDragged = false;
+		s_textFloat->hide();
+		me->accept();
+		return;
 	}
 
 	updateInteractionState(me);

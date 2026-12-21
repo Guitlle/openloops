@@ -618,7 +618,16 @@ void InstrumentTrackWindow::updateInstrumentView()
 		m_midiView->setMaximumSize(childMaxSize);
 		m_tuningView->setMaximumSize(childMaxSize);
 
-		m_ssView->setFunctionsHidden(m_track->m_instrument->isSingleStreamed());
+		const bool singleStreamed = m_track->m_instrument->isSingleStreamed();
+		m_ssView->setFunctionsHidden(singleStreamed);
+		if (singleStreamed)
+		{
+			m_tabWidget->removeTab(1);
+		}
+		else
+		{
+			m_tabWidget->addTab(m_ssView, tr("Envelope, filter & LFO"), "env_lfo_tab", 1);
+		}
 
 		modelChanged(); 		// Get the instrument window to refresh
 		m_track->dataChanged(); // Get the text on the trackButton to change

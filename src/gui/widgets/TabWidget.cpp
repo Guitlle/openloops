@@ -103,6 +103,20 @@ void TabWidget::addTab(QWidget* w, const QString& name, const char* pixmap, int 
 }
 
 
+void TabWidget::removeTab(int idx)
+{
+	auto it = m_widgets.find(idx);
+	if (it == m_widgets.end()) { return; }
+	if (it->w) { it->w->hide(); }
+	m_widgets.erase(it);
+	if (m_activeTab == idx && !m_widgets.isEmpty())
+	{
+		setActiveTab(m_widgets.begin().key());
+	}
+	update();
+}
+
+
 
 
 void TabWidget::setActiveTab(int idx)

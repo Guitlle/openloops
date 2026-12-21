@@ -526,6 +526,8 @@ uint32_t LoopDeckEngine::addLoop(
 bool LoopDeckEngine::removeLoop(uint32_t loopId)
 {
 	bool removed = false;
+	bool learnCanceled = false;
+	bool bindingsChanged = false;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		for (auto it = m_slots.begin(); it != m_slots.end(); ++it)
@@ -543,8 +545,25 @@ bool LoopDeckEngine::removeLoop(uint32_t loopId)
 				break;
 			}
 		}
+		if (removed)
+		{
+			if (m_midiLearnActive && m_midiLearnTargetId == loopId)
+			{
+				m_midiLearnActive = false;
+				m_midiLearnTargetId = 0;
+				learnCanceled = true;
+			}
+			const size_t beforeCount = m_midiBindings.size();
+			std::erase_if(m_midiBindings, [loopId](const LoopMidiBinding& b) {
+				return b.targetId == loopId;
+			});
+			bindingsChanged = (m_midiBindings.size() != beforeCount);
+			refreshMidiInterestLocked();
+		}
 		refreshActiveFlagLocked();
 	}
+	if (learnCanceled) { emit midiLearnChanged(false, QString()); }
+	if (bindingsChanged) { emit midiBindingsChanged(); }
 	if (removed) { emit deckChanged(); }
 	return removed;
 }
@@ -622,6 +641,11 @@ void LoopDeckEngine::clearAll()
 {
 	clearDeckStateOnly();
 	LoopStateTrack::removeAllFromSong(Engine::getSong());
+	emit midiLearnChanged(false, QString());
+	emit momentaryChanged(0, false);
+	emit momentaryChanged(1, false);
+	emit momentaryChanged(2, false);
+	emit printToSongChanged(false);
 	emit flowPreviewChanged(false);
 	emit metronomeChanged(false);
 	emit statesChanged();
@@ -5783,6 +5807,8 @@ bool LoopDeckEngine::renameState(uint32_t stateId, const QString& name)
 bool LoopDeckEngine::removeState(uint32_t stateId)
 {
 	bool removed = false;
+	bool learnCanceled = false;
+	bool bindingsChanged = false;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		auto it = std::remove_if(m_states.begin(), m_states.end(),
@@ -5808,8 +5834,22 @@ bool LoopDeckEngine::removeState(uint32_t stateId)
 					silenceTimelineMidiRT(m_prevTimelineCursors[ci].clipTag);
 				}
 			}
+			if (m_midiLearnActive && m_midiLearnTargetId == stateId)
+			{
+				m_midiLearnActive = false;
+				m_midiLearnTargetId = 0;
+				learnCanceled = true;
+			}
+			const size_t beforeCount = m_midiBindings.size();
+			std::erase_if(m_midiBindings, [stateId](const LoopMidiBinding& b) {
+				return b.targetId == stateId;
+			});
+			bindingsChanged = (m_midiBindings.size() != beforeCount);
+			refreshMidiInterestLocked();
 		}
 	}
+	if (learnCanceled) { emit midiLearnChanged(false, QString()); }
+	if (bindingsChanged) { emit midiBindingsChanged(); }
 	if (removed)
 	{
 		LoopStateTrack::removeForState(Engine::getSong(), stateId);

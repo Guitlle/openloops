@@ -413,10 +413,17 @@ void StepGraphDrawer::setClip(MidiClip* clip)
 		disconnect(m_clip, nullptr, this, nullptr);
 	}
 	m_clip = clip;
+	m_dragging = false;
 	if (m_clip)
 	{
 		connect(m_clip, &MidiClip::dataChanged, this, &StepGraphDrawer::refreshFromClip);
 		connect(m_clip, &MidiClip::codeChanged, this, &StepGraphDrawer::refreshFromClip);
+		connect(m_clip, &QObject::destroyed, this, [this]() {
+			m_clip = nullptr;
+			m_dragging = false;
+			syncHeaderControls();
+			update();
+		});
 	}
 	syncHeaderControls();
 	update();

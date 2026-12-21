@@ -185,6 +185,7 @@ void AutomationEditor::setCurrentClip(AutomationClip * new_clip )
 
 	m_clip = new_clip;
 	m_selectedNodes.clear();
+	m_action = Action::None;
 
 	if (m_clip != nullptr)
 	{

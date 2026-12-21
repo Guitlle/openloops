@@ -479,6 +479,15 @@ void PianoRoll::reset()
 {
 	m_lastNoteVolume = DefaultVolume;
 	m_lastNotePanning = DefaultPanning;
+	m_recording = false;
+	m_recordingNotes.clear();
+	if (m_timeLine) { m_timeLine->setRecording(false); }
+	if (m_positionLine) { m_positionLine->setRecording(false); }
+	if (getGUI() && getGUI()->songEditor() && getGUI()->songEditor()->m_editor
+		&& getGUI()->songEditor()->m_editor->timeLine())
+	{
+		getGUI()->songEditor()->m_editor->timeLine()->setRecording(false);
+	}
 	clearGhostClip();
 }
 
@@ -872,6 +881,18 @@ void PianoRoll::setCurrentMidiClip( MidiClip* newMidiClip )
 	if(m_stepRecorder.isRecording())
 	{
 		m_stepRecorder.stop();
+	}
+	if (m_recording)
+	{
+		m_recording = false;
+		m_recordingNotes.clear();
+		if (m_timeLine) { m_timeLine->setRecording(false); }
+		if (m_positionLine) { m_positionLine->setRecording(false); }
+		if (getGUI() && getGUI()->songEditor() && getGUI()->songEditor()->m_editor
+			&& getGUI()->songEditor()->m_editor->timeLine())
+		{
+			getGUI()->songEditor()->m_editor->timeLine()->setRecording(false);
+		}
 	}
 
 	// set new data

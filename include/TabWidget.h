@@ -52,6 +52,7 @@ public:
 	~TabWidget() override = default;
 
 	void addTab(QWidget* w, const QString& name, const char* pixmap = nullptr, int idx = -1);
+	void removeTab(int idx);
 
 	void setActiveTab(int idx);
 
