@@ -2133,6 +2133,13 @@ void WaveForgeSampleEditorWidget::contextMenuEvent(QContextMenuEvent* event)
 		else { m_inst->oscBSampleGainDbModel().setValue(0.0f); }
 	});
 
+	QAction* rstPitchAct = menu.addAction(tr("Reset Sample Pitch (0.0 st)"));
+	connect(rstPitchAct, &QAction::triggered, this, [this]() {
+		if (!m_inst) { return; }
+		if (m_targetOsc == 0) { m_inst->oscASamplePitchModel().setValue(0.0f); }
+		else { m_inst->oscBSamplePitchModel().setValue(0.0f); }
+	});
+
 	menu.addSeparator();
 	QAction* loadAct = menu.addAction(tr("Load Audio Sample for %1…")
 		.arg(m_targetOsc == 0 ? QStringLiteral("OSC A") : QStringLiteral("OSC B")));
@@ -2521,14 +2528,22 @@ void WaveForgeSampleEditorWidget::paintEvent(QPaintEvent*)
 	const QString smpLbl = m_inst->granularLabel(m_targetOsc);
 	const float pkDb = m_inst->computeSlicePeakDb(m_targetOsc);
 	const QString pkTxt = (pkDb <= -90.0f) ? tr("-∞ dB") : QStringLiteral("%1 dB").arg(QString::number(pkDb, 'f', 1));
-	const QString info = tr("%1 (%2) · %3 · %4s–%5s (%6s) · Pk %7")
+	const float pitchSemi = (m_targetOsc == 0)
+		? m_inst->oscASamplePitchModel().value()
+		: m_inst->oscBSamplePitchModel().value();
+	const QString pitchTxt = (std::abs(pitchSemi) > 0.01f)
+		? QStringLiteral(" · %1%2 st")
+			.arg(pitchSemi > 0.0f ? QStringLiteral("+") : QString(), QString::number(pitchSemi, 'f', 1))
+		: QString();
+	const QString info = tr("%1 (%2) · %3 · %4s–%5s (%6s) · Pk %7%8")
 		.arg(oscName,
 			engTag,
 			smpLbl.isEmpty() ? tr("Ambient Pad") : smpLbl.left(14),
 			QString::number(selStartSec, 'f', 2),
 			QString::number(selEndSec, 'f', 2),
 			QString::number(selDurSec, 'f', 2),
-			pkTxt);
+			pkTxt,
+			pitchTxt);
 
 	p.setPen(QColor(203, 213, 225, 225));
 	p.drawText(QRectF(box.left() + 6.0, box.top() + 1.5, box.width() - 12.0, 12.0),
@@ -3539,7 +3554,7 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		m_smpPreviewBtn = new QPushButton(tr("▶ Play"), page);
 		m_smpPreviewBtn->setCheckable(true);
 		m_smpPreviewBtn->setFixedSize(52, 19);
-		m_smpPreviewBtn->setToolTip(tr("Audition the selected [Start .. End] sample portion at 1.0x pitch with Sample Gain applied"));
+		m_smpPreviewBtn->setToolTip(tr("Audition the selected [Start .. End] sample portion with Sample Gain and Pitch applied"));
 		m_smpPreviewBtn->setStyleSheet(QStringLiteral(
 			"QPushButton { padding: 0px 4px; font-size: 9px; font-weight: bold; }"
 			"QPushButton:checked { background: #064e3b; color: #a7f3d0; border: 1px solid #10b981; }"));
@@ -3555,7 +3570,7 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		m_smpLoopBtn->setCheckable(true);
 		m_smpLoopBtn->setFixedHeight(19);
 		m_smpLoopBtn->setStyleSheet(barBtnCss);
-		m_smpLoopBtn->setToolTip(tr("Loop audition continuously while adjusting [Start .. End] trim or GAIN"));
+		m_smpLoopBtn->setToolTip(tr("Loop audition continuously while adjusting [Start .. End] trim, GAIN, or PITCH"));
 		connect(m_smpLoopBtn, &QPushButton::toggled, this, [this](bool on) {
 			if (m_inst) { m_inst->dsp().setPreviewLoop(on); }
 		});
@@ -3654,6 +3669,12 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 			m_sampleEditor->update();
 		});
 		gainCol->addWidget(autoBtn, 0, Qt::AlignHCenter);
+
+		auto* pitchKnobRow = new QHBoxLayout();
+		pitchKnobRow->setContentsMargins(0, 2, 0, 0);
+		m_smpPitchKnob = makeKnob(page, pitchKnobRow, inst->oscASamplePitchModel(), tr("PITCH"), QStringLiteral(" st"));
+		m_smpPitchKnob->setToolTip(tr("Sample Pitch & Fine Tune (-24 to +24 semitones in 0.1 st steps) — applies to SMP/GRN playback and live ▶ Play preview"));
+		gainCol->addLayout(pitchKnobRow);
 		gainCol->addStretch(1);
 
 		body->addLayout(gainCol);
@@ -3900,6 +3921,13 @@ void WaveForgeView::selectSampleEditorOsc(int oscSlot)
 		m_smpGainKnob->setHintText(
 			s == 0 ? tr("OSC A Sample Gain:") : tr("OSC B Sample Gain:"),
 			QStringLiteral(" dB"));
+	}
+	if (m_smpPitchKnob && m_inst)
+	{
+		m_smpPitchKnob->setModel(s == 0 ? &m_inst->oscASamplePitchModel() : &m_inst->oscBSamplePitchModel());
+		m_smpPitchKnob->setHintText(
+			s == 0 ? tr("OSC A Sample Pitch:") : tr("OSC B Sample Pitch:"),
+			QStringLiteral(" st"));
 	}
 }
 

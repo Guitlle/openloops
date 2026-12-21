@@ -3685,6 +3685,107 @@ private slots:
 			delete track;
 		}
 	}
+
+	void samplePitchVoicePreviewAndXmlPersistence()
+	{
+		// 1. DSP voice & RT preview pitch shift (+12 st doubles playback frequency / speed)
+		WaveForgeWavetableBank bankA{};
+		WaveForgeTableBuilder::buildFactoryBank(0, bankA);
+
+		WaveForgeGranularSample smp{};
+		smp.sampleRate = 48000.0;
+		smp.rootFreqHz = 261.6256f;
+		smp.frames.resize(48000);
+		for (size_t i = 0; i < smp.frames.size(); ++i)
+		{
+			const float v = std::sin(2.0f * std::numbers::pi_v<float> * 261.6256f * static_cast<float>(i) / 48000.0f);
+			smp.frames[i] = SampleFrame{v, v};
+		}
+
+		auto countZeroCrossings = [](const std::vector<SampleFrame>& buf) -> int {
+			int zc = 0;
+			for (size_t i = 1; i < buf.size(); ++i)
+			{
+				if (buf[i - 1][0] <= 0.0f && buf[i][0] > 0.0f) { ++zc; }
+			}
+			return zc;
+		};
+
+		auto renderSmp = [&](float pitchSemi) -> int {
+			WaveForgeDsp dsp;
+			WaveForgeDsp::Params p{};
+			p.bankA = &bankA;
+			p.bankB = &bankA;
+			p.granularA = &smp;
+			p.oscAEngine = WaveForgeOscEngine::Sampler;
+			p.oscASamplerMode = WaveForgeSamplerMode::Loop;
+			p.oscALevel = 1.0f;
+			p.oscBLevel = 0.0f;
+			p.subLevel = 0.0f;
+			p.filterCutoffHz = 18000.0f;
+			p.ampAttackSec = 0.001f;
+			p.ampSustain = 1.0f;
+			p.oscASamplePitch = pitchSemi;
+			dsp.noteOn(1u, 261.6256f, 1.0f, 0.0f);
+			std::vector<SampleFrame> buf(4800);
+			dsp.render(buf.data(), static_cast<int>(buf.size()), 48000.0, 120.0, p);
+			return countZeroCrossings(buf);
+		};
+
+		const int zc0 = renderSmp(0.0f);
+		const int zcUp12 = renderSmp(12.0f);
+		const int zcDown12 = renderSmp(-12.0f);
+		QVERIFY2(zc0 >= 20 && zcUp12 > zc0 * 1.8 && zcDown12 < zc0 * 0.6,
+			qPrintable(QStringLiteral("Sample pitch failed to shift voice freq: 0st=%1, +12st=%2, -12st=%3")
+				.arg(zc0).arg(zcUp12).arg(zcDown12)));
+
+		// 2. RT preview playback speed doubles at +12 st
+		auto renderPreviewZc = [&](float pitchSemi) -> int {
+			WaveForgeDsp dsp;
+			WaveForgeDsp::Params p{};
+			p.bankA = &bankA;
+			p.bankB = &bankA;
+			p.granularA = &smp;
+			p.oscAEngine = WaveForgeOscEngine::Sampler;
+			p.oscALevel = 1.0f;
+			p.oscASamplePitch = pitchSemi;
+			dsp.startPreview(0, true);
+			std::vector<SampleFrame> buf(4800);
+			dsp.render(buf.data(), static_cast<int>(buf.size()), 48000.0, 120.0, p);
+			return countZeroCrossings(buf);
+		};
+		const int pzc0 = renderPreviewZc(0.0f);
+		const int pzcUp12 = renderPreviewZc(12.0f);
+		QVERIFY2(pzc0 >= 20 && pzcUp12 > pzc0 * 1.8,
+			qPrintable(QStringLiteral("Sample pitch failed to shift RT preview: 0st=%1, +12st=%2")
+				.arg(pzc0).arg(pzcUp12)));
+
+		// 3. XML save/load persistence for osc_a_smp_pitch and osc_b_smp_pitch
+		auto* track = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
+		QVERIFY(track != nullptr);
+		Instrument* inst = track->loadInstrument(QStringLiteral("waveforge"));
+		QVERIFY(inst != nullptr);
+
+		auto* pitchA = inst->findChild<FloatModel*>(QStringLiteral("osc_a_smp_pitch"));
+		auto* pitchB = inst->findChild<FloatModel*>(QStringLiteral("osc_b_smp_pitch"));
+		QVERIFY(pitchA != nullptr && pitchB != nullptr);
+		pitchA->setValue(-7.5f);
+		pitchB->setValue(4.2f);
+
+		QDomDocument doc;
+		QDomElement parent = doc.createElement(QStringLiteral("instrument"));
+		doc.appendChild(parent);
+		const QDomElement savedEl = inst->saveState(doc, parent);
+
+		pitchA->setValue(0.0f);
+		pitchB->setValue(0.0f);
+		inst->restoreState(savedEl);
+
+		QVERIFY(std::abs(pitchA->value() - (-7.5f)) < 0.05f);
+		QVERIFY(std::abs(pitchB->value() - 4.2f) < 0.05f);
+
+		delete track;
+	}
 };
 
 QTEST_MAIN(WaveForgeTest)

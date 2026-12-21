@@ -158,6 +158,7 @@ public:
 	FloatModel& oscASampleStartModel() { return m_oscASampleStart; }
 	FloatModel& oscASampleEndModel() { return m_oscASampleEnd; }
 	FloatModel& oscASampleGainDbModel() { return m_oscASampleGainDb; }
+	FloatModel& oscASamplePitchModel() { return m_oscASamplePitch; }
 
 	IntModel& oscBEngineModel() { return m_oscBEngine; }
 	IntModel& oscBGranModeModel() { return m_oscBGranMode; }
@@ -178,6 +179,7 @@ public:
 	FloatModel& oscBSampleStartModel() { return m_oscBSampleStart; }
 	FloatModel& oscBSampleEndModel() { return m_oscBSampleEnd; }
 	FloatModel& oscBSampleGainDbModel() { return m_oscBSampleGainDb; }
+	FloatModel& oscBSamplePitchModel() { return m_oscBSamplePitch; }
 
 	FloatModel& subLevelModel() { return m_subLevel; }
 	IntModel& subOctaveModel() { return m_subOctave; }
@@ -314,6 +316,7 @@ private:
 	FloatModel m_oscASampleStart;
 	FloatModel m_oscASampleEnd;
 	FloatModel m_oscASampleGainDb;
+	FloatModel m_oscASamplePitch;
 
 	// OSC B models
 	IntModel m_oscBEngine;
@@ -335,6 +338,7 @@ private:
 	FloatModel m_oscBSampleStart;
 	FloatModel m_oscBSampleEnd;
 	FloatModel m_oscBSampleGainDb;
+	FloatModel m_oscBSamplePitch;
 
 	// Sub & Noise / Transient
 	FloatModel m_subLevel;

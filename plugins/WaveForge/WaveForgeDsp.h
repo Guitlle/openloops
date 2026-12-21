@@ -1317,6 +1317,7 @@ public:
 		float oscASampleStart = 0.0f;  // 0..1 (GRN & SMP slice start)
 		float oscASampleEnd = 1.0f;    // 0..1 (GRN & SMP slice end)
 		float oscASampleGainDb = 0.0f; // -18..+24 dB (GRN & SMP slice gain trim)
+		float oscASamplePitch = 0.0f;  // -24..+24 st (GRN & SMP pitch & fine tune)
 
 		// Oscillator B
 		WaveForgeOscEngine oscBEngine = WaveForgeOscEngine::Wavetable;
@@ -1339,6 +1340,7 @@ public:
 		float oscBSampleStart = 0.0f;  // 0..1 (GRN & SMP slice start)
 		float oscBSampleEnd = 1.0f;    // 0..1 (GRN & SMP slice end)
 		float oscBSampleGainDb = 0.0f; // -18..+24 dB (GRN & SMP slice gain trim)
+		float oscBSamplePitch = 0.0f;  // -24..+24 st (GRN & SMP pitch & fine tune)
 
 		// Sub & Noise / Attack Transient
 		float subLevel = 0.2f;      // 0..1
@@ -1895,8 +1897,12 @@ public:
 		buildUnisonTable(uniA, p.oscADetune, p.oscASpread, p.oscABlend, detRatioA, uniPanLA, uniPanRA);
 		buildUnisonTable(uniB, p.oscBDetune, p.oscBSpread, p.oscBBlend, detRatioB, uniPanLB, uniPanRB);
 
-		const float octSemiA = static_cast<float>(std::clamp(p.oscAOctave, -2, 2) * 12 + std::clamp(p.oscASemi, -12, 12));
-		const float octSemiB = static_cast<float>(std::clamp(p.oscBOctave, -2, 2) * 12 + std::clamp(p.oscBSemi, -12, 12));
+		const float smpPitchA = (p.oscAEngine != WaveForgeOscEngine::Wavetable && std::isfinite(p.oscASamplePitch))
+			? std::clamp(p.oscASamplePitch, -24.0f, 24.0f) : 0.0f;
+		const float smpPitchB = (p.oscBEngine != WaveForgeOscEngine::Wavetable && std::isfinite(p.oscBSamplePitch))
+			? std::clamp(p.oscBSamplePitch, -24.0f, 24.0f) : 0.0f;
+		const float octSemiA = static_cast<float>(std::clamp(p.oscAOctave, -2, 2) * 12 + std::clamp(p.oscASemi, -12, 12)) + smpPitchA;
+		const float octSemiB = static_cast<float>(std::clamp(p.oscBOctave, -2, 2) * 12 + std::clamp(p.oscBSemi, -12, 12)) + smpPitchB;
 		const float basePitchMulA = std::exp2(octSemiA / 12.0f);
 		const float basePitchMulB = std::exp2(octSemiB / 12.0f);
 		const float subMul = (p.subOctave <= -2) ? 0.25f : 0.5f;
@@ -3942,7 +3948,9 @@ private:
 
 		const double srcSr = (src->sampleRate > 1000.0 && std::isfinite(src->sampleRate))
 			? src->sampleRate : safeSr;
-		const double step = std::clamp(srcSr / safeSr, 0.125, 8.0);
+		const float rawPitchSemi = (m_rtPreviewSlot == 0) ? p.oscASamplePitch : p.oscBSamplePitch;
+		const double pitchSemi = std::isfinite(rawPitchSemi) ? std::clamp(static_cast<double>(rawPitchSemi), -24.0, 24.0) : 0.0;
+		const double step = std::clamp((srcSr / safeSr) * std::exp2(pitchSemi / 12.0), 0.03125, 16.0);
 		const double fadeLen = std::min(regSpan * 0.25, std::max(32.0, 0.0035 * safeSr));
 		const uint64_t attackFadeSamples = static_cast<uint64_t>(std::max(16.0, 0.003 * safeSr));
 		const bool loop = m_previewLoop.load(std::memory_order_relaxed);

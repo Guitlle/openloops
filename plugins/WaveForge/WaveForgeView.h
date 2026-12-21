@@ -351,6 +351,7 @@ private:
 	QPushButton* m_smpLoopBtn = nullptr;
 	QLabel* m_smpZoomLbl = nullptr;
 	Knob* m_smpGainKnob = nullptr;
+	Knob* m_smpPitchKnob = nullptr;
 	WaveForgeSampleEditorWidget* m_sampleEditor = nullptr;
 
 	// Bottom Performance Bar: 4 Named Macros | Voice/Glide/PB | Microtuning (.scl)
