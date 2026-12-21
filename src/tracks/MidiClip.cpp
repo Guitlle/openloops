@@ -1467,14 +1467,21 @@ void MidiClip::syncCodeSnapshotToRt()
 	m_codeConfig.patternGate = std::clamp(m_codeConfig.patternGate, 10.0f, 150.0f);
 	m_codeConfig.patternSwing = std::clamp(m_codeConfig.patternSwing, 0.0f, 75.0f);
 
-	m_codeDiagnostics = MidiFxChain::validatePatternConfig(m_codeConfig);
+	QHash<QString, int> customMnemonics;
+	if (m_instrumentTrack && m_instrumentTrack->instrument())
+	{
+		customMnemonics = m_instrumentTrack->instrument()->customLiveCodeMnemonics();
+	}
+	const QHash<QString, int>* customPtr = customMnemonics.isEmpty() ? nullptr : &customMnemonics;
+
+	m_codeDiagnostics = MidiFxChain::validatePatternConfig(m_codeConfig, customPtr);
 
 	MidiFxChain::CompiledMidiPattern compiled{};
-	if (MidiFxChain::compilePatternForClip(m_codeConfig, compiled, nullptr) && compiled.valid)
+	if (MidiFxChain::compilePatternForClip(m_codeConfig, compiled, nullptr, customPtr) && compiled.valid)
 	{
 		m_lastValidCompiledCode = compiled;
 		m_hasValidCompiledCode = true;
-		m_codePreviewHits = MidiFxChain::previewPatternPassHits(m_codeConfig, 0);
+		m_codePreviewHits = MidiFxChain::previewPatternPassHits(m_codeConfig, 0, customPtr);
 		m_cachedCodeLoopTicks = MidiFxChain::computePatternLoopTicks(compiled, m_codeConfig.patternRate);
 	}
 	else if (!m_hasValidCompiledCode)
@@ -1581,9 +1588,16 @@ bool MidiClip::queueCodeNotesText(const QString& notesExpr)
 	next.patternInputMode = 1;
 	next.patternNotes = notesExpr;
 
-	const auto diag = MidiFxChain::validatePatternConfig(next);
+	QHash<QString, int> customMnemonics;
+	if (m_instrumentTrack && m_instrumentTrack->instrument())
+	{
+		customMnemonics = m_instrumentTrack->instrument()->customLiveCodeMnemonics();
+	}
+	const QHash<QString, int>* customPtr = customMnemonics.isEmpty() ? nullptr : &customMnemonics;
+
+	const auto diag = MidiFxChain::validatePatternConfig(next, customPtr);
 	MidiFxChain::CompiledMidiPattern compiled{};
-	if (!diag.valid || !MidiFxChain::compilePatternForClip(next, compiled, nullptr) || !compiled.valid)
+	if (!diag.valid || !MidiFxChain::compilePatternForClip(next, compiled, nullptr, customPtr) || !compiled.valid)
 	{
 		m_codeDiagnostics = diag;
 		emit codeChanged();
@@ -1620,7 +1634,13 @@ void MidiClip::cancelQueuedCode()
 	if (m_queuedCodeSnapshot.exchange(nullptr, std::memory_order_acq_rel) != nullptr)
 	{
 		m_queuedCodePromoted.store(false, std::memory_order_release);
-		m_codeDiagnostics = MidiFxChain::validatePatternConfig(m_codeConfig);
+		QHash<QString, int> customMnemonics;
+		if (m_instrumentTrack && m_instrumentTrack->instrument())
+		{
+			customMnemonics = m_instrumentTrack->instrument()->customLiveCodeMnemonics();
+		}
+		const QHash<QString, int>* customPtr = customMnemonics.isEmpty() ? nullptr : &customMnemonics;
+		m_codeDiagnostics = MidiFxChain::validatePatternConfig(m_codeConfig, customPtr);
 		emit codeChanged();
 	}
 }
@@ -1648,14 +1668,20 @@ bool MidiClip::consumeQueuedCodePromotion()
 	const tick_t prevLoopTicks = m_cachedCodeLoopTicks;
 	m_codeConfig = m_queuedCodeConfig;
 	m_codeInitialized = true;
-	m_codeDiagnostics = MidiFxChain::validatePatternConfig(m_codeConfig);
+	QHash<QString, int> customMnemonics;
+	if (m_instrumentTrack && m_instrumentTrack->instrument())
+	{
+		customMnemonics = m_instrumentTrack->instrument()->customLiveCodeMnemonics();
+	}
+	const QHash<QString, int>* customPtr = customMnemonics.isEmpty() ? nullptr : &customMnemonics;
+	m_codeDiagnostics = MidiFxChain::validatePatternConfig(m_codeConfig, customPtr);
 
 	MidiFxChain::CompiledMidiPattern compiled{};
-	if (MidiFxChain::compilePatternForClip(m_codeConfig, compiled, nullptr) && compiled.valid)
+	if (MidiFxChain::compilePatternForClip(m_codeConfig, compiled, nullptr, customPtr) && compiled.valid)
 	{
 		m_lastValidCompiledCode = compiled;
 		m_hasValidCompiledCode = true;
-		m_codePreviewHits = MidiFxChain::previewPatternPassHits(m_codeConfig, 0);
+		m_codePreviewHits = MidiFxChain::previewPatternPassHits(m_codeConfig, 0, customPtr);
 		m_cachedCodeLoopTicks = MidiFxChain::computePatternLoopTicks(compiled, m_codeConfig.patternRate);
 	}
 	if (isCodeMode() && m_cachedCodeLoopTicks != prevLoopTicks)
@@ -1728,7 +1754,12 @@ int MidiClip::bakeCodeToNotes(bool recordUndo)
 	const double bpm = Engine::getSong() ? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
 	const double sr = Engine::audioEngine() ? static_cast<double>(Engine::audioEngine()->outputSampleRate()) : 44100.0;
 
-	const std::vector<Note> baked = MidiFxChain::bakeStandaloneCodeConfig(m_codeConfig, targetTicks, bpm, sr);
+	const QHash<QString, int> customMnemonics =
+		(m_instrumentTrack && m_instrumentTrack->instrument())
+			? m_instrumentTrack->instrument()->customLiveCodeMnemonics()
+			: QHash<QString, int>{};
+	const QHash<QString, int>* customPtr = customMnemonics.isEmpty() ? nullptr : &customMnemonics;
+	const std::vector<Note> baked = MidiFxChain::bakeStandaloneCodeConfig(m_codeConfig, targetTicks, bpm, sr, customPtr);
 
 	if (recordUndo)
 	{

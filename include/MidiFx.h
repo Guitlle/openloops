@@ -26,6 +26,7 @@
 
 #include <QDomDocument>
 #include <QDomElement>
+#include <QHash>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -324,14 +325,25 @@ public:
 	static QStringList patternInputModeNames();
 	static QStringList conditionModeNames();
 	static QStringList noteRootNames();
-	static PatternDiagnostics validatePatternConfig(const MidiFxDeviceConfig& cfg);
-	static bool compilePatternForClip(const MidiFxDeviceConfig& cfg, CompiledMidiPattern& outPat, QString* errOut = nullptr);
+	static PatternDiagnostics validatePatternConfig(
+		const MidiFxDeviceConfig& cfg,
+		const QHash<QString, int>* customMnemonics = nullptr);
+	static bool compilePatternForClip(
+		const MidiFxDeviceConfig& cfg,
+		CompiledMidiPattern& outPat,
+		QString* errOut = nullptr,
+		const QHash<QString, int>* customMnemonics = nullptr);
 	static tick_t computePatternLoopTicks(const CompiledMidiPattern& pat, int rateMode);
-	static std::vector<PreviewHit> previewPatternPassHits(const MidiFxDeviceConfig& cfg, int passIndex = 0);
+	static std::vector<PreviewHit> previewPatternPassHits(
+		const MidiFxDeviceConfig& cfg,
+		int passIndex = 0,
+		const QHash<QString, int>* customMnemonics = nullptr);
 	static std::vector<Note> bakeStandaloneCodeConfig(
-		const MidiFxDeviceConfig& cfg, tick_t clipLengthTicks, double bpm = 120.0, double sampleRate = 44100.0);
+		const MidiFxDeviceConfig& cfg, tick_t clipLengthTicks, double bpm = 120.0, double sampleRate = 44100.0,
+		const QHash<QString, int>* customMnemonics = nullptr);
 
 	// Main-thread chain management
+	void recompilePatterns() { syncConfigToRt(false); }
 	const std::vector<MidiFxDeviceConfig>& devices() const { return m_devices; }
 	size_t deviceCount() const { return m_devices.size(); }
 	bool isEmpty() const { return m_devices.empty(); }

@@ -25,6 +25,7 @@
 #include <QPointer>
 
 #include "Engine.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
 #include "PatternStore.h"
@@ -645,6 +646,7 @@ struct MidiFxChain::PatternEngine
 		bool scalarOnly = false;
 		CompiledPatternTree<MaxNodes>& tree;
 		QString* errOut = nullptr;
+		const QHash<QString, int>* customMnemonics = nullptr;
 
 		void setError(const QString& msg)
 		{
@@ -845,9 +847,21 @@ struct MidiFxChain::PatternEngine
 				return true;
 			}
 
-			// GM / DrumRack kit mnemonics (Pads 0..15 starting at MIDI 36 = C2)
+			// Instrument-defined custom pad mnemonics (e.g., DrumRack 8-bank pads) take priority
 			const QString low = tok.toString().toLower();
 			int drumMidi = -1;
+			if (customMnemonics && !customMnemonics->isEmpty())
+			{
+				const auto it = customMnemonics->constFind(low);
+				if (it != customMnemonics->constEnd() && it.value() >= 0 && it.value() < NumKeys)
+				{
+					drumMidi = it.value();
+				}
+			}
+
+			// Fallback: GM / DrumRack kit mnemonics (Pads 0..15 starting at MIDI 36 = C2)
+			if (drumMidi < 0)
+			{
 			if (low == QLatin1String("bd") || low == QLatin1String("kick") || low == QLatin1String("k")) { drumMidi = 36; }
 			else if (low == QLatin1String("rim") || low == QLatin1String("rs")) { drumMidi = 37; }
 			else if (low == QLatin1String("sd") || low == QLatin1String("sn") || low == QLatin1String("snare")) { drumMidi = 38; }
@@ -866,6 +880,7 @@ struct MidiFxChain::PatternEngine
 			else if (low == QLatin1String("rd") || low == QLatin1String("ride")) { drumMidi = 50; }
 			else if (low == QLatin1String("rd2")) { drumMidi = 51; }
 			else if (low == QLatin1String("zap") || low == QLatin1String("fx")) { drumMidi = 51; }
+			}
 
 			if (drumMidi >= 0)
 			{
@@ -1407,7 +1422,8 @@ struct MidiFxChain::PatternEngine
 
 	template <size_t MaxNodes>
 	static bool compileTree(
-		const QString& text, bool scalarOnly, CompiledPatternTree<MaxNodes>& outTree, QString* errOut)
+		const QString& text, bool scalarOnly, CompiledPatternTree<MaxNodes>& outTree, QString* errOut,
+		const QHash<QString, int>* customMnemonics = nullptr)
 	{
 		outTree = CompiledPatternTree<MaxNodes>{};
 		const QString trimmed = text.trimmed();
@@ -1419,7 +1435,7 @@ struct MidiFxChain::PatternEngine
 			return true;
 		}
 
-		Parser<MaxNodes> parser{QStringView{trimmed}, 0, scalarOnly, outTree, errOut};
+		Parser<MaxNodes> parser{QStringView{trimmed}, 0, scalarOnly, outTree, errOut, customMnemonics};
 		const int16_t root = parser.parseGroup(PatternNodeKind::Seq, QLatin1Char('\0'));
 		if (root < 0)
 		{
@@ -1451,11 +1467,13 @@ struct MidiFxChain::PatternEngine
 		return true;
 	}
 
-	static bool compileFull(const MidiFxDeviceConfig& cfg, CompiledMidiPattern& outPat, QString* errOut)
+	static bool compileFull(
+		const MidiFxDeviceConfig& cfg, CompiledMidiPattern& outPat, QString* errOut,
+		const QHash<QString, int>* customMnemonics = nullptr)
 	{
 		outPat = CompiledMidiPattern{};
 		QString err;
-		if (!compileTree(cfg.patternNotes, false, outPat.notes, &err))
+		if (!compileTree(cfg.patternNotes, false, outPat.notes, &err, customMnemonics))
 		{
 			if (errOut) { *errOut = tr("Notes: %1").arg(err); }
 			return false;
@@ -1998,12 +2016,13 @@ struct MidiFxChain::PatternEngine
 	}
 };
 
-MidiFxChain::PatternDiagnostics MidiFxChain::validatePatternConfig(const MidiFxDeviceConfig& cfg)
+MidiFxChain::PatternDiagnostics MidiFxChain::validatePatternConfig(
+	const MidiFxDeviceConfig& cfg, const QHash<QString, int>* customMnemonics)
 {
 	PatternDiagnostics diag;
 	CompiledMidiPattern compiled{};
 	QString err;
-	if (!PatternEngine::compileFull(cfg, compiled, &err))
+	if (!PatternEngine::compileFull(cfg, compiled, &err, customMnemonics))
 	{
 		diag.valid = false;
 		diag.error = err;
@@ -2043,9 +2062,11 @@ MidiFxChain::PatternDiagnostics MidiFxChain::validatePatternConfig(const MidiFxD
 	return diag;
 }
 
-bool MidiFxChain::compilePatternForClip(const MidiFxDeviceConfig& cfg, CompiledMidiPattern& outPat, QString* errOut)
+bool MidiFxChain::compilePatternForClip(
+	const MidiFxDeviceConfig& cfg, CompiledMidiPattern& outPat, QString* errOut,
+	const QHash<QString, int>* customMnemonics)
 {
-	return PatternEngine::compileFull(sanitizeConfig(cfg), outPat, errOut);
+	return PatternEngine::compileFull(sanitizeConfig(cfg), outPat, errOut, customMnemonics);
 }
 
 tick_t MidiFxChain::computePatternLoopTicks(const CompiledMidiPattern& pat, int rateMode)
@@ -2063,12 +2084,13 @@ tick_t MidiFxChain::computePatternLoopTicks(const CompiledMidiPattern& pat, int 
 	return std::max<tick_t>(1, static_cast<tick_t>(std::llround(ticks)));
 }
 
-std::vector<MidiFxChain::PreviewHit> MidiFxChain::previewPatternPassHits(const MidiFxDeviceConfig& rawCfg, int passIndex)
+std::vector<MidiFxChain::PreviewHit> MidiFxChain::previewPatternPassHits(
+	const MidiFxDeviceConfig& rawCfg, int passIndex, const QHash<QString, int>* customMnemonics)
 {
 	std::vector<PreviewHit> hits;
 	const MidiFxDeviceConfig cfg = sanitizeConfig(rawCfg);
 	CompiledMidiPattern pat{};
-	if (!PatternEngine::compileFull(cfg, pat, nullptr) || !pat.valid || pat.notes.empty)
+	if (!PatternEngine::compileFull(cfg, pat, nullptr, customMnemonics) || !pat.valid || pat.notes.empty)
 	{
 		return hits;
 	}
@@ -2119,7 +2141,8 @@ std::vector<MidiFxChain::PreviewHit> MidiFxChain::previewPatternPassHits(const M
 }
 
 std::vector<Note> MidiFxChain::bakeStandaloneCodeConfig(
-	const MidiFxDeviceConfig& rawCfg, tick_t clipLengthTicks, double bpm, double sampleRate)
+	const MidiFxDeviceConfig& rawCfg, tick_t clipLengthTicks, double bpm, double sampleRate,
+	const QHash<QString, int>* customMnemonics)
 {
 	MidiFxChain temp;
 	MidiFxDeviceConfig cfg = sanitizeConfig(rawCfg);
@@ -2127,6 +2150,14 @@ std::vector<Note> MidiFxChain::bakeStandaloneCodeConfig(
 	cfg.enabled = true;
 	cfg.condMode = 0;
 	temp.addDevice(cfg);
+	if (customMnemonics && !customMnemonics->isEmpty())
+	{
+		std::lock_guard<std::mutex> lock(temp.m_rtMutex);
+		if (temp.m_rtDeviceCount > 0)
+		{
+			PatternEngine::compileFull(cfg, temp.m_rtDevices[0].compiledPattern, nullptr, customMnemonics);
+		}
+	}
 
 	MidiFxBakeOptions opts;
 	opts.bpm = bpm;
@@ -2522,13 +2553,23 @@ void MidiFxChain::syncConfigToRt(bool resetRuntime)
 		}
 	}
 
+	QHash<QString, int> customMnemonics;
+	if (auto* trk = qobject_cast<InstrumentTrack*>(parent()))
+	{
+		if (auto* inst = trk->instrument())
+		{
+			customMnemonics = inst->customLiveCodeMnemonics();
+		}
+	}
+	const QHash<QString, int>* mnemPtr = customMnemonics.isEmpty() ? nullptr : &customMnemonics;
+
 	const size_t newCount = std::min(m_devices.size(), kMaxDevices);
 	std::array<CompiledMidiPattern, kMaxDevices> precompiled{};
 	for (size_t i = 0; i < newCount; ++i)
 	{
 		if (m_devices[i].type == MidiFxType::Pattern)
 		{
-			PatternEngine::compileFull(m_devices[i], precompiled[i], nullptr);
+			PatternEngine::compileFull(m_devices[i], precompiled[i], nullptr, mnemPtr);
 		}
 	}
 
@@ -4744,6 +4785,18 @@ std::vector<Note> MidiFxChain::bakeNotes(const NoteVector& sourceNotes, const Mi
 	for (const auto& cfg : m_devices)
 	{
 		offline.addDevice(cfg);
+	}
+	{
+		std::lock_guard<std::mutex> srcLock(m_rtMutex);
+		std::lock_guard<std::mutex> dstLock(offline.m_rtMutex);
+		const size_t nCopy = std::min(m_rtDeviceCount, offline.m_rtDeviceCount);
+		for (size_t i = 0; i < nCopy; ++i)
+		{
+			if (m_rtDevices[i].compiledPattern.valid)
+			{
+				offline.m_rtDevices[i].compiledPattern = m_rtDevices[i].compiledPattern;
+			}
+		}
 	}
 	offline.reset();
 

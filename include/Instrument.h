@@ -26,6 +26,7 @@
 #ifndef LMMS_INSTRUMENT_H
 #define LMMS_INSTRUMENT_H
 
+#include <QHash>
 #include <QString>
 
 #include "Flags.h"
@@ -160,6 +161,9 @@ public:
 	}
 
 	QString fullDisplayName() const override;
+
+	//! Optional custom Live-Code mnemonic -> MIDI note table (e.g. DrumRack 8-bank pad mnemonics)
+	virtual QHash<QString, int> customLiveCodeMnemonics() const { return {}; }
 
 	// --------------------------------------------------------------------
 	// provided functions:

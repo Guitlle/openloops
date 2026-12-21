@@ -1,5 +1,5 @@
 /*
- * DrumRackView.cpp - 4x4 MPC-style pad grid & pad inspector UI for DrumRack
+ * DrumRackView.cpp - 8-bank paginated 4x4 MPC-style pad grid & pad inspector UI for DrumRack
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -30,6 +30,8 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
@@ -51,9 +53,20 @@ DrumPadWidget::DrumPadWidget(int padIndex, QColor accent, QWidget* parent)
 	, m_accent(accent)
 {
 	setAcceptDrops(true);
-	setFixedSize(74, 72);
+	setFixedSize(76, 76);
 	setCursor(Qt::PointingHandCursor);
 	setToolTip(tr("Click to trigger & select (top = louder). Double-click or drop audio file to load sample."));
+}
+
+void DrumPadWidget::setPadIndex(int padIndex, QColor accent)
+{
+	if (m_padIndex != padIndex || m_accent != accent)
+	{
+		m_padIndex = padIndex;
+		m_accent = accent;
+		m_activity = 0.0f;
+		update();
+	}
 }
 
 void DrumPadWidget::setSelected(bool selected)
@@ -76,10 +89,16 @@ void DrumPadWidget::setActivity(float activity)
 }
 
 void DrumPadWidget::setPadInfo(
-	const QString& label, const QString& noteText, bool hasSample, int chokeGroup, bool muted)
+	const QString& label,
+	const QString& noteText,
+	const QString& mnemonic,
+	bool hasSample,
+	int chokeGroup,
+	bool muted)
 {
 	m_label = label;
 	m_noteText = noteText;
+	m_mnemonic = mnemonic;
 	m_hasSample = hasSample;
 	m_chokeGroup = chokeGroup;
 	m_muted = muted;
@@ -132,19 +151,21 @@ void DrumPadWidget::paintEvent(QPaintEvent* /*event*/)
 	p.setBrush(Qt::NoBrush);
 	p.drawRoundedRect(r, 6.0, 6.0);
 
-	// Top-left pad number & top-right MIDI note
+	// Top-left bank+slot (e.g. A1, B12) & top-right MIDI note
 	QFont tinyFont = font();
 	tinyFont.setPixelSize(9);
 	tinyFont.setBold(true);
 	p.setFont(tinyFont);
 
+	const int bank = m_padIndex / DrumRackInstrument::kPadsPerBank;
+	const int slot = (m_padIndex % DrumRackInstrument::kPadsPerBank) + 1;
 	p.setPen(QColor(150, 160, 178));
-	p.drawText(QRectF(r.left() + 5.0, r.top() + 10.0, 24.0, 12.0),
+	p.drawText(QRectF(r.left() + 5.0, r.top() + 9.0, 28.0, 12.0),
 		Qt::AlignLeft | Qt::AlignVCenter,
-		QString::asprintf("%02d", m_padIndex + 1));
+		QStringLiteral("%1%2").arg(DrumRackInstrument::bankName(bank)).arg(slot));
 
 	p.setPen(m_accent.lighter(120));
-	p.drawText(QRectF(r.right() - 34.0, r.top() + 10.0, 29.0, 12.0),
+	p.drawText(QRectF(r.right() - 34.0, r.top() + 9.0, 29.0, 12.0),
 		Qt::AlignRight | Qt::AlignVCenter,
 		m_noteText);
 
@@ -155,28 +176,40 @@ void DrumPadWidget::paintEvent(QPaintEvent* /*event*/)
 	p.setFont(labelFont);
 	p.setPen(m_muted ? QColor(120, 110, 115) : (m_hasSample ? QColor(235, 240, 248) : QColor(120, 128, 142)));
 	const QString elided = p.fontMetrics().elidedText(m_label, Qt::ElideRight, static_cast<int>(r.width() - 10.0));
-	p.drawText(QRectF(r.left() + 5.0, r.top() + 26.0, r.width() - 10.0, 22.0),
+	p.drawText(QRectF(r.left() + 5.0, r.top() + 24.0, r.width() - 10.0, 22.0),
 		Qt::AlignCenter, elided);
 
-	// Bottom badges: Choke group & Mute
+	// Bottom row: Live-Code mnemonic pill (left) + Choke / Mute badge (right)
 	QFont badgeFont = font();
 	badgeFont.setPixelSize(8);
 	badgeFont.setBold(true);
 	p.setFont(badgeFont);
 
-	if (m_chokeGroup > 0)
+	if (!m_mnemonic.isEmpty())
 	{
-		p.setPen(QColor(100, 210, 235));
-		p.drawText(QRectF(r.left() + 5.0, r.bottom() - 15.0, 32.0, 12.0),
-			Qt::AlignLeft | Qt::AlignVCenter,
-			QStringLiteral("CHK %1").arg(m_chokeGroup));
+		const QString mnemText = p.fontMetrics().elidedText(m_mnemonic, Qt::ElideRight, 38);
+		const int pillW = std::min(42, p.fontMetrics().horizontalAdvance(mnemText) + 8);
+		const QRectF pillRect(r.left() + 4.0, r.bottom() - 16.0, static_cast<qreal>(pillW), 12.0);
+		p.setPen(Qt::NoPen);
+		p.setBrush(m_hasSample ? QColor(20, 44, 58, 220) : QColor(32, 36, 46, 200));
+		p.drawRoundedRect(pillRect, 3.0, 3.0);
+		p.setPen(m_hasSample ? QColor(125, 211, 252) : QColor(148, 163, 184));
+		p.drawText(pillRect, Qt::AlignCenter, mnemText);
 	}
+
 	if (m_muted)
 	{
 		p.setPen(QColor(240, 100, 100));
-		p.drawText(QRectF(r.right() - 28.0, r.bottom() - 15.0, 23.0, 12.0),
+		p.drawText(QRectF(r.right() - 26.0, r.bottom() - 16.0, 22.0, 12.0),
 			Qt::AlignRight | Qt::AlignVCenter,
-			QStringLiteral("MUTE"));
+			QStringLiteral("M"));
+	}
+	else if (m_chokeGroup > 0)
+	{
+		p.setPen(QColor(100, 210, 235));
+		p.drawText(QRectF(r.right() - 26.0, r.bottom() - 16.0, 22.0, 12.0),
+			Qt::AlignRight | Qt::AlignVCenter,
+			QStringLiteral("C%1").arg(m_chokeGroup));
 	}
 }
 
@@ -290,10 +323,10 @@ DrumRackView::DrumRackView(Instrument* instrument, QWidget* parent)
 		"QPushButton { background-color: #293040; color: #e2e8f0; border: 1px solid #3c465c; border-radius: 4px; padding: 3px 8px; font-size: 11px; }"
 		"QPushButton:hover { background-color: #364056; border-color: #5b6b8c; }"
 		"QPushButton:pressed { background-color: #1f2533; }"
-		"QComboBox, QSpinBox { background-color: #252b38; color: #e2e8f0; border: 1px solid #3c465c; border-radius: 4px; padding: 2px 6px; font-size: 11px; }"
+		"QComboBox, QSpinBox, QLineEdit { background-color: #252b38; color: #e2e8f0; border: 1px solid #3c465c; border-radius: 4px; padding: 2px 6px; font-size: 11px; }"
 	));
 	setObjectName(QStringLiteral("DrumRackRoot"));
-	resize(560, 385);
+	resize(572, 448);
 
 	auto* rootLayout = new QVBoxLayout(this);
 	rootLayout->setContentsMargins(10, 8, 10, 8);
@@ -307,13 +340,13 @@ DrumRackView::DrumRackView(Instrument* instrument, QWidget* parent)
 	titleLabel->setStyleSheet(QStringLiteral("font-size: 13px; font-weight: bold; color: #f8fafc; letter-spacing: 1px;"));
 	headerLayout->addWidget(titleLabel);
 
-	auto* subLabel = new QLabel(tr("16-PAD SAMPLER"), this);
+	auto* subLabel = new QLabel(tr("128-PAD · 8 BANKS"), this);
 	subLabel->setStyleSheet(QStringLiteral("font-size: 10px; color: #94a3b8;"));
 	headerLayout->addWidget(subLabel);
 
 	headerLayout->addStretch();
 
-	auto* kitLabel = new QLabel(tr("Kit:"), this);
+	auto* kitLabel = new QLabel(tr("Core:"), this);
 	kitLabel->setStyleSheet(QStringLiteral("font-size: 11px; color: #94a3b8;"));
 	headerLayout->addWidget(kitLabel);
 
@@ -321,7 +354,8 @@ DrumRackView::DrumRackView(Instrument* instrument, QWidget* parent)
 	m_kitCombo->addItem(tr("Electronic"));
 	m_kitCombo->addItem(tr("Acoustic"));
 	m_kitCombo->addItem(tr("Hip-Hop / Lo-Fi"));
-	m_kitCombo->setFixedWidth(120);
+	m_kitCombo->setFixedWidth(116);
+	m_kitCombo->setToolTip(tr("Switch Bank A core kit without altering Banks B-H"));
 	connect(m_kitCombo, qOverload<int>(&QComboBox::activated), this, &DrumRackView::onKitSelected);
 	headerLayout->addWidget(m_kitCombo);
 
@@ -330,10 +364,10 @@ DrumRackView::DrumRackView(Instrument* instrument, QWidget* parent)
 	headerLayout->addWidget(baseLabel);
 
 	m_baseNoteSpin = new QSpinBox(this);
-	m_baseNoteSpin->setRange(0, 112);
+	m_baseNoteSpin->setRange(0, 127);
 	m_baseNoteSpin->setValue(36);
-	m_baseNoteSpin->setFixedWidth(56);
-	m_baseNoteSpin->setToolTip(tr("Lowest MIDI note for Pad 01 (default 36 = GM C2)"));
+	m_baseNoteSpin->setFixedWidth(54);
+	m_baseNoteSpin->setToolTip(tr("MIDI note for Bank A Pad 1 (default 36 = GM C2; wraps modulo 128 across all 8 banks)"));
 	connect(m_baseNoteSpin, qOverload<int>(&QSpinBox::valueChanged), this, &DrumRackView::onBaseNoteChanged);
 	headerLayout->addWidget(m_baseNoteSpin);
 
@@ -348,42 +382,73 @@ DrumRackView::DrumRackView(Instrument* instrument, QWidget* parent)
 
 	rootLayout->addLayout(headerLayout);
 
-	// Body: 4x4 Pad Grid (left) + Selected Pad Inspector (right)
+	// Body: Left (Bank Bar + 4x4 Pad Grid) + Right (Selected Pad Inspector)
 	auto* bodyLayout = new QHBoxLayout();
 	bodyLayout->setSpacing(10);
 
-	// 4x4 Pad Grid (MPC bottom-to-top ordering: row 0 = pads 12..15, row 3 = pads 0..3)
+	auto* leftColumn = new QVBoxLayout();
+	leftColumn->setContentsMargins(0, 0, 0, 0);
+	leftColumn->setSpacing(6);
+
+	// Bank switcher bar (A..H + Load Bank menu)
+	auto* bankBarLayout = new QHBoxLayout();
+	bankBarLayout->setContentsMargins(0, 0, 0, 0);
+	bankBarLayout->setSpacing(3);
+
+	for (int b = 0; b < DrumRackInstrument::kNumBanks; ++b)
+	{
+		auto* btn = new QPushButton(DrumRackInstrument::bankName(b), this);
+		btn->setCheckable(true);
+		btn->setFixedSize(26, 24);
+		btn->setCursor(Qt::PointingHandCursor);
+		connect(btn, &QPushButton::clicked, this, [this, b]() { selectBank(b); });
+		m_bankButtons[static_cast<size_t>(b)] = btn;
+		bankBarLayout->addWidget(btn);
+	}
+
+	bankBarLayout->addSpacing(4);
+	m_loadBankBtn = new QPushButton(tr("Load Bank ▾"), this);
+	m_loadBankBtn->setFixedHeight(24);
+	m_loadBankBtn->setToolTip(tr("Load a curated bundled library into the currently selected bank"));
+	connect(m_loadBankBtn, &QPushButton::clicked, this, &DrumRackView::onLoadBankLibraryClicked);
+	bankBarLayout->addWidget(m_loadBankBtn, 1);
+
+	leftColumn->addLayout(bankBarLayout);
+
+	// 4x4 Pad Grid (MPC bottom-to-top ordering: row 0 = slots 12..15, row 3 = slots 0..3)
 	auto* gridWidget = new QWidget(this);
 	auto* padGrid = new QGridLayout(gridWidget);
 	padGrid->setContentsMargins(0, 0, 0, 0);
 	padGrid->setSpacing(6);
 
-	for (int padIdx = 0; padIdx < DrumRackInstrument::kNumPads; ++padIdx)
+	for (int slot = 0; slot < DrumRackInstrument::kPadsPerBank; ++slot)
 	{
-		const int rowFromBottom = padIdx / 4;
+		const int rowFromBottom = slot / 4;
 		const int row = 3 - rowFromBottom;
-		const int col = padIdx % 4;
+		const int col = slot % 4;
 
-		auto* padW = new DrumPadWidget(padIdx, padAccentColor(padIdx), gridWidget);
+		auto* padW = new DrumPadWidget(slot, padAccentColor(slot), gridWidget);
 		connect(padW, &DrumPadWidget::padSelected, this, &DrumRackView::selectPad);
 		connect(padW, &DrumPadWidget::padTriggered, this, &DrumRackView::onPadTriggered);
 		connect(padW, &DrumPadWidget::padLoadRequested, this, &DrumRackView::onLoadSampleForPad);
 		connect(padW, &DrumPadWidget::fileDropped, this, &DrumRackView::onFileDroppedOnPad);
 
-		m_padWidgets[static_cast<size_t>(padIdx)] = padW;
+		m_padWidgets[static_cast<size_t>(slot)] = padW;
 		padGrid->addWidget(padW, row, col);
 	}
-	bodyLayout->addWidget(gridWidget, 0, Qt::AlignTop);
+	leftColumn->addWidget(gridWidget, 0, Qt::AlignTop);
+	leftColumn->addStretch();
+	bodyLayout->addLayout(leftColumn);
 
 	// Inspector Panel
 	auto* inspector = new QFrame(this);
 	inspector->setObjectName(QStringLiteral("InspectorPanel"));
-	inspector->setFixedWidth(218);
+	inspector->setFixedWidth(222);
 	auto* inspLayout = new QVBoxLayout(inspector);
 	inspLayout->setContentsMargins(10, 10, 10, 10);
-	inspLayout->setSpacing(8);
+	inspLayout->setSpacing(7);
 
-	m_padTitleLabel = new QLabel(tr("PAD 01 · C2 (36)"), inspector);
+	m_padTitleLabel = new QLabel(tr("A1 · C2 (36)"), inspector);
 	m_padTitleLabel->setStyleSheet(QStringLiteral("font-size: 12px; font-weight: bold; color: #f8fafc;"));
 	inspLayout->addWidget(m_padTitleLabel);
 
@@ -406,10 +471,33 @@ DrumRackView::DrumRackView(Instrument* instrument, QWidget* parent)
 	btnRow->addWidget(m_auditionBtn);
 	inspLayout->addLayout(btnRow);
 
+	// Live-Code Mnemonic row
+	auto* mnemRow = new QHBoxLayout();
+	mnemRow->setSpacing(6);
+	auto* mnemLbl = new QLabel(tr("</> Token:"), inspector);
+	mnemLbl->setStyleSheet(QStringLiteral("font-size: 11px; color: #7dd3fc; font-weight: 600;"));
+	mnemLbl->setToolTip(tr("Unique token used to trigger this pad in </> Live-Code text patterns"));
+	mnemRow->addWidget(mnemLbl);
+
+	m_mnemonicEdit = new QLineEdit(inspector);
+	m_mnemonicEdit->setMaxLength(12);
+	m_mnemonicEdit->setPlaceholderText(tr("e.g. bd, taik"));
+	m_mnemonicEdit->setToolTip(tr("2-12 lowercase chars (a-z, 0-9, _). Must be unique across all 128 pads and non-reserved."));
+	connect(m_mnemonicEdit, &QLineEdit::textEdited, this, &DrumRackView::onMnemonicEdited);
+	connect(m_mnemonicEdit, &QLineEdit::editingFinished, this, &DrumRackView::onMnemonicCommit);
+	mnemRow->addWidget(m_mnemonicEdit, 1);
+	inspLayout->addLayout(mnemRow);
+
+	m_mnemonicErrorLabel = new QLabel(inspector);
+	m_mnemonicErrorLabel->setStyleSheet(QStringLiteral("font-size: 9px; color: #f87171;"));
+	m_mnemonicErrorLabel->setWordWrap(true);
+	m_mnemonicErrorLabel->setVisible(false);
+	inspLayout->addWidget(m_mnemonicErrorLabel);
+
 	// 2x2 Per-Pad Knobs: Volume, Pan, Pitch, Decay
 	auto* knobGrid = new QGridLayout();
 	knobGrid->setHorizontalSpacing(10);
-	knobGrid->setVerticalSpacing(8);
+	knobGrid->setVerticalSpacing(6);
 
 	m_volKnob = new Knob(KnobType::Bright26, tr("VOL"), inspector);
 	m_volKnob->setHintText(tr("Pad Volume:"), " dB");
@@ -505,21 +593,37 @@ const DrumRackInstrument* DrumRackView::drumModel() const
 
 QColor DrumRackView::padAccentColor(int padIndex)
 {
-	switch (padIndex)
+	const int bank = padIndex / DrumRackInstrument::kPadsPerBank;
+	const int slot = padIndex % DrumRackInstrument::kPadsPerBank;
+	if (bank == 0)
 	{
-		case 0: return QColor(244, 63, 94);   // Kick: rose/coral
-		case 1:
-		case 2:
-		case 3:
-		case 4: return QColor(245, 158, 11);  // Snares/Clap/Rim: amber
-		case 6:
-		case 8:
-		case 10: return QColor(6, 182, 212);  // Hi-hats: cyan
-		case 5:
-		case 7:
-		case 9: return QColor(139, 92, 246);  // Toms: violet
-		default: return QColor(16, 185, 129); // Cymbals/Perc/FX: emerald
+		switch (slot)
+		{
+			case 0: return QColor(244, 63, 94);   // Kick: rose/coral
+			case 1:
+			case 2:
+			case 3:
+			case 4: return QColor(245, 158, 11);  // Snares/Clap/Rim: amber
+			case 6:
+			case 8:
+			case 10: return QColor(6, 182, 212);  // Hi-hats: cyan
+			case 5:
+			case 7:
+			case 9: return QColor(139, 92, 246);  // Toms: violet
+			default: return QColor(16, 185, 129); // Cymbals/Perc/FX: emerald
+		}
 	}
+	static constexpr QRgb kBankPalette[DrumRackInstrument::kNumBanks] = {
+		0xFF10B981, // A (handled above)
+		0xFFF97316, // B: Latin Percussion — warm orange
+		0xFFA855F7, // C: Perc & Claps — purple
+		0xFF06B6D4, // D: FX & Hits — cyan
+		0xFF3B82F6, // E: User — blue
+		0xFF10B981, // F: User — emerald
+		0xFFEAB308, // G: User — gold
+		0xFFEC4899, // H: User — pink
+	};
+	return QColor::fromRgb(kBankPalette[std::clamp(bank, 0, DrumRackInstrument::kNumBanks - 1)]);
 }
 
 void DrumRackView::modelChanged()
@@ -534,7 +638,11 @@ void DrumRackView::modelChanged()
 	m_updatingUi = false;
 
 	disconnect(m, nullptr, this, nullptr);
-	connect(m, &DrumRackInstrument::padSampleChanged, this, &DrumRackView::refreshSinglePad);
+	connect(m, &DrumRackInstrument::padSampleChanged, this, [this](int padIdx) {
+		refreshSinglePad(padIdx);
+		refreshBankButtons();
+	});
+	connect(m, &DrumRackInstrument::padMnemonicChanged, this, &DrumRackView::refreshSinglePad);
 	connect(m, &DrumRackInstrument::kitChanged, this, &DrumRackView::refreshAllPads);
 	connect(&m->baseNoteModel(), &Model::dataChanged, this, &DrumRackView::refreshAllPads);
 
@@ -544,7 +652,27 @@ void DrumRackView::modelChanged()
 		connect(m->pad(i).mute.get(), &Model::dataChanged, this, [this, i]() { refreshSinglePad(i); });
 	}
 
-	selectPad(std::clamp(m->selectedPadModel().value(), 0, DrumRackInstrument::kNumPads - 1));
+	const int initialPad = std::clamp(m->selectedPadModel().value(), 0, DrumRackInstrument::kNumPads - 1);
+	m_currentBank = initialPad / DrumRackInstrument::kPadsPerBank;
+	selectPad(initialPad);
+	refreshAllPads();
+}
+
+void DrumRackView::selectBank(int bankIndex)
+{
+	const int clamped = std::clamp(bankIndex, 0, DrumRackInstrument::kNumBanks - 1);
+	if (m_currentBank == clamped)
+	{
+		refreshBankButtons();
+		return;
+	}
+	m_currentBank = clamped;
+	const int slotInBank = m_selectedPad % DrumRackInstrument::kPadsPerBank;
+	m_selectedPad = m_currentBank * DrumRackInstrument::kPadsPerBank + slotInBank;
+	if (auto* m = drumModel())
+	{
+		m->selectedPadModel().setValue(m_selectedPad);
+	}
 	refreshAllPads();
 }
 
@@ -556,9 +684,18 @@ void DrumRackView::selectPad(int padIndex)
 	m_selectedPad = std::clamp(padIndex, 0, DrumRackInstrument::kNumPads - 1);
 	m->selectedPadModel().setValue(m_selectedPad);
 
-	for (int i = 0; i < DrumRackInstrument::kNumPads; ++i)
+	const int targetBank = m_selectedPad / DrumRackInstrument::kPadsPerBank;
+	if (targetBank != m_currentBank)
 	{
-		m_padWidgets[static_cast<size_t>(i)]->setSelected(i == m_selectedPad);
+		m_currentBank = targetBank;
+		refreshAllPads();
+		return;
+	}
+
+	const int bankBase = m_currentBank * DrumRackInstrument::kPadsPerBank;
+	for (int slot = 0; slot < DrumRackInstrument::kPadsPerBank; ++slot)
+	{
+		m_padWidgets[static_cast<size_t>(slot)]->setSelected((bankBase + slot) == m_selectedPad);
 	}
 	refreshInspector();
 }
@@ -585,16 +722,19 @@ void DrumRackView::onLoadSampleForPad(int padIndex)
 		? ConfigManager::inst()->factorySamplesDir() + QStringLiteral("/drums")
 		: QString();
 
+	const int bank = padIndex / DrumRackInstrument::kPadsPerBank;
+	const int slot = (padIndex % DrumRackInstrument::kPadsPerBank) + 1;
 	const QString file = QFileDialog::getOpenFileName(
 		this,
-		tr("Load Sample for Pad %1").arg(padIndex + 1),
+		tr("Load Sample for Pad %1%2").arg(DrumRackInstrument::bankName(bank)).arg(slot),
 		startDir,
-		tr("Audio Files (*.wav *.ogg *.flac *.mp3 *.aif *.aiff);;All Files (*)"));
+		tr("Audio & DrumSynth Files (*.wav *.ogg *.flac *.mp3 *.aif *.aiff *.ds);;All Files (*)"));
 
 	if (!file.isEmpty())
 	{
 		m->loadSampleToPad(padIndex, file);
 		refreshSinglePad(padIndex);
+		refreshBankButtons();
 		refreshInspector();
 	}
 }
@@ -605,6 +745,7 @@ void DrumRackView::onClearSampleClicked()
 	{
 		m->clearPad(m_selectedPad);
 		refreshSinglePad(m_selectedPad);
+		refreshBankButtons();
 		refreshInspector();
 	}
 }
@@ -615,6 +756,7 @@ void DrumRackView::onFileDroppedOnPad(int padIndex, const QString& filePath)
 	{
 		m->loadSampleToPad(padIndex, filePath);
 		refreshSinglePad(padIndex);
+		refreshBankButtons();
 		refreshInspector();
 	}
 }
@@ -625,8 +767,32 @@ void DrumRackView::onKitSelected(int kitIndex)
 	{
 		m->loadStarterKit(kitIndex);
 		refreshAllPads();
-		refreshInspector();
 	}
+}
+
+void DrumRackView::onLoadBankLibraryClicked()
+{
+	auto* m = drumModel();
+	if (!m || !m_loadBankBtn) { return; }
+
+	QMenu menu(this);
+	const QStringList names = DrumRackInstrument::bankLibraryNames();
+	for (int i = 0; i < names.size(); ++i)
+	{
+		if (i == 3 || i == 6 || i == 13)
+		{
+			menu.addSeparator();
+		}
+		QAction* act = menu.addAction(names[i]);
+		connect(act, &QAction::triggered, this, [this, i]() {
+			if (auto* dm = drumModel())
+			{
+				dm->loadBankLibrary(m_currentBank, i);
+				refreshAllPads();
+			}
+		});
+	}
+	menu.exec(m_loadBankBtn->mapToGlobal(QPoint(0, m_loadBankBtn->height())));
 }
 
 void DrumRackView::onChokeComboChanged(int index)
@@ -656,9 +822,69 @@ void DrumRackView::onBaseNoteChanged(int value)
 	if (m_updatingUi) { return; }
 	if (auto* m = drumModel())
 	{
-		m->baseNoteModel().setValue(std::clamp(value, 0, 112));
+		m->baseNoteModel().setValue(std::clamp(value, 0, 127));
 		refreshAllPads();
-		refreshInspector();
+	}
+}
+
+void DrumRackView::clearMnemonicError()
+{
+	if (m_mnemonicEdit)
+	{
+		m_mnemonicEdit->setStyleSheet(QString());
+	}
+	if (m_mnemonicErrorLabel)
+	{
+		m_mnemonicErrorLabel->clear();
+		m_mnemonicErrorLabel->setVisible(false);
+	}
+}
+
+void DrumRackView::onMnemonicEdited(const QString& text)
+{
+	if (m_updatingUi) { return; }
+	auto* m = drumModel();
+	if (!m) { return; }
+
+	const QString err = m->validatePadMnemonic(m_selectedPad, text);
+	if (err.isEmpty())
+	{
+		clearMnemonicError();
+	}
+	else
+	{
+		m_mnemonicEdit->setStyleSheet(QStringLiteral(
+			"QLineEdit { background-color: #2b1a1e; color: #fecaca; border: 1px solid #ef4444; border-radius: 4px; padding: 2px 6px; font-size: 11px; }"));
+		m_mnemonicErrorLabel->setText(err);
+		m_mnemonicErrorLabel->setVisible(true);
+	}
+}
+
+void DrumRackView::onMnemonicCommit()
+{
+	if (m_updatingUi) { return; }
+	auto* m = drumModel();
+	if (!m || !m_mnemonicEdit) { return; }
+
+	QString err;
+	if (m->setPadMnemonic(m_selectedPad, m_mnemonicEdit->text(), &err))
+	{
+		m_updatingUi = true;
+		m_mnemonicEdit->setText(m->padMnemonic(m_selectedPad));
+		m_updatingUi = false;
+		clearMnemonicError();
+		refreshSinglePad(m_selectedPad);
+	}
+	else
+	{
+		// Reject invalid/duplicate/reserved mnemonic and revert text while keeping error visible
+		m_updatingUi = true;
+		m_mnemonicEdit->setText(m->padMnemonic(m_selectedPad));
+		m_updatingUi = false;
+		m_mnemonicEdit->setStyleSheet(QStringLiteral(
+			"QLineEdit { background-color: #2b1a1e; color: #fecaca; border: 1px solid #ef4444; border-radius: 4px; padding: 2px 6px; font-size: 11px; }"));
+		m_mnemonicErrorLabel->setText(err);
+		m_mnemonicErrorLabel->setVisible(true);
 	}
 }
 
@@ -670,11 +896,55 @@ void DrumRackView::onGroovesClicked()
 	}
 }
 
+void DrumRackView::refreshBankButtons()
+{
+	const auto* m = drumModel();
+	for (int b = 0; b < DrumRackInstrument::kNumBanks; ++b)
+	{
+		auto* btn = m_bankButtons[static_cast<size_t>(b)];
+		if (!btn) { continue; }
+		const bool active = (b == m_currentBank);
+		const int count = m ? m->populatedPadCountInBank(b) : 0;
+		const bool populated = (count > 0);
+		btn->setChecked(active);
+		btn->setText(populated
+			? QStringLiteral("%1·").arg(DrumRackInstrument::bankName(b))
+			: DrumRackInstrument::bankName(b));
+		btn->setToolTip(tr("Bank %1 (%2/16 pads loaded)").arg(DrumRackInstrument::bankName(b)).arg(count));
+		if (active)
+		{
+			btn->setStyleSheet(QStringLiteral(
+				"QPushButton { background-color: #1e3a5f; color: #ffffff; border: 1px solid #38bdf8;"
+				" border-radius: 4px; padding: 0px; font-size: 11px; font-weight: bold; }"));
+		}
+		else if (populated)
+		{
+			btn->setStyleSheet(QStringLiteral(
+				"QPushButton { background-color: #243038; color: #6ee7b7; border: 1px solid #2f4f4f;"
+				" border-radius: 4px; padding: 0px; font-size: 11px; font-weight: 600; }"
+				"QPushButton:hover { background-color: #2d3e48; border-color: #34d399; }"));
+		}
+		else
+		{
+			btn->setStyleSheet(QStringLiteral(
+				"QPushButton { background-color: #222633; color: #94a3b8; border: 1px solid #333b4d;"
+				" border-radius: 4px; padding: 0px; font-size: 11px; }"
+				"QPushButton:hover { background-color: #2d3446; color: #e2e8f0; }"));
+		}
+	}
+}
+
 void DrumRackView::refreshAllPads()
 {
-	for (int i = 0; i < DrumRackInstrument::kNumPads; ++i)
+	refreshBankButtons();
+	const int bankBase = m_currentBank * DrumRackInstrument::kPadsPerBank;
+	for (int slot = 0; slot < DrumRackInstrument::kPadsPerBank; ++slot)
 	{
-		refreshSinglePad(i);
+		const int padIdx = bankBase + slot;
+		auto* w = m_padWidgets[static_cast<size_t>(slot)];
+		w->setPadIndex(padIdx, padAccentColor(padIdx));
+		w->setSelected(padIdx == m_selectedPad);
+		refreshSinglePad(padIdx);
 	}
 	refreshInspector();
 }
@@ -684,16 +954,22 @@ void DrumRackView::refreshSinglePad(int padIndex)
 	auto* m = drumModel();
 	if (!m || padIndex < 0 || padIndex >= DrumRackInstrument::kNumPads) { return; }
 
-	const auto& p = m->pad(padIndex);
-	const int midiNote = m->baseNoteModel().value() + padIndex;
-	const bool hasSample = (p.buffer.load(std::memory_order_acquire) != nullptr);
+	const int bankBase = m_currentBank * DrumRackInstrument::kPadsPerBank;
+	if (padIndex >= bankBase && padIndex < bankBase + DrumRackInstrument::kPadsPerBank)
+	{
+		const int slot = padIndex - bankBase;
+		const auto& p = m->pad(padIndex);
+		const int midiNote = m->midiNoteForPad(padIndex);
+		const bool hasSample = (p.buffer.load(std::memory_order_acquire) != nullptr);
 
-	m_padWidgets[static_cast<size_t>(padIndex)]->setPadInfo(
-		p.label,
-		DrumRackInstrument::midiNoteName(midiNote),
-		hasSample,
-		p.chokeGroup->value(),
-		p.mute->value());
+		m_padWidgets[static_cast<size_t>(slot)]->setPadInfo(
+			p.label,
+			DrumRackInstrument::midiNoteName(midiNote),
+			p.mnemonic,
+			hasSample,
+			p.chokeGroup->value(),
+			p.mute->value());
+	}
 
 	if (padIndex == m_selectedPad)
 	{
@@ -707,14 +983,17 @@ void DrumRackView::refreshInspector()
 	if (!m) { return; }
 
 	auto& p = m->pad(m_selectedPad);
-	const int midiNote = m->baseNoteModel().value() + m_selectedPad;
+	const int bank = m_selectedPad / DrumRackInstrument::kPadsPerBank;
+	const int slot = (m_selectedPad % DrumRackInstrument::kPadsPerBank) + 1;
+	const int midiNote = m->midiNoteForPad(m_selectedPad);
 	const bool hasSample = (p.buffer.load(std::memory_order_acquire) != nullptr);
 
 	m_padTitleLabel->setText(
-		QString::asprintf("PAD %02d · %s (%d)",
-			m_selectedPad + 1,
-			DrumRackInstrument::midiNoteName(midiNote).toUtf8().constData(),
-			midiNote));
+		QStringLiteral("%1%2 · %3 (%4)")
+			.arg(DrumRackInstrument::bankName(bank))
+			.arg(slot)
+			.arg(DrumRackInstrument::midiNoteName(midiNote))
+			.arg(midiNote));
 
 	if (hasSample)
 	{
@@ -735,6 +1014,11 @@ void DrumRackView::refreshInspector()
 	m_muteCheck->setModel(p.mute.get());
 
 	m_updatingUi = true;
+	if (m_mnemonicEdit && !m_mnemonicEdit->hasFocus())
+	{
+		m_mnemonicEdit->setText(p.mnemonic);
+		clearMnemonicError();
+	}
 	m_chokeCombo->setCurrentIndex(std::clamp(p.chokeGroup->value(), 0, DrumRackDsp::kMaxChokeGroups));
 	if (m_fxChannelSpin)
 	{
@@ -751,9 +1035,14 @@ void DrumRackView::updateMeters()
 	auto* m = drumModel();
 	if (!m) { return; }
 
+	const int bankBase = m_currentBank * DrumRackInstrument::kPadsPerBank;
 	for (int i = 0; i < DrumRackInstrument::kNumPads; ++i)
 	{
-		m_padWidgets[static_cast<size_t>(i)]->setActivity(m->consumePadActivity(i));
+		const float act = m->consumePadActivity(i);
+		if (i >= bankBase && i < bankBase + DrumRackInstrument::kPadsPerBank)
+		{
+			m_padWidgets[static_cast<size_t>(i - bankBase)]->setActivity(act);
+		}
 	}
 }
 

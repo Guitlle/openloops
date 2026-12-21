@@ -29,7 +29,9 @@ namespace lmms
 class DrumRackDsp
 {
 public:
-	static constexpr int kNumPads = 16;
+	static constexpr int kPadsPerBank = 16;
+	static constexpr int kNumBanks = 8;
+	static constexpr int kNumPads = kPadsPerBank * kNumBanks;
 	static constexpr int kMaxVoices = 32;
 	static constexpr int kMaxChokeGroups = 4;
 

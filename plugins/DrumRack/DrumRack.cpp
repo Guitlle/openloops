@@ -1,5 +1,5 @@
 /*
- * DrumRack.cpp - 16-pad multi-sample drum machine instrument
+ * DrumRack.cpp - 128-pad (8-bank) multi-sample drum machine instrument
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -19,6 +19,8 @@
 #include "Engine.h"
 #include "InstrumentPlayHandle.h"
 #include "InstrumentTrack.h"
+#include "MidiClip.h"
+#include "MidiFx.h"
 #include "Mixer.h"
 #include "NotePlayHandle.h"
 #include "PathUtil.h"
@@ -43,9 +45,9 @@ Plugin::Descriptor PLUGIN_EXPORT drumrack_plugin_descriptor =
 {
 	LMMS_STRINGIFY(PLUGIN_NAME),
 	"DrumRack",
-	QT_TRANSLATE_NOOP("PluginBrowser", "16-pad drum machine sampler with per-pad pitch, decay, pan, choke groups, and starter kits"),
+	QT_TRANSLATE_NOOP("PluginBrowser", "128-pad (8-bank) drum machine sampler with Live-Code mnemonics, pitch, decay, pan, choke groups, and curated kits"),
 	"OpenLoops Studio Contributors",
-	0x0100,
+	0x0200,
 	Plugin::Type::Instrument,
 	new PluginPixmapLoader("logo"),
 	nullptr,
@@ -58,7 +60,7 @@ DrumRackInstrument::DrumRackInstrument(InstrumentTrack* instrumentTrack)
 	: Instrument(instrumentTrack, &drumrack_plugin_descriptor, nullptr,
 		Flag::IsSingleStreamed | Flag::IsNotBendable)
 	, m_masterGainModel(0.0f, -24.0f, 12.0f, 0.1f, this, tr("Master Gain"))
-	, m_baseNoteModel(36, 0, 112, this, tr("Base MIDI Note"))
+	, m_baseNoteModel(36, 0, 127, this, tr("Base MIDI Note"))
 	, m_selectedPadModel(0, 0, kNumPads - 1, this, tr("Selected Pad"))
 	, m_auxBuffer(Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : 256, 2)
 	, m_auxScratch(Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : 256)
@@ -67,7 +69,9 @@ DrumRackInstrument::DrumRackInstrument(InstrumentTrack* instrumentTrack)
 	for (int i = 0; i < kNumPads; ++i)
 	{
 		auto& p = m_pads[static_cast<size_t>(i)];
-		const QString prefix = tr("Pad %1 ").arg(i + 1);
+		const int bank = i / kPadsPerBank;
+		const int slot = (i % kPadsPerBank) + 1;
+		const QString prefix = QStringLiteral("%1%2 ").arg(bankName(bank)).arg(slot);
 		p.volume = std::make_unique<FloatModel>(0.0f, -48.0f, 12.0f, 0.1f, this, prefix + tr("Volume"));
 		p.pan = std::make_unique<FloatModel>(0.0f, -1.0f, 1.0f, 0.01f, this, prefix + tr("Pan"));
 		p.pitch = std::make_unique<FloatModel>(0.0f, -24.0f, 24.0f, 0.1f, this, prefix + tr("Pitch"));
@@ -77,19 +81,24 @@ DrumRackInstrument::DrumRackInstrument(InstrumentTrack* instrumentTrack)
 		p.mixerChannel = std::make_unique<IntModel>(0, 0, maxMixCh, this, prefix + tr("FX Channel"));
 		p.mute = std::make_unique<BoolModel>(false, this, prefix + tr("Mute"));
 		p.label = defaultPadName(i);
+		p.mnemonic = defaultPadMnemonic(i);
 	}
 
-	// Default GM hi-hat choke group (Closed Hat = 6, Pedal Hat = 8, Open Hat = 10)
+	// Default GM hi-hat choke group (Bank A: Closed Hat = 6, Pedal Hat = 8, Open Hat = 10)
 	m_pads[6].chokeGroup->setValue(1);
 	m_pads[8].chokeGroup->setValue(1);
 	m_pads[10].chokeGroup->setValue(1);
 
-	// Load starter kit 0 on fresh instrument creation (skip if loading an existing project)
+	connect(&m_baseNoteModel, &Model::dataChanged, this, [this]() {
+		notifyLiveCodeTracksChanged();
+	});
+
+	// Load curated default banks (A-D) on fresh instrument creation (skip when loading a project)
 	const bool loadingProject = Engine::getSong() && Engine::getSong()->isLoadingProject();
 	const bool previewMode = instrumentTrack && instrumentTrack->isPreviewMode();
 	if (!loadingProject && !previewMode)
 	{
-		loadStarterKit(0);
+		loadDefaultBanks();
 	}
 
 	if (instrumentTrack && Engine::audioEngine())
@@ -109,16 +118,279 @@ DrumRackInstrument::~DrumRackInstrument()
 	}
 }
 
+QString DrumRackInstrument::bankName(int bankIndex)
+{
+	if (bankIndex < 0 || bankIndex >= kNumBanks) { return QStringLiteral("A"); }
+	return QString(QChar('A' + bankIndex));
+}
+
 QString DrumRackInstrument::defaultPadName(int padIndex)
 {
-	static constexpr const char* kNames[kNumPads] = {
+	static constexpr const char* kBankANames[kPadsPerBank] = {
 		"Kick", "Rim", "Snare", "Clap",
 		"Snare 2", "Low Tom", "Closed HH", "Mid Tom",
 		"Pedal HH", "High Tom", "Open HH", "Perc",
 		"Crash", "Shaker", "Ride", "FX"
 	};
 	if (padIndex < 0 || padIndex >= kNumPads) { return QStringLiteral("Pad"); }
-	return QString::fromLatin1(kNames[padIndex]);
+	if (padIndex < kPadsPerBank)
+	{
+		return QString::fromLatin1(kBankANames[padIndex]);
+	}
+	const int bank = padIndex / kPadsPerBank;
+	const int slot = (padIndex % kPadsPerBank) + 1;
+	return QStringLiteral("%1%2").arg(bankName(bank)).arg(slot);
+}
+
+QString DrumRackInstrument::defaultPadMnemonic(int padIndex)
+{
+	static constexpr const char* kBankAMnemonics[kPadsPerBank] = {
+		"bd", "rs", "sd", "cp",
+		"sd2", "lt", "hh", "mt",
+		"ph", "ht", "oh", "cl",
+		"cr", "sh", "rd", "fx"
+	};
+	static constexpr const char* kBankBMnemonics[kPadsPerBank] = {
+		"bghi", "bglo", "bgmd", "bgmu",
+		"clav", "gaml", "guir", "mara",
+		"oclp", "shk1", "shk2", "taik",
+		"tmbh", "tmbs", "thmb", "tri"
+	};
+	static constexpr const char* kBankCMnemonics[kPadsPerBank] = {
+		"cpbg", "cpbr", "cpel", "cpcl",
+		"cply", "cpfl", "cpsh", "bell",
+		"brim", "cbel", "hcbl", "timb",
+		"wood", "knok", "dtom", "atom"
+	};
+	static constexpr const char* kBankDMnemonics[kPadsPerBank] = {
+		"swp", "boom", "scr", "wrp1",
+		"wrp2", "chme", "strt", "stop",
+		"chrm", "lasr", "bubl", "glas",
+		"gun", "rev", "sonr", "thnd"
+	};
+
+	if (padIndex < 0 || padIndex >= kNumPads) { return QStringLiteral("p0"); }
+	const int bank = padIndex / kPadsPerBank;
+	const int slot = padIndex % kPadsPerBank;
+	switch (bank)
+	{
+		case 0: return QString::fromLatin1(kBankAMnemonics[slot]);
+		case 1: return QString::fromLatin1(kBankBMnemonics[slot]);
+		case 2: return QString::fromLatin1(kBankCMnemonics[slot]);
+		case 3: return QString::fromLatin1(kBankDMnemonics[slot]);
+		default:
+			return QStringLiteral("%1%2").arg(QChar('a' + bank)).arg(slot + 1);
+	}
+}
+
+bool DrumRackInstrument::isReservedMnemonic(const QString& lowerToken)
+{
+	if (lowerToken.size() < 2)
+	{
+		return true;
+	}
+
+	// Reserved parser / live-code keywords
+	if (lowerToken == QLatin1String("rest")
+		|| lowerToken == QLatin1String("nil")
+		|| lowerToken == QLatin1String("null")
+		|| lowerToken == QLatin1String("none")
+		|| lowerToken == QLatin1String("off"))
+	{
+		return true;
+	}
+
+	// Accidental pitch literals (e.g. bb, bb3, eb4, cs3, fs4)
+	const QChar c0 = lowerToken[0];
+	if (c0 >= QLatin1Char('a') && c0 <= QLatin1Char('g'))
+	{
+		const QChar c1 = lowerToken[1];
+		if (c1 == QLatin1Char('b') || c1 == QLatin1Char('s'))
+		{
+			if (lowerToken.size() == 2)
+			{
+				return true;
+			}
+			if (lowerToken.size() == 3 && lowerToken[2].isDigit())
+			{
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+QString DrumRackInstrument::validatePadMnemonic(int padIndex, const QString& rawMnemonic) const
+{
+	if (padIndex < 0 || padIndex >= kNumPads)
+	{
+		return tr("Invalid pad index");
+	}
+
+	const QString low = rawMnemonic.trimmed().toLower();
+	if (low.isEmpty())
+	{
+		return tr("Mnemonic cannot be empty");
+	}
+	if (low.size() < 2 || low.size() > 12)
+	{
+		return tr("Use 2-12 characters (a-z, 0-9, _)");
+	}
+	if (low[0] < QLatin1Char('a') || low[0] > QLatin1Char('z'))
+	{
+		return tr("Must start with a letter (a-z)");
+	}
+	for (const QChar ch : low)
+	{
+		const bool isAlpha = (ch >= QLatin1Char('a') && ch <= QLatin1Char('z'));
+		const bool isDigit = (ch >= QLatin1Char('0') && ch <= QLatin1Char('9'));
+		if (!isAlpha && !isDigit && ch != QLatin1Char('_'))
+		{
+			return tr("Only lowercase letters, digits, and '_' allowed");
+		}
+	}
+
+	if (isReservedMnemonic(low))
+	{
+		return tr("'%1' is a reserved token").arg(low);
+	}
+
+	for (int i = 0; i < kNumPads; ++i)
+	{
+		if (i == padIndex) { continue; }
+		if (m_pads[static_cast<size_t>(i)].mnemonic.compare(low, Qt::CaseInsensitive) == 0)
+		{
+			const int otherBank = i / kPadsPerBank;
+			const int otherSlot = (i % kPadsPerBank) + 1;
+			return tr("Duplicate: already used by %1%2").arg(bankName(otherBank)).arg(otherSlot);
+		}
+	}
+
+	return QString();
+}
+
+QString DrumRackInstrument::padMnemonic(int padIndex) const
+{
+	if (padIndex < 0 || padIndex >= kNumPads) { return QString(); }
+	return m_pads[static_cast<size_t>(padIndex)].mnemonic;
+}
+
+bool DrumRackInstrument::setPadMnemonic(int padIndex, const QString& rawMnemonic, QString* outError)
+{
+	const QString err = validatePadMnemonic(padIndex, rawMnemonic);
+	if (!err.isEmpty())
+	{
+		if (outError) { *outError = err; }
+		return false;
+	}
+
+	const QString low = rawMnemonic.trimmed().toLower();
+	auto& p = m_pads[static_cast<size_t>(padIndex)];
+	if (p.mnemonic == low)
+	{
+		return true;
+	}
+
+	p.mnemonic = low;
+	emit padMnemonicChanged(padIndex);
+	notifyLiveCodeTracksChanged();
+	return true;
+}
+
+bool DrumRackInstrument::setPadMnemonicInvokable(int padIndex, const QString& rawMnemonic)
+{
+	return setPadMnemonic(padIndex, rawMnemonic, nullptr);
+}
+
+int DrumRackInstrument::midiNoteForPad(int padIndex) const
+{
+	const int base = m_baseNoteModel.value();
+	const int idx = std::clamp(padIndex, 0, kNumPads - 1);
+	return ((base + idx) % 128 + 128) % 128;
+}
+
+int DrumRackInstrument::padIndexForMidiNote(int midiNote) const
+{
+	const int base = m_baseNoteModel.value();
+	return ((midiNote - base) % 128 + 128) % 128;
+}
+
+QHash<QString, int> DrumRackInstrument::customLiveCodeMnemonics() const
+{
+	QHash<QString, int> map;
+	map.reserve(kNumPads);
+	for (int i = 0; i < kNumPads; ++i)
+	{
+		const QString& mnem = m_pads[static_cast<size_t>(i)].mnemonic;
+		if (!mnem.isEmpty())
+		{
+			map.insert(mnem.toLower(), midiNoteForPad(i));
+		}
+	}
+	return map;
+}
+
+void DrumRackInstrument::notifyLiveCodeTracksChanged()
+{
+	auto* track = instrumentTrack();
+	if (!track) { return; }
+
+	if (auto* chain = track->midiFxChain())
+	{
+		chain->recompilePatterns();
+	}
+
+	for (auto* clip : track->getClips())
+	{
+		if (auto* mc = dynamic_cast<MidiClip*>(clip))
+		{
+			if (mc->isCodeMode())
+			{
+				mc->setCodeConfig(mc->codeConfig(), false);
+			}
+		}
+	}
+}
+
+bool DrumRackInstrument::isBankPopulated(int bankIndex) const
+{
+	return populatedPadCountInBank(bankIndex) > 0;
+}
+
+int DrumRackInstrument::populatedPadCountInBank(int bankIndex) const
+{
+	if (bankIndex < 0 || bankIndex >= kNumBanks) { return 0; }
+	const int start = bankIndex * kPadsPerBank;
+	int count = 0;
+	for (int i = 0; i < kPadsPerBank; ++i)
+	{
+		if (m_pads[static_cast<size_t>(start + i)].buffer.load(std::memory_order_acquire) != nullptr)
+		{
+			++count;
+		}
+	}
+	return count;
+}
+
+QStringList DrumRackInstrument::bankLibraryNames()
+{
+	return {
+		tr("Electronic (Core)"),
+		tr("Acoustic (Core)"),
+		tr("Hip-Hop / Lo-Fi (Core)"),
+		tr("Latin Percussion"),
+		tr("Perc & Claps"),
+		tr("FX, Sweeps & Hits"),
+		tr("TR-808"),
+		tr("TR-909"),
+		tr("LinnDrum"),
+		tr("CR-78"),
+		tr("CR-8000"),
+		tr("R&B"),
+		tr("Electro"),
+		tr("Clear Bank")
+	};
 }
 
 QString DrumRackInstrument::midiNoteName(int midiNote)
@@ -132,9 +404,11 @@ QString DrumRackInstrument::midiNoteName(int midiNote)
 	return QStringLiteral("%1%2").arg(QLatin1String(kNoteNames[note])).arg(octave);
 }
 
-QString DrumRackInstrument::resolveFactoryDrumSample(const QString& filename)
+QString DrumRackInstrument::resolveFactorySample(const QString& relPath)
 {
-	const QString prefixed = QStringLiteral("factorysample:drums/") + filename;
+	if (relPath.isEmpty()) { return QString(); }
+
+	const QString prefixed = QStringLiteral("factorysample:") + relPath;
 	const QString absFromConfig = PathUtil::toAbsolute(prefixed);
 	if (QFileInfo::exists(absFromConfig))
 	{
@@ -143,9 +417,9 @@ QString DrumRackInstrument::resolveFactoryDrumSample(const QString& filename)
 
 	// Fallback for uninstalled build/test environments (check relative to source/working dirs)
 	const QStringList candidates = {
-		QDir::currentPath() + QStringLiteral("/data/samples/drums/") + filename,
-		QDir::currentPath() + QStringLiteral("/../data/samples/drums/") + filename,
-		QDir::currentPath() + QStringLiteral("/../../data/samples/drums/") + filename,
+		QDir::currentPath() + QStringLiteral("/data/samples/") + relPath,
+		QDir::currentPath() + QStringLiteral("/../data/samples/") + relPath,
+		QDir::currentPath() + QStringLiteral("/../../data/samples/") + relPath,
 	};
 	for (const auto& candidate : candidates)
 	{
@@ -218,51 +492,201 @@ void DrumRackInstrument::clearPad(int padIndex)
 	setPadSampleBuffer(padIndex, nullptr, defaultPadName(padIndex), QString());
 }
 
-bool DrumRackInstrument::loadStarterKit(int kitIndex)
+bool DrumRackInstrument::loadBankLibrary(int bankIndex, int libraryId)
 {
-	static constexpr const char* kKits[3][kNumPads] = {
-		// 0: Electronic
+	if (bankIndex < 0 || bankIndex >= kNumBanks) { return false; }
+
+	const int basePad = bankIndex * kPadsPerBank;
+
+	// Library ID 13 = Clear Bank
+	if (libraryId == 13)
+	{
+		for (int i = 0; i < kPadsPerBank; ++i)
 		{
-			"kick01.ogg", "rim01.ogg", "snare04.ogg", "clap01.ogg",
-			"snare01.ogg", "tom_low01.ogg", "hihat_closed01.ogg", "tom_mid01.ogg",
-			"hihat_foot_pedal01.ogg", "tom_hi01.ogg", "hihat_opened01.ogg", "clav01.ogg",
-			"crash01.ogg", "shaker01.ogg", "ride01.ogg", "zap01.ogg"
+			clearPad(basePad + i);
+		}
+		emit kitChanged();
+		return true;
+	}
+
+	static constexpr const char* kLibraries[13][kPadsPerBank] = {
+		// 0: Electronic (Core)
+		{
+			"drums/kick01.ogg", "drums/rim01.ogg", "drums/snare04.ogg", "drums/clap01.ogg",
+			"drums/snare01.ogg", "drums/tom_low01.ogg", "drums/hihat_closed01.ogg", "drums/tom_mid01.ogg",
+			"drums/hihat_foot_pedal01.ogg", "drums/tom_hi01.ogg", "drums/hihat_opened01.ogg", "drums/clav01.ogg",
+			"drums/crash01.ogg", "drums/shaker01.ogg", "drums/ride01.ogg", "drums/zap01.ogg"
 		},
-		// 1: Acoustic
+		// 1: Acoustic (Core)
 		{
-			"bassdrum_acoustic01.ogg", "sidestick01.ogg", "snare07.ogg", "clap02.ogg",
-			"snare_rim01.ogg", "tom05.ogg", "hihat_closed02.ogg", "tom02.ogg",
-			"hihat_foot_pedal01.ogg", "tom03.ogg", "hihat_opened02.ogg", "wood01.ogg",
-			"crash02.ogg", "shaker02.ogg", "ride01.ogg", "tom04.ogg"
+			"drums/bassdrum_acoustic01.ogg", "drums/sidestick01.ogg", "drums/snare07.ogg", "drums/clap02.ogg",
+			"drums/snare_rim01.ogg", "drums/tom05.ogg", "drums/hihat_closed02.ogg", "drums/tom02.ogg",
+			"drums/hihat_foot_pedal01.ogg", "drums/tom03.ogg", "drums/hihat_opened02.ogg", "drums/wood01.ogg",
+			"drums/crash02.ogg", "drums/shaker02.ogg", "drums/ride01.ogg", "drums/tom04.ogg"
 		},
-		// 2: Hip-Hop / Lo-Fi
+		// 2: Hip-Hop / Lo-Fi (Core)
 		{
-			"kick_hiphop01.ogg", "nasty_rim01.ogg", "snare_hiphop01.ogg", "clap04.ogg",
-			"snare_muffled01.ogg", "kick_soft01.ogg", "hihat_closed04.ogg", "tom05.ogg",
-			"hihat_closed05.ogg", "snare_short01.ogg", "hihat_opened03.ogg", "clav02.ogg",
-			"crash01.ogg", "shaker03.ogg", "ride01.ogg", "wood01.ogg"
+			"drums/kick_hiphop01.ogg", "drums/nasty_rim01.ogg", "drums/snare_hiphop01.ogg", "drums/clap04.ogg",
+			"drums/snare_muffled01.ogg", "drums/kick_soft01.ogg", "drums/hihat_closed04.ogg", "drums/tom05.ogg",
+			"drums/hihat_closed05.ogg", "drums/snare_short01.ogg", "drums/hihat_opened03.ogg", "drums/clav02.ogg",
+			"drums/crash01.ogg", "drums/shaker03.ogg", "drums/ride01.ogg", "drums/wood01.ogg"
+		},
+		// 3: Latin Percussion (all 16 bundled)
+		{
+			"drumsynth/latin/Bongo_h.ds", "drumsynth/latin/bongo_l.ds",
+			"drumsynth/latin/Bongo_m2.ds", "drumsynth/latin/Bongo_mu.ds",
+			"drumsynth/latin/Clave_we.ds", "drumsynth/latin/Gamelan.ds",
+			"drumsynth/latin/guiro.ds", "drumsynth/latin/Maracas.ds",
+			"drumsynth/latin/one_clap.ds", "drumsynth/latin/Shaker_1.ds",
+			"drumsynth/latin/Shaker_2.ds", "drumsynth/latin/taiko.ds",
+			"drumsynth/latin/Tamb_hit.ds", "drumsynth/latin/Tamb_shk.ds",
+			"drumsynth/latin/ThumbPno.ds", "drumsynth/latin/Triangle.ds"
+		},
+		// 4: Curated Perc & Claps (16)
+		{
+			"drumsynth/misc_claps/big_beat_clap.ds", "drumsynth/misc_claps/bright_clap.ds",
+			"drumsynth/misc_claps/electro_clap.ds", "drumsynth/misc_claps/classic_clap.ds",
+			"drumsynth/misc_claps/clap_layer.ds", "drumsynth/misc_claps/filter_clappy.ds",
+			"drumsynth/misc_claps/shutter_clap.ds", "drumsynth/misc_perc/bell.ds",
+			"drumsynth/misc_perc/bell_rim.ds", "drumsynth/misc_perc/deep_cowbell.ds",
+			"drumsynth/misc_perc/hammond_cowbell.ds", "drumsynth/misc_perc/funkay_timbale.ds",
+			"drumsynth/misc_perc/hollow_wood.ds", "drumsynth/misc_perc/door_knock.ds",
+			"drumsynth/misc_perc/dist_tom.ds", "drumsynth/misc_perc/ambient_tom.ds"
+		},
+		// 5: Curated FX, Sweeps & Hits (16)
+		{
+			"effects/filter_sweep01.ogg", "effects/explode01.ogg",
+			"effects/scratch01.ogg", "effects/warp01.ogg",
+			"effects/warp02.ogg", "effects/wind_chimes01.ogg",
+			"effects/start01.ogg", "effects/stop01.ogg",
+			"effects/chroma_sound_effect01.ogg", "drumsynth/effects/Laser.ds",
+			"drumsynth/effects/Bubble.ds", "drumsynth/effects/Glass.ds",
+			"drumsynth/effects/Gunshot.ds", "drumsynth/effects/Reverse.ds",
+			"drumsynth/effects/Sonar.ds", "drumsynth/effects/thunder.ds"
+		},
+		// 6: TR-808 (15)
+		{
+			"drumsynth/tr808/Kick.ds", "drumsynth/tr808/Rimshot.ds",
+			"drumsynth/tr808/Snare.ds", "drumsynth/tr808/Handclap.ds",
+			"drumsynth/tr808/Snr_snap.ds", "drumsynth/tr808/Tom_lo.ds",
+			"drumsynth/tr808/Hat_c.ds", "drumsynth/tr808/Tom_mid.ds",
+			"drumsynth/tr808/Kickhard.ds", "drumsynth/tr808/Tom_hi.ds",
+			"drumsynth/tr808/Hat_o.ds", "drumsynth/tr808/Clave.ds",
+			"drumsynth/tr808/Kicklong.ds", "drumsynth/tr808/Cowbell.ds",
+			"drumsynth/tr808/Ride.ds", nullptr
+		},
+		// 7: TR-909 (13)
+		{
+			"drumsynth/tr909/Kick.ds", "drumsynth/tr909/Kick_1.ds",
+			"drumsynth/tr909/Snare.ds", "drumsynth/tr909/Clap.ds",
+			"drumsynth/tr909/Snare2.ds", "drumsynth/tr909/Kick_2.ds",
+			"drumsynth/tr909/Hat-c.ds", "drumsynth/tr909/Kick_3.ds",
+			"drumsynth/tr909/Hat-c2.ds", "drumsynth/tr909/TR909_Kick.ds",
+			"drumsynth/tr909/Hat-o.ds", "drumsynth/tr909/TR909_Clap.ds",
+			"drumsynth/tr909/Hat-o2.ds", nullptr,
+			nullptr, nullptr
+		},
+		// 8: LinnDrum (16)
+		{
+			"drumsynth/linn/linn_kik.ds", "drumsynth/linn/linn_stk.ds",
+			"drumsynth/linn/linn_snr.ds", "drumsynth/linn/linn_clp.ds",
+			"drumsynth/linn/linn_cab.ds", "drumsynth/linn/linn_tom1.ds",
+			"drumsynth/linn/linn_tamb.ds", "drumsynth/linn/linn_tom2.ds",
+			"drumsynth/linn/linn_cga1.ds", "drumsynth/linn/linn_tom3.ds",
+			"drumsynth/linn/linn_cga2.ds", "drumsynth/linn/linn_cow.ds",
+			"drumsynth/linn/linn_tom4.ds", "drumsynth/linn/linn_cga3.ds",
+			"drumsynth/linn/linn_tom5.ds", "drumsynth/linn/linn_cgam.ds"
+		},
+		// 9: CR-78 (11)
+		{
+			"drumsynth/cr78/Kick.ds", "drumsynth/cr78/Rim.ds",
+			"drumsynth/cr78/Snare.ds", "drumsynth/cr78/Clave.ds",
+			"drumsynth/cr78/Bongo_l.ds", "drumsynth/cr78/Conga.ds",
+			"drumsynth/cr78/Hihat.ds", "drumsynth/cr78/Bongo_h.ds",
+			"drumsynth/cr78/Maracas.ds", "drumsynth/cr78/Tamb.ds",
+			"drumsynth/cr78/Cymbal.ds", nullptr,
+			nullptr, nullptr, nullptr, nullptr
+		},
+		// 10: CR-8000 (11)
+		{
+			"drumsynth/cr8000/Kick.ds", "drumsynth/cr8000/Rim.ds",
+			"drumsynth/cr8000/Snare.ds", "drumsynth/cr8000/Clap.ds",
+			"drumsynth/cr8000/Clave.ds", "drumsynth/cr8000/Conga_l.ds",
+			"drumsynth/cr8000/Hat_c.ds", "drumsynth/cr8000/Conga_m.ds",
+			"drumsynth/cr8000/Cowbell.ds", nullptr,
+			"drumsynth/cr8000/Hat_o.ds", nullptr,
+			"drumsynth/cr8000/Cymbal.ds", nullptr,
+			nullptr, nullptr
+		},
+		// 11: R&B (15)
+		{
+			"drumsynth/r_n_b/k_hard.ds", "drumsynth/r_n_b/old_kik.ds",
+			"drumsynth/r_n_b/popsnare.ds", "drumsynth/r_n_b/popclap.ds",
+			"drumsynth/r_n_b/S_hollow.ds", "drumsynth/r_n_b/k_soft.ds",
+			"drumsynth/r_n_b/hat.ds", "drumsynth/r_n_b/k_muffle.ds",
+			"drumsynth/r_n_b/hat_rattle.ds", "drumsynth/r_n_b/s_pitch.ds",
+			"drumsynth/r_n_b/Hat_O.ds", "drumsynth/r_n_b/clapfilt.ds",
+			"drumsynth/r_n_b/snare&hat.ds", "drumsynth/r_n_b/s_spit.ds",
+			"drumsynth/r_n_b/x_backwd.ds", nullptr
+		},
+		// 12: Electro (14)
+		{
+			"drumsynth/electro/Boom.ds", "drumsynth/electro/K_8bit.ds",
+			"drumsynth/electro/S_Linn.ds", "drumsynth/electro/S_8bit.ds",
+			"drumsynth/electro/S_reverb.ds", "drumsynth/electro/K_Linn.ds",
+			"drumsynth/electro/H_closed.ds", "drumsynth/electro/K_reverb.ds",
+			"drumsynth/electro/s_eq.ds", "drumsynth/electro/Syntom_1.ds",
+			"drumsynth/electro/H_open.ds", "drumsynth/electro/Syntom_2.ds",
+			"drumsynth/electro/Hi-q.ds", "drumsynth/electro/Hi-q_2.ds",
+			nullptr, nullptr
 		}
 	};
 
-	const int clampedKit = std::clamp(kitIndex, 0, 2);
+	const int clampedLib = std::clamp(libraryId, 0, 12);
 	int loadedCount = 0;
 
-	for (int i = 0; i < kNumPads; ++i)
+	for (int i = 0; i < kPadsPerBank; ++i)
 	{
-		const QString resolved = resolveFactoryDrumSample(QLatin1String(kKits[clampedKit][i]));
-		if (!resolved.isEmpty() && loadSampleToPad(i, resolved))
+		const char* rel = kLibraries[clampedLib][i];
+		if (!rel)
+		{
+			clearPad(basePad + i);
+			continue;
+		}
+		const QString resolved = resolveFactorySample(QLatin1String(rel));
+		if (!resolved.isEmpty() && loadSampleToPad(basePad + i, resolved))
 		{
 			++loadedCount;
 		}
+		else
+		{
+			clearPad(basePad + i);
+		}
 	}
 
-	// Ensure hi-hat choke group is active on standard GM hat pads
-	m_pads[6].chokeGroup->setValue(1);
-	m_pads[8].chokeGroup->setValue(1);
-	m_pads[10].chokeGroup->setValue(1);
+	if (bankIndex == 0 && clampedLib <= 2)
+	{
+		// Ensure hi-hat choke group is active on standard GM hat pads in Bank A
+		m_pads[6].chokeGroup->setValue(1);
+		m_pads[8].chokeGroup->setValue(1);
+		m_pads[10].chokeGroup->setValue(1);
+	}
 
 	emit kitChanged();
 	return loadedCount > 0;
+}
+
+bool DrumRackInstrument::loadStarterKit(int kitIndex)
+{
+	return loadBankLibrary(0, std::clamp(kitIndex, 0, 2));
+}
+
+void DrumRackInstrument::loadDefaultBanks()
+{
+	loadBankLibrary(0, 0); // Bank A: Electronic Core
+	loadBankLibrary(1, 3); // Bank B: Latin Percussion
+	loadBankLibrary(2, 4); // Bank C: Perc & Claps
+	loadBankLibrary(3, 5); // Bank D: FX, Sweeps & Hits
 }
 
 void DrumRackInstrument::enqueueTrigger(const TriggerEvent& ev)
@@ -332,8 +756,7 @@ void DrumRackInstrument::playNote(NotePlayHandle* n, SampleFrame* /*workingBuffe
 	}
 	n->m_pluginData = this;
 
-	const int baseNote = m_baseNoteModel.value();
-	const int padIndex = n->key() - baseNote;
+	const int padIndex = padIndexForMidiNote(n->key());
 	if (padIndex < 0 || padIndex >= kNumPads)
 	{
 		return;
@@ -443,10 +866,29 @@ void DrumRackInstrument::saveSettings(QDomDocument& doc, QDomElement& element)
 	for (int i = 0; i < kNumPads; ++i)
 	{
 		const auto& p = m_pads[static_cast<size_t>(i)];
+		const bool hasSample = !p.samplePath.isEmpty();
+		const bool nonDefaultMnemonic = (p.mnemonic != defaultPadMnemonic(i));
+		const bool nonDefaultLabel = (p.label != defaultPadName(i));
+		const bool nonDefaultParams =
+			std::abs(p.volume->value()) > 1e-4f
+			|| std::abs(p.pan->value()) > 1e-4f
+			|| std::abs(p.pitch->value()) > 1e-4f
+			|| std::abs(p.decay->value() - 5000.0f) > 1e-2f
+			|| p.chokeGroup->value() != 0
+			|| p.mixerChannel->value() != 0
+			|| p.mute->value();
+
+		// Always serialize Bank A (0..15) for compatibility, plus any populated/customized pad in Banks B..H
+		if (i >= kPadsPerBank && !hasSample && !nonDefaultMnemonic && !nonDefaultLabel && !nonDefaultParams)
+		{
+			continue;
+		}
+
 		QDomElement padEl = doc.createElement(QStringLiteral("pad"));
 		padEl.setAttribute(QStringLiteral("index"), i);
 		padEl.setAttribute(QStringLiteral("src"), p.samplePath);
 		padEl.setAttribute(QStringLiteral("label"), p.label);
+		padEl.setAttribute(QStringLiteral("mnemonic"), p.mnemonic);
 		p.volume->saveSettings(doc, padEl, "vol");
 		p.pan->saveSettings(doc, padEl, "pan");
 		p.pitch->saveSettings(doc, padEl, "pitch");
@@ -467,9 +909,29 @@ void DrumRackInstrument::loadSettings(const QDomElement& element)
 	QDomElement padEl = element.firstChildElement(QStringLiteral("pad"));
 	if (padEl.isNull())
 	{
-		loadStarterKit(0);
+		loadDefaultBanks();
+		notifyLiveCodeTracksChanged();
 		return;
 	}
+
+	// Reset all 128 pads to clean defaults before restoring XML so legacy 16-pad projects
+	// or sparse 128-pad projects don't inherit constructor-loaded samples on unlisted pads.
+	for (int i = 0; i < kNumPads; ++i)
+	{
+		auto& p = m_pads[static_cast<size_t>(i)];
+		p.volume->setValue(0.0f);
+		p.pan->setValue(0.0f);
+		p.pitch->setValue(0.0f);
+		p.decay->setValue(5000.0f);
+		p.chokeGroup->setValue(0);
+		p.mixerChannel->setValue(0);
+		p.mute->setValue(false);
+		p.mnemonic = defaultPadMnemonic(i);
+		clearPad(i);
+	}
+
+	// First pass: restore pad parameters, samples, and collect requested mnemonics
+	std::array<QString, kNumPads> requestedMnemonics;
 	while (!padEl.isNull())
 	{
 		const int idx = padEl.attribute(QStringLiteral("index"), QStringLiteral("-1")).toInt();
@@ -487,6 +949,12 @@ void DrumRackInstrument::loadSettings(const QDomElement& element)
 			}
 			p.mixerChannel->loadSettings(padEl, "mixch");
 			p.mute->loadSettings(padEl, "mute");
+
+			const QString mnem = padEl.attribute(QStringLiteral("mnemonic"));
+			if (!mnem.isEmpty())
+			{
+				requestedMnemonics[static_cast<size_t>(idx)] = mnem;
+			}
 
 			const QString src = padEl.attribute(QStringLiteral("src"));
 			const QString lbl = padEl.attribute(QStringLiteral("label"));
@@ -514,6 +982,31 @@ void DrumRackInstrument::loadSettings(const QDomElement& element)
 		padEl = padEl.nextSiblingElement(QStringLiteral("pad"));
 	}
 
+	// Second pass: apply custom mnemonics (clear targets first so swaps between pads succeed cleanly)
+	for (int i = 0; i < kNumPads; ++i)
+	{
+		if (!requestedMnemonics[static_cast<size_t>(i)].isEmpty())
+		{
+			m_pads[static_cast<size_t>(i)].mnemonic.clear();
+		}
+	}
+	for (int i = 0; i < kNumPads; ++i)
+	{
+		const QString& req = requestedMnemonics[static_cast<size_t>(i)];
+		if (!req.isEmpty())
+		{
+			if (validatePadMnemonic(i, req).isEmpty())
+			{
+				m_pads[static_cast<size_t>(i)].mnemonic = req.trimmed().toLower();
+			}
+			else
+			{
+				m_pads[static_cast<size_t>(i)].mnemonic = defaultPadMnemonic(i);
+			}
+		}
+	}
+
+	notifyLiveCodeTracksChanged();
 	emit kitChanged();
 }
 

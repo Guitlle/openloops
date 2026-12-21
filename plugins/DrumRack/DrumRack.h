@@ -39,6 +39,8 @@ class DrumRackInstrument : public Instrument
 {
 	Q_OBJECT
 public:
+	static constexpr int kPadsPerBank = DrumRackDsp::kPadsPerBank;
+	static constexpr int kNumBanks = DrumRackDsp::kNumBanks;
 	static constexpr int kNumPads = DrumRackDsp::kNumPads;
 
 	struct PadSlot
@@ -52,6 +54,7 @@ public:
 		std::unique_ptr<BoolModel> mute;        // false/true
 		QString samplePath;
 		QString label;
+		QString mnemonic;
 		std::atomic<const SampleBuffer*> buffer{nullptr};
 	};
 
@@ -68,6 +71,7 @@ public:
 
 	QString nodeName() const override;
 	gui::PluginView* instantiateView(QWidget* parent) override;
+	QHash<QString, int> customLiveCodeMnemonics() const override;
 
 	// Pad sample management (call from GUI/main thread)
 	bool loadSampleToPad(int padIndex, const QString& filePath);
@@ -75,6 +79,22 @@ public:
 		const QString& label = QString(), const QString& samplePath = QString());
 	void clearPad(int padIndex);
 	Q_INVOKABLE bool loadStarterKit(int kitIndex);
+	Q_INVOKABLE bool loadBankLibrary(int bankIndex, int libraryId);
+	void loadDefaultBanks();
+
+	// Per-pad Live-Code mnemonic management (strict validation: unique & non-reserved)
+	QString padMnemonic(int padIndex) const;
+	bool setPadMnemonic(int padIndex, const QString& rawMnemonic, QString* outError = nullptr);
+	Q_INVOKABLE bool setPadMnemonicInvokable(int padIndex, const QString& rawMnemonic);
+	Q_INVOKABLE QString validatePadMnemonic(int padIndex, const QString& rawMnemonic) const;
+
+	// Modulo-128 MIDI note mapping across all 8 banks (128 pads)
+	int midiNoteForPad(int padIndex) const;
+	int padIndexForMidiNote(int midiNote) const;
+
+	// Bank status helpers
+	bool isBankPopulated(int bankIndex) const;
+	int populatedPadCountInBank(int bankIndex) const;
 
 	// Thread-safe audition / trigger (safe from GUI or audio thread)
 	void triggerPad(int padIndex, float velocity = 1.0f, float notePan = 0.0f, int delayFrames = 0);
@@ -91,10 +111,15 @@ public:
 	float consumePadActivity(int padIndex) { return m_dsp.consumePadActivity(padIndex); }
 
 	static QString defaultPadName(int padIndex);
+	static QString defaultPadMnemonic(int padIndex);
+	static bool isReservedMnemonic(const QString& lowerToken);
+	static QString bankName(int bankIndex);
+	static QStringList bankLibraryNames();
 	static QString midiNoteName(int midiNote);
 
 signals:
 	void padSampleChanged(int padIndex);
+	void padMnemonicChanged(int padIndex);
 	void kitChanged();
 
 private:
@@ -110,8 +135,9 @@ private:
 	static constexpr size_t kQueueMask = kQueueCapacity - 1;
 
 	void enqueueTrigger(const TriggerEvent& ev);
+	void notifyLiveCodeTracksChanged();
 	DrumRackDsp::PadParams readPadParams(int padIndex) const;
-	static QString resolveFactoryDrumSample(const QString& filename);
+	static QString resolveFactorySample(const QString& relPath);
 
 	std::array<PadSlot, kNumPads> m_pads;
 	FloatModel m_masterGainModel;

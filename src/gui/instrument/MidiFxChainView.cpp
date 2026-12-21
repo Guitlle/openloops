@@ -29,6 +29,7 @@
 #include <QVBoxLayout>
 
 #include "Engine.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
 #include "Note.h"
@@ -804,7 +805,16 @@ QWidget* MidiFxChainView::createDeviceCard(size_t index, const MidiFxDeviceConfi
 
 			auto refreshDiag = [this, index, diagLbl]() {
 				if (!m_chain || index >= m_chain->deviceCount()) { return; }
-				const auto diag = MidiFxChain::validatePatternConfig(m_chain->devices()[index]);
+				QHash<QString, int> customMnemonics;
+				if (auto* trk = qobject_cast<InstrumentTrack*>(m_chain->parent()))
+				{
+					if (auto* inst = trk->instrument())
+					{
+						customMnemonics = inst->customLiveCodeMnemonics();
+					}
+				}
+				const QHash<QString, int>* mnemPtr = customMnemonics.isEmpty() ? nullptr : &customMnemonics;
+				const auto diag = MidiFxChain::validatePatternConfig(m_chain->devices()[index], mnemPtr);
 				if (diag.valid)
 				{
 					diagLbl->setText(QStringLiteral("✓ %1").arg(diag.summary));

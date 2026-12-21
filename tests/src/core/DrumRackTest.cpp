@@ -27,12 +27,18 @@
 #include "Engine.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
+#include "MidiClip.h"
+#include "MidiFx.h"
 #include "Note.h"
 #include "NotePlayHandle.h"
 #include "PluginFactory.h"
 #include "PluginView.h"
 #include "SampleFrame.h"
 #include "Song.h"
+
+#include <QLineEdit>
+#include <QPushButton>
+#include <set>
 
 #include "plugins/DrumRack/DrumRackDsp.h"
 
@@ -266,6 +272,213 @@ private slots:
 		const QPixmap shot = view->grab();
 		QVERIFY(!shot.isNull());
 		QVERIFY(shot.width() >= 500 && shot.height() >= 350);
+
+		song->clearProject();
+	}
+
+	void testEightBanksCuratedDefaultsAndLibraryLoader()
+	{
+		auto* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+
+		auto* inst = track->loadInstrument(QStringLiteral("drumrack"));
+		QVERIFY(inst != nullptr);
+
+		// All 128 pads should have unique mnemonics and unique modulo-128 MIDI notes
+		const QHash<QString, int> mnem = inst->customLiveCodeMnemonics();
+		QCOMPARE(mnem.size(), 128);
+		std::set<int> uniqueNotes;
+		for (auto it = mnem.constBegin(); it != mnem.constEnd(); ++it)
+		{
+			QVERIFY(it.value() >= 0 && it.value() < 128);
+			uniqueNotes.insert(it.value());
+		}
+		QCOMPARE(static_cast<int>(uniqueNotes.size()), 128);
+
+		// Verify default curated mnemonics across Banks A, B, C, D, E, H
+		QCOMPARE(mnem.value(QStringLiteral("bd"), -1), 36);
+		QCOMPARE(mnem.value(QStringLiteral("taik"), -1), 36 + 16 + 11);  // Bank B Pad 12 = 63
+		QCOMPARE(mnem.value(QStringLiteral("cpbg"), -1), 36 + 32);       // Bank C Pad 1 = 68
+		QCOMPARE(mnem.value(QStringLiteral("swp"), -1), 36 + 48);        // Bank D Pad 1 = 84
+		QCOMPARE(mnem.value(QStringLiteral("e1"), -1), 36 + 64);         // Bank E Pad 1 = 100
+		QCOMPARE(mnem.value(QStringLiteral("h16"), -1), (36 + 127) % 128); // Bank H Pad 16 = 35
+
+		auto triggerAndMeasureRms = [&](int midiKey) -> double {
+			Note note(TimePos(48), TimePos(0), midiKey, DefaultVolume, DefaultPanning);
+			auto* nph = NotePlayHandleManager::acquire(track, 0, 1024, note);
+			std::vector<SampleFrame> buf(static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()));
+			double peakRms = 0.0;
+			inst->playNote(nph, buf.data());
+			for (int b = 0; b < 4; ++b)
+			{
+				inst->play(buf.data());
+				peakRms = std::max(peakRms, rmsStereo(buf, 0, static_cast<int>(buf.size())));
+			}
+			inst->deleteNotePluginData(nph);
+			NotePlayHandleManager::release(nph);
+			return peakRms;
+		};
+
+		// Curated Banks A, B, C, D should produce audible sound out of the box
+		QVERIFY2(triggerAndMeasureRms(36) > 0.005, "Bank A (bd) should be loaded by default");
+		QVERIFY2(triggerAndMeasureRms(63) > 0.005, "Bank B (taik) should be loaded by default");
+		QVERIFY2(triggerAndMeasureRms(68) > 0.005, "Bank C (cpbg) should be loaded by default");
+		QVERIFY2(triggerAndMeasureRms(84) > 0.005, "Bank D (swp) should be loaded by default");
+
+		// Wait for voices to settle / drain and verify Bank E (e1 = 100) is empty by default
+		// Use a fresh DrumRack so lingering Bank D sweep tail doesn't affect silence check
+		auto* trackE = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		auto* instE = trackE->loadInstrument(QStringLiteral("drumrack"));
+		QVERIFY(instE != nullptr);
+		auto triggerE = [&](int midiKey) -> double {
+			Note note(TimePos(48), TimePos(0), midiKey, DefaultVolume, DefaultPanning);
+			auto* nph = NotePlayHandleManager::acquire(trackE, 0, 1024, note);
+			std::vector<SampleFrame> buf(static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()));
+			double peakRms = 0.0;
+			instE->playNote(nph, buf.data());
+			for (int b = 0; b < 3; ++b)
+			{
+				instE->play(buf.data());
+				peakRms = std::max(peakRms, rmsStereo(buf, 0, static_cast<int>(buf.size())));
+			}
+			instE->deleteNotePluginData(nph);
+			NotePlayHandleManager::release(nph);
+			return peakRms;
+		};
+
+		QVERIFY2(triggerE(100) < 1e-6, "Bank E Pad 1 should be empty by default");
+
+		// Load TR-808 (libraryId 6) into Bank E (bankIndex 4)
+		bool loadedOk = false;
+		QVERIFY(QMetaObject::invokeMethod(instE, "loadBankLibrary", Qt::DirectConnection,
+			Q_RETURN_ARG(bool, loadedOk), Q_ARG(int, 4), Q_ARG(int, 6)));
+		QVERIFY(loadedOk);
+		QVERIFY2(triggerE(100) > 0.005, "Bank E Pad 1 should play TR-808 Kick after loadBankLibrary");
+
+		// Clear Bank E (libraryId 13)
+		bool clearedOk = false;
+		QVERIFY(QMetaObject::invokeMethod(instE, "loadBankLibrary", Qt::DirectConnection,
+			Q_RETURN_ARG(bool, clearedOk), Q_ARG(int, 4), Q_ARG(int, 13)));
+		QVERIFY(clearedOk);
+		// Drain any prior tail
+		std::vector<SampleFrame> drainBuf(static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()));
+		for (int b = 0; b < 80; ++b) { instE->play(drainBuf.data()); }
+		QVERIFY2(triggerE(100) < 1e-6, "Bank E Pad 1 should be silent after Clear Bank");
+
+		song->clearProject();
+	}
+
+	void testMnemonicsValidationXmlAndLiveCodeIntegration()
+	{
+		auto* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		auto* inst = track->loadInstrument(QStringLiteral("drumrack"));
+		QVERIFY(inst != nullptr);
+
+		auto setMnem = [&](int padIdx, const QString& tok) -> bool {
+			bool ok = false;
+			QMetaObject::invokeMethod(inst, "setPadMnemonicInvokable", Qt::DirectConnection,
+				Q_RETURN_ARG(bool, ok), Q_ARG(int, padIdx), Q_ARG(QString, tok));
+			return ok;
+		};
+		auto validateMnem = [&](int padIdx, const QString& tok) -> QString {
+			QString err;
+			QMetaObject::invokeMethod(inst, "validatePadMnemonic", Qt::DirectConnection,
+				Q_RETURN_ARG(QString, err), Q_ARG(int, padIdx), Q_ARG(QString, tok));
+			return err;
+		};
+
+		// Valid rename on Bank E Pad 1 (pad 64: "e1" -> "sub_boom")
+		QVERIFY(validateMnem(64, QStringLiteral("sub_boom")).isEmpty());
+		QVERIFY(setMnem(64, QStringLiteral("SUB_BOOM"))); // normalized to lowercase
+		const QHash<QString, int> afterRename = inst->customLiveCodeMnemonics();
+		QCOMPARE(afterRename.value(QStringLiteral("sub_boom"), -1), 100);
+		QVERIFY(!afterRename.contains(QStringLiteral("e1")));
+
+		// Duplicate rejection (same bank & cross-bank, case-insensitive)
+		QVERIFY(!validateMnem(65, QStringLiteral("sub_boom")).isEmpty());
+		QVERIFY(!setMnem(65, QStringLiteral("sub_boom")));
+		QVERIFY(!setMnem(65, QStringLiteral("SUB_BOOM")));
+		QVERIFY(!setMnem(65, QStringLiteral("bd")));
+		QVERIFY(!setMnem(65, QStringLiteral("taik")));
+
+		// Reserved & malformed token rejection
+		const QStringList badTokens = {
+			QString(), QStringLiteral("x"), QStringLiteral("r"), QStringLiteral("a"),
+			QStringLiteral("rest"), QStringLiteral("none"), QStringLiteral("off"),
+			QStringLiteral("bb"), QStringLiteral("bb3"), QStringLiteral("eb4"), QStringLiteral("fs2"),
+			QStringLiteral("123"), QStringLiteral("bad-tok"), QStringLiteral("too_long_token_123")
+		};
+		for (const QString& bad : badTokens)
+		{
+			QVERIFY2(!validateMnem(65, bad).isEmpty(), qPrintable(QStringLiteral("Expected rejection for: %1").arg(bad)));
+			QVERIFY2(!setMnem(65, bad), qPrintable(QStringLiteral("Expected setPadMnemonic failure for: %1").arg(bad)));
+		}
+
+		// XML save/load round-trip preserves custom mnemonic
+		QDomDocument doc;
+		QDomElement root = doc.createElement(QStringLiteral("root"));
+		QDomElement saved = inst->saveState(doc, root);
+		auto* track2 = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		auto* inst2 = track2->loadInstrument(QStringLiteral("drumrack"));
+		inst2->restoreState(saved);
+		const QHash<QString, int> restoredMap = inst2->customLiveCodeMnemonics();
+		QCOMPARE(restoredMap.value(QStringLiteral("sub_boom"), -1), 100);
+		QCOMPARE(restoredMap.value(QStringLiteral("taik"), -1), 63);
+		QCOMPARE(restoredMap.value(QStringLiteral("swp"), -1), 84);
+
+		// Live-Code (</>) MidiClip compilation & bake using Bank A, B, D and custom Bank E mnemonics
+		auto* clip = new MidiClip(track2);
+		MidiFxDeviceConfig cfg;
+		cfg.type = MidiFxType::Pattern;
+		cfg.patternNotes = QStringLiteral("bd ~ taik ~ | swp ~ sub_boom ~");
+		cfg.patternRate = 5; // 1 Bar cycle
+		cfg.patternScale = 13; // Chromatic / Drums
+		clip->setCodeMode(true);
+		clip->setCodeConfig(cfg, false);
+		QVERIFY2(clip->codeDiagnostics().valid, qPrintable(clip->codeDiagnostics().error));
+
+		const std::vector<Note> baked = MidiFxChain::bakeStandaloneCodeConfig(
+			cfg, DefaultTicksPerBar, 120.0, 44100.0, &restoredMap);
+		std::set<int> bakedKeys;
+		for (const Note& n : baked)
+		{
+			bakedKeys.insert(n.key());
+		}
+		QVERIFY2(bakedKeys.count(36) > 0, "Expected MIDI 36 (bd) in baked Live-Code pattern");
+		QVERIFY2(bakedKeys.count(63) > 0, "Expected MIDI 63 (taik) in baked Live-Code pattern");
+		QVERIFY2(bakedKeys.count(84) > 0, "Expected MIDI 84 (swp) in baked Live-Code pattern");
+		QVERIFY2(bakedKeys.count(100) > 0, "Expected MIDI 100 (sub_boom) in baked Live-Code pattern");
+
+		// Optional visual verification screenshot capture when env var is set
+		const QString shotDir = qEnvironmentVariable("OPENLOOPS_DRUMRACK_SHOT_DIR");
+		if (!shotDir.isEmpty())
+		{
+			std::unique_ptr<gui::PluginView> view(inst2->createView(nullptr));
+			QVERIFY(view != nullptr);
+			view->resize(view->sizeHint());
+			view->show();
+			QApplication::processEvents();
+			view->grab().save(shotDir + QStringLiteral("/drumrack_8bank_a.png"));
+
+			// Switch to Bank B by clicking button "B·"
+			for (auto* btn : view->findChildren<QPushButton*>())
+			{
+				if (btn->text().startsWith(QLatin1Char('B')) && btn->isCheckable())
+				{
+					btn->click();
+					QApplication::processEvents();
+					break;
+				}
+			}
+			view->grab().save(shotDir + QStringLiteral("/drumrack_8bank_b.png"));
+		}
 
 		song->clearProject();
 	}

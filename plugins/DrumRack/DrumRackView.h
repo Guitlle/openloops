@@ -1,5 +1,5 @@
 /*
- * DrumRackView.h - 4x4 MPC-style pad grid & pad inspector UI for DrumRack
+ * DrumRackView.h - 8-bank paginated 4x4 MPC-style pad grid & pad inspector UI for DrumRack
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -23,6 +23,7 @@
 
 class QComboBox;
 class QLabel;
+class QLineEdit;
 class QMimeData;
 class QPushButton;
 class QSpinBox;
@@ -39,11 +40,18 @@ class DrumPadWidget : public QWidget
 public:
 	DrumPadWidget(int padIndex, QColor accent, QWidget* parent = nullptr);
 
+	void setPadIndex(int padIndex, QColor accent);
 	void setSelected(bool selected);
 	void setActivity(float activity);
-	void setPadInfo(const QString& label, const QString& noteText, bool hasSample, int chokeGroup, bool muted);
+	void setPadInfo(
+		const QString& label,
+		const QString& noteText,
+		const QString& mnemonic,
+		bool hasSample,
+		int chokeGroup,
+		bool muted);
 
-	QSize sizeHint() const override { return QSize(72, 72); }
+	QSize sizeHint() const override { return QSize(74, 74); }
 
 signals:
 	void padTriggered(int padIndex, float velocity);
@@ -72,6 +80,7 @@ private:
 	float m_activity = 0.0f;
 	QString m_label;
 	QString m_noteText;
+	QString m_mnemonic;
 };
 
 class DrumRackView : public InstrumentView
@@ -81,13 +90,14 @@ public:
 	DrumRackView(Instrument* instrument, QWidget* parent);
 	~DrumRackView() override = default;
 
-	QSize sizeHint() const override { return QSize(560, 410); }
+	QSize sizeHint() const override { return QSize(572, 448); }
 	QSize minimumSizeHint() const override { return sizeHint(); }
 
 protected:
 	void modelChanged() override;
 
 private slots:
+	void selectBank(int bankIndex);
 	void selectPad(int padIndex);
 	void onPadTriggered(int padIndex, float velocity);
 	void onLoadSampleClicked();
@@ -95,11 +105,15 @@ private slots:
 	void onClearSampleClicked();
 	void onFileDroppedOnPad(int padIndex, const QString& filePath);
 	void onKitSelected(int kitIndex);
+	void onLoadBankLibraryClicked();
 	void onChokeComboChanged(int index);
 	void onFxChannelChanged(int value);
 	void onBaseNoteChanged(int value);
+	void onMnemonicEdited(const QString& text);
+	void onMnemonicCommit();
 	void onGroovesClicked();
 	void refreshAllPads();
+	void refreshBankButtons();
 	void refreshSinglePad(int padIndex);
 	void refreshInspector();
 	void updateMeters();
@@ -108,8 +122,11 @@ private:
 	DrumRackInstrument* drumModel();
 	const DrumRackInstrument* drumModel() const;
 	static QColor padAccentColor(int padIndex);
+	void clearMnemonicError();
 
-	std::array<DrumPadWidget*, DrumRackInstrument::kNumPads> m_padWidgets{};
+	std::array<DrumPadWidget*, DrumRackInstrument::kPadsPerBank> m_padWidgets{};
+	std::array<QPushButton*, DrumRackInstrument::kNumBanks> m_bankButtons{};
+	QPushButton* m_loadBankBtn = nullptr;
 	QComboBox* m_kitCombo = nullptr;
 	QSpinBox* m_baseNoteSpin = nullptr;
 	Knob* m_masterGainKnob = nullptr;
@@ -120,6 +137,8 @@ private:
 	QPushButton* m_loadBtn = nullptr;
 	QPushButton* m_clearBtn = nullptr;
 	QPushButton* m_auditionBtn = nullptr;
+	QLineEdit* m_mnemonicEdit = nullptr;
+	QLabel* m_mnemonicErrorLabel = nullptr;
 	Knob* m_volKnob = nullptr;
 	Knob* m_panKnob = nullptr;
 	Knob* m_pitchKnob = nullptr;
@@ -129,6 +148,7 @@ private:
 	LedCheckBox* m_muteCheck = nullptr;
 
 	QTimer m_meterTimer;
+	int m_currentBank = 0;
 	int m_selectedPad = 0;
 	bool m_updatingUi = false;
 };
