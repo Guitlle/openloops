@@ -593,6 +593,7 @@ private:
 		sample_rate_t sampleRate = 48000;
 		double bpmAtRecord = 120.0;
 		double recStartMasterBeat = 0.0;
+		size_t frameCount = 0;
 		std::vector<SampleFrame> samples;
 	};
 

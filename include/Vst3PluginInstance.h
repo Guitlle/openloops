@@ -14,6 +14,7 @@
 #ifndef OPENLOOPS_VST3_PLUGIN_INSTANCE_H
 #define OPENLOOPS_VST3_PLUGIN_INSTANCE_H
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -263,12 +264,56 @@ private:
 	std::vector<float*> m_inPtrs;
 	std::vector<float*> m_outPtrs;
 
-	// Pending events/params staged from GUI/MIDI/Audio before process()
-	mutable std::mutex m_queueMutex;
-	std::vector<PendingNoteEvent> m_pendingEvents;
-	std::vector<PendingParamPoint> m_pendingParams;
-	std::vector<PendingNoteEvent> m_rtEventsScratch;
-	std::vector<PendingParamPoint> m_rtParamsScratch;
+	// Lock-free bounded MPSC ring for staging MIDI/param updates from GUI/MIDI/RT into process()
+	template <typename T, size_t Cap>
+	struct LockFreeMpscRing
+	{
+		static_assert((Cap & (Cap - 1)) == 0, "Cap must be power of two");
+		struct Slot
+		{
+			std::atomic<bool> ready{false};
+			T value{};
+		};
+		std::array<Slot, Cap> entries{};
+		std::atomic<uint32_t> writePos{0};
+		std::atomic<uint32_t> readPos{0};
+
+		bool push(const T& v) noexcept
+		{
+			uint32_t w = writePos.load(std::memory_order_relaxed);
+			for (;;)
+			{
+				const uint32_t r = readPos.load(std::memory_order_acquire);
+				if (static_cast<uint32_t>(w - r) >= Cap) { return false; }
+				if (writePos.compare_exchange_weak(w, w + 1u,
+					std::memory_order_acq_rel, std::memory_order_relaxed))
+				{
+					Slot& s = entries[w & (Cap - 1)];
+					s.value = v;
+					s.ready.store(true, std::memory_order_release);
+					return true;
+				}
+			}
+		}
+
+		template <typename Fn>
+		void drain(Fn&& fn) noexcept
+		{
+			uint32_t r = readPos.load(std::memory_order_relaxed);
+			while (true)
+			{
+				Slot& s = entries[r & (Cap - 1)];
+				if (!s.ready.load(std::memory_order_acquire)) { break; }
+				fn(s.value);
+				s.ready.store(false, std::memory_order_release);
+				++r;
+				readPos.store(r, std::memory_order_release);
+			}
+		}
+	};
+
+	LockFreeMpscRing<PendingNoteEvent, 1024> m_eventRing;
+	LockFreeMpscRing<PendingParamPoint, 4096> m_paramRing;
 
 	// Audio-thread output parameter changes queued for main-thread flush
 	std::mutex m_outParamMutex;

@@ -3676,7 +3676,9 @@ void LoopDeckEngine::finalizeAudioRecordingRT(LoopSlot& slot, double bpm, sample
 	commit.sampleRate = sr > 0 ? sr : 48000;
 	commit.bpmAtRecord = bpm;
 	commit.recStartMasterBeat = slot.recStartMasterBeat;
-	commit.samples.assign(slot.recAudioBuf.begin(), slot.recAudioBuf.begin() + static_cast<std::ptrdiff_t>(framesToKeep));
+	commit.frameCount = framesToKeep;
+	// O(1) pointer move off the RT thread — zero allocation / zero memcpy on audio callback
+	commit.samples = std::move(slot.recAudioBuf);
 
 	{
 		std::lock_guard<std::mutex> cLock(m_commitMutex);
@@ -4665,6 +4667,7 @@ void LoopDeckEngine::processPendingMainThreadEvents()
 		retroCommits = std::move(m_pendingRetroCommits);
 		midiControlEvents = std::move(m_pendingMidiControlEvents);
 		m_pendingAudioCommits.clear();
+		m_pendingAudioCommits.reserve(8);
 		m_pendingMidiCommits.clear();
 		m_pendingRetroCommits.clear();
 		m_pendingMidiControlEvents.clear();
@@ -4763,6 +4766,11 @@ void LoopDeckEngine::processPendingMainThreadEvents()
 
 	for (auto& ac : audioCommits)
 	{
+		if (ac.frameCount > 0 && ac.frameCount < ac.samples.size())
+		{
+			ac.samples.resize(ac.frameCount);
+			ac.samples.shrink_to_fit();
+		}
 		if (ac.detectTempo && !ac.samples.empty() && ac.sampleRate > 0)
 		{
 			const double sec = static_cast<double>(ac.samples.size()) / static_cast<double>(ac.sampleRate);

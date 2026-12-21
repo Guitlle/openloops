@@ -1229,10 +1229,6 @@ Vst3PluginInstance::Vst3PluginInstance(
 	}
 
 	setupBuses();
-	m_pendingEvents.reserve(128);
-	m_pendingParams.reserve(128);
-	m_rtEventsScratch.reserve(128);
-	m_rtParamsScratch.reserve(128);
 
 	m_valid = true;
 }
@@ -1435,10 +1431,6 @@ bool Vst3PluginInstance::activate(double sampleRate, uint32_t maxFrames)
 
 	m_sampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
 	m_maxFrames = std::max<uint32_t>(maxFrames, 1024u);
-	m_pendingEvents.reserve(512);
-	m_pendingParams.reserve(512);
-	m_rtEventsScratch.reserve(512);
-	m_rtParamsScratch.reserve(512);
 	m_pendingOutParams.reserve(512);
 
 	ProcessSetup setup{};
@@ -1548,8 +1540,7 @@ bool Vst3PluginInstance::setParamNormalized(ParamID id, double normValue, int32_
 	{
 		m_controller->setParamNormalized(id, clamped);
 	}
-	std::lock_guard<std::mutex> lock(m_queueMutex);
-	m_pendingParams.push_back(PendingParamPoint{id, clamped, std::max<int32_t>(0, sampleOffset)});
+	m_paramRing.push(PendingParamPoint{id, clamped, std::max<int32_t>(0, sampleOffset)});
 	return true;
 }
 
@@ -1566,8 +1557,7 @@ std::string Vst3PluginInstance::formatParamValue(ParamID id, double normValue) c
 
 void Vst3PluginInstance::pushNoteOn(int16_t channel, int16_t pitch, float velocity, int32_t noteId, int32_t sampleOffset)
 {
-	std::lock_guard<std::mutex> lock(m_queueMutex);
-	m_pendingEvents.push_back(PendingNoteEvent{
+	m_eventRing.push(PendingNoteEvent{
 		PendingNoteEvent::Kind::NoteOn,
 		std::max<int32_t>(0, sampleOffset),
 		channel,
@@ -1579,8 +1569,7 @@ void Vst3PluginInstance::pushNoteOn(int16_t channel, int16_t pitch, float veloci
 
 void Vst3PluginInstance::pushNoteOff(int16_t channel, int16_t pitch, float velocity, int32_t noteId, int32_t sampleOffset)
 {
-	std::lock_guard<std::mutex> lock(m_queueMutex);
-	m_pendingEvents.push_back(PendingNoteEvent{
+	m_eventRing.push(PendingNoteEvent{
 		PendingNoteEvent::Kind::NoteOff,
 		std::max<int32_t>(0, sampleOffset),
 		channel,
@@ -1592,8 +1581,7 @@ void Vst3PluginInstance::pushNoteOff(int16_t channel, int16_t pitch, float veloc
 
 void Vst3PluginInstance::pushPolyPressure(int16_t channel, int16_t pitch, float pressure, int32_t noteId, int32_t sampleOffset)
 {
-	std::lock_guard<std::mutex> lock(m_queueMutex);
-	m_pendingEvents.push_back(PendingNoteEvent{
+	m_eventRing.push(PendingNoteEvent{
 		PendingNoteEvent::Kind::PolyPressure,
 		std::max<int32_t>(0, sampleOffset),
 		channel,
@@ -1607,8 +1595,7 @@ void Vst3PluginInstance::pushMidiCc(int16_t channel, int16_t ccNumber, double no
 {
 	ParamID paramId = kNoParamId;
 	if (!lookupMidiMapping(channel, ccNumber, paramId)) { return; }
-	std::lock_guard<std::mutex> lock(m_queueMutex);
-	m_pendingParams.push_back(PendingParamPoint{
+	m_paramRing.push(PendingParamPoint{
 		paramId,
 		std::clamp(normalizedValue, 0.0, 1.0),
 		std::max<int32_t>(0, sampleOffset)
@@ -1682,19 +1669,10 @@ void Vst3PluginInstance::process(
 
 	disableDenormals();
 
-	// Drain staged events & parameter points without blocking the RT audio thread
-	m_rtEventsScratch.clear();
-	m_rtParamsScratch.clear();
-	if (std::unique_lock<std::mutex> lock(m_queueMutex, std::try_to_lock); lock.owns_lock())
-	{
-		m_rtEventsScratch.swap(m_pendingEvents);
-		m_rtParamsScratch.swap(m_pendingParams);
-	}
-
+	// Drain staged events & parameter points lock-free on the RT audio thread
 	m_impl->inEvents.clear();
 	m_impl->outEvents.clear();
-	for (const auto& ev : m_rtEventsScratch)
-	{
+	m_eventRing.drain([&](const PendingNoteEvent& ev) {
 		Event vstEv{};
 		vstEv.busIndex = 0;
 		vstEv.sampleOffset = std::clamp<int32>(ev.sampleOffset, 0, static_cast<int32>(clampedFrames - 1));
@@ -1729,12 +1707,11 @@ void Vst3PluginInstance::process(
 			break;
 		}
 		m_impl->inEvents.addEvent(vstEv);
-	}
+	});
 
 	m_impl->inParamChanges.clear();
 	m_impl->outParamChanges.clear();
-	for (const auto& pt : m_rtParamsScratch)
-	{
+	m_paramRing.drain([&](const PendingParamPoint& pt) {
 		int32 qIdx = 0;
 		if (auto* q = m_impl->inParamChanges.addParameterData(pt.id, qIdx))
 		{
@@ -1742,7 +1719,7 @@ void Vst3PluginInstance::process(
 			const int32 offset = std::clamp<int32>(pt.sampleOffset, 0, static_cast<int32>(clampedFrames - 1));
 			q->addPoint(offset, pt.value, pIdx);
 		}
-	}
+	});
 
 	AudioBusBuffers inBus{};
 	inBus.numChannels = m_numInputChannels;
@@ -1931,10 +1908,7 @@ void Vst3PluginInstance::notifyPerformEdit(ParamID id, double valueNormalized)
 {
 	const double clamped = std::clamp(valueNormalized, 0.0, 1.0);
 	// Forward edit immediately to the audio processor queue so live tweaks are audible
-	{
-		std::lock_guard<std::mutex> lock(m_queueMutex);
-		m_pendingParams.push_back(PendingParamPoint{id, clamped, 0});
-	}
+	m_paramRing.push(PendingParamPoint{id, clamped, 0});
 
 	ParamChangedCallback cb;
 	{
