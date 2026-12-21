@@ -157,6 +157,8 @@ private:
 	QLocalServer m_server;
 	QString m_socketName;
 	QHash<QLocalSocket*, QByteArray> m_buffers;
+	QHash<QLocalSocket*, int> m_clientMacroDepth;
+	QLocalSocket* m_activeClient = nullptr;
 };
 
 } // namespace lmms

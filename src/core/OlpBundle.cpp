@@ -117,6 +117,13 @@ bool rawDeflate(const QByteArray& input, QByteArray& output)
 
 bool rawInflate(const uchar* data, size_t compSize, size_t uncompSize, QByteArray& output)
 {
+	// Guard against corrupt or crafted ZIP central-directory headers declaring huge uncompressed sizes
+	constexpr size_t kMaxEntryBytes = 512ULL * 1024 * 1024;
+	if (uncompSize > kMaxEntryBytes || compSize > kMaxEntryBytes)
+	{
+		return false;
+	}
+
 	z_stream strm{};
 	if (inflateInit2(&strm, -MAX_WBITS) != Z_OK)
 	{

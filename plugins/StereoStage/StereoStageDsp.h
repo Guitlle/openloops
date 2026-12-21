@@ -150,10 +150,15 @@ public:
 		const double sr = (sampleRate > 8000.0 && std::isfinite(sampleRate)) ? sampleRate : 44100.0;
 		const float srf = static_cast<float>(sr);
 
-		// Ordered crossover frequencies with safe guard spacing
-		const double f1 = std::clamp(static_cast<double>(p.xover1Hz), 40.0, 400.0);
-		const double f2 = std::clamp(static_cast<double>(p.xover2Hz), std::max(f1 * 1.35, 300.0), 3800.0);
-		const double f3 = std::clamp(static_cast<double>(p.xover3Hz), std::max(f2 * 1.35, 2000.0), std::min(14000.0, sr * 0.42));
+		// Ordered crossover frequencies with safe guard spacing (valid even at 8 kHz)
+		const double nyqLimit = std::min(14000.0, sr * 0.42);
+		const double f1Max = std::min(400.0, nyqLimit / (1.35 * 1.35));
+		const double f1 = std::clamp(static_cast<double>(p.xover1Hz), 40.0, std::max(40.0, f1Max));
+		const double f2Min = std::max(f1 * 1.35, 300.0);
+		const double f2Max = std::max(f2Min, std::min(3800.0, nyqLimit / 1.35));
+		const double f2 = std::clamp(static_cast<double>(p.xover2Hz), f2Min, f2Max);
+		const double f3Min = std::max(f2 * 1.35, std::min(2000.0, nyqLimit));
+		const double f3 = std::clamp(static_cast<double>(p.xover3Hz), f3Min, std::max(f3Min, nyqLimit));
 		updateCrossoverCoeffs(f1, f2, f3, sr);
 		updateSampleRateCoeffs(sr);
 

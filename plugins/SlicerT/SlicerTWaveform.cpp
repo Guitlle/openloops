@@ -605,12 +605,22 @@ void SlicerTWaveform::mousePressEvent(QMouseEvent* me)
 
 	case Qt::MouseButton::RightButton:
 		updateClosest(me);
-		if (m_slicerTParent->m_slicePoints.size() > 2 && m_closestObject == UIObjects::SlicePoint
-			&& m_closestSlice >= 0 && static_cast<std::size_t>(m_closestSlice) < m_slicerTParent->m_slicePoints.size())
 		{
-			m_slicerTParent->m_slicePoints.erase(m_slicerTParent->m_slicePoints.begin() + m_closestSlice);
-			updateClosest(me);
-			emit viewportChanged();
+			bool erased = false;
+			{
+				std::lock_guard<std::mutex> lock(m_slicerTParent->m_stateMutex);
+				if (m_slicerTParent->m_slicePoints.size() > 2 && m_closestObject == UIObjects::SlicePoint
+					&& m_closestSlice >= 0 && static_cast<std::size_t>(m_closestSlice) < m_slicerTParent->m_slicePoints.size())
+				{
+					m_slicerTParent->m_slicePoints.erase(m_slicerTParent->m_slicePoints.begin() + m_closestSlice);
+					erased = true;
+				}
+			}
+			if (erased)
+			{
+				updateClosest(me);
+				emit viewportChanged();
+			}
 		}
 		return;
 
@@ -634,6 +644,7 @@ void SlicerTWaveform::mouseReleaseEvent(QMouseEvent* me)
 	m_isDragging = false;
 	if (m_closestObject == UIObjects::SlicePoint)
 	{
+		std::lock_guard<std::mutex> lock(m_slicerTParent->m_stateMutex);
 		std::sort(m_slicerTParent->m_slicePoints.begin(), m_slicerTParent->m_slicePoints.end());
 	}
 	updateClosest(me);
@@ -711,12 +722,13 @@ void SlicerTWaveform::mouseMoveEvent(QMouseEvent* me)
 	}
 
 	case UIObjects::SlicePoint:
-		if (m_closestSlice < 0
-			|| static_cast<std::size_t>(m_closestSlice) >= m_slicerTParent->m_slicePoints.size())
 		{
-			break;
-		}
-		{
+			std::lock_guard<std::mutex> lock(m_slicerTParent->m_stateMutex);
+			if (m_closestSlice < 0
+				|| static_cast<std::size_t>(m_closestSlice) >= m_slicerTParent->m_slicePoints.size())
+			{
+				break;
+			}
 			const double slicePos = m_seekerStart + normalizedClickEditor * (m_seekerEnd - m_seekerStart);
 			m_slicerTParent->m_slicePoints[m_closestSlice] = static_cast<float>(std::clamp(slicePos, 0.0, 1.0));
 		}
@@ -749,8 +761,12 @@ void SlicerTWaveform::mouseDoubleClickEvent(QMouseEvent* me)
 	const double normalizedClickEditor = std::clamp(static_cast<double>(pos.x()) / std::max(1, m_editorWidth), 0.0, 1.0);
 	const double slicePosition = m_seekerStart + normalizedClickEditor * (m_seekerEnd - m_seekerStart);
 
-	m_slicerTParent->m_slicePoints.push_back(static_cast<float>(std::clamp(slicePosition, 0.0, 1.0)));
-	std::sort(m_slicerTParent->m_slicePoints.begin(), m_slicerTParent->m_slicePoints.end());
+	{
+		std::lock_guard<std::mutex> lock(m_slicerTParent->m_stateMutex);
+		if (m_slicerTParent->m_slicePoints.size() >= 512) { return; }
+		m_slicerTParent->m_slicePoints.push_back(static_cast<float>(std::clamp(slicePosition, 0.0, 1.0)));
+		std::sort(m_slicerTParent->m_slicePoints.begin(), m_slicerTParent->m_slicePoints.end());
+	}
 
 	drawSeeker();
 	drawEditor();

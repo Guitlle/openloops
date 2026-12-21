@@ -487,6 +487,7 @@ void Vst3ControlBase::loadVst3Settings(const QDomElement& parent)
 
 		if (!compDecoded.isEmpty())
 		{
+			std::lock_guard<std::mutex> lock(m_rtMutex);
 			stateLoaded = m_instance->loadState(
 				std::span<const uint8_t>(
 					reinterpret_cast<const uint8_t*>(compDecoded.constData()),
@@ -687,6 +688,7 @@ bool Vst3ControlBase::loadPreset(const Vst3PresetInfo& preset)
 		if (Vst3PresetFile::read(QString::fromStdString(preset.location), data)
 			&& !data.componentState.empty())
 		{
+			std::lock_guard<std::mutex> lock(m_rtMutex);
 			ok = m_instance->loadState(
 				std::span<const uint8_t>(data.componentState.data(), data.componentState.size()),
 				std::span<const uint8_t>(data.controllerState.data(), data.controllerState.size()));

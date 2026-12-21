@@ -318,6 +318,17 @@ bool ContentManager::installItem(const QString& id)
 	const bool isArchiveDownload = isPackageArchiveName(urlFileName)
 		|| (!item.installFilename.isEmpty() && isPackageArchiveName(item.installFilename));
 
+	auto sanitizeSingleFilename = [](QString raw) -> QString {
+		raw = raw.trimmed();
+		raw.replace(QLatin1Char('\\'), QLatin1Char('/'));
+		raw = QFileInfo(raw).fileName().trimmed();
+		if (raw.isEmpty() || raw == QLatin1String(".") || raw == QLatin1String(".."))
+		{
+			return {};
+		}
+		return raw;
+	};
+
 	QString destPath;
 	QString partPath;
 	QString archiveTempDir;
@@ -329,15 +340,25 @@ bool ContentManager::installItem(const QString& id)
 			emit installFailed(id, QStringLiteral("Failed to create temporary download directory: %1").arg(archiveTempDir));
 			return false;
 		}
-		const QString archiveName = !urlFileName.isEmpty() ? urlFileName : item.installFilename;
+		const QString archiveName = sanitizeSingleFilename(!urlFileName.isEmpty() ? urlFileName : item.installFilename);
+		if (archiveName.isEmpty())
+		{
+			emit installFailed(id, QStringLiteral("Invalid or empty archive filename for item: %1").arg(id));
+			return false;
+		}
 		destPath = archiveTempDir + "/" + archiveName;
 		partPath = destPath + ".part";
 	}
 	else
 	{
-		const QString filename = !item.installFilename.isEmpty()
+		const QString filename = sanitizeSingleFilename(!item.installFilename.isEmpty()
 			? item.installFilename
-			: urlFileName;
+			: urlFileName);
+		if (filename.isEmpty())
+		{
+			emit installFailed(id, QStringLiteral("Invalid or empty install filename for item: %1").arg(id));
+			return false;
+		}
 		destPath = targetDir + "/" + filename;
 		partPath = destPath + ".part";
 	}
@@ -685,7 +706,11 @@ QString sanitizePackFolderName(QString name)
 	name = name.trimmed();
 	name.replace(QLatin1Char('/'), QLatin1Char('_'));
 	name.replace(QLatin1Char('\\'), QLatin1Char('_'));
-	return name.isEmpty() ? QStringLiteral("SFZ_Pack") : name;
+	if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String(".."))
+	{
+		return QStringLiteral("SFZ_Pack");
+	}
+	return name;
 }
 
 QString stripArchiveSuffix(QString name)

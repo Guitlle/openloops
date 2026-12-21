@@ -859,12 +859,20 @@ void ScriptsPanel::updateTrustAndRunState()
 
 	if (m_trustBanner)
 	{
-		const bool showBanner = m_store && !trusted && !m_store->empty();
+		const bool showBanner = m_store && !trusted;
 		m_trustBanner->setVisible(showBanner);
 		if (showBanner && m_trustLabel)
 		{
-			m_trustLabel->setText(tr("This project contains %1 script(s) loaded from disk. "
-				"Review them before enabling execution.").arg(m_store->count()));
+			if (m_store->empty())
+			{
+				m_trustLabel->setText(tr("This project contains Python Trigger Track code loaded from disk. "
+					"Review triggers before enabling execution."));
+			}
+			else
+			{
+				m_trustLabel->setText(tr("This project contains %1 script(s) loaded from disk. "
+					"Review them before enabling execution.").arg(m_store->count()));
+			}
 		}
 	}
 

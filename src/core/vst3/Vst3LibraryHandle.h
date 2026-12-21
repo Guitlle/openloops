@@ -175,7 +175,8 @@ struct Vst3LibraryHandle
 		moduleExitFn = nullptr;
 		if (dlHandle)
 		{
-			dlclose(dlHandle);
+			// Intentionally skip dlclose() — JUCE/OpenGL/X11 VST3 plugins register
+			// global thread/UI hooks that segfault if the .so is unmapped before exit.
 			dlHandle = nullptr;
 		}
 	}

@@ -41,7 +41,7 @@ public:
 	ScriptClipView(ScriptClip* clip, TrackView* tv);
 	~ScriptClipView() override = default;
 
-	ScriptClip* scriptClip() const { return m_scriptClip; }
+	ScriptClip* scriptClip() const { return m_scriptClip.data(); }
 	QRect runButtonRect() const;
 
 public slots:
@@ -57,7 +57,7 @@ protected:
 	void constructContextMenu(QMenu* cm) override;
 
 private:
-	ScriptClip* m_scriptClip = nullptr;
+	QPointer<ScriptClip> m_scriptClip;
 	bool m_hoverRunBtn = false;
 };
 

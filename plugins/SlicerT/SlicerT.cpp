@@ -78,6 +78,8 @@ SlicerT::SlicerT(InstrumentTrack* instrumentTrack)
 
 void SlicerT::playNote(NotePlayHandle* handle, SampleFrame* workingBuffer)
 {
+	std::unique_lock<std::mutex> stateLock(m_stateMutex, std::try_to_lock);
+	if (!stateLock.owns_lock()) { return; }
 	if (m_originalSample.sampleSize() <= 1) { return; }
 
 	int noteIndex = handle->key() - m_parentTrack->baseNote();
@@ -152,13 +154,13 @@ void SlicerT::deleteNotePluginData(NotePlayHandle* handle)
 void SlicerT::findSlices()
 {
 	if (m_originalSample.sampleSize() <= 1) { return; }
-	m_slicePoints = {};
 
 	const int windowSize = 512;
 	const float minBeatLength = 0.05f; // in seconds, ~ 1/4 length at 220 bpm
 
 	int sampleRate = m_originalSample.sampleRate();
-	int minDist = sampleRate * minBeatLength;
+	if (sampleRate <= 0) { sampleRate = 44100; }
+	int minDist = static_cast<int>(sampleRate * minBeatLength);
 
 	float maxMag = 0.0f;
 	std::vector<float> singleChannel(m_originalSample.sampleSize(), 0);
@@ -182,15 +184,17 @@ void SlicerT::findSlices()
 		}
 	}
 
+	std::vector<float> newSlices;
 	std::vector<float> prevMags(windowSize / 2, 0);
 	std::vector<float> fftIn(windowSize, 0);
 	std::array<fftwf_complex, windowSize> fftOut;
 
 	fftwf_plan fftPlan = fftwf_plan_dft_r2c_1d(windowSize, fftIn.data(), fftOut.data(), FFTW_ESTIMATE);
+	if (!fftPlan) { return; }
 
 	int lastPoint = -minDist - 1; // to always store 0 first
-	float spectralFlux = 0;
-	float prevFlux = 1E-10f; // small value, no divison by zero
+	float spectralFlux = 1E-10f; // small value, no division by zero on silent samples
+	float prevFlux = 1E-10f; // small value, no division by zero
 
 	for (int i = 0; i < static_cast<int>(singleChannel.size()) - windowSize; i += windowSize)
 	{
@@ -214,53 +218,58 @@ void SlicerT::findSlices()
 
 		if (spectralFlux / prevFlux > 1.0f + m_noteThreshold.value() && i - lastPoint > minDist)
 		{
-			m_slicePoints.push_back(i);
+			newSlices.push_back(i);
 			lastPoint = i;
-			if (m_slicePoints.size() >= 128) { break; } // no more keys on the keyboard
+			if (newSlices.size() >= 128) { break; } // no more keys on the keyboard
 		}
 
 		prevFlux = spectralFlux;
-		spectralFlux = 1E-10f; // again for no divison by zero
+		spectralFlux = 1E-10f; // again for no division by zero
 	}
 
 	fftwf_destroy_plan(fftPlan);
 
-	if (m_slicePoints.empty()) { m_slicePoints.push_back(0.0f); }
-	m_slicePoints.push_back(m_originalSample.sampleSize());
+	if (newSlices.empty()) { newSlices.push_back(0.0f); }
+	newSlices.push_back(m_originalSample.sampleSize());
 
-	for (float& sliceValue : m_slicePoints)
+	for (float& sliceValue : newSlices)
 	{
 		auto closestZeroCrossing = std::lower_bound(zeroCrossings.begin(), zeroCrossings.end(), sliceValue);
 		if (closestZeroCrossing == zeroCrossings.end()) { continue; }
 		if (std::abs(sliceValue - *closestZeroCrossing) < windowSize) { sliceValue = *closestZeroCrossing; }
 	}
 
-	float beatsPerMin = m_originalBPM.value() / 60.0f;
-	float samplesPerBeat = m_originalSample.sampleRate() / beatsPerMin * 4.0f;
+	float beatsPerMin = std::max(1.0f, static_cast<float>(m_originalBPM.value())) / 60.0f;
+	float samplesPerBeat = sampleRate / beatsPerMin * 4.0f;
 	int noteSnap = m_sliceSnap.value();
 	int sliceLock = static_cast<int>(samplesPerBeat / std::exp2(noteSnap + 1));
 	if (noteSnap == 0 || sliceLock < 1) { sliceLock = 1; }
-	for (float& sliceValue : m_slicePoints)
+	for (float& sliceValue : newSlices)
 	{
 		sliceValue += sliceLock / 2.f;
 		sliceValue -= static_cast<int>(sliceValue) % sliceLock;
 	}
 
-	m_slicePoints.erase(std::unique(m_slicePoints.begin(), m_slicePoints.end()), m_slicePoints.end());
+	newSlices.erase(std::unique(newSlices.begin(), newSlices.end()), newSlices.end());
 
-	for (float& sliceIndex : m_slicePoints)
+	for (float& sliceIndex : newSlices)
 	{
 		sliceIndex /= m_originalSample.sampleSize();
 	}
 
-	if (m_slicePoints.size() < 2)
+	if (newSlices.size() < 2)
 	{
-		m_slicePoints = {0.0f, 1.0f};
+		newSlices = {0.0f, 1.0f};
 	}
 	else
 	{
-		m_slicePoints.front() = 0.0f;
-		m_slicePoints.back() = 1.0f;
+		newSlices.front() = 0.0f;
+		newSlices.back() = 1.0f;
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(m_stateMutex);
+		m_slicePoints = std::move(newSlices);
 	}
 
 	emit dataChanged();
@@ -272,20 +281,26 @@ void SlicerT::findBPM()
 {
 	if (m_originalSample.sampleSize() <= 1) { return; }
 
-	float sampleRate = m_originalSample.sampleRate();
-	float totalFrames = m_originalSample.sampleSize();
-	float sampleLength = totalFrames / sampleRate;
+	const float sampleRate = static_cast<float>(m_originalSample.sampleRate());
+	const float totalFrames = static_cast<float>(m_originalSample.sampleSize());
+	if (!std::isfinite(sampleRate) || sampleRate <= 0.0f || totalFrames <= 1.0f) { return; }
+
+	const float sampleLength = totalFrames / sampleRate;
+	if (!std::isfinite(sampleLength) || sampleLength <= 0.0f) { return; }
 
 	float bpmEstimate = 240.0f / sampleLength;
+	if (!std::isfinite(bpmEstimate) || bpmEstimate <= 0.0f) { return; }
 
-	while (bpmEstimate < 100)
+	int guard = 0;
+	while (bpmEstimate < 100.0f && guard++ < 64)
 	{
-		bpmEstimate *= 2;
+		bpmEstimate *= 2.0f;
 	}
 
-	while (bpmEstimate > 200)
+	guard = 0;
+	while (bpmEstimate > 200.0f && guard++ < 64)
 	{
-		bpmEstimate /= 2;
+		bpmEstimate /= 2.0f;
 	}
 
 	m_originalBPM.setValue(bpmEstimate);
@@ -318,7 +333,7 @@ std::vector<Note> SlicerT::getMidi()
 		float sliceEnd = totalTicks * m_slicePoints[i + 1];
 
 		Note sliceNote = Note();
-		sliceNote.setKey(i + m_parentTrack->baseNote() + 1);
+		sliceNote.setKey(std::clamp(static_cast<int>(i) + m_parentTrack->baseNote() + 1, 0, 127));
 		sliceNote.setPos(sliceStart);
 		sliceNote.setLength(sliceEnd - sliceStart + 1); // + 1 so that the notes allign
 		outputNotes.push_back(sliceNote);
@@ -341,8 +356,11 @@ void SlicerT::updateFile(QString file)
 	auto thumbnailCache = SampleCache::instance().fetchThumbnailCache(path);
 	if (!thumbnailCache) { return; }
 
-	m_originalSample = Sample{std::move(buffer)};
-	m_sampleThumbnailCache = std::move(thumbnailCache);
+	{
+		std::lock_guard<std::mutex> lock(m_stateMutex);
+		m_originalSample = Sample{std::move(buffer)};
+		m_sampleThumbnailCache = std::move(thumbnailCache);
+	}
 
 	emit sampleLoaded();
 
@@ -380,6 +398,7 @@ void SlicerT::saveSettings(QDomDocument& document, QDomElement& element)
 	m_noteThreshold.saveSettings(document, element, "threshold");
 	m_originalBPM.saveSettings(document, element, "origBPM");
 	m_enableSync.saveSettings(document, element, "syncEnable");
+	m_sliceSnap.saveSettings(document, element, "sliceSnap");
 }
 
 void SlicerT::loadSettings(const QDomElement& element)
@@ -395,6 +414,7 @@ void SlicerT::loadSettings(const QDomElement& element)
 
 			if (buffer && sampleThumbnailCache)
 			{
+				std::lock_guard<std::mutex> lock(m_stateMutex);
 				m_originalSample = Sample{std::move(buffer)};
 				m_sampleThumbnailCache = std::move(sampleThumbnailCache);
 			}
@@ -412,17 +432,32 @@ void SlicerT::loadSettings(const QDomElement& element)
 	else if (auto sampleData = element.attribute("sampledata"); !sampleData.isEmpty())
 	{
 		auto buffer = SampleBuffer::fromBase64(sampleData);
+		std::lock_guard<std::mutex> lock(m_stateMutex);
 		m_originalSample = Sample{std::move(buffer)};
 		m_sampleThumbnailCache = std::make_shared<const SampleThumbnailCache>(m_originalSample.buffer());
 	}
 
 	if (!element.attribute("totalSlices").isEmpty())
 	{
-		int totalSlices = element.attribute("totalSlices").toInt();
-		m_slicePoints = {};
+		const int totalSlices = std::clamp(element.attribute("totalSlices").toInt(), 0, 512);
+		std::vector<float> loadedSlices;
+		loadedSlices.reserve(static_cast<std::size_t>(totalSlices));
 		for (int i = 0; i < totalSlices; i++)
 		{
-			m_slicePoints.push_back(element.attribute(QString("slice_%1").arg(i)).toFloat());
+			const float v = element.attribute(QString("slice_%1").arg(i)).toFloat();
+			if (std::isfinite(v))
+			{
+				loadedSlices.push_back(std::clamp(v, 0.0f, 1.0f));
+			}
+		}
+		std::sort(loadedSlices.begin(), loadedSlices.end());
+		if (loadedSlices.size() < 2)
+		{
+			loadedSlices = {0.0f, 1.0f};
+		}
+		{
+			std::lock_guard<std::mutex> lock(m_stateMutex);
+			m_slicePoints = std::move(loadedSlices);
 		}
 	}
 
@@ -430,6 +465,10 @@ void SlicerT::loadSettings(const QDomElement& element)
 	m_noteThreshold.loadSettings(element, "threshold");
 	m_originalBPM.loadSettings(element, "origBPM");
 	m_enableSync.loadSettings(element, "syncEnable");
+	if (element.hasAttribute("sliceSnap"))
+	{
+		m_sliceSnap.loadSettings(element, "sliceSnap");
+	}
 
 	emit sampleLoaded();
 	emit dataChanged();

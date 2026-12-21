@@ -238,7 +238,7 @@ bool ProjectJournal::applyEntryRedo(size_t entryIdx)
 
 void ProjectJournal::undo()
 {
-	if (m_cursor <= 0 || m_applyingHistory) { return; }
+	if (m_cursor <= 0 || m_applyingHistory || m_macroDepth > 0) { return; }
 
 	const bool prevJournalling = m_journalling;
 	m_applyingHistory = true;
@@ -270,7 +270,7 @@ void ProjectJournal::undo()
 
 void ProjectJournal::redo()
 {
-	if (m_cursor >= static_cast<int>(m_entries.size()) || m_applyingHistory) { return; }
+	if (m_cursor >= static_cast<int>(m_entries.size()) || m_applyingHistory || m_macroDepth > 0) { return; }
 
 	const bool prevJournalling = m_journalling;
 	m_applyingHistory = true;
@@ -303,7 +303,7 @@ void ProjectJournal::redo()
 
 void ProjectJournal::jumpTo(int targetIndex)
 {
-	if (m_applyingHistory) { return; }
+	if (m_applyingHistory || m_macroDepth > 0) { return; }
 	const int clamped = std::clamp(targetIndex, 0, count());
 	if (clamped == m_cursor) { return; }
 

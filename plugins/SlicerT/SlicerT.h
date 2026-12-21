@@ -25,6 +25,8 @@
 #ifndef LMMS_SLICERT_H
 #define LMMS_SLICERT_H
 
+#include <mutex>
+
 #include "AutomatableModel.h"
 #include "ComboBoxModel.h"
 #include "Instrument.h"
@@ -81,6 +83,7 @@ private:
 	std::shared_ptr<const SampleThumbnailCache> m_sampleThumbnailCache;
 
 	std::vector<float> m_slicePoints;
+	mutable std::mutex m_stateMutex;
 
 	InstrumentTrack* m_parentTrack;
 

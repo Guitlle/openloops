@@ -820,6 +820,9 @@ std::shared_ptr<MultiSamplerPatch> SfzParser::parseText(
 				i = closeIdx + 1;
 				continue;
 			}
+			// Unclosed '<' — skip it so the parser always makes forward progress
+			++i;
+			continue;
 		}
 
 		// Parse key=value opcode

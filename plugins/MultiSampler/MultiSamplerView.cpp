@@ -1089,8 +1089,9 @@ void ZoneWaveformWidget::paintEvent(QPaintEvent*)
 	constexpr float kInv = 1.0f / 32768.0f;
 	for (int x = 0; x < cols; ++x)
 	{
-		const int f0 = (x * samp.numFrames) / cols;
-		const int f1 = std::min(samp.numFrames, ((x + 1) * samp.numFrames) / cols + 1);
+		const int f0 = static_cast<int>((static_cast<int64_t>(x) * samp.numFrames) / cols);
+		const int f1 = std::min(samp.numFrames,
+			static_cast<int>((static_cast<int64_t>(x + 1) * samp.numFrames) / cols) + 1);
 		float peak = 0.0f;
 		const int step = std::max(1, (f1 - f0) / 16);
 		for (int f = f0; f < f1; f += step)

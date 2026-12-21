@@ -121,6 +121,7 @@ bool OpenLoopsRpcServer::start(const QString& socketName)
 	stop();
 	m_socketName = socketName;
 	QLocalServer::removeServer(m_socketName);
+	m_server.setSocketOptions(QLocalServer::UserAccessOption);
 
 	if (!m_server.listen(m_socketName))
 	{
@@ -134,6 +135,19 @@ bool OpenLoopsRpcServer::start(const QString& socketName)
 
 void OpenLoopsRpcServer::stop()
 {
+	if (auto* journal = Engine::projectJournal())
+	{
+		for (auto it = m_clientMacroDepth.begin(); it != m_clientMacroDepth.end(); ++it)
+		{
+			for (int d = it.value(); d > 0; --d)
+			{
+				journal->endMacro();
+			}
+		}
+	}
+	m_clientMacroDepth.clear();
+	m_activeClient = nullptr;
+
 	for (auto it = m_buffers.begin(); it != m_buffers.end(); ++it)
 	{
 		if (QLocalSocket* sock = it.key())
@@ -173,8 +187,21 @@ void OpenLoopsRpcServer::onClientReadyRead()
 	auto* client = qobject_cast<QLocalSocket*>(sender());
 	if (!client) { return; }
 
+	constexpr qsizetype kMaxRpcBufferBytes = 4 * 1024 * 1024;
 	QByteArray& buf = m_buffers[client];
 	buf.append(client->readAll());
+	if (buf.size() > kMaxRpcBufferBytes)
+	{
+		const QJsonObject resp = makeError(QJsonValue::Null, -32600,
+			QStringLiteral("Request exceeds maximum buffer size (4 MiB)"));
+		QByteArray wire = QJsonDocument(resp).toJson(QJsonDocument::Compact);
+		wire.append('\n');
+		client->write(wire);
+		client->flush();
+		buf.clear();
+		client->disconnectFromServer();
+		return;
+	}
 
 	int nlIdx = -1;
 	while ((nlIdx = buf.indexOf('\n')) != -1)
@@ -193,7 +220,9 @@ void OpenLoopsRpcServer::onClientReadyRead()
 		}
 		else
 		{
+			m_activeClient = client;
 			resp = dispatchRequest(doc.object());
+			m_activeClient = nullptr;
 		}
 
 		QByteArray wire = QJsonDocument(resp).toJson(QJsonDocument::Compact);
@@ -207,6 +236,18 @@ void OpenLoopsRpcServer::onClientDisconnected()
 {
 	auto* client = qobject_cast<QLocalSocket*>(sender());
 	if (!client) { return; }
+	const int leakedMacros = m_clientMacroDepth.take(client);
+	if (leakedMacros > 0)
+	{
+		if (auto* journal = Engine::projectJournal())
+		{
+			for (int d = 0; d < leakedMacros; ++d)
+			{
+				journal->endMacro();
+			}
+		}
+	}
+	if (m_activeClient == client) { m_activeClient = nullptr; }
 	m_buffers.remove(client);
 	client->deleteLater();
 }
@@ -3611,6 +3652,10 @@ QJsonObject OpenLoopsRpcServer::handleBeginUndoMacro(const QJsonObject& params)
 	if (journal)
 	{
 		journal->beginMacro(label, category);
+		if (m_activeClient)
+		{
+			m_clientMacroDepth[m_activeClient] = m_clientMacroDepth.value(m_activeClient, 0) + 1;
+		}
 	}
 	QJsonObject out;
 	out["ok"] = (journal != nullptr);
@@ -3625,6 +3670,12 @@ QJsonObject OpenLoopsRpcServer::handleEndUndoMacro(const QJsonObject&)
 	if (journal)
 	{
 		journal->endMacro();
+		if (m_activeClient)
+		{
+			const int cur = m_clientMacroDepth.value(m_activeClient, 0);
+			if (cur > 1) { m_clientMacroDepth[m_activeClient] = cur - 1; }
+			else { m_clientMacroDepth.remove(m_activeClient); }
+		}
 	}
 	return serializeUndoHistory(journal);
 }
@@ -4731,6 +4782,7 @@ QJsonObject OpenLoopsRpcServer::handleRemoveScriptTrigger(const QJsonObject& par
 	if (params.value("clear").toBool(false))
 	{
 		st->addJournalCheckPoint(tr("Clear Python Triggers"), QStringLiteral("Script"));
+		if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
 		const auto clips = st->getClips();
 		for (Clip* c : clips)
 		{
@@ -4740,6 +4792,7 @@ QJsonObject OpenLoopsRpcServer::handleRemoveScriptTrigger(const QJsonObject& par
 				++removed;
 			}
 		}
+		if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
 	}
 	else
 	{
@@ -4747,7 +4800,9 @@ QJsonObject OpenLoopsRpcServer::handleRemoveScriptTrigger(const QJsonObject& par
 		if (ScriptClip* sc = st->triggerAtBar(bar))
 		{
 			st->addJournalCheckPoint(tr("Remove Python Trigger"), QStringLiteral("Script"));
+			if (auto* ae = Engine::audioEngine()) { ae->requestChangeInModel(); }
 			delete sc;
+			if (auto* ae = Engine::audioEngine()) { ae->doneChangeInModel(); }
 			removed = 1;
 		}
 	}

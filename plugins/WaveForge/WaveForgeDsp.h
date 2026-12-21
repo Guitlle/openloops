@@ -512,10 +512,15 @@ public:
 		const size_t estCenter = activeStart + activeLen / 2;
 		const size_t winLen = std::min<size_t>(1024, activeLen / 2);
 		const size_t minLag = std::max<size_t>(32, static_cast<size_t>(sampleRate / 1200.0));
-		const size_t maxLag = std::min<size_t>(std::max<size_t>(minLag + 1, static_cast<size_t>(sampleRate / 55.0)), winLen);
+		const size_t desiredMaxLag = std::max<size_t>(minLag + 1, static_cast<size_t>(sampleRate / 55.0));
+		const size_t maxLag = std::max<size_t>(minLag, std::min<size_t>(desiredMaxLag, winLen));
 		size_t bestLag = std::clamp<size_t>(static_cast<size_t>(sampleRate / 220.0), minLag, maxLag);
+		if (bestLag + 2 >= numSamples)
+		{
+			bestLag = (numSamples > 3) ? (numSamples - 3) : 1;
+		}
 		double bestCorr = -1e18;
-		if (estCenter + maxLag + 256 < numSamples)
+		if (winLen >= minLag && estCenter + maxLag + 256 < numSamples)
 		{
 			const size_t cmpLen = std::min<size_t>(512, numSamples - estCenter - maxLag);
 			for (size_t lag = minLag; lag <= maxLag; ++lag)
@@ -541,11 +546,13 @@ public:
 
 		// Extract 16 evenly spaced cycles across active span, snapping each to an upward zero-crossing
 		const size_t usableSpan = (activeLen > bestLag + 16) ? (activeLen - bestLag - 1) : 1;
+		const size_t maxSearchBound = (numSamples > bestLag + 2) ? (numSamples - bestLag - 2) : 0;
 		for (int f = 0; f < F; ++f)
 		{
-			size_t start = activeStart + (usableSpan * static_cast<size_t>(f)) / static_cast<size_t>(F);
+			size_t start = std::min(activeStart + (usableSpan * static_cast<size_t>(f)) / static_cast<size_t>(F),
+				maxSearchBound);
 			// Search up to one period ahead for a clean upward zero crossing
-			const size_t searchEnd = std::min(start + bestLag, numSamples - bestLag - 2);
+			const size_t searchEnd = std::min(start + bestLag, maxSearchBound);
 			for (size_t s = start; s < searchEnd; ++s)
 			{
 				if (monoSamples[s] <= 0.0f && monoSamples[s + 1] > 0.0f)

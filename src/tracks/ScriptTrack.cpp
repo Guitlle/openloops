@@ -236,7 +236,7 @@ void ScriptClip::saveSettings(QDomDocument& doc, QDomElement& elem)
 	if (!m_inlineCode.isEmpty())
 	{
 		QDomElement codeEl = doc.createElement(QStringLiteral("code"));
-		codeEl.appendChild(doc.createCDATASection(m_inlineCode));
+		codeEl.appendChild(doc.createTextNode(m_inlineCode));
 		elem.appendChild(codeEl);
 	}
 }
@@ -267,6 +267,16 @@ void ScriptClip::loadSettings(const QDomElement& elem)
 	if (!codeEl.isNull())
 	{
 		m_inlineCode = codeEl.text();
+	}
+	// Security: any project loaded from disk that contains a ScriptClip trigger must pass the
+	// trust gate even if the project has no <scripts> section (prevents untrusted auto-exec on Play).
+	if (auto* song = Engine::getSong(); song && song->isLoadingProject())
+	{
+		if (auto* store = song->scriptStore(); store
+			&& (!m_inlineCode.isEmpty() || !m_scriptId.isEmpty() || !m_scriptName.isEmpty()))
+		{
+			store->setTrusted(false);
+		}
 	}
 	emit triggerStateChanged();
 	emit dataChanged();

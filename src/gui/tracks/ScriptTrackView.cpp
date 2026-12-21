@@ -86,9 +86,13 @@ void ScriptClipView::runTriggerNow()
 
 void ScriptClipView::openEditDialog()
 {
-	if (!m_scriptClip) { return; }
+	QPointer<ScriptClip> clipGuard(m_scriptClip);
+	QPointer<ScriptClipView> selfGuard(this);
+	if (!clipGuard) { return; }
 
-	QDialog dlg(this);
+	// Parent to top-level window (not `this`) so deleting the clip/view during nested
+	// dlg.exec() (e.g. via Undo, RPC, or "Run Now") cannot double-free this stack QDialog.
+	QDialog dlg(window());
 	dlg.setWindowTitle(tr("Edit Python Trigger"));
 	dlg.setMinimumWidth(460);
 	dlg.setStyleSheet(QStringLiteral(
@@ -201,12 +205,12 @@ void ScriptClipView::openEditDialog()
 	vbox->addLayout(btnRow);
 
 	auto applyToClip = [&]() {
-		if (!m_scriptClip) { return; }
+		if (!clipGuard) { return; }
 		const bool useScript = radioScript->isChecked();
 		const QString sid = useScript ? scriptCombo->currentData().toString() : QString();
 		const QString sname = (useScript && !sid.isEmpty()) ? scriptCombo->currentText() : QString();
 		const QString code = useScript ? QString() : codeEdit->toPlainText();
-		m_scriptClip->configure(
+		clipGuard->configure(
 			labelEdit->text().trimmed(),
 			sid,
 			sname,
@@ -218,8 +222,9 @@ void ScriptClipView::openEditDialog()
 	};
 
 	QObject::connect(runNowBtn, &QPushButton::clicked, &dlg, [&]() {
+		if (!clipGuard) { return; }
 		applyToClip();
-		runTriggerNow();
+		if (clipGuard) { clipGuard->executeNow(); }
 	});
 	QObject::connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
 	QObject::connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
@@ -227,7 +232,7 @@ void ScriptClipView::openEditDialog()
 	if (dlg.exec() == QDialog::Accepted)
 	{
 		applyToClip();
-		update();
+		if (selfGuard) { selfGuard->update(); }
 	}
 }
 

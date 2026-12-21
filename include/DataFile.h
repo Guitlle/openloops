@@ -180,8 +180,8 @@ private:
 	QString m_extractedBundleDir; //!< Temporary directory holding extracted resources/* for ZIP .olp bundles
 	QDomElement m_content;
 	QDomElement m_head;
-	Type m_type;
-	unsigned int m_fileVersion;
+	Type m_type = Type::Unknown;
+	unsigned int m_fileVersion = 0;
 } ;
 
 

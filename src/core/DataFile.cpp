@@ -481,6 +481,10 @@ bool DataFile::writeFile(const QString& filename, bool withResources, bool inclu
 		}
 		if (!QFile::rename(fullNameTemp, resolvedName))
 		{
+			if (!QFile::exists(resolvedName) && QFile::exists(fullNameBak))
+			{
+				QFile::rename(fullNameBak, resolvedName);
+			}
 			showError(SongEditor::tr("Could not write bundle"),
 				SongEditor::tr("Failed to finalize bundle file %1.").arg(resolvedName));
 			return false;
@@ -580,7 +584,17 @@ bool DataFile::writeFile(const QString& filename, bool withResources, bool inclu
 		QFile::rename(fullName, fullNameBak);
 	}
 	// move temporary file to current file
-	QFile::rename(fullNameTemp, fullName);
+	if (!QFile::rename(fullNameTemp, fullName))
+	{
+		// Attempt to restore previous file from backup so we never leave the project missing
+		if (!QFile::exists(fullName) && QFile::exists(fullNameBak))
+		{
+			QFile::rename(fullNameBak, fullName);
+		}
+		showError(SongEditor::tr("Could not write file"),
+			SongEditor::tr("Failed to finalize project file %1.").arg(fullName));
+		return false;
+	}
 
 	return true;
 }
@@ -615,8 +629,15 @@ bool DataFile::copyResources(const QString& resourcesDir, bool includeCustomSoun
 				QString resPath = PathUtil::toAbsolute(rawVal, &error);
 				if (error)
 				{
-					resPath = QFileInfo(m_fileName).path() + "/" + rawVal.mid(
-						PathUtil::basePrefix(PathUtil::Base::LocalDir).length());
+					const QString localPrefix = PathUtil::basePrefix(PathUtil::Base::LocalDir);
+					if (rawVal.startsWith(localPrefix))
+					{
+						resPath = QFileInfo(m_fileName).path() + "/" + rawVal.mid(localPrefix.length());
+					}
+					else
+					{
+						resPath = QFileInfo(m_fileName).path() + "/" + rawVal;
+					}
 				}
 
 				const QFileInfo srcInfo(resPath);

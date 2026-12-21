@@ -2097,6 +2097,8 @@ void Song::loadProject( const QString & fileName )
 			createNewProject();
 		}
 		setProjectFileName(m_oldFileName);
+		m_loadingProject = false;
+		Engine::projectJournal()->setJournalling( true );
 		return;
 	}
 
@@ -2149,8 +2151,8 @@ void Song::loadProject( const QString & fileName )
 					n += nd.toElement().elementsByTagName("patterntrack").at(0)
 						.toElement().firstChildElement().childNodes().count();
 				}
-				nd=nd.nextSibling();
 			}
+			nd=nd.nextSibling();
 		}
 	}
 

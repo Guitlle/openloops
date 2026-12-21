@@ -412,7 +412,7 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 			}
 
 		case MidiNoteOff:
-			if( m_notes[event.key()] != nullptr )
+			if( event.key() >= 0 && event.key() < NumKeys && m_notes[event.key()] != nullptr )
 			{
 				// do actual note off and remove internal reference to NotePlayHandle (which itself will
 				// be deleted later automatically)
@@ -427,7 +427,7 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 				m_notes[event.key()] = nullptr;
 				Engine::audioEngine()->doneChangeInModel();
 			}
-			if (hasPendingMidiFxWork())
+			if (hasPendingMidiFxWork() && event.key() >= 0 && event.key() < NumKeys)
 			{
 				m_midiFxChain.pushLiveMidiEvent(
 					MidiFxEvent::Type::NoteOff,
@@ -440,7 +440,7 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 			break;
 
 		case MidiKeyPressure:
-			if( m_notes[event.key()] != nullptr )
+			if( event.key() >= 0 && event.key() < NumKeys && m_notes[event.key()] != nullptr )
 			{
 				// setVolume() calls processOutEvent() with MidiKeyPressure so the
 				// attached instrument will receive the event as well
@@ -503,7 +503,7 @@ void InstrumentTrack::processInEvent( const MidiEvent& event, const TimePos& tim
 			switch( event.metaEvent() )
 			{
 				case MidiNotePanning:
-					if( m_notes[event.key()] != nullptr )
+					if( event.key() >= 0 && event.key() < NumKeys && m_notes[event.key()] != nullptr )
 					{
 						eventHandled = true;
 						m_notes[event.key()]->setPanning( event.panning() );
