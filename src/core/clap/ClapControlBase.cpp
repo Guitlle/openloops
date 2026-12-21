@@ -449,7 +449,7 @@ void ClapControlBase::syncModelsToClap(f_cnt_t frames)
 			if (std::fabs(modAmount - p.lastSentModAmount) > 1e-7)
 			{
 				p.lastSentModAmount = modAmount;
-				m_instance->pushParamMod(p.info.id, modAmount, 0);
+				m_instance->pushParamMod(p.info.id, modAmount, -1, -1, -1, 0);
 			}
 			return isDynamic;
 		}

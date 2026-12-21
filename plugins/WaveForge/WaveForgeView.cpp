@@ -56,9 +56,26 @@ namespace
 constexpr int kWaveForgeUiWidth = 840;
 constexpr int kWaveForgeUiHeight = 478;
 
+class NoWheelComboFilter final : public QObject
+{
+public:
+	using QObject::QObject;
+	bool eventFilter(QObject* obj, QEvent* ev) override
+	{
+		if (ev && ev->type() == QEvent::Wheel)
+		{
+			ev->ignore();
+			return true;
+		}
+		return QObject::eventFilter(obj, ev);
+	}
+};
+
 void configureComboNoScroll(QComboBox* cb)
 {
+	if (!cb) { return; }
 	cb->setFocusPolicy(Qt::StrongFocus);
+	cb->installEventFilter(new NoWheelComboFilter(cb));
 }
 
 Knob* makeKnob(QWidget* parent, QHBoxLayout* row, FloatModel& model, const QString& label, const QString& unit)
@@ -2533,7 +2550,19 @@ void WaveForgeSampleEditorWidget::paintEvent(QPaintEvent*)
 	const QString oscName = (m_targetOsc == 0) ? QStringLiteral("OSC A") : QStringLiteral("OSC B");
 	const QString engTag = isSmp ? QStringLiteral("SMP") : (isGran ? QStringLiteral("GRN") : QStringLiteral("WT→Sample"));
 	const QString smpLbl = m_inst->granularLabel(m_targetOsc);
-	const float pkDb = m_inst->computeSlicePeakDb(m_targetOsc);
+	const WaveForgeGranularSample* rawSamplePtr = sample;
+	if (rawSamplePtr != m_cachedPeakSample
+		|| m_targetOsc != m_cachedPeakOsc
+		|| std::abs(trimS - m_cachedPeakStart) > 1e-5f
+		|| std::abs(trimE - m_cachedPeakEnd) > 1e-5f)
+	{
+		m_cachedPeakSample = rawSamplePtr;
+		m_cachedPeakOsc = m_targetOsc;
+		m_cachedPeakStart = trimS;
+		m_cachedPeakEnd = trimE;
+		m_cachedPeakDb = m_inst->computeSlicePeakDb(m_targetOsc);
+	}
+	const float pkDb = m_cachedPeakDb;
 	const QString pkTxt = (pkDb <= -90.0f) ? tr("-∞ dB") : QStringLiteral("%1 dB").arg(QString::number(pkDb, 'f', 1));
 	const float pitchSemi = (m_targetOsc == 0)
 		? m_inst->oscASamplePitchModel().value()

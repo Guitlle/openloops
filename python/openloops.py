@@ -1269,8 +1269,12 @@ class Studio:
         self._path = _resolve_socket_path(name)
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._sock.settimeout(timeout)
-        self._sock.connect(self._path)
-        self._rfile = self._sock.makefile("r", encoding="utf-8")
+        try:
+            self._sock.connect(self._path)
+            self._rfile = self._sock.makefile("r", encoding="utf-8")
+        except Exception:
+            self._sock.close()
+            raise
         self._next_id = 1
 
     def close(self) -> None:

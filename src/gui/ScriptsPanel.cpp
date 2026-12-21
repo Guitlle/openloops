@@ -829,26 +829,33 @@ void ScriptsPanel::saveEditorToStore()
 	updated.pinned = m_pinCheck->isChecked();
 	updated.code = m_editor->toPlainText();
 
+	const bool metaChanged = (updated.name != existing->name)
+		|| (updated.role != existing->role)
+		|| (updated.pinned != existing->pinned);
+
 	m_loadingEditor = true;
 	m_store->updateScript(updated);
 	m_loadingEditor = false;
 
 	if (auto* song = Engine::getSong()) { song->setModified(); }
 
-	// Update list item label & macro strip without resetting editor cursor
-	for (int i = 0; i < m_scriptList->count(); ++i)
+	if (metaChanged)
 	{
-		auto* item = m_scriptList->item(i);
-		if (item && item->data(Qt::UserRole).toString() == updated.id)
+		// Update list item label & macro strip without resetting editor cursor
+		for (int i = 0; i < m_scriptList->count(); ++i)
 		{
-			const QString pinMark = updated.pinned ? QStringLiteral("★ ") : QString();
-			item->setText(QStringLiteral("%1[%2] %3")
-				.arg(pinMark, ProjectScriptStore::roleBadge(updated.role), updated.name));
-			break;
+			auto* item = m_scriptList->item(i);
+			if (item && item->data(Qt::UserRole).toString() == updated.id)
+			{
+				const QString pinMark = updated.pinned ? QStringLiteral("★ ") : QString();
+				item->setText(QStringLiteral("%1[%2] %3")
+					.arg(pinMark, ProjectScriptStore::roleBadge(updated.role), updated.name));
+				break;
+			}
 		}
+		rebuildMacroStrip();
+		updateTrustAndRunState();
 	}
-	rebuildMacroStrip();
-	updateTrustAndRunState();
 }
 
 void ScriptsPanel::updateTrustAndRunState()

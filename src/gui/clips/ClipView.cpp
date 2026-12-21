@@ -783,8 +783,11 @@ void ClipView::mouseMoveEvent( QMouseEvent * me )
 			auto clipv = dynamic_cast<ClipView*>(*it);
 			if( clipv == nullptr ) { continue; }
 			clips.push_back( clipv->m_clip );
-			int index = std::distance( so.begin(), it );
-			leftmost = std::min(leftmost, m_initialOffsets[index].getTicks());
+			const int index = clips.size() - 1;
+			if (index >= 0 && index < m_initialOffsets.size())
+			{
+				leftmost = std::min(leftmost, m_initialOffsets[index].getTicks());
+			}
 		}
 		// Make sure the leftmost clip doesn't get moved to a negative position
 		if ( newPos.getTicks() + leftmost < 0 ) { newPos = -leftmost; }

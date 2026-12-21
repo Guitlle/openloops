@@ -1972,7 +1972,8 @@ void Vst3PluginInstance::flushOutputParamChanges()
 	std::vector<PendingParamPoint> drained;
 	{
 		std::lock_guard<std::mutex> lock(m_outParamMutex);
-		drained.swap(m_pendingOutParams);
+		drained = m_pendingOutParams;
+		m_pendingOutParams.clear();
 		m_outParamFlushQueued.store(false, std::memory_order_release);
 	}
 	if (drained.empty()) { return; }

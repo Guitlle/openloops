@@ -1811,9 +1811,12 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	p.masterGainDb = m_masterGain.value();
 	if (instrumentTrack())
 	{
-		const float maxCents = std::max(1.0f, instrumentTrack()->pitchModel()->maxValue());
-		const float normBend = std::clamp(instrumentTrack()->pitchModel()->value() / maxCents, -1.0f, 1.0f);
-		p.pitchBendSemis = normBend * static_cast<float>(std::clamp(m_pitchBendRange.value(), 1, 24));
+		if (auto* pm = instrumentTrack()->pitchModel())
+		{
+			const float maxCents = std::max(1.0f, pm->maxValue());
+			const float normBend = std::clamp(pm->value() / maxCents, -1.0f, 1.0f);
+			p.pitchBendSemis = normBend * static_cast<float>(std::clamp(m_pitchBendRange.value(), 1, 24));
+		}
 	}
 
 	auto dispatchEvent = [&](const NoteEvent& ev) noexcept {

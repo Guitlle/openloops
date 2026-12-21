@@ -64,6 +64,10 @@ public:
 	explicit VocoderView(VocoderControls* controls);
 	~VocoderView() override;
 
+protected:
+	void showEvent(QShowEvent* ev) override;
+	void hideEvent(QHideEvent* ev) override;
+
 private slots:
 	void syncFromModels();
 	void updateTelemetry();

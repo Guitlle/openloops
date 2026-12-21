@@ -2434,8 +2434,10 @@ bool MidiFxChain::setDeviceConfig(size_t index, const MidiFxDeviceConfig& config
 		const uint32_t resolved = findTrackUidByName(sanitized.followTrackName);
 		if (resolved != 0) { sanitized.followTrackUid = resolved; }
 	}
+	auto before = m_devices;
 	m_devices[index] = sanitized;
 	syncConfigToRt(false);
+	recordUndo(tr("Edit MIDI FX"), std::move(before));
 	emit chainChanged();
 	return true;
 }
@@ -2720,6 +2722,9 @@ size_t MidiFxChain::processBlock(
 	std::unique_lock<std::mutex> lock(m_rtMutex, std::try_to_lock);
 	if (!lock.owns_lock())
 	{
+		m_stagedInputCount = 0;
+		m_stagedClipSpanCount = 0;
+		m_stagedClipCodeSpanCount = 0;
 		return 0;
 	}
 

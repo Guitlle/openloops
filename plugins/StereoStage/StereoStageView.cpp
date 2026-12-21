@@ -1191,12 +1191,33 @@ void StereoStageView::updateTelemetry()
 			}
 		}
 	}
-	if (!hasActivity && m_telemetryIdle) { return; }
-	m_telemetryIdle = !hasActivity;
+	if (hasActivity)
+	{
+		m_telemetryIdle = false;
+	}
+	else if (m_telemetryIdle)
+	{
+		return;
+	}
 
 	if (m_vectorscope) { m_vectorscope->updateFromDsp(dsp); }
 	if (m_corrBar) { m_corrBar->setCorrelation(dsp.correlation()); }
 	if (m_imager) { m_imager->updateTelemetry(dsp); }
+
+	if (!hasActivity)
+	{
+		// Let smoothed UI bars decay for ~24 ticks (~0.8s) before stopping repaints
+		const int silentTicks = property("silentTicks").toInt() + 1;
+		setProperty("silentTicks", silentTicks);
+		if (silentTicks >= 24)
+		{
+			m_telemetryIdle = true;
+		}
+	}
+	else
+	{
+		setProperty("silentTicks", 0);
+	}
 }
 
 } // namespace lmms::gui

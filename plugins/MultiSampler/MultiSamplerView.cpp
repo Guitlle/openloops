@@ -1980,7 +1980,6 @@ void MultiSamplerView::onPatchChanged()
 void MultiSamplerView::onPatchEdited()
 {
 	if (!m_inst) { return; }
-	rebuildLibraryCombo();
 	const auto patch = m_inst->activePatchShared();
 	if (m_zoneMap && patch)
 	{

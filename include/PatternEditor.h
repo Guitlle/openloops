@@ -197,6 +197,9 @@ public slots:
 	void stop() override;
 	void openGrooveDesigner();
 
+protected:
+	void keyPressEvent(QKeyEvent* ke) override;
+
 private:
 	ComboBox* m_patternComboBox;
 	QSpinBox* m_swingSpin = nullptr;

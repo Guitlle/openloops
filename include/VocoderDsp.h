@@ -265,10 +265,7 @@ public:
 			m_activeBands.store(bands, std::memory_order_relaxed);
 			m_modInputPeak.store(0.0f, std::memory_order_relaxed);
 			m_sibilanceActivity.store(0.0f, std::memory_order_relaxed);
-			if (p.routingMode != VocoderRoutingMode::InternalCarrier)
-			{
-				m_detectedPitchHz.store(0.0f, std::memory_order_relaxed);
-			}
+			m_detectedPitchHz.store(0.0f, std::memory_order_relaxed);
 			return;
 		}
 
@@ -587,7 +584,7 @@ private:
 
 	static inline float flushDenormal(float x) noexcept
 	{
-		return (std::abs(x) < 1e-20f) ? 0.0f : x;
+		return (!std::isfinite(x) || std::abs(x) < 1e-20f) ? 0.0f : x;
 	}
 
 	static inline float fastTanh(float x) noexcept

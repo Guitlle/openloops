@@ -341,8 +341,7 @@ ScriptTrack::~ScriptTrack()
 
 void ScriptTrack::resetTriggerCursor() noexcept
 {
-	m_rtLastTick = -1;
-	m_rtLastClip = nullptr;
+	m_rtLastTick.store(-1, std::memory_order_release);
 }
 
 void ScriptTrack::enqueueClipRt(ScriptClip* clip) noexcept
@@ -371,14 +370,20 @@ bool ScriptTrack::play(const TimePos& start, const f_cnt_t /*frames*/,
 	}
 
 	const tick_t nowTick = start.getTicks();
+	if (m_rtLastTick.load(std::memory_order_acquire) == nowTick)
+	{
+		return false;
+	}
+
 	const tick_t barTicks = std::max<tick_t>(1, TimePos::ticksPerBar());
 	const tick_t lookaheadTicks = std::max<tick_t>(1, barTicks / 4);
 	bool triggeredAny = false;
 
 	for (Clip* baseClip : getClips())
 	{
-		auto* sc = dynamic_cast<ScriptClip*>(baseClip);
-		if (!sc || sc->isMuted()) { continue; }
+		if (!baseClip) { continue; }
+		auto* sc = static_cast<ScriptClip*>(baseClip);
+		if (sc->isMuted()) { continue; }
 
 		const tick_t clipStart = sc->startPosition().getTicks();
 		const tick_t clipEnd = std::max<tick_t>(clipStart + 1, sc->endPosition().getTicks());
@@ -405,17 +410,15 @@ bool ScriptTrack::play(const TimePos& start, const f_cnt_t /*frames*/,
 
 		if (match)
 		{
-			if (m_rtLastTick == nowTick && m_rtLastClip == sc)
-			{
-				continue;
-			}
-			m_rtLastTick = nowTick;
-			m_rtLastClip = sc;
 			enqueueClipRt(sc);
 			triggeredAny = true;
 		}
 	}
 
+	if (triggeredAny)
+	{
+		m_rtLastTick.store(nowTick, std::memory_order_release);
+	}
 	return triggeredAny;
 }
 

@@ -1325,17 +1325,17 @@ def main(argv: list[str] | None = None) -> int:
                         f"{d.get('track')} @ bar {d.get('bar')} ({d.get('bars')}b): {d.get('label')}"
                     ))
                 elif args.st_cmd == "remove":
-                    res = studio.script_track(args.track).remove(args.bar)
+                    res = studio.call("remove_script_trigger", {"track": args.track, "bar": int(args.bar)})
                     _emit(res, as_json=as_json, human_fn=lambda d: print(
                         f"{d.get('track')}: removed {d.get('removed', 0)} trigger(s)"
                     ))
                 elif args.st_cmd == "clear":
-                    res = studio.script_track(args.track).clear()
+                    res = studio.call("remove_script_trigger", {"track": args.track, "clear": True})
                     _emit(res, as_json=as_json, human_fn=lambda d: print(
                         f"{d.get('track')}: cleared {d.get('removed', 0)} trigger(s)"
                     ))
                 elif args.st_cmd == "run":
-                    res = studio.script_track(args.track).run(args.bar)
+                    res = studio.call("run_script_trigger", {"track": args.track, "bar": int(args.bar)})
                     _emit(res, as_json=as_json, human_fn=lambda d: print(
                         f"{d.get('track')} @ bar {d.get('bar')}: {'launched' if d.get('ok') else 'failed'} ({d.get('label')})"
                     ))

@@ -618,12 +618,31 @@ VocoderView::VocoderView(VocoderControls* controls)
 
 	m_timer.setInterval(33);
 	connect(&m_timer, &QTimer::timeout, this, &VocoderView::updateTelemetry);
-	m_timer.start();
+	if (isVisible())
+	{
+		m_timer.start();
+	}
 }
 
 VocoderView::~VocoderView()
 {
 	m_timer.stop();
+}
+
+void VocoderView::showEvent(QShowEvent* ev)
+{
+	EffectControlDialog::showEvent(ev);
+	if (!m_timer.isActive())
+	{
+		m_timer.start();
+	}
+	updateTelemetry();
+}
+
+void VocoderView::hideEvent(QHideEvent* ev)
+{
+	m_timer.stop();
+	EffectControlDialog::hideEvent(ev);
 }
 
 void VocoderView::syncFromModels()

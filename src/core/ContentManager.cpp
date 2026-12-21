@@ -214,10 +214,13 @@ bool ContentManager::loadCatalogFromJson(const QByteArray& jsonBytes)
 	return true;
 }
 
+namespace { void applySslCertFileEnv(QNetworkRequest& req); }
+
 void ContentManager::refreshCatalogFromUrl(const QUrl& url)
 {
 	QNetworkRequest req(url);
 	req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+	applySslCertFileEnv(req);
 	QNetworkReply* reply = m_nam.get(req);
 	connect(reply, &QNetworkReply::finished, this, [this, reply]() {
 		reply->deleteLater();
@@ -529,6 +532,13 @@ bool ContentManager::uninstallItem(const QString& id)
 	if (!it->installedPath.isEmpty() && !pathsToRemove.contains(it->installedPath))
 	{
 		pathsToRemove.append(it->installedPath);
+	}
+	for (const QString& dataDir : it->installedDataDirs)
+	{
+		if (!dataDir.isEmpty() && !pathsToRemove.contains(dataDir))
+		{
+			pathsToRemove.append(dataDir);
+		}
 	}
 
 	for (const QString& path : pathsToRemove)

@@ -2670,10 +2670,17 @@ void LoopDeckView::pollTelemetry()
 			: (curBeat == 0
 				? (flash > 0.35f ? QStringLiteral("#38BDF8") : QStringLiteral("#0284C7"))
 				: (flash > 0.35f ? QStringLiteral("#34D399") : QStringLiteral("#059669")));
-		m_beatPulseLabel->setText(dots);
-		m_beatPulseLabel->setStyleSheet(QStringLiteral(
-			"background: #101622; color: %1; border: 1px solid #223044; border-radius: 4px;"
-			"padding: 2px 6px; font-size: 11px; font-weight: 700;").arg(col));
+		if (m_beatPulseLabel->text() != dots)
+		{
+			m_beatPulseLabel->setText(dots);
+		}
+		if (m_beatPulseLabel->property("lastCol").toString() != col)
+		{
+			m_beatPulseLabel->setProperty("lastCol", col);
+			m_beatPulseLabel->setStyleSheet(QStringLiteral(
+				"background: #101622; color: %1; border: 1px solid #223044; border-radius: 4px;"
+				"padding: 2px 6px; font-size: 11px; font-weight: 700;").arg(col));
+		}
 	}
 
 	AudioRecorder* rec = (Engine::audioEngine()) ? Engine::audioEngine()->audioRecorder() : nullptr;

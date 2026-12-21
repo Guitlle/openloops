@@ -194,9 +194,8 @@ private:
 	std::atomic<uint32_t> m_rtWriteIdx{0};
 	std::atomic<uint32_t> m_rtReadIdx{0};
 
-	// Audio-thread-only deduplication state
-	tick_t m_rtLastTick = -1;
-	ScriptClip* m_rtLastClip = nullptr;
+	// Lock-free deduplication state shared with GUI resetTriggerCursor()
+	std::atomic<tick_t> m_rtLastTick{-1};
 
 	// GUI-thread runner & sequential queue
 	ScriptRunner* m_runner = nullptr;

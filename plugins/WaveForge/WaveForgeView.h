@@ -222,6 +222,11 @@ private:
 	double m_panAnchorX = 0.0;
 	double m_panAnchorViewStart = 0.0;
 	bool m_dragHover = false;
+	mutable const WaveForgeGranularSample* m_cachedPeakSample = nullptr;
+	mutable int m_cachedPeakOsc = -1;
+	mutable float m_cachedPeakStart = -1.0f;
+	mutable float m_cachedPeakEnd = -1.0f;
+	mutable float m_cachedPeakDb = -96.0f;
 };
 
 class WaveForgeView : public InstrumentView

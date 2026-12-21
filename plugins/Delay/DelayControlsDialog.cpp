@@ -465,6 +465,8 @@ DelayControlsDialog::DelayControlsDialog(DelayControls* controls)
 	connect(&controls->m_syncEnabledModel, &Model::dataChanged, this, &DelayControlsDialog::syncFromModels);
 	connect(&controls->m_syncDivLModel, &Model::dataChanged, this, &DelayControlsDialog::syncFromModels);
 	connect(&controls->m_syncDivRModel, &Model::dataChanged, this, &DelayControlsDialog::syncFromModels);
+	connect(&controls->m_hpFreqModel, &Model::dataChanged, m_visualizer, qOverload<>(&QWidget::update));
+	connect(&controls->m_lpFreqModel, &Model::dataChanged, m_visualizer, qOverload<>(&QWidget::update));
 	syncFromModels();
 
 	m_timer.setInterval(50);

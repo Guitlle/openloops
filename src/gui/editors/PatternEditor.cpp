@@ -25,17 +25,21 @@
 #include "PatternEditor.h"
 
 #include <QAction>
+#include <QApplication>
 #include <QComboBox>
 #include <QDomElement>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSpinBox>
+#include <QTextEdit>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -334,7 +338,7 @@ void StepGraphDrawer::buildCodeCompanionWidget()
 		cfg.patternVel = m_codeVelEdit->text();
 		cfg.patternGate = static_cast<float>(m_codeGateSpin->value());
 		cfg.patternSwing = static_cast<float>(m_codeSwingSpin->value());
-		m_clip->setCodeConfig(cfg, false);
+		m_clip->setCodeConfig(cfg, true);
 		Engine::getSong()->setModified();
 		syncCodeCompanionControls();
 	};
@@ -1674,16 +1678,36 @@ PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 	connect(&ps->m_patternComboBoxModel, SIGNAL(dataChanged()),
 			m_editor, SLOT(updatePosition()));
 	connect(&ps->m_patternComboBoxModel, &ComboBoxModel::dataChanged, m_editor, &PatternEditor::updateMaxSteps);
+}
 
-	auto viewNext = new QAction(this);
-	connect(viewNext, SIGNAL(triggered()), m_patternComboBox, SLOT(selectNext()));
-	viewNext->setShortcut(Qt::Key_Plus);
-	addAction(viewNext);
 
-	auto viewPrevious = new QAction(this);
-	connect(viewPrevious, SIGNAL(triggered()), m_patternComboBox, SLOT(selectPrevious()));
-	viewPrevious->setShortcut(Qt::Key_Minus);
-	addAction(viewPrevious);
+void PatternEditorWindow::keyPressEvent(QKeyEvent* ke)
+{
+	// Only switch patterns on +/- when not typing inside a text input (e.g. Live-Code negative degrees `-1`)
+	if (ke && !ke->modifiers())
+	{
+		QWidget* fw = QApplication::focusWidget();
+		const bool inTextInput = (qobject_cast<QLineEdit*>(fw) != nullptr)
+			|| (qobject_cast<QPlainTextEdit*>(fw) != nullptr)
+			|| (qobject_cast<QTextEdit*>(fw) != nullptr)
+			|| (qobject_cast<QAbstractSpinBox*>(fw) != nullptr);
+		if (!inTextInput)
+		{
+			if (ke->key() == Qt::Key_Plus && m_patternComboBox)
+			{
+				m_patternComboBox->selectNext();
+				ke->accept();
+				return;
+			}
+			if (ke->key() == Qt::Key_Minus && m_patternComboBox)
+			{
+				m_patternComboBox->selectPrevious();
+				ke->accept();
+				return;
+			}
+		}
+	}
+	Editor::keyPressEvent(ke);
 }
 
 
