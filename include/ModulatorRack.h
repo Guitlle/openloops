@@ -268,7 +268,12 @@ public:
 	// Bitwig-style Mod Mapping Mode ("⊕" button on any modulator)
 	void beginMapping(ModulatorRack* rack, uint32_t modId);
 	void endMapping();
-	bool isMapping() const { return !m_mappingRack.isNull() && m_mappingModId != 0; }
+	bool isMapping() const
+	{
+		return !m_mappingRack.isNull()
+			&& m_mappingModId != 0
+			&& m_mappingRack->findModulator(m_mappingModId) != nullptr;
+	}
 	ModulatorRack* mappingRack() const { return m_mappingRack.data(); }
 	uint32_t mappingModId() const { return m_mappingModId; }
 	QString mappingModName() const;

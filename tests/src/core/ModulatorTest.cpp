@@ -740,6 +740,50 @@ private slots:
 
 		server.stop();
 	}
+
+	void testMappingModeExitsOnPresetReloadAndUndo()
+	{
+		auto* song = Engine::getSong();
+		auto* journal = Engine::projectJournal();
+		QVERIFY(song != nullptr && journal != nullptr);
+		journal->clearJournal();
+		journal->setJournalling(true);
+
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		ModulatorRack* rack = track->modulatorRack();
+		auto* router = ModulationRouter::instance();
+		QVERIFY(rack != nullptr && router != nullptr);
+
+		// 1. Add a modulator, enter Mapping Mode, then simulate loading a preset with empty <modulators>
+		ModulatorConfig lfo;
+		lfo.type = ModulatorType::Lfo;
+		lfo.name = QStringLiteral("Wobble");
+		const uint32_t modId = rack->addModulator(lfo);
+		QVERIFY(modId != 0);
+
+		router->beginMapping(rack, modId);
+		QVERIFY(router->isMapping());
+
+		QDomDocument emptyDoc;
+		QDomElement emptyMods = emptyDoc.createElement(QStringLiteral("modulators"));
+		rack->loadSettings(emptyMods);
+		QVERIFY2(!router->isMapping(), "Mapping Mode stayed stuck after ModulatorRack::loadSettings()!");
+		QCOMPARE(router->mappingModId(), 0u);
+
+		// 2. Add a modulator, enter Mapping Mode, then Undo the addition -> must exit Mapping Mode
+		const uint32_t modId2 = rack->addModulator(lfo);
+		QVERIFY(modId2 != 0);
+		router->beginMapping(rack, modId2);
+		QVERIFY(router->isMapping());
+
+		journal->undo();
+		QVERIFY2(!router->isMapping(), "Mapping Mode stayed stuck after undoing modulator creation!");
+		QCOMPARE(router->mappingModId(), 0u);
+
+		song->removeTrack(track);
+		delete track;
+	}
 };
 
 QTEST_MAIN(ModulatorTest)

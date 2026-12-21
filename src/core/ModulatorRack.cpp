@@ -296,6 +296,11 @@ void ModulatorRack::restoreSnapshot(const UndoSnapshot& snap)
 	}
 	m_modulators = snap.modulators;
 	m_routes = snap.routes;
+	if (auto* router = ModulationRouter::instance();
+		router && router->mappingRack() == this && !findModulator(router->mappingModId()))
+	{
+		router->endMapping();
+	}
 	syncConfigToRt(false);
 	if (auto* router = ModulationRouter::instance())
 	{
@@ -483,12 +488,12 @@ bool ModulatorRack::setMacroValue(uint32_t modId, float value, bool recordUndoSt
 
 void ModulatorRack::clear(bool recordUndoStep)
 {
-	if (m_modulators.empty() && m_routes.empty()) { return; }
-	UndoSnapshot before = recordUndoStep ? captureSnapshot() : UndoSnapshot{};
 	if (auto* router = ModulationRouter::instance(); router && router->mappingRack() == this)
 	{
 		router->endMapping();
 	}
+	if (m_modulators.empty() && m_routes.empty()) { return; }
+	UndoSnapshot before = recordUndoStep ? captureSnapshot() : UndoSnapshot{};
 	for (const auto& r : m_routes)
 	{
 		if (r.target) { r.target->clearModulationState(); }
@@ -1060,6 +1065,10 @@ void ModulatorRack::saveSettings(QDomDocument& doc, QDomElement& parent) const
 
 void ModulatorRack::loadSettings(const QDomElement& element)
 {
+	if (auto* router = ModulationRouter::instance(); router && router->mappingRack() == this)
+	{
+		router->endMapping();
+	}
 	for (const auto& r : m_routes)
 	{
 		if (r.target) { r.target->clearModulationState(); }
@@ -1454,6 +1463,7 @@ void ModulationRouter::beginMapping(ModulatorRack* rack, uint32_t modId)
 	}
 	m_mappingRack = rack;
 	m_mappingModId = modId;
+	notifyVisualRepaint();
 	emit mappingChanged();
 }
 
@@ -1462,6 +1472,7 @@ void ModulationRouter::endMapping()
 	if (m_mappingRack.isNull() && m_mappingModId == 0) { return; }
 	m_mappingRack.clear();
 	m_mappingModId = 0;
+	notifyVisualRepaint();
 	emit mappingChanged();
 }
 

@@ -299,10 +299,11 @@ ModulatorRackView::ModulatorRackView(InstrumentTrack* track, QWidget* parent)
 	m_mappingBanner->hide();
 	root->addWidget(m_mappingBanner);
 
-	// Escape shortcut to exit Mapping Mode
-	auto* escSc = new QShortcut(QKeySequence(Qt::Key_Escape), this);
-	escSc->setContext(Qt::WindowShortcut);
-	connect(escSc, &QShortcut::activated, this, []() {
+	// Escape shortcut to exit Mapping Mode from any tab/window (only enabled while mapping is active)
+	m_escShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+	m_escShortcut->setContext(Qt::ApplicationShortcut);
+	m_escShortcut->setEnabled(false);
+	connect(m_escShortcut, &QShortcut::activated, this, []() {
 		if (auto* r = ModulationRouter::instance(); r && r->isMapping())
 		{
 			r->endMapping();
@@ -403,6 +404,10 @@ void ModulatorRackView::updateMappingBanner()
 {
 	auto* router = ModulationRouter::instance();
 	const bool active = router && router->isMapping() && router->mappingRack() == m_rack && m_rack != nullptr;
+	if (m_escShortcut)
+	{
+		m_escShortcut->setEnabled(active);
+	}
 	if (active)
 	{
 		m_selectedModId = router->mappingModId();

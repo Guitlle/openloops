@@ -31,6 +31,7 @@ class QHBoxLayout;
 class QLabel;
 class QPushButton;
 class QScrollArea;
+class QShortcut;
 class QVBoxLayout;
 
 namespace lmms
@@ -70,6 +71,7 @@ private:
 	QPushButton* m_clearBtn = nullptr;
 	QFrame* m_mappingBanner = nullptr;
 	QLabel* m_mappingLabel = nullptr;
+	QShortcut* m_escShortcut = nullptr;
 
 	QScrollArea* m_cardsScroll = nullptr;
 	QWidget* m_cardsContainer = nullptr;
