@@ -273,12 +273,25 @@ void LoopDeckEngine::playAllLoops()
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_running.store(true, std::memory_order_release);
 		const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
+		bool anyUnmutedPopulated = false;
+		for (const auto& s : m_slots)
+		{
+			if (!s) { continue; }
+			const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty() || !s->patternLayers.empty();
+			if (hasLayers && s->state != LoopTransportState::Muted)
+			{
+				anyUnmutedPopulated = true;
+				break;
+			}
+		}
 		for (auto& s : m_slots)
 		{
 			if (!s) { continue; }
 			const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty() || !s->patternLayers.empty();
 			if (!hasLayers) { continue; }
-			if (s->state == LoopTransportState::Stopped || s->state == LoopTransportState::Muted)
+			const bool shouldStart = (s->state == LoopTransportState::Stopped)
+				|| (!anyUnmutedPopulated && s->state == LoopTransportState::Muted);
+			if (shouldStart)
 			{
 				syncSlotPhaseToMasterLocked(*s, nowBeat);
 				s->state = LoopTransportState::Playing;
@@ -296,6 +309,7 @@ void LoopDeckEngine::playAllLoops()
 void LoopDeckEngine::stopAllLoops()
 {
 	bool anyChanged = false;
+	bool hadQueuedState = false;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
@@ -303,11 +317,20 @@ void LoopDeckEngine::stopAllLoops()
 		{
 			anyChanged = true;
 		}
+		if (m_queuedStateId.exchange(0, std::memory_order_relaxed) != 0)
+		{
+			hadQueuedState = true;
+			anyChanged = true;
+		}
+		m_queuedStateTriggerBeat = -1.0;
+		m_beatsUntilQueuedState.store(0.0f, std::memory_order_relaxed);
 		for (auto& s : m_slots)
 		{
 			if (!s) { continue; }
 			const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty() || !s->patternLayers.empty();
-			const LoopTransportState targetState = hasLayers ? LoopTransportState::Stopped : LoopTransportState::Empty;
+			const LoopTransportState targetState = !hasLayers
+				? LoopTransportState::Empty
+				: (s->state == LoopTransportState::Muted ? LoopTransportState::Muted : LoopTransportState::Stopped);
 			if (s->state != targetState || s->pending != LoopPendingAction::None)
 			{
 				anyChanged = true;
@@ -326,6 +349,10 @@ void LoopDeckEngine::stopAllLoops()
 			s->telPending.store(static_cast<int>(LoopPendingAction::None), std::memory_order_relaxed);
 		}
 		refreshActiveFlagLocked();
+	}
+	if (hadQueuedState)
+	{
+		emit statesChanged();
 	}
 	if (anyChanged)
 	{
@@ -522,7 +549,7 @@ bool LoopDeckEngine::removeLoop(uint32_t loopId)
 	return removed;
 }
 
-void LoopDeckEngine::clearAll()
+void LoopDeckEngine::clearDeckStateOnly()
 {
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
@@ -536,6 +563,7 @@ void LoopDeckEngine::clearAll()
 		}
 		m_slots.clear();
 		m_states.clear();
+		m_loadedStateIdMap.clear();
 		m_activeStateId.store(0, std::memory_order_relaxed);
 		m_queuedStateId.store(0, std::memory_order_relaxed);
 		m_queuedStateTriggerBeat = -1.0;
@@ -559,6 +587,7 @@ void LoopDeckEngine::clearAll()
 		m_retroMidiWrite.store(0, std::memory_order_release);
 		m_blockPrevBeat = 0.0;
 		m_blockDeltaBeats = 0.0;
+		m_running.store(true, std::memory_order_release);
 		m_lastClickBeatIdx = -1;
 		m_clickEnv = 0.0f;
 		m_metronomeEnabled.store(false, std::memory_order_release);
@@ -587,12 +616,33 @@ void LoopDeckEngine::clearAll()
 		m_pendingMidiControlEvents.clear();
 		m_hasPendingMainEvents.store(false, std::memory_order_release);
 	}
+}
+
+void LoopDeckEngine::clearAll()
+{
+	clearDeckStateOnly();
 	LoopStateTrack::removeAllFromSong(Engine::getSong());
 	emit flowPreviewChanged(false);
 	emit metronomeChanged(false);
 	emit statesChanged();
 	emit midiBindingsChanged();
 	emit deckChanged();
+}
+
+bool LoopDeckEngine::isDeckPlayingLocked() const noexcept
+{
+	if (!m_running.load(std::memory_order_relaxed)) { return false; }
+	for (const auto& s : m_slots)
+	{
+		if (!s) { continue; }
+		if (s->state == LoopTransportState::Playing
+			|| s->state == LoopTransportState::Overdubbing
+			|| s->state == LoopTransportState::Recording)
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 size_t LoopDeckEngine::loopCount() const
@@ -1076,28 +1126,42 @@ bool LoopDeckEngine::toggleMute(uint32_t loopId)
 		LoopSlot* s = findSlotLocked(loopId);
 		if (!s || s->state == LoopTransportState::Empty) { return false; }
 
-		const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
-		const sample_rate_t sr = m_lastSampleRate.load(std::memory_order_relaxed);
-		const double bpm = m_lastBpm.load(std::memory_order_relaxed);
-		const LoopPendingAction act = (s->state == LoopTransportState::Muted)
-			? LoopPendingAction::Unmute
-			: LoopPendingAction::Mute;
-
-		if (quantizeMode() == LoopQuantizeMode::Free)
+		if (!isDeckPlayingLocked())
 		{
-			s->pending = act;
-			s->pendingTriggerBeat = nowBeat;
-			applyPendingActionRT(*s, nowBeat, bpm, sr);
+			s->state = (s->state == LoopTransportState::Muted)
+				? LoopTransportState::Stopped
+				: LoopTransportState::Muted;
+			s->pending = LoopPendingAction::None;
+			s->pendingTriggerBeat = -1.0;
+			s->telState.store(static_cast<int>(s->state), std::memory_order_relaxed);
+			s->telPending.store(static_cast<int>(LoopPendingAction::None), std::memory_order_relaxed);
 		}
 		else
 		{
-			s->pending = act;
-			s->pendingTriggerBeat = nextQuantizeBoundaryLocked(*s, nowBeat);
+			const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
+			const sample_rate_t sr = m_lastSampleRate.load(std::memory_order_relaxed);
+			const double bpm = m_lastBpm.load(std::memory_order_relaxed);
+			const LoopPendingAction act = (s->state == LoopTransportState::Muted)
+				? LoopPendingAction::Unmute
+				: LoopPendingAction::Mute;
+
+			if (quantizeMode() == LoopQuantizeMode::Free)
+			{
+				s->pending = act;
+				s->pendingTriggerBeat = nowBeat;
+				applyPendingActionRT(*s, nowBeat, bpm, sr);
+			}
+			else
+			{
+				s->pending = act;
+				s->pendingTriggerBeat = nextQuantizeBoundaryLocked(*s, nowBeat);
+			}
+			s->telState.store(static_cast<int>(s->state), std::memory_order_relaxed);
+			s->telPending.store(static_cast<int>(s->pending), std::memory_order_relaxed);
 		}
-		s->telState.store(static_cast<int>(s->state), std::memory_order_relaxed);
-		s->telPending.store(static_cast<int>(s->pending), std::memory_order_relaxed);
 	}
 	emit loopStateChanged(loopId);
+	emit statesChanged();
 	return true;
 }
 
@@ -5114,8 +5178,16 @@ void LoopDeckEngine::saveSettings(QDomDocument& doc, QDomElement& parent) const
 
 void LoopDeckEngine::loadSettings(const QDomElement& elem)
 {
-	clearAll();
-	if (elem.isNull()) { return; }
+	clearDeckStateOnly();
+	if (elem.isNull())
+	{
+		emit flowPreviewChanged(false);
+		emit metronomeChanged(false);
+		emit statesChanged();
+		emit midiBindingsChanged();
+		emit deckChanged();
+		return;
+	}
 
 	m_quantizeMode.store(elem.attribute(QStringLiteral("quantize"), QStringLiteral("2")).toInt(), std::memory_order_relaxed);
 	m_captureMode.store(
@@ -5287,7 +5359,7 @@ void LoopDeckEngine::loadSettings(const QDomElement& elem)
 		stopLoop(lid);
 	}
 
-	// Phase 2: Restore Latched States (remapping persisted loop/layer IDs cleanly)
+	// Phase 2: Restore Latched States (preserving saved state IDs so loaded Virtual Tracks & clips bind 1:1)
 	if (QDomElement statesEl = elem.firstChildElement(QStringLiteral("states")); !statesEl.isNull())
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
@@ -5296,7 +5368,15 @@ void LoopDeckEngine::loadSettings(const QDomElement& elem)
 		{
 			const uint32_t oldStId = static_cast<uint32_t>(se.attribute(QStringLiteral("id"), QStringLiteral("0")).toULongLong());
 			LoopDeckState st;
-			st.id = m_nextStateId++;
+			if (oldStId != 0 && findStateLocked(oldStId) == nullptr)
+			{
+				st.id = oldStId;
+				m_nextStateId = std::max(m_nextStateId, oldStId + 1u);
+			}
+			else
+			{
+				st.id = m_nextStateId++;
+			}
 			st.name = se.attribute(QStringLiteral("name"), QStringLiteral("State %1").arg(st.id));
 			if (oldStId != 0) { stateIdMap[oldStId] = st.id; }
 			for (QDomElement ee = se.firstChildElement(QStringLiteral("entry")); !ee.isNull();
@@ -5326,8 +5406,36 @@ void LoopDeckEngine::loadSettings(const QDomElement& elem)
 				}
 				st.loops.push_back(std::move(entry));
 			}
+			// Backwards-compat: older projects saved while transport was paused stored stopped=1, active=0
+			// on every populated loop. Normalize those entries to active=1, stopped=0 so recalling them plays cleanly.
+			bool anyPopulated = false;
+			bool allPopulatedStopped = true;
+			for (const auto& e : st.loops)
+			{
+				if (!e.layers.empty())
+				{
+					anyPopulated = true;
+					if (!e.stopped || e.active)
+					{
+						allPopulatedStopped = false;
+						break;
+					}
+				}
+			}
+			if (anyPopulated && allPopulatedStopped)
+			{
+				for (auto& e : st.loops)
+				{
+					if (!e.layers.empty())
+					{
+						e.active = true;
+						e.stopped = false;
+					}
+				}
+			}
 			m_states.push_back(std::move(st));
 		}
+		m_loadedStateIdMap = stateIdMap;
 	}
 
 	// Phase 2: Restore MIDI / Footswitch Bindings
@@ -5441,10 +5549,13 @@ LoopDeckState LoopDeckEngine::buildStateSnapshotLocked(uint32_t id, const QStrin
 	for (const auto& s : m_slots)
 	{
 		if (!s) { continue; }
+		const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty() || !s->patternLayers.empty();
 		LoopEntrySnapshot entry;
 		entry.loopId = s->cfg.id;
-		entry.active = (s->state == LoopTransportState::Playing || s->state == LoopTransportState::Overdubbing);
-		entry.stopped = (s->state == LoopTransportState::Stopped || s->state == LoopTransportState::Empty);
+		// A State captures which populated loops/layers are ON vs Muted — NOT whether
+		// transport happened to be paused when the user clicked Save/Update State.
+		entry.stopped = !hasLayers;
+		entry.active = hasLayers && (s->state != LoopTransportState::Muted);
 		entry.speedRatio = s->cfg.speedRatio;
 		entry.reversed = s->cfg.reversed;
 		entry.gateEnabled = s->cfg.gateEnabled;
@@ -5465,7 +5576,7 @@ LoopDeckState LoopDeckEngine::buildStateSnapshotLocked(uint32_t id, const QStrin
 	return st;
 }
 
-void LoopDeckEngine::applyStateLocked(const LoopDeckState& st, double nowBeat) noexcept
+void LoopDeckEngine::applyStateLocked(const LoopDeckState& st, double nowBeat, bool keepStopped) noexcept
 {
 	for (const auto& entry : st.loops)
 	{
@@ -5508,16 +5619,17 @@ void LoopDeckEngine::applyStateLocked(const LoopDeckState& st, double nowBeat) n
 		const bool hasLayers = !s->audioLayers.empty() || !s->midiLayers.empty() || !s->patternLayers.empty();
 		if (!hasLayers) { continue; }
 
-		if (entry.stopped)
+		const bool isActive = entry.active && !entry.stopped;
+		if (keepStopped)
 		{
 			silencePlayingMidiNotesRT(*s);
-			s->state = LoopTransportState::Stopped;
+			s->state = isActive ? LoopTransportState::Stopped : LoopTransportState::Muted;
 			s->phaseBeats = 0.0;
 			s->prevPhaseBeats = 0.0;
 			s->audioReadPos = 0.0;
 			closeOpenPrintSegmentLocked(*s, nowBeat);
 		}
-		else if (entry.active)
+		else if (isActive)
 		{
 			if (s->state == LoopTransportState::Stopped)
 			{
@@ -5714,21 +5826,29 @@ std::vector<LoopDeckState> LoopDeckEngine::states() const
 
 bool LoopDeckEngine::recallState(uint32_t stateId)
 {
-	if (Song* song = Engine::getSong(); song && song->isPlaying())
-	{
-		song->stop();
-	}
 	bool immediate = false;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		const LoopDeckState* st = findStateLocked(stateId);
 		if (!st) { return false; }
 
-		m_running.store(true, std::memory_order_release);
 		const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
-		if (quantizeMode() == LoopQuantizeMode::Free)
+		const bool deckPlaying = isDeckPlayingLocked();
+
+		if (!deckPlaying)
 		{
-			applyStateLocked(*st, nowBeat);
+			// When stopped, apply the state's active/muted layers immediately and stay stopped
+			// (never wait for a bar boundary or unexpectedly start blasting audio).
+			applyStateLocked(*st, nowBeat, /*keepStopped=*/true);
+			m_activeStateId.store(stateId, std::memory_order_relaxed);
+			m_queuedStateId.store(0, std::memory_order_relaxed);
+			m_queuedStateTriggerBeat = -1.0;
+			m_beatsUntilQueuedState.store(0.0f, std::memory_order_relaxed);
+			immediate = true;
+		}
+		else if (quantizeMode() == LoopQuantizeMode::Free)
+		{
+			applyStateLocked(*st, nowBeat, /*keepStopped=*/false);
 			m_activeStateId.store(stateId, std::memory_order_relaxed);
 			m_queuedStateId.store(0, std::memory_order_relaxed);
 			m_queuedStateTriggerBeat = -1.0;
@@ -5740,7 +5860,7 @@ bool LoopDeckEngine::recallState(uint32_t stateId)
 			const double trigBeat = nextGlobalQuantizeBoundaryLocked(nowBeat);
 			if (trigBeat <= nowBeat + kEpsilonBeats)
 			{
-				applyStateLocked(*st, nowBeat);
+				applyStateLocked(*st, nowBeat, /*keepStopped=*/false);
 				m_activeStateId.store(stateId, std::memory_order_relaxed);
 				m_queuedStateId.store(0, std::memory_order_relaxed);
 				m_queuedStateTriggerBeat = -1.0;
@@ -5872,12 +5992,21 @@ void LoopDeckEngine::syncVirtualPatternTracks()
 	if (!song) { return; }
 
 	const auto stList = states();
-	// 1. Resolve any loaded LoopStateTrack IDs (by ID or name fallback)
+	std::unordered_map<uint32_t, uint32_t> idMap;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		idMap = m_loadedStateIdMap;
+	}
+	// 1. Resolve any loaded LoopStateTrack IDs (by load remap table, exact ID, or name fallback)
 	for (Track* t : song->tracks())
 	{
 		if (!t || t->type() != Track::Type::LoopState) { continue; }
 		auto* lst = static_cast<LoopStateTrack*>(t);
 		uint32_t resolvedId = lst->stateId();
+		if (auto it = idMap.find(resolvedId); it != idMap.end())
+		{
+			resolvedId = it->second;
+		}
 		QString resolvedName = lst->stateName();
 
 		bool matched = false;

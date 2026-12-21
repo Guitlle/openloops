@@ -697,10 +697,12 @@ private:
 	void watchInstrumentTrack(InstrumentTrack* track);
 	LoopSlot* findSlotLocked(uint32_t loopId);
 	const LoopSlot* findSlotLocked(uint32_t loopId) const;
+	void clearDeckStateOnly();
+	bool isDeckPlayingLocked() const noexcept;
 	LoopDeckState* findStateLocked(uint32_t stateId);
 	const LoopDeckState* findStateLocked(uint32_t stateId) const;
 	LoopDeckState buildStateSnapshotLocked(uint32_t id, const QString& name) const;
-	void applyStateLocked(const LoopDeckState& st, double nowBeat) noexcept;
+	void applyStateLocked(const LoopDeckState& st, double nowBeat, bool keepStopped = false) noexcept;
 	double nextQuantizeBoundaryLocked(const LoopSlot& slot, double nowBeat) const noexcept;
 	double nextGlobalQuantizeBoundaryLocked(double nowBeat) const noexcept;
 	void applyPendingActionRT(LoopSlot& slot, double nowBeat, double bpm, sample_rate_t sr) noexcept;
@@ -725,6 +727,7 @@ private:
 
 	// Phase 2: Latched States
 	std::vector<LoopDeckState> m_states;
+	std::unordered_map<uint32_t, uint32_t> m_loadedStateIdMap;
 	uint32_t m_nextStateId = 1;
 	std::atomic<uint32_t> m_activeStateId{0};
 	std::atomic<uint32_t> m_queuedStateId{0};

@@ -456,10 +456,12 @@ private slots:
 		QCOMPARE(restoredBindings[0].target, LoopBindingTarget::RecallState);
 		QCOMPARE(restoredBindings[0].targetId, restoredStates[1].id);
 
-		// Recalling restored Chorus immediately in Free mode unmutes Drums again
+		// Recalling restored Chorus while stopped applies active/muted layers immediately and stays Stopped
 		deck->setQuantizeMode(LoopQuantizeMode::Free);
 		QVERIFY(deck->recallState(restoredStates[1].id));
 		const auto restoredLoopIds = deck->loopIds();
+		QCOMPARE(deck->telemetry(restoredLoopIds[1]).state, LoopTransportState::Stopped);
+		deck->playAllLoops();
 		QCOMPARE(deck->telemetry(restoredLoopIds[1]).state, LoopTransportState::Playing);
 
 		deck->clearAll();
@@ -2622,6 +2624,118 @@ private slots:
 		deck->clearAll();
 		song->removeTrack(inst);
 		delete inst;
+	}
+
+	void testOlpVirtualTrackBlocksAndCleanStateRecall()
+	{
+		auto* song = Engine::getSong();
+		auto* deck = Engine::audioEngine()->loopDeck();
+		QVERIFY(song != nullptr && deck != nullptr);
+
+		song->clearProject();
+		const sample_rate_t sr = Engine::audioEngine()->outputSampleRate() > 0
+			? Engine::audioEngine()->outputSampleRate() : 48000;
+
+		const uint32_t gId = deck->addLoop(LoopKind::Audio, QStringLiteral("Guitar"), 4.0, 0, nullptr);
+		const uint32_t gL0 = deck->addAudioLayerDirect(gId, makeSineLoop(4096, 220.0, sr, 0.35f), sr, QStringLiteral("Chords"), false);
+		const uint32_t gL1 = deck->addAudioLayerDirect(gId, makeSineLoop(4096, 330.0, sr, 0.25f), sr, QStringLiteral("Lead"), false);
+		const uint32_t dId = deck->addLoop(LoopKind::Audio, QStringLiteral("Drums"), 4.0, 0, nullptr);
+		const uint32_t dL0 = deck->addAudioLayerDirect(dId, makeSineLoop(4096, 110.0, sr, 0.40f), sr, QStringLiteral("Kit"), false);
+		QVERIFY(gL0 != 0 && gL1 != 0 && dL0 != 0);
+
+		// 1. Clean stopped-state editing: stop deck, mute Drums + Lead in Bar quantize mode -> immediate, no stall!
+		deck->setQuantizeMode(LoopQuantizeMode::Bar);
+		deck->stopAllLoops();
+		QVERIFY(deck->toggleMute(dId));
+		QCOMPARE(deck->telemetry(dId).state, LoopTransportState::Muted);
+		QCOMPARE(deck->telemetry(dId).pending, LoopPendingAction::None);
+		QVERIFY(deck->setLayerMuted(gId, gL1, true));
+
+		// Capture "Intro" while STOPPED -> must NOT save stopped=true on Guitar!
+		const uint32_t introId = deck->captureState(QStringLiteral("Intro"));
+		QVERIFY(introId != 0);
+		QVERIFY(!deck->isActiveStateDirty());
+
+		// Capture "Chorus" while STOPPED with both unmuted
+		QVERIFY(deck->toggleMute(dId));
+		QCOMPARE(deck->telemetry(dId).state, LoopTransportState::Stopped);
+		QVERIFY(deck->setLayerMuted(gId, gL1, false));
+		const uint32_t chorusId = deck->captureState(QStringLiteral("Chorus"));
+		QVERIFY(chorusId != 0 && chorusId != introId);
+
+		// Recall "Intro" while STOPPED in Bar quantize mode -> applies IMMEDIATELY, stays stopped (no bar wait, no surprise playback!)
+		QVERIFY(deck->recallState(introId));
+		QCOMPARE(deck->queuedStateId(), uint32_t{0});
+		QCOMPARE(deck->activeStateId(), introId);
+		QCOMPARE(deck->telemetry(gId).state, LoopTransportState::Stopped);
+		QCOMPARE(deck->telemetry(dId).state, LoopTransportState::Muted);
+
+		// Press Play -> starts ONLY Guitar (Intro), keeps Drums Muted, and does NOT dirty Intro!
+		deck->playAllLoops();
+		QCOMPARE(deck->telemetry(gId).state, LoopTransportState::Playing);
+		QCOMPARE(deck->telemetry(dId).state, LoopTransportState::Muted);
+		QVERIFY(!deck->isActiveStateDirty());
+
+		// Switch to Chorus while PLAYING in Free mode -> unmutes Drums, never stops Guitar!
+		deck->setQuantizeMode(LoopQuantizeMode::Free);
+		QVERIFY(deck->recallState(chorusId));
+		QCOMPARE(deck->telemetry(gId).state, LoopTransportState::Playing);
+		QCOMPARE(deck->telemetry(dId).state, LoopTransportState::Playing);
+		deck->stopAllLoops();
+
+		// 2. Place blocks on Virtual Tracks (LoopStateTracks), set color & solo, save real .olp, clear, reload!
+		auto* introTrack = LoopStateTrack::findForState(song, introId);
+		auto* chorusTrack = LoopStateTrack::findForState(song, chorusId);
+		QVERIFY(introTrack != nullptr && chorusTrack != nullptr);
+
+		auto* cIntro1 = introTrack->addStateClip(introId, TimePos(0, 0), 4);
+		auto* cIntro2 = introTrack->addStateClip(introId, TimePos(12, 0), 2);
+		auto* cChorus1 = chorusTrack->addStateClip(chorusId, TimePos(4, 0), 8);
+		QVERIFY(cIntro1 && cIntro2 && cChorus1);
+
+		const QColor customColor(0xE1, 0x1D, 0x48);
+		chorusTrack->setColor(customColor);
+		chorusTrack->setSolo(true);
+		chorusTrack->toggleSolo();
+		QCOMPARE(song->hasSoloedLoopStateTrack(), true);
+
+		QTemporaryDir tmpDir;
+		QVERIFY(tmpDir.isValid());
+		const QString olpPath = tmpDir.filePath(QStringLiteral("loopdeck_virtual_blocks.olp"));
+		QVERIFY(song->saveProjectFile(olpPath, /*withResources=*/true));
+		QVERIFY(QFile::exists(olpPath));
+
+		song->clearProject();
+		QCOMPARE(song->hasLoopStateTracks(), false);
+		QCOMPARE(deck->states().size(), size_t{0});
+
+		song->loadProject(olpPath);
+
+		// Verify state IDs preserved, Virtual Tracks & ALL blocks survived, color & solo state restored!
+		const auto reloadedStates = deck->states();
+		QCOMPARE(reloadedStates.size(), size_t{2});
+		QCOMPARE(reloadedStates[0].id, introId);
+		QCOMPARE(reloadedStates[1].id, chorusId);
+
+		auto* rIntroTrack = LoopStateTrack::findForState(song, introId);
+		auto* rChorusTrack = LoopStateTrack::findForState(song, chorusId);
+		QVERIFY2(rIntroTrack != nullptr && rChorusTrack != nullptr, "Virtual Tracks missing after .olp reload");
+
+		QCOMPARE(rIntroTrack->numOfClips(), 2);
+		QCOMPARE(rIntroTrack->getClip(0)->startPosition(), TimePos(0, 0));
+		QCOMPARE(rIntroTrack->getClip(0)->length(), TimePos(4, 0));
+		QCOMPARE(rIntroTrack->getClip(1)->startPosition(), TimePos(12, 0));
+		QCOMPARE(rIntroTrack->getClip(1)->length(), TimePos(2, 0));
+
+		QCOMPARE(rChorusTrack->numOfClips(), 1);
+		QCOMPARE(rChorusTrack->getClip(0)->startPosition(), TimePos(4, 0));
+		QCOMPARE(rChorusTrack->getClip(0)->length(), TimePos(8, 0));
+		QVERIFY(rChorusTrack->color().has_value());
+		QCOMPARE(rChorusTrack->color().value(), customColor);
+		QVERIFY(rChorusTrack->isSolo());
+		QCOMPARE(song->hasSoloedLoopStateTrack(), true);
+
+		song->clearProject();
 	}
 };
 

@@ -2245,6 +2245,7 @@ void Song::loadProject( const QString & fileName )
 	{
 		ae->loopDeck()->syncVirtualPatternTracks();
 	}
+	updateLoopStateSoloState();
 
 	ConfigManager::inst()->addRecentlyOpenedProject( fileName );
 

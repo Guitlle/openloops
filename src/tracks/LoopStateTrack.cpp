@@ -193,7 +193,9 @@ void LoopStateTrack::loadTrackSpecificSettings(const QDomElement& element)
 	m_stateName = element.attribute(QStringLiteral("statename"), name());
 	if (!m_stateName.isEmpty() && name() != m_stateName)
 	{
-		setName(m_stateName);
+		m_syncingFromDeck = true;
+		Track::setName(m_stateName);
+		m_syncingFromDeck = false;
 	}
 }
 
