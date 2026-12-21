@@ -23,6 +23,7 @@
 #include "GrooveGenerator.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
+#include "MidiFx.h"
 #include "PatternStore.h"
 #include "Song.h"
 #include "Track.h"
@@ -399,6 +400,65 @@ private slots:
 		const int chorusHits = GrooveGenerator::applyToPatternDrumRack(ps, 1, drTrack, chorusPat);
 		QVERIFY(chorusHits >= 24);
 		QCOMPARE(ps->lengthOfPattern(1), bar_t{4});
+
+		Engine::getSong()->clearProject();
+	}
+
+	void drumNBassAndLiveCodePatternGeneration()
+	{
+		bool foundDnb = false;
+		QCOMPARE(GrooveGenerator::styleFromId(QStringLiteral("dnb"), &foundDnb), GrooveStyle::DrumNBass);
+		QVERIFY(foundDnb);
+		QCOMPARE(GrooveGenerator::styleInfo(GrooveStyle::DrumNBass).suggestedBpm, 174);
+
+		bool foundReggaeton = true;
+		GrooveGenerator::styleFromId(QStringLiteral("reggaeton"), &foundReggaeton);
+		QVERIFY(!foundReggaeton);
+
+		// Every style must generate valid </> Live-Code mini-notation
+		for (const auto& info : GrooveGenerator::styles())
+		{
+			GrooveParams gp;
+			gp.style = info.style;
+			gp.complexity = 0.65f;
+			gp.intensity = 0.75f;
+			gp.swing = info.defaultSwing;
+			gp.bars = 2;
+
+			const GrooveCodePattern code = GrooveGenerator::generateCodePattern(gp);
+			QVERIFY2(!code.notes.isEmpty(), qPrintable(info.id));
+
+			MidiFxDeviceConfig cfg;
+			cfg.type = MidiFxType::Pattern;
+			cfg.patternNotes = code.notes;
+			cfg.patternVel = code.vel;
+			cfg.patternRate = code.rateMode;
+			cfg.patternScale = 13;
+			cfg.patternSwing = code.swingPct;
+			const auto diag = MidiFxChain::validatePatternConfig(cfg);
+			QVERIFY2(diag.valid, qPrintable(QStringLiteral("%1: %2 (%3)").arg(info.id, diag.error, code.notes)));
+		}
+
+		// Apply DnB </> pattern to a Pattern Editor track
+		Engine::getSong()->clearProject();
+		auto* ps = Engine::patternStore();
+		QVERIFY(ps != nullptr);
+		auto* drTrack = GrooveGenerator::createPatternDrumRackTrack(ps, GrooveStyle::DrumNBass);
+		QVERIFY(drTrack != nullptr);
+
+		GrooveParams dnb;
+		dnb.style = GrooveStyle::DrumNBass;
+		dnb.complexity = 0.7f;
+		dnb.intensity = 0.8f;
+		dnb.bars = 2;
+		QVERIFY(GrooveGenerator::applyCodeToPatternDrumRack(ps, 0, drTrack, dnb));
+
+		auto* clip = dynamic_cast<MidiClip*>(drTrack->getClip(0));
+		QVERIFY(clip != nullptr);
+		QVERIFY(clip->isCodeMode());
+		QVERIFY(clip->codeDiagnostics().valid);
+		QVERIFY(clip->codeConfig().patternNotes.contains(QStringLiteral("bd")));
+		QVERIFY(clip->codeConfig().patternNotes.contains(QStringLiteral("sd")));
 
 		Engine::getSong()->clearProject();
 	}

@@ -1,5 +1,5 @@
 /*
- * GrooveDesignerDialog.h - Pattern-Editor-first Rhythm & Groove Designer UI with X/Y Feel Pad
+ * GrooveDesignerDialog.h - Simplified </> Live-Code Rhythm & Groove Designer UI
  *
  * Copyright (c) 2026 OpenLoops Studio Contributors
  *
@@ -14,9 +14,6 @@
 #ifndef OPENLOOPS_GROOVE_DESIGNER_DIALOG_H
 #define OPENLOOPS_GROOVE_DESIGNER_DIALOG_H
 
-#include <array>
-#include <vector>
-
 #include <QDialog>
 #include <QWidget>
 
@@ -24,11 +21,10 @@
 
 class QCheckBox;
 class QComboBox;
-class QGroupBox;
 class QLabel;
+class QPlainTextEdit;
 class QPushButton;
 class QSlider;
-class QSpinBox;
 
 namespace lmms
 {
@@ -64,23 +60,6 @@ private:
 	float m_intensity = 0.7f;
 };
 
-//! Compact 4-lane visual rhythm preview strip (Kick / Snare / Hats / Perc)
-class GroovePreviewStrip : public QWidget
-{
-	Q_OBJECT
-public:
-	explicit GroovePreviewStrip(QWidget* parent = nullptr);
-
-	void setNotes(const std::vector<GrooveNote>& notes, int bars);
-
-protected:
-	void paintEvent(QPaintEvent* event) override;
-
-private:
-	std::vector<GrooveNote> m_notes;
-	int m_bars = 2;
-};
-
 class GrooveDesignerDialog : public QDialog
 {
 	Q_OBJECT
@@ -97,13 +76,11 @@ protected:
 
 private slots:
 	void onPatternChanged(int idx);
-	void onNewPatternClicked();
 	void onStyleChanged(int idx);
 	void onParamsEdited();
 	void onMutateClicked();
 	void onPlayToggleClicked();
 	void onApplyClicked();
-	void onNewDrumRackClicked();
 	void updatePlayButtonState();
 
 private:
@@ -113,38 +90,34 @@ private:
 	void refreshPreview();
 
 	QComboBox* m_patternCombo = nullptr;
-	QPushButton* m_newPatternBtn = nullptr;
 	QComboBox* m_drumTrackCombo = nullptr;
-	QPushButton* m_newDrumRackBtn = nullptr;
 
 	QComboBox* m_styleCombo = nullptr;
 	QComboBox* m_sectionCombo = nullptr;
 	QLabel* m_styleDescLabel = nullptr;
 
 	GrooveXYPad* m_xyPad = nullptr;
-	GroovePreviewStrip* m_previewStrip = nullptr;
 	QLabel* m_feelReadout = nullptr;
 
 	QSlider* m_swingSlider = nullptr;
-	QSlider* m_humanizeSlider = nullptr;
-	QSlider* m_fillSlider = nullptr;
-	QComboBox* m_barsCombo = nullptr;
+	QLabel* m_swingValueLabel = nullptr;
+	QPushButton* m_mutateBtn = nullptr;
 
 	QCheckBox* m_kickCheck = nullptr;
 	QCheckBox* m_snareCheck = nullptr;
 	QCheckBox* m_hatsCheck = nullptr;
 	QCheckBox* m_percCheck = nullptr;
-	QCheckBox* m_liveApplyCheck = nullptr;
-	QLabel* m_statusLabel = nullptr;
+
+	QPlainTextEdit* m_codePreviewEdit = nullptr;
 	QPushButton* m_playBtn = nullptr;
 	QPushButton* m_applyBtn = nullptr;
+	QLabel* m_statusLabel = nullptr;
 
 	uint32_t m_seed = 1;
 	bool m_updatingUi = false;
 };
 
 } // namespace gui
-
 } // namespace lmms
 
 #endif // OPENLOOPS_GROOVE_DESIGNER_DIALOG_H

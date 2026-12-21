@@ -37,7 +37,7 @@ enum class GrooveStyle
 	Breakbeat = 4,
 	Blues = 5,
 	Funk = 6,
-	Reggaeton = 7
+	DrumNBass = 7
 };
 
 enum class GrooveSection
@@ -180,6 +180,15 @@ constexpr int Ride = 51;
 constexpr int Shaker = 70;
 } // namespace GmDrumKey
 
+struct LMMS_EXPORT GrooveCodePattern
+{
+	QString notes;
+	QString vel = QStringLiteral("100");
+	float swingPct = 0.0f;
+	int rateMode = 5; //!< 5 = 1 Bar Cycle
+	int bars = 1;
+};
+
 class LMMS_EXPORT GrooveGenerator
 {
 public:
@@ -202,6 +211,18 @@ public:
 
 	//! Create a Song Editor InstrumentTrack loaded with DrumRack + style-matched starter kit.
 	static InstrumentTrack* createDrumRackTrack(GrooveStyle style);
+
+	//! Generate a readable </> Live-Code mini-notation pattern using DrumRack mnemonics.
+	static GrooveCodePattern generateCodePattern(const GrooveParams& params);
+
+	//! Apply a generated (or user-edited) </> Live-Code drum pattern to a Pattern Editor track
+	//! without altering the track's DrumRack kit.
+	static bool applyCodeToPatternDrumRack(
+		PatternStore* patternStore,
+		int patternIndex,
+		InstrumentTrack* track,
+		const GrooveParams& params,
+		const QString& overrideNotes = QString());
 
 	//! Write full-kit DrumRack/GM MIDI notes into a single Pattern Editor track for `patternIndex`.
 	//! Returns the number of notes written.

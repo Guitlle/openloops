@@ -27,6 +27,7 @@
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
+#include "MidiFx.h"
 #include "Note.h"
 #include "PatternStore.h"
 #include "Plugin.h"
@@ -370,8 +371,8 @@ const StyleTemplate& getTemplate(GrooveStyle style)
 		t.info = {
 			GrooveStyle::Breakbeat,
 			QStringLiteral("breakbeat"),
-			QStringLiteral("Breakbeat / DnB"),
-			QStringLiteral("Syncopated breaks, UK 2-step & rolling DnB ghost snares"),
+			QStringLiteral("Breakbeat"),
+			QStringLiteral("Syncopated breaks, UK 2-step & classic Amen rhythms"),
 			132,
 			0.10f
 		};
@@ -568,62 +569,61 @@ const StyleTemplate& getTemplate(GrooveStyle style)
 		return t;
 	}();
 
-	static const StyleTemplate kReggaeton = []() {
+	static const StyleTemplate kDrumNBass = []() {
 		StyleTemplate t;
 		t.info = {
-			GrooveStyle::Reggaeton,
-			QStringLiteral("reggaeton"),
-			QStringLiteral("Reggaeton / Dembow"),
-			QStringLiteral("Signature dembow syncopation (3+3+2 snare pulse), perreo & dancehall bounce"),
-			96,
+			GrooveStyle::DrumNBass,
+			QStringLiteral("dnb"),
+			QStringLiteral("Drum & Bass"),
+			QStringLiteral("174 BPM two-step rollers, ghost snares, rapid hi-hats & neuro breaks"),
+			174,
 			0.04f
 		};
 
-		// Var 0: Classic Dembow
+		// Var 0: Classic Two-Step Roller
 		{
 			auto& v = t.variations[0];
 			v.primarySnareKey = GmDrumKey::Snare;
-			v.percKey = GmDrumKey::Rim;
-			v.layerClapInChorus = true;
-			v.kick[0] = {0.0f, 1.0f}; v.kick[4] = {0.0f, 0.96f};
-			v.kick[8] = {0.0f, 0.98f}; v.kick[12] = {0.0f, 0.96f};
-			// Iconic dembow snare on steps 3, 6, 11, 14
-			v.snare[3] = {0.0f, 0.96f}; v.snare[6] = {0.0f, 0.92f};
-			v.snare[11] = {0.0f, 0.96f}; v.snare[14] = {0.0f, 0.94f};
-			for (int s = 0; s < 16; s += 2) { v.closedHat[s] = {0.22f, 0.64f}; }
-			v.closedHat[3] = {0.48f, 0.52f}; v.closedHat[11] = {0.48f, 0.52f};
-			v.openHat[14] = {0.44f, 0.72f};
-			v.perc[3] = {0.36f, 0.66f}; v.perc[11] = {0.36f, 0.66f};
+			v.percKey = GmDrumKey::Shaker;
+			v.layerClapInChorus = false;
+			v.kick[0] = {0.0f, 1.0f}; v.kick[10] = {0.0f, 0.96f};
+			v.kick[2] = {0.72f, 0.80f}; v.kick[11] = {0.82f, 0.76f};
+			v.snare[4] = {0.0f, 0.98f}; v.snare[12] = {0.0f, 0.98f};
+			v.snare[7] = {0.36f, 0.56f}; v.snare[9] = {0.42f, 0.58f}; v.snare[15] = {0.58f, 0.56f};
+			for (int s = 0; s < 16; s += 2) { v.closedHat[s] = {0.04f, (s % 4 == 2) ? 0.82f : 0.68f}; }
+			for (int s = 1; s < 16; s += 2) { v.closedHat[s] = {0.54f, 0.58f}; }
+			v.openHat[6] = {0.48f, 0.80f}; v.openHat[14] = {0.42f, 0.82f};
+			for (int s = 0; s < 16; s += 2) { v.perc[s] = {0.34f, 0.66f}; }
 		}
 
-		// Var 1: Perreo Heavy
+		// Var 1: Liquid / Jungle Syncopated
 		{
 			auto& v = t.variations[1];
 			v.primarySnareKey = GmDrumKey::Snare;
-			v.percKey = GmDrumKey::Shaker;
-			v.layerClapInChorus = true;
-			v.kick[0] = {0.0f, 1.0f}; v.kick[4] = {0.0f, 0.98f};
-			v.kick[8] = {0.0f, 1.0f}; v.kick[12] = {0.0f, 0.98f};
-			v.kick[15] = {0.62f, 0.70f};
-			v.snare[3] = {0.0f, 0.98f}; v.snare[6] = {0.0f, 0.94f};
-			v.snare[11] = {0.0f, 0.98f}; v.snare[14] = {0.0f, 0.96f};
-			v.snare[15] = {0.54f, 0.46f};
-			v.openHat[2] = {0.32f, 0.70f}; v.openHat[10] = {0.32f, 0.70f};
-			for (int s = 0; s < 16; ++s) { v.perc[s] = {(s % 2 == 0) ? 0.28f : 0.52f, 0.50f}; }
+			v.percKey = GmDrumKey::Rim;
+			v.layerClapInChorus = false;
+			v.kick[0] = {0.0f, 1.0f}; v.kick[6] = {0.44f, 0.82f}; v.kick[10] = {0.0f, 0.94f};
+			v.snare[4] = {0.0f, 0.96f}; v.snare[12] = {0.0f, 0.96f};
+			v.snare[7] = {0.28f, 0.56f}; v.snare[9] = {0.28f, 0.54f}; v.snare[14] = {0.64f, 0.60f};
+			for (int s = 0; s < 16; ++s) { v.closedHat[s] = {(s % 2 == 0) ? 0.04f : 0.46f, (s % 4 == 2) ? 0.80f : 0.60f}; }
+			v.openHat[2] = {0.40f, 0.76f}; v.openHat[14] = {0.32f, 0.80f};
+			v.perc[3] = {0.36f, 0.64f}; v.perc[11] = {0.36f, 0.66f};
 		}
 
-		// Var 2: Dancehall Syncopated
+		// Var 2: Neuro / Amen Stepping
 		{
 			auto& v = t.variations[2];
 			v.primarySnareKey = GmDrumKey::Snare;
-			v.percKey = GmDrumKey::Rim;
-			v.kick[0] = {0.0f, 1.0f}; v.kick[6] = {0.0f, 0.90f};
-			v.kick[8] = {0.0f, 0.96f}; v.kick[14] = {0.26f, 0.84f};
-			v.snare[3] = {0.0f, 0.94f}; v.snare[6] = {0.20f, 0.82f};
-			v.snare[11] = {0.0f, 0.96f}; v.snare[14] = {0.0f, 0.90f};
-			for (int s = 0; s < 16; s += 2) { v.closedHat[s] = {0.14f, 0.68f}; }
-			v.openHat[6] = {0.42f, 0.74f}; v.openHat[14] = {0.42f, 0.76f};
-			v.perc[2] = {0.34f, 0.60f}; v.perc[10] = {0.34f, 0.62f};
+			v.percKey = GmDrumKey::Shaker;
+			v.layerClapInChorus = true;
+			v.kick[0] = {0.0f, 1.0f}; v.kick[2] = {0.24f, 0.88f};
+			v.kick[10] = {0.0f, 0.96f}; v.kick[11] = {0.56f, 0.80f};
+			v.snare[4] = {0.0f, 1.0f}; v.snare[12] = {0.0f, 0.98f};
+			v.snare[7] = {0.24f, 0.58f}; v.snare[9] = {0.24f, 0.62f}; v.snare[15] = {0.42f, 0.64f};
+			for (int s = 0; s < 16; s += 2) { v.closedHat[s] = {0.04f, 0.78f}; }
+			for (int s = 1; s < 16; s += 2) { v.closedHat[s] = {0.38f, 0.58f}; }
+			v.openHat[6] = {0.36f, 0.82f}; v.openHat[14] = {0.30f, 0.84f};
+			for (int s = 0; s < 16; ++s) { v.perc[s] = {(s % 2 == 1) ? 0.48f : 0.30f, 0.62f}; }
 		}
 		return t;
 	}();
@@ -637,7 +637,7 @@ const StyleTemplate& getTemplate(GrooveStyle style)
 		case GrooveStyle::Breakbeat: return kBreakbeat;
 		case GrooveStyle::Blues:     return kBlues;
 		case GrooveStyle::Funk:      return kFunk;
-		case GrooveStyle::Reggaeton: return kReggaeton;
+		case GrooveStyle::DrumNBass: return kDrumNBass;
 	}
 	return kHouse;
 }
@@ -654,7 +654,7 @@ std::vector<GrooveStyleInfo> GrooveGenerator::styles()
 		getTemplate(GrooveStyle::Breakbeat).info,
 		getTemplate(GrooveStyle::Blues).info,
 		getTemplate(GrooveStyle::Funk).info,
-		getTemplate(GrooveStyle::Reggaeton).info
+		getTemplate(GrooveStyle::DrumNBass).info
 	};
 }
 
@@ -666,9 +666,18 @@ GrooveStyleInfo GrooveGenerator::styleInfo(GrooveStyle style)
 GrooveStyle GrooveGenerator::styleFromId(const QString& id, bool* found)
 {
 	const QString norm = id.trimmed().toLower();
-	for (const auto& info : styles())
+	const auto all = styles();
+	for (const auto& info : all)
 	{
-		if (info.id == norm || info.displayName.toLower().contains(norm))
+		if (info.id == norm)
+		{
+			if (found) { *found = true; }
+			return info.style;
+		}
+	}
+	for (const auto& info : all)
+	{
+		if (info.displayName.toLower().contains(norm))
 		{
 			if (found) { *found = true; }
 			return info.style;
@@ -676,11 +685,14 @@ GrooveStyle GrooveGenerator::styleFromId(const QString& id, bool* found)
 	}
 	if (norm == "edm" || norm == "four_on_the_floor") { if (found) { *found = true; } return GrooveStyle::House; }
 	if (norm == "boom_bap" || norm == "boombap" || norm == "hip_hop") { if (found) { *found = true; } return GrooveStyle::HipHop; }
-	if (norm == "dnb" || norm == "drum_and_bass") { if (found) { *found = true; } return GrooveStyle::Breakbeat; }
+	if (norm == "dnb" || norm == "drum_and_bass" || norm == "drum_n_bass" || norm == "jungle" || norm == "liquid")
+	{
+		if (found) { *found = true; }
+		return GrooveStyle::DrumNBass;
+	}
 	if (norm == "pop") { if (found) { *found = true; } return GrooveStyle::Rock; }
 	if (norm == "shuffle" || norm == "chicago_blues" || norm == "12/8") { if (found) { *found = true; } return GrooveStyle::Blues; }
 	if (norm == "disco" || norm == "pocket") { if (found) { *found = true; } return GrooveStyle::Funk; }
-	if (norm == "dembow" || norm == "dancehall" || norm == "latin") { if (found) { *found = true; } return GrooveStyle::Reggaeton; }
 
 	if (found) { *found = false; }
 	return GrooveStyle::House;
@@ -758,13 +770,13 @@ int GrooveGenerator::starterKitIndexForStyle(GrooveStyle style)
 		case GrooveStyle::House:
 		case GrooveStyle::Trap:
 		case GrooveStyle::Breakbeat:
+		case GrooveStyle::DrumNBass:
 			return 0; // Electronic
 		case GrooveStyle::Rock:
 		case GrooveStyle::Blues:
 		case GrooveStyle::Funk:
 			return 1; // Acoustic
 		case GrooveStyle::HipHop:
-		case GrooveStyle::Reggaeton:
 			return 2; // Hip-Hop / Lo-Fi
 	}
 	return 0;
@@ -785,12 +797,7 @@ InstrumentTrack* GrooveGenerator::createPatternDrumRackTrack(PatternStore* patte
 	auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, patternStore));
 	if (!track) { return nullptr; }
 
-	Instrument* inst = track->loadInstrument(QStringLiteral("drumrack"));
-	if (inst)
-	{
-		const int kitIndex = starterKitIndexForStyle(style);
-		QMetaObject::invokeMethod(inst, "loadStarterKit", Qt::DirectConnection, Q_ARG(int, kitIndex));
-	}
+	track->loadInstrument(QStringLiteral("drumrack"));
 
 	const auto info = styleInfo(style);
 	track->setName(QStringLiteral("%1 DrumRack").arg(info.displayName));
@@ -809,16 +816,208 @@ InstrumentTrack* GrooveGenerator::createDrumRackTrack(GrooveStyle style)
 	auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
 	if (!track) { return nullptr; }
 
-	Instrument* inst = track->loadInstrument(QStringLiteral("drumrack"));
-	if (inst)
-	{
-		const int kitIndex = starterKitIndexForStyle(style);
-		QMetaObject::invokeMethod(inst, "loadStarterKit", Qt::DirectConnection, Q_ARG(int, kitIndex));
-	}
+	track->loadInstrument(QStringLiteral("drumrack"));
 
 	const auto info = styleInfo(style);
 	track->setName(QStringLiteral("%1 DrumRack").arg(info.displayName));
 	return track;
+}
+
+GrooveCodePattern GrooveGenerator::generateCodePattern(const GrooveParams& params)
+{
+	GrooveCodePattern out;
+	const int bars = std::clamp(params.bars, 1, 2);
+	out.bars = bars;
+	out.rateMode = 5; // 1 Bar Cycle (uses <bar1 bar2> alternation when 2 bars differ)
+	out.swingPct = std::clamp(params.swing * 100.0f, 0.0f, 75.0f);
+	const int baseVel = std::clamp(static_cast<int>(std::lround(55.0f + params.intensity * 75.0f)), 40, 140);
+	out.vel = QString::number(baseVel);
+
+	GrooveParams cleanParams = params;
+	cleanParams.bars = bars;
+	cleanParams.swing = 0.0f;    // Swing is handled natively by MidiFx patternSwing
+	cleanParams.humanize = 0.0f; // Keep quantized slots clean for readable text notation
+	cleanParams.drumRackMapping = true;
+
+	const auto notes = generate(cleanParams);
+
+	auto mnemonicForDrumRackKey = [](int key) -> QString {
+		switch (key)
+		{
+			case 36: return QStringLiteral("bd");
+			case 37: return QStringLiteral("rs");
+			case 38: return QStringLiteral("sd");
+			case 39: return QStringLiteral("cp");
+			case 40: return QStringLiteral("sd2");
+			case 41: return QStringLiteral("lt");
+			case 42: return QStringLiteral("hh");
+			case 43: return QStringLiteral("mt");
+			case 44: return QStringLiteral("ph");
+			case 45: return QStringLiteral("ht");
+			case 46: return QStringLiteral("oh");
+			case 47: return QStringLiteral("cl");
+			case 48: return QStringLiteral("cr");
+			case 49: return QStringLiteral("sh");
+			case 50: return QStringLiteral("rd");
+			case 51: return QStringLiteral("fx");
+			default: return QStringLiteral("cl");
+		}
+	};
+
+	// 4 clean parallel layers: 0=Kick, 1=Snare/Clap, 2=Hats/Cymbals, 3=Perc/Toms
+	auto layerForKey = [](int key) -> int {
+		if (key == 36) { return 0; }
+		if (key == 38 || key == 39 || key == 40) { return 1; }
+		if (key == 42 || key == 44 || key == 46 || key == 48 || key == 50) { return 2; }
+		return 3;
+	};
+
+	// grid[layer][bar][step16]
+	std::array<std::array<std::array<QString, 16>, 2>, 4> grid{};
+	std::array<std::array<std::array<int, 16>, 2>, 4> gridVol{};
+
+	for (const GrooveNote& gn : notes)
+	{
+		const int stepAbs = std::clamp(static_cast<int>(std::lround(static_cast<double>(gn.startTick) / 12.0)), 0, bars * 16 - 1);
+		const int b = stepAbs / 16;
+		const int s = stepAbs % 16;
+		const int lyr = layerForKey(gn.key);
+		if (b >= 0 && b < bars && gn.volume >= gridVol[lyr][b][s])
+		{
+			grid[lyr][b][s] = mnemonicForDrumRackKey(gn.key);
+			gridVol[lyr][b][s] = gn.volume;
+		}
+	}
+
+	auto formatBeat = [](const std::array<QString, 16>& barSlots, int beatIdx) -> QString {
+		const int o = beatIdx * 4;
+		const QString& s0 = barSlots[o];
+		const QString& s1 = barSlots[o + 1];
+		const QString& s2 = barSlots[o + 2];
+		const QString& s3 = barSlots[o + 3];
+
+		if (s0.isEmpty() && s1.isEmpty() && s2.isEmpty() && s3.isEmpty())
+		{
+			return QStringLiteral("~");
+		}
+		if (!s0.isEmpty() && s1.isEmpty() && s2.isEmpty() && s3.isEmpty())
+		{
+			return s0;
+		}
+		if (!s0.isEmpty() && s0 == s1 && s0 == s2 && s0 == s3)
+		{
+			return s0 + QStringLiteral("*4");
+		}
+		if (!s0.isEmpty() && s1.isEmpty() && s0 == s2 && s3.isEmpty())
+		{
+			return s0 + QStringLiteral("*2");
+		}
+		if (s1.isEmpty() && s3.isEmpty())
+		{
+			return QStringLiteral("[%1 %2]")
+				.arg(s0.isEmpty() ? QStringLiteral("~") : s0)
+				.arg(s2.isEmpty() ? QStringLiteral("~") : s2);
+		}
+		return QStringLiteral("[%1 %2 %3 %4]")
+			.arg(s0.isEmpty() ? QStringLiteral("~") : s0)
+			.arg(s1.isEmpty() ? QStringLiteral("~") : s1)
+			.arg(s2.isEmpty() ? QStringLiteral("~") : s2)
+			.arg(s3.isEmpty() ? QStringLiteral("~") : s3);
+	};
+
+	QStringList layers;
+	for (int lyr = 0; lyr < 4; ++lyr)
+	{
+		bool anyHit = false;
+		for (int b = 0; b < bars && !anyHit; ++b)
+		{
+			for (int s = 0; s < 16; ++s)
+			{
+				if (!grid[lyr][b][s].isEmpty()) { anyHit = true; break; }
+			}
+		}
+		if (!anyHit) { continue; }
+
+		QStringList beats;
+		for (int beat = 0; beat < 4; ++beat)
+		{
+			const QString b0 = formatBeat(grid[lyr][0], beat);
+			if (bars >= 2)
+			{
+				const QString b1 = formatBeat(grid[lyr][1], beat);
+				if (b0 == b1)
+				{
+					beats.append(b0);
+				}
+				else
+				{
+					beats.append(QStringLiteral("<%1 %2>").arg(b0, b1));
+				}
+			}
+			else
+			{
+				beats.append(b0);
+			}
+		}
+		layers.append(beats.join(QLatin1Char(' ')));
+	}
+
+	out.notes = layers.isEmpty() ? QStringLiteral("bd ~ sd ~") : layers.join(QStringLiteral(" | "));
+	return out;
+}
+
+bool GrooveGenerator::applyCodeToPatternDrumRack(
+	PatternStore* patternStore,
+	int patternIndex,
+	InstrumentTrack* track,
+	const GrooveParams& params,
+	const QString& overrideNotes)
+{
+	if (!patternStore || !track || patternIndex < 0) { return false; }
+
+	if (patternStore->numOfPatterns() <= patternIndex)
+	{
+		if (auto* song = Engine::getSong())
+		{
+			while (patternStore->numOfPatterns() <= patternIndex)
+			{
+				song->addPatternTrack();
+			}
+		}
+	}
+
+	if (patternIndex >= track->numOfClips())
+	{
+		track->createClipsForPattern(patternIndex);
+	}
+	auto* clip = dynamic_cast<MidiClip*>(track->getClip(patternIndex));
+	if (!clip) { return false; }
+
+	const GrooveCodePattern generated = generateCodePattern(params);
+	const QString notesText = overrideNotes.trimmed().isEmpty() ? generated.notes : overrideNotes.trimmed();
+
+	MidiFxDeviceConfig cfg = clip->codeConfig();
+	cfg.type = MidiFxType::Pattern;
+	cfg.patternNotes = notesText;
+	cfg.patternDur = QStringLiteral("1");
+	cfg.patternOct = QStringLiteral("0");
+	cfg.patternVel = generated.vel;
+	cfg.patternRate = generated.rateMode;
+	cfg.patternScale = 13; // Chromatic / Drums
+	cfg.patternBaseOctave = 2; // C2 (MIDI 36)
+	cfg.patternSwing = generated.swingPct;
+	cfg.patternGate = 80.0f;
+
+	clip->setCodeMode(true);
+	clip->setCodeConfig(cfg, true);
+	patternStore->updatePatternTrack(clip);
+
+	if (auto* song = Engine::getSong())
+	{
+		song->updateLength();
+		song->setModified();
+	}
+	return clip->codeDiagnostics().valid;
 }
 
 int GrooveGenerator::applyToPatternDrumRack(
@@ -975,7 +1174,7 @@ std::vector<GrooveNote> GrooveGenerator::generate(const GrooveParams& params)
 	auto emitStyleFill = [&](int barStart, int fillStartStep, int fillSteps, float strength) {
 		const bool isElectronic = (params.style == GrooveStyle::House
 			|| params.style == GrooveStyle::Trap
-			|| params.style == GrooveStyle::Reggaeton);
+			|| params.style == GrooveStyle::DrumNBass);
 
 		if (isElectronic)
 		{
@@ -1062,7 +1261,7 @@ std::vector<GrooveNote> GrooveGenerator::generate(const GrooveParams& params)
 	{
 		const bool isElectronic = (params.style == GrooveStyle::House
 			|| params.style == GrooveStyle::Trap
-			|| params.style == GrooveStyle::Reggaeton);
+			|| params.style == GrooveStyle::DrumNBass);
 
 		for (int bar = 0; bar < bars; ++bar)
 		{
@@ -1450,17 +1649,17 @@ DrumKitPreset GrooveGenerator::kitPresetForStyle(GrooveStyle style)
 					{ DrumRole::Perc,      QStringLiteral("Shaker / Rim"),      QStringLiteral("drums/shaker01.ogg") }
 				}}
 			};
-		case GrooveStyle::Reggaeton:
+		case GrooveStyle::DrumNBass:
 			return DrumKitPreset{
-				GrooveStyle::Reggaeton,
-				QStringLiteral("Dembow Urban Kit"),
-				QStringLiteral("Hip-Hop"),
+				GrooveStyle::DrumNBass,
+				QStringLiteral("Drum & Bass Kit"),
+				QStringLiteral("Electronic"),
 				{{
 					{ DrumRole::Kick,      QStringLiteral("Kick (Punch)"),      QStringLiteral("drums/kick_hard01.ogg") },
-					{ DrumRole::Snare,     QStringLiteral("Snare (Dembow)"),    QStringLiteral("drums/snare_hiphop01.ogg") },
+					{ DrumRole::Snare,     QStringLiteral("Snare (Tight)"),     QStringLiteral("drums/snare04.ogg") },
 					{ DrumRole::ClosedHat, QStringLiteral("Closed Hat"),        QStringLiteral("drums/hihat_closed01.ogg") },
 					{ DrumRole::OpenHat,   QStringLiteral("Open Hat"),          QStringLiteral("drums/hihat_opened02.ogg") },
-					{ DrumRole::Perc,      QStringLiteral("Rim / Perc"),        QStringLiteral("drums/rim01.ogg") }
+					{ DrumRole::Perc,      QStringLiteral("Shaker / Rim"),      QStringLiteral("drums/shaker01.ogg") }
 				}}
 			};
 	}
