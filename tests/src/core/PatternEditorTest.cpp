@@ -18,6 +18,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QTemporaryDir>
 #include <QtTest>
 
 #include "AudioEngine.h"
@@ -769,6 +770,109 @@ private slots:
 		QCOMPARE(bakeRes["baked_notes"].toInt(), 6);
 		QVERIFY(!bakeRes["enabled"].toBool());
 		QVERIFY(!clip->isCodeMode());
+	}
+
+	void liveCodeOlpProjectRoundTrip()
+	{
+		auto* song = Engine::getSong();
+		auto* ps = Engine::patternStore();
+		QVERIFY(song != nullptr && ps != nullptr);
+
+		song->clearProject();
+		while (ps->numOfPatterns() < 2)
+		{
+			song->addPatternTrack();
+		}
+
+		auto* drumTrack = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		drumTrack->loadInstrument(QStringLiteral("drumrack"));
+		drumTrack->setName(QStringLiteral("DrumRackOlp"));
+		while (drumTrack->numOfClips() < 2)
+		{
+			drumTrack->createClipsForPattern(drumTrack->numOfClips());
+		}
+
+		auto* clip0 = static_cast<MidiClip*>(drumTrack->getClip(0));
+		auto* clip1 = static_cast<MidiClip*>(drumTrack->getClip(1));
+		QVERIFY(clip0 != nullptr && clip1 != nullptr);
+
+		const QString pat0Expr = QStringLiteral("bd ~ [~ bd] ~ | ~ sd ~ <sd [sd*2]> | hh*8");
+		const QString pat1Expr = QStringLiteral("bd*4 | cp ~ cp ~ | oh ~ ~ oh");
+
+		clip0->setCodeMode(true, false);
+		clip0->setCodeNotesText(pat0Expr, false);
+		{
+			MidiFxDeviceConfig cfg = clip0->codeConfig();
+			cfg.patternSwing = 18.0f;
+			clip0->setCodeConfig(cfg, false);
+		}
+
+		clip1->setCodeMode(true, false);
+		clip1->setCodeNotesText(pat1Expr, false);
+		{
+			MidiFxDeviceConfig cfg = clip1->codeConfig();
+			cfg.patternRate = 4;
+			clip1->setCodeConfig(cfg, false);
+		}
+
+		QTemporaryDir tmpDir;
+		QVERIFY(tmpDir.isValid());
+		const QString olpPath = tmpDir.filePath(QStringLiteral("drumrack_livecode_test.olp"));
+
+		QVERIFY(song->saveProjectFile(olpPath, /*withResources=*/true));
+		QVERIFY(QFile::exists(olpPath));
+
+		song->clearProject();
+		song->loadProject(olpPath);
+
+		InstrumentTrack* reloadedDrum = nullptr;
+		for (Track* t : Engine::patternStore()->tracks())
+		{
+			if (t && t->type() == Track::Type::Instrument && t->name() == QStringLiteral("DrumRackOlp"))
+			{
+				reloadedDrum = static_cast<InstrumentTrack*>(t);
+				break;
+			}
+		}
+		QVERIFY2(reloadedDrum != nullptr, "DrumRackOlp track not found in PatternStore after .olp reload");
+		QVERIFY(reloadedDrum->numOfClips() >= 2);
+
+		auto* reloaded0 = static_cast<MidiClip*>(reloadedDrum->getClip(0));
+		auto* reloaded1 = static_cast<MidiClip*>(reloadedDrum->getClip(1));
+		QVERIFY(reloaded0 != nullptr && reloaded1 != nullptr);
+
+		QVERIFY2(reloaded0->isCodeMode(), "Pattern 0 DrumRack Live-Code mode was lost on .olp save/load");
+		QCOMPARE(reloaded0->codeConfig().patternNotes, pat0Expr);
+		QCOMPARE(reloaded0->codeScaleBadgeText(), QStringLiteral("Drums"));
+		QCOMPARE(static_cast<int>(std::lround(reloaded0->codeConfig().patternSwing)), 18);
+		QVERIFY(reloaded0->codeDiagnostics().valid);
+		QVERIFY(reloaded0->rtCodeSnapshot() != nullptr);
+
+		QVERIFY2(reloaded1->isCodeMode(), "Pattern 1 DrumRack Live-Code mode was lost on .olp save/load");
+		QCOMPARE(reloaded1->codeConfig().patternNotes, pat1Expr);
+		QCOMPARE(reloaded1->codeConfig().patternRate, 4);
+		QVERIFY(reloaded1->codeDiagnostics().valid);
+		QVERIFY(reloaded1->rtCodeSnapshot() != nullptr);
+
+		// Verify PatternEditor MidiClipView shows the restored inline text box with exact text
+		Engine::patternStore()->setCurrentPattern(0);
+		gui::PatternEditorWindow win(Engine::patternStore());
+		win.resize(900, 260);
+		win.show();
+		reloadedDrum->createView(win.m_editor);
+		QCoreApplication::processEvents();
+
+		const auto edits = win.findChildren<QLineEdit*>();
+		bool foundPat0Edit = false;
+		for (QLineEdit* ed : edits)
+		{
+			if (ed && ed->text() == pat0Expr && ed->isVisible())
+			{
+				foundPat0Edit = true;
+				break;
+			}
+		}
+		QVERIFY2(foundPat0Edit, "Expected visible inline QLineEdit with restored DrumRack text pattern after .olp load");
 	}
 };
 

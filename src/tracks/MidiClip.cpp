@@ -586,7 +586,8 @@ void MidiClip::exportToXML(QDomDocument& doc, QDomElement& midiClipElement, bool
 	if (!onlySelectedNotes && (m_codeInitialized || isCodeMode()))
 	{
 		QDomElement codeEl = doc.createElement(QStringLiteral("livecode"));
-		codeEl.setAttribute(QStringLiteral("metadata"), 1);
+		// NOTE: Do NOT set metadata="1" here — DataFile::cleanMetaNodes() strips
+		// all metadata="1" nodes when writing .olp/.mmp/.mmpz/.mpt/.xpf files!
 		codeEl.setAttribute(QStringLiteral("enabled"), isCodeMode() ? 1 : 0);
 		codeEl.setAttribute(QStringLiteral("notes"), m_codeConfig.patternNotes);
 		codeEl.setAttribute(QStringLiteral("dur"), m_codeConfig.patternDur);
