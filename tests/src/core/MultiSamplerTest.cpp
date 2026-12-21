@@ -581,6 +581,7 @@ private slots:
 
 		// 6a. Sample-accurate sub-block offset: NoteOn at fpp/2 must be silent before fpp/2 and audible after!
 		{
+			Engine::audioEngine()->requestChangeInModel();
 			const f_cnt_t mid = fpp / 2;
 			Note offNote(TimePos(48), TimePos(0), 36, DefaultVolume, DefaultPanning);
 			auto* nph = NotePlayHandleManager::acquire(track, mid, fpp, offNote);
@@ -597,25 +598,30 @@ private slots:
 			{
 				postPeak = std::max(postPeak, static_cast<double>(std::max(std::abs(buf[i][0]), std::abs(buf[i][1]))));
 			}
-			QVERIFY2(prePeak < 1e-6, qPrintable(QStringLiteral("Expected silence before sample offset, got %1").arg(prePeak)));
-			QVERIFY2(postPeak > 0.01, qPrintable(QStringLiteral("Expected audible onset after sample offset, got %1").arg(postPeak)));
 			inst->deleteNotePluginData(nph);
 			NotePlayHandleManager::release(nph);
 			inst->handleMidiEvent(MidiEvent(MidiControlChange, 0, 120, 0));
 			for (int b = 0; b < 4; ++b) { inst->play(buf.data()); }
+			Engine::audioEngine()->doneChangeInModel();
+			QVERIFY2(prePeak < 1e-6, qPrintable(QStringLiteral("Expected silence before sample offset, got %1").arg(prePeak)));
+			QVERIFY2(postPeak > 0.01, qPrintable(QStringLiteral("Expected audible onset after sample offset, got %1").arg(postPeak)));
 		}
 
 		// 6b. Ultra-short live e-drum hit (NoteOn + NoteOff before play()) must NOT be swallowed!
 		{
+			Engine::audioEngine()->requestChangeInModel();
 			Note shortNote(TimePos(48), TimePos(0), 38, DefaultVolume, DefaultPanning);
 			auto* nph = NotePlayHandleManager::acquire(track, 0, fpp * 4, shortNote);
 			nph->noteOff(0); // Pad gate closed before audio period ran
-			QVERIFY2(nph->framesLeft() > 0, "desiredReleaseTimeMs must keep framesLeft() > 0 for short e-drum hits");
+			const f_cnt_t framesLeftAfterOff = nph->framesLeft();
 			inst->playNote(nph, buf.data());
 			inst->play(buf.data());
-			QVERIFY2(rmsStereo(buf) > 0.005, "Ultra-short e-drum hit must produce full audible snare audio");
+			const double hitRms = rmsStereo(buf);
 			inst->deleteNotePluginData(nph);
 			NotePlayHandleManager::release(nph);
+			Engine::audioEngine()->doneChangeInModel();
+			QVERIFY2(framesLeftAfterOff > 0, "desiredReleaseTimeMs must keep framesLeft() > 0 for short e-drum hits");
+			QVERIFY2(hitRms > 0.005, "Ultra-short e-drum hit must produce full audible snare audio");
 		}
 
 		// 6c. Rapid double-stroke re-trigger via InstrumentTrack::processInEvent (two NoteOn before NoteOff)
