@@ -2140,6 +2140,13 @@ void WaveForgeSampleEditorWidget::contextMenuEvent(QContextMenuEvent* event)
 		else { m_inst->oscBSamplePitchModel().setValue(0.0f); }
 	});
 
+	QAction* rstEdgeAct = menu.addAction(tr("Reset Grain Edge (Soft Hann)"));
+	connect(rstEdgeAct, &QAction::triggered, this, [this]() {
+		if (!m_inst) { return; }
+		if (m_targetOsc == 0) { m_inst->oscAGrainEdgeModel().setValue(0.0f); }
+		else { m_inst->oscBGrainEdgeModel().setValue(0.0f); }
+	});
+
 	menu.addSeparator();
 	QAction* loadAct = menu.addAction(tr("Load Audio Sample for %1…")
 		.arg(m_targetOsc == 0 ? QStringLiteral("OSC A") : QStringLiteral("OSC B")));
@@ -2535,7 +2542,13 @@ void WaveForgeSampleEditorWidget::paintEvent(QPaintEvent*)
 		? QStringLiteral(" · %1%2 st")
 			.arg(pitchSemi > 0.0f ? QStringLiteral("+") : QString(), QString::number(pitchSemi, 'f', 1))
 		: QString();
-	const QString info = tr("%1 (%2) · %3 · %4s–%5s (%6s) · Pk %7%8")
+	const float grainEdge = (m_targetOsc == 0)
+		? m_inst->oscAGrainEdgeModel().value()
+		: m_inst->oscBGrainEdgeModel().value();
+	const QString edgeTxt = (isGran && grainEdge > 0.01f)
+		? QStringLiteral(" · Edge %1%").arg(static_cast<int>(std::lround(grainEdge * 100.0f)))
+		: QString();
+	const QString info = tr("%1 (%2) · %3 · %4s–%5s (%6s) · Pk %7%8%9")
 		.arg(oscName,
 			engTag,
 			smpLbl.isEmpty() ? tr("Ambient Pad") : smpLbl.left(14),
@@ -2543,7 +2556,8 @@ void WaveForgeSampleEditorWidget::paintEvent(QPaintEvent*)
 			QString::number(selEndSec, 'f', 2),
 			QString::number(selDurSec, 'f', 2),
 			pkTxt,
-			pitchTxt);
+			pitchTxt,
+			edgeTxt);
 
 	p.setPen(QColor(203, 213, 225, 225));
 	p.drawText(QRectF(box.left() + 6.0, box.top() + 1.5, box.width() - 12.0, 12.0),
@@ -3648,8 +3662,12 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		connect(m_sampleEditor, &WaveForgeSampleEditorWidget::requestBrowseSample, this, &WaveForgeView::openGranularFileDialog);
 		body->addWidget(m_sampleEditor, 1);
 
+		auto* rightCols = new QHBoxLayout();
+		rightCols->setContentsMargins(0, 2, 0, 0);
+		rightCols->setSpacing(4);
+
 		auto* gainCol = new QVBoxLayout();
-		gainCol->setContentsMargins(0, 2, 0, 0);
+		gainCol->setContentsMargins(0, 0, 0, 0);
 		gainCol->setSpacing(3);
 		auto* gainKnobRow = new QHBoxLayout();
 		gainKnobRow->setContentsMargins(0, 0, 0, 0);
@@ -3669,15 +3687,29 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 			m_sampleEditor->update();
 		});
 		gainCol->addWidget(autoBtn, 0, Qt::AlignHCenter);
-
-		auto* pitchKnobRow = new QHBoxLayout();
-		pitchKnobRow->setContentsMargins(0, 2, 0, 0);
-		m_smpPitchKnob = makeKnob(page, pitchKnobRow, inst->oscASamplePitchModel(), tr("PITCH"), QStringLiteral(" st"));
-		m_smpPitchKnob->setToolTip(tr("Sample Pitch & Fine Tune (-24 to +24 semitones in 0.1 st steps) — applies to SMP/GRN playback and live ▶ Play preview"));
-		gainCol->addLayout(pitchKnobRow);
 		gainCol->addStretch(1);
 
-		body->addLayout(gainCol);
+		auto* pitchEdgeCol = new QVBoxLayout();
+		pitchEdgeCol->setContentsMargins(0, 0, 0, 0);
+		pitchEdgeCol->setSpacing(4);
+
+		auto* pitchKnobRow = new QHBoxLayout();
+		pitchKnobRow->setContentsMargins(0, 0, 0, 0);
+		m_smpPitchKnob = makeKnob(page, pitchKnobRow, inst->oscASamplePitchModel(), tr("PITCH"), QStringLiteral(" st"));
+		m_smpPitchKnob->setToolTip(tr("Sample Pitch & Fine Tune (-24 to +24 semitones in 0.1 st steps) — applies to SMP/GRN playback and live ▶ Play preview"));
+		pitchEdgeCol->addLayout(pitchKnobRow);
+
+		auto* edgeKnobRow = new QHBoxLayout();
+		edgeKnobRow->setContentsMargins(0, 0, 0, 0);
+		m_smpEdgeKnob = makeKnob(page, edgeKnobRow, inst->oscAGrainEdgeModel(), tr("EDGE"), QString());
+		m_smpEdgeKnob->setToolTip(tr("Granular Grain Edge Hardness (0.00 = Soft Hann bell · 1.00 = Hard Flat-Top plateau preserving full body & transients)"));
+		pitchEdgeCol->addLayout(edgeKnobRow);
+		pitchEdgeCol->addStretch(1);
+
+		rightCols->addLayout(gainCol);
+		rightCols->addLayout(pitchEdgeCol);
+
+		body->addLayout(rightCols);
 		sl->addLayout(body);
 
 		m_lowerRightStack->addWidget(page);
@@ -3928,6 +3960,13 @@ void WaveForgeView::selectSampleEditorOsc(int oscSlot)
 		m_smpPitchKnob->setHintText(
 			s == 0 ? tr("OSC A Sample Pitch:") : tr("OSC B Sample Pitch:"),
 			QStringLiteral(" st"));
+	}
+	if (m_smpEdgeKnob && m_inst)
+	{
+		m_smpEdgeKnob->setModel(s == 0 ? &m_inst->oscAGrainEdgeModel() : &m_inst->oscBGrainEdgeModel());
+		m_smpEdgeKnob->setHintText(
+			s == 0 ? tr("OSC A Grain Edge:") : tr("OSC B Grain Edge:"),
+			QString());
 	}
 }
 

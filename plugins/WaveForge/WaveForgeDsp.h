@@ -1318,6 +1318,7 @@ public:
 		float oscASampleEnd = 1.0f;    // 0..1 (GRN & SMP slice end)
 		float oscASampleGainDb = 0.0f; // -18..+24 dB (GRN & SMP slice gain trim)
 		float oscASamplePitch = 0.0f;  // -24..+24 st (GRN & SMP pitch & fine tune)
+		float oscAGrainEdge = 0.0f;    // 0..1 (GRN Tukey grain window hardness: 0=Hann, 1=Flat-Top)
 
 		// Oscillator B
 		WaveForgeOscEngine oscBEngine = WaveForgeOscEngine::Wavetable;
@@ -1341,6 +1342,7 @@ public:
 		float oscBSampleEnd = 1.0f;    // 0..1 (GRN & SMP slice end)
 		float oscBSampleGainDb = 0.0f; // -18..+24 dB (GRN & SMP slice gain trim)
 		float oscBSamplePitch = 0.0f;  // -24..+24 st (GRN & SMP pitch & fine tune)
+		float oscBGrainEdge = 0.0f;    // 0..1 (GRN Tukey grain window hardness: 0=Hann, 1=Flat-Top)
 
 		// Sub & Noise / Attack Transient
 		float subLevel = 0.2f;      // 0..1
@@ -2236,7 +2238,7 @@ public:
 						renderGranularOsc(
 							v.grainsB, v.grainSpawnTimerB, gSrcB, freqB, posB, warpB,
 							uniB, sprayB, p.oscBSpread, p.oscBPhaseRand,
-							p.oscBSampleStart, p.oscBSampleEnd, p.oscBSampleGainDb,
+							p.oscBSampleStart, p.oscBSampleEnd, p.oscBSampleGainDb, p.oscBGrainEdge,
 							p.oscBGranMode, sr, bL, bR);
 						bMono = 0.5f * (bL + bR);
 					}
@@ -2292,7 +2294,7 @@ public:
 						renderGranularOsc(
 							v.grainsA, v.grainSpawnTimerA, gSrcA, freqA, posA, warpA,
 							uniA, sprayA, p.oscASpread, p.oscAPhaseRand,
-							p.oscASampleStart, p.oscASampleEnd, p.oscASampleGainDb,
+							p.oscASampleStart, p.oscASampleEnd, p.oscASampleGainDb, p.oscAGrainEdge,
 							p.oscAGranMode, sr, aL, aR);
 					}
 					else if (aIsSmp)
@@ -3697,6 +3699,7 @@ private:
 		float trimStart01,
 		float trimEnd01,
 		float sampleGainDb,
+		float grainEdge,
 		WaveForgeGranularMode mode,
 		double sr,
 		float& outL,
@@ -3818,18 +3821,37 @@ private:
 		float sumL = 0.0f;
 		float sumR = 0.0f;
 		const float hannScale = static_cast<float>(kHannTableSize);
+		const float edge01 = std::isfinite(grainEdge) ? std::clamp(grainEdge, 0.0f, 1.0f) : 0.0f;
+		const float taper = 1.0f - edge01 * 0.96f; // 1.0 = Hann bell, 0.04 = 96% flat-top (2% cosine fade each side)
+		const float halfTaper = 0.5f * taper;
+		const float invTaper = 1.0f / taper;
 		for (int i = 0; i < kMaxGrainsPerOsc; ++i)
 		{
 			Grain& g = pool[static_cast<size_t>(i)];
 			if (!g.active) { continue; }
 
-			// Hann window lookup (branchless linear interpolation)
-			const float hPos = std::clamp(g.envPhase, 0.0f, 0.9999f) * hannScale;
-			const int hIdx = static_cast<int>(hPos);
-			const float hFrac = hPos - static_cast<float>(hIdx);
-			const float w0 = m_hannTable[static_cast<size_t>(hIdx)];
-			const float w1 = m_hannTable[static_cast<size_t>(hIdx + 1)];
-			const float win = (w0 + (w1 - w0) * hFrac) * g.gain;
+			// Continuous Tukey window lookup reusing m_hannTable (0% = Hann, 100% = flat-top plateau)
+			const float ph = std::clamp(g.envPhase, 0.0f, 0.9999f);
+			float win = 1.0f;
+			if (ph < halfTaper)
+			{
+				const float hPos = std::clamp(ph * invTaper, 0.0f, 0.5f) * hannScale;
+				const int hIdx = static_cast<int>(hPos);
+				const float hFrac = hPos - static_cast<float>(hIdx);
+				const float w0 = m_hannTable[static_cast<size_t>(hIdx)];
+				const float w1 = m_hannTable[static_cast<size_t>(hIdx + 1)];
+				win = w0 + (w1 - w0) * hFrac;
+			}
+			else if (ph > 1.0f - halfTaper)
+			{
+				const float hPos = std::clamp(0.5f + (ph - (1.0f - halfTaper)) * invTaper, 0.5f, 0.9999f) * hannScale;
+				const int hIdx = static_cast<int>(hPos);
+				const float hFrac = hPos - static_cast<float>(hIdx);
+				const float w0 = m_hannTable[static_cast<size_t>(hIdx)];
+				const float w1 = m_hannTable[static_cast<size_t>(hIdx + 1)];
+				win = w0 + (w1 - w0) * hFrac;
+			}
+			win *= g.gain;
 
 			// Keep sample position cleanly inside [regStart, regEnd) with C0-continuous ping-pong reflection
 			const double sp = std::clamp(g.samplePos, regStart, regUpper);

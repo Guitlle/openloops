@@ -3760,7 +3760,42 @@ private slots:
 			qPrintable(QStringLiteral("Sample pitch failed to shift RT preview: 0st=%1, +12st=%2")
 				.arg(pzc0).arg(pzcUp12)));
 
-		// 3. XML save/load persistence for osc_a_smp_pitch and osc_b_smp_pitch
+		// 3. Granular Grain Edge (Tukey flat-top 1.0 preserves significantly more RMS than soft Hann 0.0)
+		auto renderGranRms = [&](float edge01) -> double {
+			WaveForgeDsp dsp;
+			WaveForgeDsp::Params p{};
+			p.bankA = &bankA;
+			p.bankB = &bankA;
+			p.granularA = &smp;
+			p.oscAEngine = WaveForgeOscEngine::Granular;
+			p.oscAGranMode = WaveForgeGranularMode::Smooth;
+			p.oscAUnison = 2; // low density so individual grain windows don't blur together
+			p.oscAWarpAmt = 0.4f;
+			p.oscALevel = 1.0f;
+			p.oscBLevel = 0.0f;
+			p.subLevel = 0.0f;
+			p.filterCutoffHz = 18000.0f;
+			p.ampAttackSec = 0.001f;
+			p.ampSustain = 1.0f;
+			p.oscAGrainEdge = edge01;
+			dsp.noteOn(1u, 261.6256f, 1.0f, 0.0f);
+			std::vector<SampleFrame> buf(9600);
+			dsp.render(buf.data(), static_cast<int>(buf.size()), 48000.0, 120.0, p);
+			double sq = 0.0;
+			for (const auto& f : buf)
+			{
+				if (!std::isfinite(f[0]) || !std::isfinite(f[1])) { return -1.0; }
+				sq += static_cast<double>(f[0]) * f[0];
+			}
+			return std::sqrt(sq / static_cast<double>(buf.size()));
+		};
+		const double rmsSoft = renderGranRms(0.0f);
+		const double rmsHard = renderGranRms(1.0f);
+		QVERIFY2(rmsSoft > 0.01 && rmsHard > rmsSoft * 1.35,
+			qPrintable(QStringLiteral("Hard Tukey grain edge should preserve >1.35x RMS vs Hann: soft=%1 hard=%2")
+				.arg(rmsSoft).arg(rmsHard)));
+
+		// 4. XML save/load persistence for osc_a_smp_pitch, osc_b_smp_pitch, osc_a_gran_edge, osc_b_gran_edge
 		auto* track = static_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
 		QVERIFY(track != nullptr);
 		Instrument* inst = track->loadInstrument(QStringLiteral("waveforge"));
@@ -3768,9 +3803,13 @@ private slots:
 
 		auto* pitchA = inst->findChild<FloatModel*>(QStringLiteral("osc_a_smp_pitch"));
 		auto* pitchB = inst->findChild<FloatModel*>(QStringLiteral("osc_b_smp_pitch"));
-		QVERIFY(pitchA != nullptr && pitchB != nullptr);
+		auto* edgeA = inst->findChild<FloatModel*>(QStringLiteral("osc_a_gran_edge"));
+		auto* edgeB = inst->findChild<FloatModel*>(QStringLiteral("osc_b_gran_edge"));
+		QVERIFY(pitchA != nullptr && pitchB != nullptr && edgeA != nullptr && edgeB != nullptr);
 		pitchA->setValue(-7.5f);
 		pitchB->setValue(4.2f);
+		edgeA->setValue(0.85f);
+		edgeB->setValue(0.42f);
 
 		QDomDocument doc;
 		QDomElement parent = doc.createElement(QStringLiteral("instrument"));
@@ -3779,10 +3818,14 @@ private slots:
 
 		pitchA->setValue(0.0f);
 		pitchB->setValue(0.0f);
+		edgeA->setValue(0.0f);
+		edgeB->setValue(0.0f);
 		inst->restoreState(savedEl);
 
 		QVERIFY(std::abs(pitchA->value() - (-7.5f)) < 0.05f);
 		QVERIFY(std::abs(pitchB->value() - 4.2f) < 0.05f);
+		QVERIFY(std::abs(edgeA->value() - 0.85f) < 0.02f);
+		QVERIFY(std::abs(edgeB->value() - 0.42f) < 0.02f);
 
 		delete track;
 	}

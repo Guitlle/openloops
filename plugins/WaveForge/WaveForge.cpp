@@ -258,6 +258,7 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	, m_oscASampleEnd(1.0f, 0.01f, 1.0f, 0.001f, this, tr("OSC A Sample End"))
 	, m_oscASampleGainDb(0.0f, -18.0f, 24.0f, 0.1f, this, tr("OSC A Sample Gain"))
 	, m_oscASamplePitch(0.0f, -24.0f, 24.0f, 0.1f, this, tr("OSC A Sample Pitch"))
+	, m_oscAGrainEdge(0.0f, 0.0f, 1.0f, 0.01f, this, tr("OSC A Grain Edge"))
 	, m_oscBEngine(0, 0, 2, this, tr("OSC B Engine"))
 	, m_oscBGranMode(0, 0, 5, this, tr("OSC B Granular Mode"))
 	, m_oscBSamplerMode(0, 0, 4, this, tr("OSC B Sampler Mode"))
@@ -278,6 +279,7 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	, m_oscBSampleEnd(1.0f, 0.01f, 1.0f, 0.001f, this, tr("OSC B Sample End"))
 	, m_oscBSampleGainDb(0.0f, -18.0f, 24.0f, 0.1f, this, tr("OSC B Sample Gain"))
 	, m_oscBSamplePitch(0.0f, -24.0f, 24.0f, 0.1f, this, tr("OSC B Sample Pitch"))
+	, m_oscBGrainEdge(0.0f, 0.0f, 1.0f, 0.01f, this, tr("OSC B Grain Edge"))
 	, m_subLevel(0.20f, 0.0f, 1.0f, 0.005f, this, tr("Sub Level"))
 	, m_subOctave(-1, -2, -1, this, tr("Sub Octave"))
 	, m_subBypassFilter(false, this, tr("Sub Direct Out"))
@@ -365,6 +367,7 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	m_oscASampleEnd.setObjectName(QStringLiteral("osc_a_smp_end"));
 	m_oscASampleGainDb.setObjectName(QStringLiteral("osc_a_smp_gain"));
 	m_oscASamplePitch.setObjectName(QStringLiteral("osc_a_smp_pitch"));
+	m_oscAGrainEdge.setObjectName(QStringLiteral("osc_a_gran_edge"));
 	m_oscBEngine.setObjectName(QStringLiteral("osc_b_engine"));
 	m_oscBGranMode.setObjectName(QStringLiteral("osc_b_gran_mode"));
 	m_oscBSamplerMode.setObjectName(QStringLiteral("osc_b_smp_mode"));
@@ -385,6 +388,7 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	m_oscBSampleEnd.setObjectName(QStringLiteral("osc_b_smp_end"));
 	m_oscBSampleGainDb.setObjectName(QStringLiteral("osc_b_smp_gain"));
 	m_oscBSamplePitch.setObjectName(QStringLiteral("osc_b_smp_pitch"));
+	m_oscBGrainEdge.setObjectName(QStringLiteral("osc_b_gran_edge"));
 
 	m_subLevel.setObjectName(QStringLiteral("sub_level"));
 	m_subOctave.setObjectName(QStringLiteral("sub_oct"));
@@ -519,6 +523,7 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	});
 	connect(&m_oscASampleGainDb, &FloatModel::dataChanged, this, [this]() { emit wavetableChanged(0); });
 	connect(&m_oscASamplePitch, &FloatModel::dataChanged, this, [this]() { emit wavetableChanged(0); });
+	connect(&m_oscAGrainEdge, &FloatModel::dataChanged, this, [this]() { emit wavetableChanged(0); });
 
 	connect(&m_oscBSampleStart, &FloatModel::dataChanged, this, [this]() {
 		if (m_oscBSampleStart.value() > m_oscBSampleEnd.value() - 0.01f)
@@ -536,6 +541,7 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	});
 	connect(&m_oscBSampleGainDb, &FloatModel::dataChanged, this, [this]() { emit wavetableChanged(1); });
 	connect(&m_oscBSamplePitch, &FloatModel::dataChanged, this, [this]() { emit wavetableChanged(1); });
+	connect(&m_oscBGrainEdge, &FloatModel::dataChanged, this, [this]() { emit wavetableChanged(1); });
 
 	for (size_t i = 0; i < kQueueCap; ++i)
 	{
@@ -1696,6 +1702,7 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	p.oscASampleEnd = m_oscASampleEnd.value();
 	p.oscASampleGainDb = m_oscASampleGainDb.value();
 	p.oscASamplePitch = m_oscASamplePitch.value();
+	p.oscAGrainEdge = m_oscAGrainEdge.value();
 
 	p.oscBEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscBEngine.value(), 0, 2));
 	p.oscBGranMode = static_cast<WaveForgeGranularMode>(std::clamp(m_oscBGranMode.value(), 0, 5));
@@ -1718,6 +1725,7 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	p.oscBSampleEnd = m_oscBSampleEnd.value();
 	p.oscBSampleGainDb = m_oscBSampleGainDb.value();
 	p.oscBSamplePitch = m_oscBSamplePitch.value();
+	p.oscBGrainEdge = m_oscBGrainEdge.value();
 
 	p.subLevel = m_subLevel.value();
 	p.subOctave = m_subOctave.value();
@@ -1955,6 +1963,7 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 	m_oscASampleEnd.saveSettings(doc, el, "osc_a_smp_end");
 	m_oscASampleGainDb.saveSettings(doc, el, "osc_a_smp_gain");
 	m_oscASamplePitch.saveSettings(doc, el, "osc_a_smp_pitch");
+	m_oscAGrainEdge.saveSettings(doc, el, "osc_a_gran_edge");
 
 	m_oscBEngine.saveSettings(doc, el, "osc_b_engine");
 	m_oscBGranMode.saveSettings(doc, el, "osc_b_gran_mode");
@@ -1976,6 +1985,7 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 	m_oscBSampleEnd.saveSettings(doc, el, "osc_b_smp_end");
 	m_oscBSampleGainDb.saveSettings(doc, el, "osc_b_smp_gain");
 	m_oscBSamplePitch.saveSettings(doc, el, "osc_b_smp_pitch");
+	m_oscBGrainEdge.saveSettings(doc, el, "osc_b_gran_edge");
 
 	m_subLevel.saveSettings(doc, el, "sub_level");
 	m_subOctave.saveSettings(doc, el, "sub_oct");
@@ -2269,12 +2279,14 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 	loadOpt(m_oscASampleEnd, QStringLiteral("osc_a_smp_end"), 1.0f);
 	loadOpt(m_oscASampleGainDb, QStringLiteral("osc_a_smp_gain"), 0.0f);
 	loadOpt(m_oscASamplePitch, QStringLiteral("osc_a_smp_pitch"), 0.0f);
+	loadOpt(m_oscAGrainEdge, QStringLiteral("osc_a_gran_edge"), 0.0f);
 
 	m_oscBSampleEnd.setValue(1.0f);
 	loadOpt(m_oscBSampleStart, QStringLiteral("osc_b_smp_start"), 0.0f);
 	loadOpt(m_oscBSampleEnd, QStringLiteral("osc_b_smp_end"), 1.0f);
 	loadOpt(m_oscBSampleGainDb, QStringLiteral("osc_b_smp_gain"), 0.0f);
 	loadOpt(m_oscBSamplePitch, QStringLiteral("osc_b_smp_pitch"), 0.0f);
+	loadOpt(m_oscBGrainEdge, QStringLiteral("osc_b_gran_edge"), 0.0f);
 
 	loadOpt(m_oscAEngine, QStringLiteral("osc_a_engine"), 0);
 	loadOpt(m_oscBEngine, QStringLiteral("osc_b_engine"), 0);
