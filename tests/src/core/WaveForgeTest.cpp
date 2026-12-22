@@ -555,10 +555,10 @@ private slots:
 
 	void factoryXpfPresetsLoadWaveForgeModulatorsMidiFxAndAudioFx()
 	{
-		// Verify discovery of all 66 curated WaveForge .xpf factory presets (42 WT + 8 Granular + 4 Rudess + 6 Aphex + 6 Linear Sampler)
+		// Verify discovery of all 24 consolidated flagship WaveForge .xpf factory presets
 		const auto presets = InstrumentTrack::findPresetsForInstrument(QStringLiteral("waveforge"));
-		QVERIFY2(presets.size() >= 66,
-			qPrintable(QStringLiteral("Expected >= 66 WaveForge .xpf presets, found %1").arg(presets.size())));
+		QVERIFY2(presets.size() == 24,
+			qPrintable(QStringLiteral("Expected 24 consolidated WaveForge .xpf presets, found %1").arg(presets.size())));
 
 		auto findPresetPath = [&](const QString& substr) -> QString {
 			for (const auto& pair : presets)
@@ -571,13 +571,35 @@ private slots:
 		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, Engine::getSong()));
 		QVERIFY(track != nullptr);
 
-		// Verify EVERY discovered factory preset loads cleanly with all ModulatorRack routes bound
+		auto saveWaveForgeXml = [&]() {
+			QDomDocument d("wf");
+			QDomElement parent = d.createElement("instrument");
+			return track->instrument()->saveState(d, parent);
+		};
+		auto readXmlParam = [](const QDomElement& el, const QString& name) -> QString {
+			if (el.hasAttribute(name)) { return el.attribute(name); }
+			const QDomElement child = el.firstChildElement(name);
+			if (!child.isNull() && child.hasAttribute(QStringLiteral("value")))
+			{
+				return child.attribute(QStringLiteral("value"));
+			}
+			return QString();
+		};
+
+		// Verify EVERY discovered factory preset loads cleanly with all ModulatorRack routes bound and 4 named macros
 		for (const auto& pair : presets)
 		{
 			QVERIFY2(track->loadPresetFile(pair.second, true),
 				qPrintable(QStringLiteral("Failed to load preset: %1").arg(pair.first)));
 			QVERIFY(track->instrument() != nullptr);
 			QCOMPARE(QString::fromUtf8(track->instrument()->descriptor()->name), QStringLiteral("waveforge"));
+			const QDomElement wfEl = saveWaveForgeXml();
+			for (int m = 0; m < 4; ++m)
+			{
+				const QString macroName = readXmlParam(wfEl, QStringLiteral("macro_name_%1").arg(m));
+				QVERIFY2(!macroName.isEmpty(),
+					qPrintable(QStringLiteral("Preset '%1': missing macro_name_%2").arg(pair.first).arg(m)));
+			}
 			for (const auto& r : track->modulatorRack()->routes())
 			{
 				QVERIFY2(r.target != nullptr,
@@ -599,29 +621,11 @@ private slots:
 			}
 		}
 
-		// 1. Neon Vector Pad -> WaveForge + 2 resolved ModulatorRack LFOs (morph_x, morph_y) + 2 FX (Chorus, ReverbSC)
-		const QString padPath = findPresetPath(QStringLiteral("Neon Vector Pad"));
-		QVERIFY2(!padPath.isEmpty(), "Missing 02 Neon Vector Pad.xpf");
-		QVERIFY(track->loadPresetFile(padPath, true));
-		QCOMPARE(static_cast<int>(track->modulatorRack()->modulators().size()), 2);
-		QCOMPARE(static_cast<int>(track->modulatorRack()->routes().size()), 2);
-		QCOMPARE(static_cast<int>(track->audioBusHandle()->effects()->effects().size()), 2);
+		// 1. Infected Mushroom Psy Bass -> verify Smart Mutate + Revert + wavetable loading
+		const QString psyBassPath = findPresetPath(QStringLiteral("Infected Mushroom Psy Bass"));
+		QVERIFY2(!psyBassPath.isEmpty(), "Missing 02 Infected Mushroom Psy Bass.xpf");
+		QVERIFY(track->loadPresetFile(psyBassPath, true));
 
-		// Verify Smart Mutate + Revert via Q_INVOKABLE on loaded WaveForge instrument
-		auto saveWaveForgeXml = [&]() {
-			QDomDocument d("wf");
-			QDomElement parent = d.createElement("instrument");
-			return track->instrument()->saveState(d, parent);
-		};
-		auto readXmlParam = [](const QDomElement& el, const QString& name) -> QString {
-			if (el.hasAttribute(name)) { return el.attribute(name); }
-			const QDomElement child = el.firstChildElement(name);
-			if (!child.isNull() && child.hasAttribute(QStringLiteral("value")))
-			{
-				return child.attribute(QStringLiteral("value"));
-			}
-			return QString();
-		};
 		const QDomElement preEl = saveWaveForgeXml();
 		QVERIFY(!readXmlParam(preEl, QStringLiteral("morph_x")).isEmpty());
 		QVERIFY(!readXmlParam(preEl, QStringLiteral("wseq_wave_0")).isEmpty());
@@ -656,27 +660,9 @@ private slots:
 			QVERIFY(loadedShape);
 		}
 
-		// 2. Cyber Wave Arp -> WaveForge + MidiFx Arpeggiator + Wave Sequencer ON + Delay FX
-		const QString arpPath = findPresetPath(QStringLiteral("Cyber Wave Arp"));
-		QVERIFY2(!arpPath.isEmpty(), "Missing 03 Cyber Wave Arp.xpf");
-		QVERIFY(track->loadPresetFile(arpPath, true));
-		QVERIFY(track->modulatorRack()->isEmpty());
-		QCOMPARE(static_cast<int>(track->midiFxChain()->devices().size()), 1);
-		QCOMPARE(track->midiFxChain()->devices()[0].type, MidiFxType::Arpeggiator);
-		QCOMPARE(static_cast<int>(track->audioBusHandle()->effects()->effects().size()), 1);
-
-		// 3. Talking Robot Synth -> WaveForge pre-chained into Vocoder FX!
-		const QString roboPath = findPresetPath(QStringLiteral("Talking Robot Synth"));
-		QVERIFY2(!roboPath.isEmpty(), "Missing 11 Talking Robot Synth.xpf");
-		QVERIFY(track->loadPresetFile(roboPath, true));
-		QVERIFY(track->midiFxChain()->devices().empty());
-		QCOMPARE(static_cast<int>(track->audioBusHandle()->effects()->effects().size()), 1);
-		QCOMPARE(QString::fromUtf8(track->audioBusHandle()->effects()->effects()[0]->descriptor()->name),
-			QStringLiteral("vocoder"));
-
-		// 4. Verify contemporary DnB / Psytrance / Dubstep v2 presets exist & load their v2 features
-		const QString riddimPath = findPresetPath(QStringLiteral("Riddim Metallic Comb Bass"));
-		QVERIFY2(!riddimPath.isEmpty(), "Missing 21 Riddim Metallic Comb Bass.xpf");
+		// 2. Riddim & Dubstep Monster -> Comb+ filter, Sub Direct Out, Post-Filter Fold Drive
+		const QString riddimPath = findPresetPath(QStringLiteral("Riddim & Dubstep Monster"));
+		QVERIFY2(!riddimPath.isEmpty(), "Missing 04 Riddim & Dubstep Monster.xpf");
 		QVERIFY(track->loadPresetFile(riddimPath, true));
 		const QDomElement ridEl = saveWaveForgeXml();
 		QCOMPARE(readXmlParam(ridEl, QStringLiteral("filter_mode")), QStringLiteral("7"));     // Comb+
@@ -684,36 +670,31 @@ private slots:
 		QCOMPARE(readXmlParam(ridEl, QStringLiteral("filter_drive_mode")), QStringLiteral("2"));// Fold Drive
 		QCOMPARE(readXmlParam(ridEl, QStringLiteral("filter_drive_post")), QStringLiteral("1"));// Post-Filter
 
-		// 5. Verify Cory Henry B3 Organ custom drawbar harmonic table & Jacob Collier Djesse 32-band Vocoder chain
-		const QString b3Path = findPresetPath(QStringLiteral("Jazz B3 888 Perc Organ"));
-		QVERIFY2(!b3Path.isEmpty(), "Missing 37 Jazz B3 888 Perc Organ.xpf");
+		// 3. Hammond B3 & Prog Shred Organ -> custom drawbar harmonic partials on OSC A
+		const QString b3Path = findPresetPath(QStringLiteral("Hammond B3 & Prog Shred Organ"));
+		QVERIFY2(!b3Path.isEmpty(), "Missing 13 Hammond B3 & Prog Shred Organ.xpf");
 		QVERIFY(track->loadPresetFile(b3Path, true));
 		const QDomElement b3El = saveWaveForgeXml();
 		QVERIFY2(!readXmlParam(b3El, QStringLiteral("custom_harmonics_a")).isEmpty(),
 			"Expected custom B3 drawbar harmonic partials on OSC A");
-		QCOMPARE(readXmlParam(b3El, QStringLiteral("macro_name_0")), QStringLiteral("DRAWBARS"));
 
-		const QString lingusPath = findPresetPath(QStringLiteral("Lingus Fusion Solo Lead"));
-		QVERIFY2(!lingusPath.isEmpty(), "Missing 39 Lingus Fusion Solo Lead.xpf");
+		// 4. Cory Henry Lingus Moog -> Legato voice mode & SOLO BITE macro
+		const QString lingusPath = findPresetPath(QStringLiteral("Cory Henry Lingus Moog"));
+		QVERIFY2(!lingusPath.isEmpty(), "Missing 09 Cory Henry Lingus Moog.xpf");
 		QVERIFY(track->loadPresetFile(lingusPath, true));
 		const QDomElement linEl = saveWaveForgeXml();
 		QCOMPARE(readXmlParam(linEl, QStringLiteral("voice_mode")), QStringLiteral("2")); // Legato
-		QCOMPARE(readXmlParam(linEl, QStringLiteral("macro_name_0")), QStringLiteral("BITE"));
+		QCOMPARE(readXmlParam(linEl, QStringLiteral("macro_name_0")), QStringLiteral("SOLO BITE"));
 
-		const QString djessePath = findPresetPath(QStringLiteral("Djesse 32-Band Vocal Harmonizer"));
-		QVERIFY2(!djessePath.isEmpty(), "Missing 40 Djesse 32-Band Vocal Harmonizer.xpf");
+		// 5. Jacob Collier Djesse Choir -> ChorusFlanger + ReverbSC FX
+		const QString djessePath = findPresetPath(QStringLiteral("Jacob Collier Djesse Choir"));
+		QVERIFY2(!djessePath.isEmpty(), "Missing 18 Jacob Collier Djesse Choir.xpf");
 		QVERIFY(track->loadPresetFile(djessePath, true));
 		QCOMPARE(static_cast<int>(track->audioBusHandle()->effects()->effects().size()), 2);
 		QCOMPARE(QString::fromUtf8(track->audioBusHandle()->effects()->effects()[0]->descriptor()->name),
-			QStringLiteral("vocoder"));
+			QStringLiteral("chorusflanger"));
 		QCOMPARE(QString::fromUtf8(track->audioBusHandle()->effects()->effects()[1]->descriptor()->name),
 			QStringLiteral("reverbsc"));
-
-		const QString justChoirPath = findPresetPath(QStringLiteral("Djesse Pure Just Choir"));
-		QVERIFY2(!justChoirPath.isEmpty(), "Missing 42 Djesse Pure Just Choir.xpf");
-		QVERIFY(track->loadPresetFile(justChoirPath, true));
-		const QDomElement justEl = saveWaveForgeXml();
-		QCOMPARE(readXmlParam(justEl, QStringLiteral("tuning_mode")), QStringLiteral("1")); // 5-Limit Just
 
 		// Verify custom Scala .scl text loading & XML persistence via Q_INVOKABLE
 		bool loadedScl = false;
@@ -1600,84 +1581,13 @@ private slots:
 
 		const std::vector<PresetPreviewDef> defs = {
 			{
-				"43 Celestial Bell Shimmer", "43_celestial_bell_shimmer", "43 Celestial Bell Shimmer",
+				"21 Celestial Bell & Chime Cloud", "21_celestial_bell_and_chime_cloud", "21 Celestial Bell & Chime Cloud",
 				"WT + GRN (Shimmer)", "Analog WT · bell_choir01",
 				"Warm analog bed haloed by floating +12 st choir bell grains (Sigur Rós / Pigments shimmer).",
 				{"SHIMMER", "CLOUD", "BLOOM", "SPRAY"},
 				{
 					{0.05, 2.55, 60, 95}, {0.08, 2.52, 64, 90}, {0.11, 2.49, 67, 88}, {0.14, 2.46, 71, 86}, {0.18, 2.42, 74, 84},
 					{2.65, 2.45, 57, 96}, {2.68, 2.42, 64, 90}, {2.71, 2.39, 67, 88}, {2.74, 2.36, 71, 86}, {2.78, 2.32, 72, 84}
-				}
-			},
-			{
-				"44 Frozen Cello Cathedral", "44_frozen_cello_cathedral", "44 Frozen Cello Cathedral",
-				"GRN (Freeze) + GRN (SubCloud)", "cello01 · church_organ01",
-				"Breathless bowed cello frozen mid-stroke over a cavernous -12 st pipe organ sub-cloud.",
-				{"BOW POS", "ORGAN SUB", "DARKNESS", "SPRAY"},
-				{
-					{0.05, 2.60, 50, 102}, {0.10, 2.55, 57, 94}, {0.20, 2.45, 65, 88},
-					{2.70, 2.45, 46, 102}, {2.75, 2.40, 53, 94}, {2.82, 2.33, 62, 88}, {3.15, 2.00, 69, 82}
-				}
-			},
-			{
-				"45 Breathed Acoustic Strings", "45_breathed_acoustic_strings", "45 Breathed Acoustic Strings",
-				"GRN (Smooth) + GRN (Air)", "violin_fingered01 · breath01",
-				"Fragile lo-fi chamber strings wrapped in an intimate human-breath halo (LABS / Bon Iver feel).",
-				{"AIR", "WARBLE", "FRAGILE", "SWELL"},
-				{
-					{0.05, 1.75, 53, 96}, {0.08, 1.72, 60, 90}, {0.11, 1.69, 64, 88}, {0.14, 1.66, 69, 84},
-					{1.85, 1.70, 52, 96}, {1.88, 1.67, 59, 90}, {1.91, 1.64, 62, 88}, {1.94, 1.61, 67, 84},
-					{3.60, 1.55, 57, 98}, {3.63, 1.52, 60, 92}, {3.66, 1.49, 64, 88}, {3.69, 1.46, 71, 84}
-				}
-			},
-			{
-				"46 Wind Chime Glass Cloud", "46_wind_chime_glass_cloud", "46 Wind Chime Glass Cloud",
-				"WT (FM/Bell) + GRN (Chaos)", "FM/Bell WT · wind_chimes01",
-				"Crystalline mallet pluck attack blooming into a scattered stereo rainstorm of wind chimes.",
-				{"RAIN", "SCATTER", "SPARKLE", "GLOW"},
-				{
-					{0.05, 2.2, 67, 96}, {0.32, 2.0, 69, 92}, {0.58, 2.0, 74, 92}, {0.86, 2.0, 76, 90}, {1.18, 2.1, 83, 86},
-					{2.45, 2.4, 64, 94}, {2.72, 2.2, 71, 90}, {3.00, 2.1, 74, 88}, {3.32, 1.9, 79, 86}
-				}
-			},
-			{
-				"47 Reverse Guitar Tape Clouds", "47_reverse_guitar_tape_clouds", "47 Reverse Guitar Tape Clouds",
-				"GRN (Reverse) + GRN (Smooth)", "steel_guitar01 · e_piano_accord01",
-				"Backwards-swelling guitar clouds floating over warm electric piano chords (Mood / NightSky pedal vibe).",
-				{"REV SWELL", "DRIFT", "TAPE", "WASH"},
-				{
-					{0.05, 2.55, 51, 96}, {0.14, 2.46, 58, 92}, {0.23, 2.37, 62, 88}, {0.32, 2.28, 67, 86},
-					{2.65, 2.45, 48, 98}, {2.74, 2.36, 55, 92}, {2.83, 2.27, 58, 88}, {2.92, 2.18, 62, 86}
-				}
-			},
-			{
-				"48 Granular FM Neuro Monster", "48_granular_fm_neuro_monster", "48 Granular FM Neuro Monster",
-				"WT (FM B→A) + GRN (SubCloud)", "Digital WT · horror_bass01",
-				"Tearing mono-legato DnB/Psy bass where a granular cloud FM-modulates the wavetable carrier + clean sub.",
-				{"FM TEAR", "SCRUB", "GRIT", "WOBBLE"},
-				{
-					{0.05, 1.05, 41, 112}, {0.95, 0.75, 44, 112}, {1.62, 0.85, 48, 112},
-					{2.48, 1.00, 41, 114}, {3.42, 0.72, 39, 112}, {4.08, 1.10, 36, 114}
-				}
-			},
-			{
-				"49 Glitch Break Scrubber", "49_glitch_break_scrubber", "49 Glitch Break Scrubber",
-				"GRN (Smooth) + GRN (Reverse)", "jungle01 · metalish_dong01",
-				"Tempo-synced Wave Seq Curve scrubbing pitched slices of a classic jungle breakbeat + reverse metal.",
-				{"SLICE", "OFFSET", "CHAOS", "FILTER"},
-				{
-					{0.05, 1.25, 60, 108}, {1.35, 1.25, 63, 108}, {2.65, 1.25, 67, 108}, {3.95, 1.20, 65, 108}
-				}
-			},
-			{
-				"50 Dusty Baroque Glitch Harp", "50_dusty_baroque_glitch_harp", "50 Dusty Baroque Glitch Harp",
-				"GRN (Smooth) + GRN (Shimmer)", "harpsichord01 · flute01",
-				"Crisp harpsichord plucks fracturing into granular echoes under an airy +12 st flute shimmer halo.",
-				{"FRACTURE", "FLUTE", "COMB", "SPACE"},
-				{
-					{0.05, 1.1, 57, 102}, {0.32, 1.0, 64, 96}, {0.60, 1.0, 69, 98}, {0.88, 1.0, 72, 96},
-					{1.30, 0.9, 71, 96}, {1.58, 0.9, 68, 94}, {1.88, 1.0, 64, 94},
-					{2.45, 2.5, 57, 100}, {2.52, 2.43, 60, 96}, {2.59, 2.36, 64, 94}, {2.66, 2.29, 69, 92}
 				}
 			}
 		};
@@ -2055,7 +1965,7 @@ private slots:
 
 		const std::vector<PresetPreviewDef> defs = {
 			{
-				"51 Rudess Liquid Tension Lead", "51_rudess_liquid_tension_lead", "51 Rudess Liquid Tension Lead",
+				"08 Jordan Rudess Liquid Shred", "08_jordan_rudess_liquid_shred", "08 Jordan Rudess Liquid Shred",
 				"WT (Sync) + +7st Fifth", "Analog WT · Digital +7st · Cab EQ",
 				"Singing mono-legato prog lead with +7 st harmonic feedback, 4×12 cab EQ, stereo delay, and CC1 vibrato swell.",
 				{"SCREAM", "FIFTH FB", "GAIN", "VIBRATO"},
@@ -2071,60 +1981,6 @@ private slots:
 				{
 					{0.0, 1, 0}, {1.58, 1, 35}, {1.80, 1, 85}, {2.10, 1, 115}, {2.48, 1, 15},
 					{3.60, 1, 45}, {3.90, 1, 95}, {4.30, 1, 120}
-				}
-			},
-			{
-				"52 Snarling Shred Guitar-Synth", "52_snarling_shred_guitar_synth", "52 Snarling Shred Guitar-Synth",
-				"WT (FM B→A) + GRN Guitar", "Digital WT · steel_guitar_heavy_distorted01",
-				"Hybrid FM guitar-synth layered with distorted steel guitar grains, Mackity saturation, and Mesa-style cab EQ.",
-				{"SHRED FM", "STR GRIT", "AMP GAIN", "PRESENCE"},
-				4,
-				{
-					// Aggressive E-minor prog riff & soaring bend-style lead line
-					{0.05, 0.30, 52, 114}, {0.32, 0.22, 55, 110}, {0.50, 0.22, 59, 112}, {0.68, 0.26, 64, 116},
-					{0.94, 0.20, 62, 108}, {1.12, 0.20, 59, 108}, {1.28, 0.20, 62, 112}, {1.46, 0.85, 64, 116},
-					{2.38, 0.16, 67, 112}, {2.52, 0.16, 69, 112}, {2.66, 0.16, 71, 114}, {2.80, 0.16, 74, 114},
-					{2.94, 0.18, 71, 110}, {3.10, 0.20, 74, 114}, {3.28, 1.65, 76, 118}
-				},
-				{
-					{0.0, 1, 0}, {1.52, 1, 50}, {1.85, 1, 105}, {2.30, 1, 20},
-					{3.40, 1, 60}, {3.85, 1, 115}
-				}
-			},
-			{
-				"53 Continuum Wah Solo Lead", "53_continuum_wah_solo_lead", "53 Continuum Wah Solo Lead",
-				"WT (Formant) + AutoFilter Wah", "Formant WT · +12st Octave · Wah",
-				"Expressive gliding Octavarium/Continuum lead with Formant filter, AutoFilter envelope wah, and creamy Tube drive.",
-				{"WAH", "SING", "OCTAVE", "DRIVE"},
-				5,
-				{
-					// Sweeping legato glide phrase highlighting 72ms portamento + AutoFilter wah
-					{0.05, 0.65, 60, 110}, {0.62, 0.55, 67, 112}, {1.10, 0.45, 72, 114}, {1.48, 0.90, 71, 114},
-					{2.32, 0.50, 67, 110}, {2.76, 0.50, 64, 110}, {3.20, 0.45, 69, 112}, {3.58, 1.45, 72, 116}
-				},
-				{
-					{0.0, 1, 10}, {0.75, 1, 70}, {1.55, 1, 115}, {2.25, 1, 30},
-					{3.65, 1, 80}, {4.10, 1, 122}
-				}
-			},
-			{
-				"54 Monster Prog B3 Shred Organ", "54_monster_prog_b3_shred_organ", "54 Monster Prog B3 Shred Organ",
-				"WT (Custom B3 Drawbars) + Rotary", "888868468 Harmonics · Key Click · Leslie",
-				"Overdriven Dream Theater B3 prog organ with custom drawbar partials, key click, fast Leslie rotary, and horn cab EQ.",
-				{"OVERDRIVE", "SCREAM", "CLICK", "TONE"},
-				4,
-				{
-					// Punchy prog organ power-chord riff + soaring double-stop solo
-					{0.05, 0.36, 55, 114}, {0.05, 0.36, 62, 108},
-					{0.44, 0.34, 58, 114}, {0.44, 0.34, 65, 108},
-					{0.82, 0.34, 60, 116}, {0.82, 0.34, 67, 110},
-					{1.20, 0.22, 62, 114}, {1.40, 0.22, 65, 114}, {1.58, 0.22, 67, 116}, {1.76, 0.24, 69, 116},
-					{2.02, 0.65, 70, 116}, {2.02, 0.65, 74, 110},
-					{2.74, 0.22, 67, 114}, {2.94, 0.22, 70, 116}, {3.14, 0.24, 72, 116},
-					{3.40, 1.55, 67, 114}, {3.40, 1.55, 74, 112}, {3.40, 1.55, 79, 108}
-				},
-				{
-					{0.0, 1, 20}, {1.90, 1, 90}, {3.45, 1, 120}
 				}
 			}
 		};
@@ -2372,7 +2228,7 @@ private slots:
 
 		const std::vector<PresetPreviewDef> defs = {
 			{
-				"55 SAW II Tape Cathedral Pad", "55_saw_ii_tape_cathedral_pad", "55 SAW II Tape Cathedral Pad",
+				"16 Aphex SAW II Tape Pad", "16_aphex_saw_ii_tape_pad", "16 Aphex SAW II Tape Pad",
 				"WT (Analog + Formant)", "LoFiColor Tape · ReverbSC Galactic",
 				"Slow, breathing cassette-tape pad with gentle wow/flutter pitch drift and hiss (Rhubarb / Stone in Focus vibe).",
 				{"TAPE WOW", "DUST", "WARMTH", "DRIFT"},
@@ -2384,77 +2240,16 @@ private slots:
 				{}
 			},
 			{
-				"56 Alberto Balsalm Comb Pluck", "56_alberto_balsalm_comb_pluck", "56 Alberto Balsalm Comb Pluck",
+				"10 Aphex Twin Acid & Comb Pluck", "10_aphex_twin_acid_and_comb_pluck", "10 Aphex Twin Acid & Comb Pluck",
 				"WT + Comb+ Filter", "Transient Exciter · Comb+ · LoFiColor",
 				"Hollow, rubbery woody-metallic comb-filter plucks with playful syncopation (I Care Because You Do).",
-				{"HOLLOW", "WOOD/MTL", "CLICK", "ROOM"},
+				{"COMB MORPH", "RESONANCE", "FM SPARKLE", "DETUNE"},
 				3, false,
 				{
 					{0.05, 0.28, 55, 108}, {0.36, 0.26, 62, 98}, {0.66, 0.24, 67, 104}, {0.98, 0.30, 65, 100},
 					{1.34, 0.26, 62, 98}, {1.64, 0.28, 55, 110}, {1.98, 0.26, 60, 102}, {2.28, 0.26, 62, 100},
 					{2.62, 0.30, 53, 108}, {2.96, 0.26, 60, 100}, {3.26, 0.26, 65, 106}, {3.58, 0.28, 64, 100},
 					{3.92, 0.26, 60, 100}, {4.22, 0.32, 62, 108}, {4.58, 0.55, 55, 112}
-				},
-				{}
-			},
-			{
-				"57 Drukqs Prepared Felt Piano", "57_drukqs_prepared_felt_piano", "57 Drukqs Prepared Felt Piano",
-				"WT (Bell) + GRN Piano", "piano01.ogg · Hammer Click · LoFiColor",
-				"Fragile felt piano with velocity-mapped mechanical hammer clicks and warm room air (Avril 14th feel).",
-				{"FELT", "DETUNE", "HAMMER", "ROOM"},
-				2, false,
-				{
-					{0.05, 1.35, 53, 94}, {0.38, 0.95, 60, 86}, {0.72, 1.15, 68, 92}, {1.05, 0.70, 65, 76},
-					{1.42, 1.35, 51, 96}, {1.76, 0.95, 58, 86}, {2.10, 1.15, 67, 94}, {2.44, 0.72, 63, 78},
-					{2.82, 1.25, 49, 98}, {3.14, 0.95, 56, 86}, {3.48, 0.90, 63, 88}, {3.80, 0.85, 65, 92},
-					{4.12, 1.15, 56, 94}, {4.18, 1.09, 60, 88}, {4.24, 1.03, 63, 86}, {4.30, 0.97, 68, 92}
-				},
-				{}
-			},
-			{
-				"58 Windowlicker Rubber Acid", "58_windowlicker_rubber_acid", "58 Windowlicker Rubber Acid",
-				"WT (PWM + Fold) Legato", "Env3 Pitch Chirp · LP24 · SoftClipper",
-				"Squelchy rubber acid bassline with elastic 55 ms slides, high resonance, and snappy pitch-env zaps.",
-				{"SQUELCH", "RUBBER", "ACID FOLD", "RES"},
-				2, false,
-				{
-					{0.05, 0.28, 41, 114}, {0.30, 0.24, 53, 116}, {0.56, 0.26, 41, 110}, {0.84, 0.30, 44, 114},
-					{1.12, 0.28, 48, 112}, {1.42, 0.26, 46, 116}, {1.68, 0.24, 58, 116}, {1.96, 0.34, 41, 114},
-					{2.36, 0.26, 41, 114}, {2.62, 0.24, 44, 112}, {2.86, 0.24, 56, 116}, {3.12, 0.28, 48, 114},
-					{3.40, 0.28, 51, 116}, {3.68, 0.26, 48, 114}, {3.94, 0.28, 44, 112}, {4.22, 0.90, 41, 118}
-				},
-				{
-					{0.0, 1, 18}, {0.90, 1, 65}, {1.68, 1, 108}, {2.36, 1, 30}, {3.40, 1, 95}, {4.20, 1, 122}
-				}
-			},
-			{
-				"59 Flim Nostalgic Toy-Box FM", "59_flim_nostalgic_toy_box_fm", "59 Flim Nostalgic Toy-Box FM",
-				"WT (FM B→A) Bell Keys", "FM/Bell · LFO Pitch Flutter · Chorus",
-				"Sweet, bittersweet toy-box FM electric piano keys with delicate pitch instability and stereo echo.",
-				{"BELL FM", "WARBLE", "BRIGHT", "ECHO"},
-				3, false,
-				{
-					{0.05, 1.35, 62, 92}, {0.08, 1.32, 66, 86}, {0.11, 1.29, 73, 88}, {0.46, 0.95, 76, 94},
-					{0.84, 0.72, 74, 88}, {1.16, 0.72, 73, 86}, {1.48, 1.20, 69, 92},
-					{1.90, 1.35, 59, 94}, {1.93, 1.32, 62, 86}, {1.96, 1.29, 69, 88}, {2.32, 0.95, 73, 94},
-					{2.70, 0.72, 71, 88}, {3.04, 0.72, 69, 86}, {3.40, 1.65, 66, 94},
-					{3.44, 1.61, 69, 88}, {3.48, 1.57, 73, 88}, {3.52, 1.53, 76, 90}
-				},
-				{}
-			},
-			{
-				"60 Syro Microtonal FM Poly", "60_syro_microtonal_fm_poly", "60 Syro Microtonal FM Poly",
-				"WT (FM + Quant) · Scala .scl", "Syro 12-Stretch .scl · LoFiColor",
-				"Crisp alien FM poly-synth tuned to an embedded stretched microtonal Scala scale (Syro / Collapse EP).",
-				{"FM BITE", "QUANT", "FILTER", "CRUSH"},
-				3, true,
-				{
-					{0.05, 0.55, 60, 102}, {0.05, 0.55, 63, 96}, {0.05, 0.55, 67, 96}, {0.05, 0.55, 70, 94},
-					{0.72, 0.45, 62, 104}, {0.72, 0.45, 65, 96}, {0.72, 0.45, 69, 96}, {0.72, 0.45, 72, 94},
-					{1.32, 0.65, 64, 104}, {1.32, 0.65, 67, 96}, {1.32, 0.65, 71, 98}, {1.32, 0.65, 74, 96},
-					{2.10, 0.45, 60, 102}, {2.42, 0.35, 67, 102}, {2.70, 0.35, 70, 104}, {2.98, 0.35, 75, 106},
-					{3.36, 0.55, 58, 104}, {3.36, 0.55, 62, 98}, {3.36, 0.55, 65, 98}, {3.36, 0.55, 72, 96},
-					{4.06, 1.05, 60, 106}, {4.06, 1.05, 64, 98}, {4.06, 1.05, 67, 98}, {4.06, 1.05, 71, 96}
 				},
 				{}
 			}
@@ -3053,7 +2848,7 @@ private slots:
 
 		const std::vector<SmpPreviewDef> defs = {
 			{
-				"61 Vinyl Break Scrub", "61_vinyl_break_scrub_tape_stop", "61 Vinyl Break Scrub & Tape-Stop",
+				"22 Glitch Break & Vinyl Scrubber", "22_glitch_break_and_vinyl_scrubber", "22 Glitch Break & Vinyl Scrubber",
 				"SMP (Scrub) + Wave Seq Curve", "jungle01 - 168 BPM.ogg · Platter Inertia · LoFiColor",
 				"True 1.0x jungle breakbeat driven by a Wave Seq curve into a DJ pullback scratch, vinyl tape-stop, and spinback.",
 				{"SCRATCH", "SPIN", "LPF", "SUB"},
@@ -3062,75 +2857,6 @@ private slots:
 					{0.04, 5.20, 60, 108}
 				},
 				{}
-			},
-			{
-				"62 Expressive Velocity Cello", "62_expressive_velocity_cello_synth", "62 Expressive Velocity Cello & Synth",
-				"SMP (Ping-Pong) + WT Analog", "cello01.ogg · Velocity → POS · ReverbSC",
-				"Soft notes enter smoothly mid-bow while accented notes catch the crisp rosin bow attack at 0% with ModWheel vibrato.",
-				{"BOW POS", "ROSIN", "ENSEMBLE", "WARMTH"},
-				1, 112,
-				{
-					{0.05, 1.05, 50, 42}, {1.15, 0.95, 53, 118}, {2.15, 0.95, 57, 44},
-					{3.15, 0.85, 55, 116}, {4.05, 1.25, 50, 112}
-				},
-				{
-					{0.0, 1, 20}, {0.45, 1, 88}, {1.10, 1, 25}, {1.50, 1, 96},
-					{3.10, 1, 30}, {3.45, 1, 104}, {4.35, 1, 112}
-				}
-			},
-			{
-				"63 Latin Guitar Chop Slicer", "63_latin_guitar_chop_slicer", "63 Latin Guitar Chop Slicer",
-				"SMP (1-Shot) + 8-Step Seq → POS", "latin_guitar01 - 126 BPM.ogg · Delay · ReverbSC",
-				"8-step Wave Sequencer jumps cleanly between acoustic nylon guitar chord transients with zero graininess.",
-				{"CHOP OFS", "TIGHTEN", "BRIGHT", "BODY"},
-				2, 126,
-				{
-					{0.05, 0.42, 60, 104}, {0.52, 0.42, 60, 96}, {1.00, 0.42, 60, 108}, {1.48, 0.42, 60, 94},
-					{1.95, 0.42, 60, 110}, {2.43, 0.42, 60, 98}, {2.90, 0.42, 60, 106}, {3.38, 0.42, 60, 96},
-					{3.86, 0.42, 65, 110}, {4.33, 0.85, 60, 112}
-				},
-				{}
-			},
-			{
-				"64 D-50 Flute & Glass Hybrid", "64_d50_flute_glass_hybrid", "64 D-50 Flute & Glass Hybrid",
-				"SMP (Ping-Pong) + WT FM Glass", "flute01.ogg · Velocity → Chiff · Shimmer",
-				"Roland D-50 LA-style hybrid fusing real breathy concert flute chiff and sustain with sparkling FM Glass.",
-				{"BREATH", "GLASS", "AIR", "CHORUS"},
-				2, 116,
-				{
-					{0.05, 0.85, 60, 114}, {0.95, 0.75, 67, 52}, {1.75, 0.85, 69, 112}, {2.65, 0.85, 64, 50},
-					{3.58, 1.55, 60, 106}, {3.62, 1.51, 64, 92}, {3.66, 1.47, 67, 94}, {3.70, 1.43, 72, 98}
-				},
-				{
-					{0.0, 1, 28}, {1.95, 1, 86}, {3.85, 1, 96}
-				}
-			},
-			{
-				"65 Tape-Reversed Steel Guitar", "65_tape_reversed_steel_guitar", "65 Tape-Reversed Steel Guitar",
-				"Dual SMP (Reverse + Ping-Pong)", "steel_guitar01.ogg + e_piano_accord01.ogg",
-				"Every note swells backwards through steel guitar strings right into the sharp reversed pick pluck over warm E-Piano.",
-				{"SWELL LEN", "TAPE TONE", "FLUTTER", "SPACE"},
-				2, 110,
-				{
-					{0.05, 1.55, 60, 96}, {0.09, 1.51, 64, 90}, {0.13, 1.47, 67, 92},
-					{1.85, 1.55, 57, 104}, {1.89, 1.51, 64, 92}, {1.93, 1.47, 69, 96},
-					{3.65, 1.65, 53, 102}, {3.69, 1.61, 60, 94}, {3.73, 1.57, 65, 96}
-				},
-				{}
-			},
-			{
-				"66 Metallic Gong FM Bass", "66_metallic_gong_fm_bass", "66 Metallic Gong FM Bass",
-				"WT (FM B→A) × SMP Modulator", "dong01.ogg → Osc A FM · Sub Direct Out",
-				"Acoustic bronze gong sample FM-modulates a phase-locked sub-carrier; hard hits strike 0% metal, soft hits purr.",
-				{"GONG FM", "STRIKE POS", "GROWL", "SUB"},
-				2, 140,
-				{
-					{0.05, 0.72, 36, 120}, {0.86, 0.42, 36, 48}, {1.34, 0.42, 39, 116}, {1.82, 0.68, 38, 52},
-					{2.60, 0.72, 36, 122}, {3.42, 0.40, 43, 114}, {3.88, 0.40, 41, 50}, {4.34, 0.92, 36, 122}
-				},
-				{
-					{0.0, 1, 15}, {1.82, 1, 88}, {2.60, 1, 20}, {4.34, 1, 96}
-				}
 			}
 		};
 

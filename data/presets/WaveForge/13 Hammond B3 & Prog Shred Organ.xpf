@@ -1,0 +1,21 @@
+<?xml version='1.0' encoding='utf-8'?>
+<lmms-project creator="OpenLoops Studio" creatorversion="0.4.0" type="instrumenttracksettings" version="20">
+  <head />
+  <instrumenttracksettings muted="0" type="0" name="Hammond B3 &amp; Prog Shred Organ" solo="0">
+    <instrumenttrack pan="0" mixch="0" pitchrange="2" pitch="0" basenote="57" vol="85" usemasterpitch="1">
+      <instrument name="waveforge">
+        <waveforge osc_a_bank="6" osc_a_pos="0.46" osc_a_warp_mode="0" osc_a_warp="0" osc_a_oct="-1" osc_a_semi="0" osc_a_unison="2" osc_a_detune="0.08" osc_a_spread="0.52" osc_a_blend="0.75" osc_a_phase_rand="0" osc_a_bypass_flt="0" osc_a_level="0.95" osc_b_bank="6" osc_b_pos="0.55" osc_b_warp_mode="0" osc_b_warp="0" osc_b_oct="-1" osc_b_semi="0" osc_b_unison="1" osc_b_detune="0.25" osc_b_spread="0.65" osc_b_blend="0.75" osc_b_phase_rand="0" osc_b_bypass_flt="0" osc_b_level="0.36" sub_level="0.14" sub_oct="-1" sub_bypass_flt="0" noise_level="0.2" noise_mode="3" noise_bypass_flt="1" morph_x="0.45" morph_y="0.45" morph_mode="0" wseq_on="0" wseq_steps="8" wseq_rate="3" wseq_glide="0.25" wseq_target="0" wseq_wave_0="0.1" wseq_wave_1="0.35" wseq_wave_2="0.72" wseq_wave_3="0.45" wseq_wave_4="0.92" wseq_wave_5="0.62" wseq_wave_6="0.28" wseq_wave_7="0.8" wseq_pitch_0="0" wseq_pitch_1="0" wseq_pitch_2="0" wseq_pitch_3="0" wseq_pitch_4="0" wseq_pitch_5="0" wseq_pitch_6="0" wseq_pitch_7="0" filter_mode="0" filter_cutoff="2400" filter_res="0.14" filter_drive="4.2" filter_drive_mode="1" filter_drive_post="1" filter_keytrack="0.45" filter_env_amt="0.42" amp_attack="0.002" amp_decay="0.12" amp_sustain="0.95" amp_release="0.065" amp_curve="0.15" mod_attack="0.001" mod_decay="0.065" mod_sustain="0" mod_release="0.05" mod_curve="0.8" mod_to_pos_a="0.36" env3_attack="0.002" env3_decay="0.18" env3_sustain="0" env3_release="0.15" env3_curve="0.35" lfo1_shape="0" lfo1_sync="0" lfo1_rate_hz="0.85" lfo1_rate_sync="4" lfo1_retrig="0" lfo2_shape="0" lfo2_sync="1" lfo2_rate_hz="0.6" lfo2_rate_sync="1" lfo2_retrig="0" mod_src_0="4" mod_dst_0="5" mod_amt_0="0.008" mod_src_1="4" mod_dst_1="14" mod_amt_1="0.36" mod_src_2="4" mod_dst_2="8" mod_amt_2="0.12" mod_src_3="10" mod_dst_3="10" mod_amt_3="0.850" mod_src_4="10" mod_dst_4="8" mod_amt_4="0.520" mod_src_5="11" mod_dst_5="1" mod_amt_5="0.550" mod_src_6="12" mod_dst_6="17" mod_amt_6="0.550" mod_src_7="13" mod_dst_7="11" mod_amt_7="0.500" master_gain="0" custom_harmonics_a="1.000,1.000,0.960,0.300,0.000,0.240,0.000,0.140,0.000,0.080,0.000,0.070,0.000,0.000,0.000,0.100,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000" custom_harmonics_b="0.000,0.000,0.350,0.650,0.000,1.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000,0.000" voice_mode="0" glide_ms="0" pitch_bend_range="2" macro_name_0="PROG SHRED" macro_0="0" macro_name_1="BRIGHTNESS" macro_1="0" macro_name_2="SUB DRAWBAR" macro_2="0" macro_name_3="CHORUS" macro_3="0" />
+      </instrument>
+      <fxchain numofeffects="2" enabled="1">
+        <effect name="chorusflanger" on="1" wet="0.34" autoquit="1">
+          <chorusflangercontrols mode="0" rate="0.82" depth="0.48" feedback="0.10" spread="0.88" tone="0.62" mix="0.44" />
+          <key />
+        </effect>
+        <effect name="reverbsc" on="1" wet="0.26" autoquit="1">
+          <ReverbSCControls mode="0" input_gain="0" size="0.62" color="6800" output_gain="0" pre_delay="10" low_cut="180" width="0.92" ducking="0.0" />
+          <key />
+        </effect>
+      </fxchain>
+    </instrumenttrack>
+  </instrumenttracksettings>
+</lmms-project>

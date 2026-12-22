@@ -1,0 +1,26 @@
+<?xml version='1.0' encoding='utf-8'?>
+<lmms-project creator="OpenLoops Studio" creatorversion="0.4.0" type="instrumenttracksettings" version="20">
+  <head />
+  <instrumenttracksettings muted="0" type="0" name="Classic 303 &amp; UKG Bass" solo="0">
+    <instrumenttrack pan="0" mixch="0" pitchrange="2" pitch="0" basenote="57" vol="85" usemasterpitch="1">
+      <instrument name="waveforge">
+        <waveforge osc_a_bank="0" osc_a_pos="0.56" osc_a_warp_mode="8" osc_a_warp="0.26" osc_a_oct="-1" osc_a_semi="0" osc_a_unison="1" osc_a_detune="0.25" osc_a_spread="0.65" osc_a_blend="0.75" osc_a_phase_rand="0" osc_a_bypass_flt="0" osc_a_level="0.96" osc_b_bank="4" osc_b_pos="0.35" osc_b_warp_mode="0" osc_b_warp="0" osc_b_oct="-1" osc_b_semi="0" osc_b_unison="1" osc_b_detune="0.25" osc_b_spread="0.65" osc_b_blend="0.75" osc_b_phase_rand="0" osc_b_bypass_flt="0" osc_b_level="0.22" sub_level="0.25" sub_oct="-1" sub_bypass_flt="1" noise_level="0" noise_mode="0" noise_bypass_flt="0" morph_x="0.5" morph_y="0.5" morph_mode="0" wseq_on="0" wseq_steps="8" wseq_rate="3" wseq_glide="0.25" wseq_target="0" wseq_wave_0="0.1" wseq_wave_1="0.35" wseq_wave_2="0.72" wseq_wave_3="0.45" wseq_wave_4="0.92" wseq_wave_5="0.62" wseq_wave_6="0.28" wseq_wave_7="0.8" wseq_pitch_0="0" wseq_pitch_1="0" wseq_pitch_2="0" wseq_pitch_3="0" wseq_pitch_4="0" wseq_pitch_5="0" wseq_pitch_6="0" wseq_pitch_7="0" filter_mode="1" filter_cutoff="380" filter_res="0.8" filter_drive="8.5" filter_drive_mode="1" filter_drive_post="1" filter_keytrack="0.45" filter_env_amt="0.82" amp_attack="0.001" amp_decay="0.26" amp_sustain="0.45" amp_release="0.09" amp_curve="0.55" mod_attack="0.002" mod_decay="0.22" mod_sustain="0.04" mod_release="0.08" mod_curve="0.72" mod_to_pos_a="0" env3_attack="0.001" env3_decay="0.09" env3_sustain="0" env3_release="0.05" env3_curve="0.8" lfo1_shape="0" lfo1_sync="1" lfo1_rate_hz="2.5" lfo1_rate_sync="4" lfo1_retrig="1" lfo2_shape="0" lfo2_sync="1" lfo2_rate_hz="0.6" lfo2_rate_sync="1" lfo2_retrig="0" mod_src_0="6" mod_dst_0="8" mod_amt_0="0.45" mod_src_1="6" mod_dst_1="9" mod_amt_1="0.2" mod_src_2="6" mod_dst_2="1" mod_amt_2="0.22" mod_src_3="10" mod_dst_3="8" mod_amt_3="0.720" mod_src_4="10" mod_dst_4="9" mod_amt_4="0.450" mod_src_5="11" mod_dst_5="9" mod_amt_5="0.500" mod_src_6="12" mod_dst_6="10" mod_amt_6="0.700" mod_src_7="13" mod_dst_7="12" mod_amt_7="0.600" master_gain="0" voice_mode="2" glide_ms="65" glide_always="0" pitch_bend_range="2" macro_name_0="ACID SCREAM" macro_0="0" macro_name_1="RESONANCE" macro_1="0" macro_name_2="DRIVE" macro_2="0" macro_name_3="WAVE MORPH" macro_3="0" />
+      </instrument>
+      <modulators>
+        <modulator id="1" type="step" enabled="1" name="Acid Accent Seq" sync="1" rate="4" hz="4.0" phase="0" smooth="0.06" bipolar="0" retrigger="1" steps="8" step_vals="0.950,0.150,0.650,0.200,0.850,0.300,1.000,0.100">
+          <route target_param="osc_a_warp" depth="0.34" label="WaveForge: OSC A Warp" />
+        </modulator>
+      </modulators>
+      <fxchain numofeffects="2" enabled="1">
+        <effect name="softclipper" on="1" wet="0.78" autoquit="1">
+          <softclippercontrols drive="7.5" ceiling="-0.6" curve="0" knee="0.22" oversample="1" output_gain="0.0" auto_gain="1" mix="0.82" />
+          <key />
+        </effect>
+        <effect name="delay" on="1" wet="0.24" autoquit="1">
+          <Delay DelayTimeSamples="0.375" FeebackAmount="0.34" LfoFrequency="2.5" LfoAmount="0" PingPong="1" HpFreq="380" LpFreq="6500" />
+          <key />
+        </effect>
+      </fxchain>
+    </instrumenttrack>
+  </instrumenttracksettings>
+</lmms-project>
