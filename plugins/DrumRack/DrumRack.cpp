@@ -908,7 +908,8 @@ bool DrumRackInstrument::sliceFactoryBreakIntoBank(int bankIndex, int breakPrese
 	const int idx = std::clamp(breakPresetIndex, 0, 3);
 	const QString resolved = resolveFactorySample(QLatin1String(kBreaks[idx]));
 	if (resolved.isEmpty()) { return false; }
-	return sliceLoopIntoBank(bankIndex, resolved, true);
+	// Factory breaks are tempo-trimmed loops: beat-locked 16-grid preserves their exact human pocket
+	return sliceLoopIntoBank(bankIndex, resolved, false);
 }
 
 bool DrumRackInstrument::loadStarterKit(int kitIndex)
