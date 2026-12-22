@@ -246,7 +246,7 @@ Open via **`Tools → Content & Plugin Manager...`**:
 
 ---
 
-## 8. Live Performance Loop Deck, Flow Ribbon & Virtual Pattern States
+## 8. Live Performance Loop Deck, Flow Ribbon & Virtual Pattern States {#loopdeck}
 
 Open the opt-in **Loop Deck** from **`View → Loop Deck`** (or `Ctrl+K → Loop Deck`). When the Loop Deck is closed and idle, its engine and capture ring consume zero audio-thread overhead — classic linear LMMS/OpenLoops workflows stay untouched.
 

@@ -12,6 +12,8 @@
  */
 
 #include "DrumRackView.h"
+#include "StudioHelp.h"
+#include <QToolButton>
 
 #include "ConfigManager.h"
 #include "Engine.h"
@@ -549,14 +551,20 @@ DrumRackView::DrumRackView(Instrument* instrument, QWidget* parent)
 	connect(m_baseNoteSpin, qOverload<int>(&QSpinBox::valueChanged), this, &DrumRackView::onBaseNoteChanged);
 	headerLayout->addWidget(m_baseNoteSpin);
 
+	StudioHelp::setDocTopic(this, QStringLiteral("plugins#drumrack"));
 	auto* groovesBtn = new QPushButton(tr("Grooves..."), this);
-	groovesBtn->setToolTip(tr("Open </> Groove Designer for this DrumRack"));
+	StudioHelp::setTooltip(groovesBtn, tr("Groove Designer (</>)"),
+		tr("Generate instant Drum & Bass / PS1 Jungle, House, Trap, or Breakbeat </> text patterns tailored to this DrumRack's pads and mnemonics."),
+		QString(), QStringLiteral("plugins#drumrack"));
 	groovesBtn->setStyleSheet(QStringLiteral(
 		"QPushButton { background-color: #1e3a5f; color: #e2e8f0; border: 1px solid #38bdf8;"
 		" border-radius: 4px; padding: 3px 8px; font-size: 11px; font-weight: 600; }"
 		"QPushButton:hover { background-color: #264b7a; color: #ffffff; }"));
 	connect(groovesBtn, &QPushButton::clicked, this, &DrumRackView::onGroovesClicked);
 	headerLayout->addWidget(groovesBtn);
+	headerLayout->addWidget(StudioHelp::makeHelpButton(
+		QStringLiteral("plugins#drumrack"),
+		tr("Open the DrumRack 8-Bank Sampler, Breakbeat Slicer & </> Mnemonics guide"), this));
 
 	rootLayout->addLayout(headerLayout);
 

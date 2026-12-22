@@ -23,6 +23,8 @@
  */
 
 #include "PatternEditor.h"
+#include "StudioHelp.h"
+#include <QToolButton>
 
 #include <QAction>
 #include <QApplication>
@@ -1624,7 +1626,9 @@ PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 	m_codeModeBtn = new QPushButton(tr("</>"), m_toolBar);
 	m_codeModeBtn->setCheckable(true);
 	m_codeModeBtn->setChecked(m_editor->anyCodeRowInCurrentPattern());
-	m_codeModeBtn->setToolTip(tr("Toggle </> Live-Code mini-notation on all instrument rows in this pattern (or click </> on individual rows)"));
+	StudioHelp::setTooltip(m_codeModeBtn, tr("Pattern Live-Coding (</>)"),
+		tr("Switch rows between step-button grid and live-coded mini-notation for drums, melodies, chords, and multi-voice counterpoint (|)."),
+		tr("Operators: ~ rest · _ hold · [subdiv] · <alt> · *N /N · ? prob · | stack"), QStringLiteral("live-coding#operators"));
 	m_codeModeBtn->setStyleSheet(patternToolBtnStyle);
 	m_codeModeBtn->setFixedHeight(24);
 	connect(m_codeModeBtn, &QPushButton::clicked, m_editor, &PatternEditor::togglePatternCodeMode);
@@ -1634,6 +1638,9 @@ PatternEditorWindow::PatternEditorWindow(PatternStore* ps) :
 		m_codeModeBtn->setChecked(m_editor->anyCodeRowInCurrentPattern());
 	});
 	trackAndStepActionsToolBar->addWidget(m_codeModeBtn);
+	trackAndStepActionsToolBar->addWidget(StudioHelp::makeHelpButton(
+		QStringLiteral("live-coding#operators"),
+		tr("Open the </> Live-Coding & Counterpoint Cheat Sheet"), m_toolBar));
 
 	// Live / Bar-quantized evaluation mode toggle for `</>` Live-Code rows
 	m_codeEvalModeBtn = new QPushButton(tr("Live"), m_toolBar);

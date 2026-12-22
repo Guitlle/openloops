@@ -216,6 +216,8 @@ public slots:
 	void toggleScriptsPanel();
 	void toggleLoopDeckWin();
 	void showLoopDeckWin();
+	void toggleDocsPanel();
+	void openDocsTopic(const QString& topic = QString());
 	void toggleFullscreen();
 	void toggleMetronome();
 

@@ -15,6 +15,7 @@ set(LMMS_TESTS
 	src/core/ClapHostTest.cpp
 	src/core/ContentManagerTest.cpp
 	src/core/DrumRackTest.cpp
+	src/gui/DocsViewerTest.cpp
 	src/core/GlobalUndoTest.cpp
 	src/core/ProjectScriptsTest.cpp
 	src/core/GrooveGeneratorTest.cpp

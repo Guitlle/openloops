@@ -24,6 +24,7 @@
  */
 
 #include "MidiClipView.h"
+#include "StudioHelp.h"
 
 
 #include <algorithm>
@@ -204,12 +205,9 @@ void MidiClipView::syncCodeEditorState()
 		m_codeEdit = new QLineEdit(this);
 		m_codeEdit->setFrame(false);
 		m_codeEdit->setPlaceholderText(tr("bd ~ sd ~ | hh*8  or  0 2 4 <7 5>"));
-		m_codeEdit->setToolTip(tr(
-			"Live-Code Mini-Notation\n"
-			"Drums: bd sd hh oh cp rim lt mt ht cr rd | X (accent) x (hit) o (ghost)\n"
-			"Parallel layers: layer1 | layer2 | layer3\n"
-			"Melody: 0 2 4 <7 5>  [subdiv]  (0,2,4) chord  0(3,8) Euclid  ? prob  /2 slow  '/` oct\n"
-			"Shortcuts: Enter/Ctrl+Enter eval (or queue in Bar mode) · Esc revert · Ctrl+Space play · Ctrl+M mute row · Ctrl+Shift+M hush all · Up/Down jump rows"));
+		StudioHelp::setTooltip(m_codeEdit, tr("Live-Code Mini-Notation (</>)"),
+			tr("Drums: bd sd cp ch oh ... | Voices/Counterpoint: voice1 | voice2 | Melody: 0 2 4 <7 5> [subdiv] (0,2,4) chord ~ rest _ hold *N /N ? prob x(k,n) Euclid"),
+			tr("Enter/Ctrl+Enter eval · Esc revert · Ctrl+M mute · Ctrl+Shift+M hush all"), QStringLiteral("live-coding#operators"));
 		m_codeEdit->installEventFilter(this);
 
 		connect(m_codeEdit, &QLineEdit::textEdited, this, [this, isBarQuantized](const QString& text) {

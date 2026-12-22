@@ -62,6 +62,7 @@ public:
 		UndoHistory,
 		Scripts,
 		LoopDeck,
+		Docs,
 		Count
 	};
 

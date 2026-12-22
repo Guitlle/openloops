@@ -37,7 +37,7 @@ OpenLoops Studio ships with **41+ lean, curated built-in plugins** (12 Instrumen
 * **Interactive Zone Map Editor & SFZ Export:** Inspect, edit key/velocity ranges, audition zones, and export custom `.sfz` instruments directly from the Qt 6 UI.
 * **Plug-and-Play E-Drum Mode:** Hardened low-latency MIDI path for connecting electronic drum kits directly.
 
-### `DrumRack` — 16-Pad Multi-Sample Drum Machine
+### `DrumRack` — 8-Bank (128-Pad) Drum Machine & Breakbeat Slicer {#drumrack}
 * **Architecture:** `IsSingleStreamed` 32-voice polyphonic sampler with lock-free trigger queue, wait-free sample buffer swapping, and cubic Hermite pitch resampling.
 * **MIDI Mapping:** 16 pads mapped sequentially starting at **Base MIDI Note** (default `36` = GM `C2`–`D#3`, configurable `0–112`). Pads are laid out in classic bottom-to-top 4×4 order (Pads 01–04 on bottom row, Pads 13–16 on top row).
 * **Factory Starter Kits (1-click in header):**
@@ -47,6 +47,8 @@ OpenLoops Studio ships with **41+ lean, curated built-in plugins** (12 Instrumen
 * **Per-Pad Controls:**
   * **Vol** (`-48..+12 dB`), **Pan** (`-1..+1`, constant-power), **Pitch** (`-24..+24 st`), **Decay** (`20–5000 ms`, logarithmic; `5000 ms` plays full one-shot; lower values hold 5 ms for transient punch then decay smoothly).
   * **Per-Pad Mixer FX Channel Routing:** Route any individual pad directly to its own Mixer Channel (`0 = Track`, `1..N = Mixer Channel`) so Kick, Snare, and Hats can use independent EQ, compression, and sidechain sends from a single `DrumRack`.
+  * **8 Banks (128 Pads) & `</>` Mnemonics:** Paginated across **Banks A–H** (`16` pads per bank) with unique per-pad `</>` tokens (`bd`, `sd`, `ch`, `oh`, `cp`, `b1..h16`, plus custom tokens) for Pattern Live-Coding and Groove Designer.
+  * **Pad Sampler & Breakbeat Slicer:** Draggable **Start/End** waveform trim, **`REV`** reverse, **`GATE`** vs One-Shot, **`ATK`**, bipolar LP/HP **`FILT`**, right-click Copy/Paste/Swap, and one-click **Slice Breakbeat Into Bank** (beat-locked 16-slice chop for classic Jungle/DnB).
   * **Choke Group** (`Off`, `Group 1–4`): Triggering any pad in a choke group fades out active voices in the same group over 3 ms (zero clicks). Starter kits pre-assign Closed Hat (07), Pedal Hat (09), and Open Hat (11) to `Group 1`.
   * **Mute** toggle, **Load...** / **Clear** / **Hit** buttons, plus drag-and-drop audio files directly onto any pad (from OS file manager or OpenLoops File Browser).
   * **Velocity audition:** Clicking higher on a pad auditions louder; double-clicking opens the file picker.
@@ -153,6 +155,12 @@ OpenLoops Studio ships with **41+ lean, curated built-in plugins** (12 Instrumen
   3. **Crush:** **Bit Depth** (`2–16 bit`) and **Downsample** (`1×–32×` sample-and-hold decimation).
   4. **Drive:** **Drive** (`0–100%`) asymmetric analog warmth with DC blocker.
   5. **Tone & Space:** **High-Pass** (`20–2000 Hz`), **Low-Pass** (`800–20000 Hz`), **Space** (`0–100%` vintage room), **Mix** (`0–100%`), and **Output Gain** (`-18..+12 dB`).
+
+### `Ps1Spu` — PlayStation 1 SPU Hardware Texture & Reverb {#ps1-spu}
+* Faithful emulation of the Sony PS1 SPU audio chip for 90s Jungle/DnB, Liquid, and atmospheric game soundtracks (*Gran Turismo*, *Wipeout*, *Ape Escape*, *Silent Hill*):
+  * **Gaussian Resampler (`8–44.1 kHz`):** 4-point SPU Gaussian interpolation for warm, non-harsh vintage rolloff (unlike brittle zero-order hold).
+  * **4-Bit Predictive ADPCM Grit:** Authentic PS1 BRR block quantization crunch (`0–100%`).
+  * **22.05 kHz Half-Rate SPU Hardware Reverb:** 6 classic console modes (`Off`, `Room`, `Studio`, `Hall`, `SpaceEcho`, `Delay`) with **Depth**, **Feedback**, and **Phase Wide** stereo inversion, plus 6 built-in presets.
 
 ### `SlewDistortion` — Slew-Rate Limiting Distortion
 * High-frequency slew-rate clipping for gritty analog-op-amp overdrive.

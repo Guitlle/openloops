@@ -37,6 +37,7 @@ SET(LMMS_SRCS
 	gui/ProjectNotes.cpp
 	gui/RowTableView.cpp
 	gui/SampleTrackWindow.cpp
+	gui/DocsViewerPanel.cpp
 	gui/SampleThumbnailRenderer.cpp
 	gui/ScriptsPanel.cpp
 	gui/SendButtonIndicator.cpp
@@ -44,6 +45,7 @@ SET(LMMS_SRCS
 	gui/SideBarWidget.cpp
 	gui/StringPairDrag.cpp
 	gui/StudioDockWorkspace.cpp
+	gui/StudioHelp.cpp
 	gui/SubWindow.cpp
 	gui/ToolPluginView.cpp
 	gui/UndoHistoryView.cpp

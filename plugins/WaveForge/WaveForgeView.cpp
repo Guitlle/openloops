@@ -18,6 +18,8 @@
 
 #include <QAction>
 #include <QComboBox>
+#include <QToolButton>
+#include "StudioHelp.h"
 #include <QContextMenuEvent>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
@@ -2704,6 +2706,10 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		else if (chosen == bAct) { openBundledShapesMenu(1, shapesBtn); }
 	});
 	hdrRow->addWidget(shapesBtn);
+	StudioHelp::setDocTopic(this, QStringLiteral("waveforge"));
+	hdrRow->addWidget(StudioHelp::makeHelpButton(
+		QStringLiteral("waveforge"),
+		tr("Open the WaveForge Knob-by-Knob Sound Design Guide"), hdrBox));
 
 	root->addWidget(hdrBox);
 
@@ -2923,21 +2929,57 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		knobRow->setSpacing(2);
 		if (slot == 0)
 		{
-			makeKnob(card, knobRow, inst->oscAPosModel(), tr("POS"), QString());
+			auto* posK = makeKnob(card, knobRow, inst->oscAPosModel(), tr("POS"), QString());
+			StudioHelp::setTooltip(posK, tr("OSC A Position"),
+				tr("Scans across the wavetable frames (WT), moves the grain cloud playhead (GRN), or sets sample start/scrub position (SMP)."),
+				tr("Tip: Automate or modulate POS with an LFO or Macro for evolving timbres."), QStringLiteral("waveforge#oscillators"));
 			m_oscAWarpKnob = makeKnob(card, knobRow, inst->oscAWarpAmtModel(), tr("WARP"), QString());
+			StudioHelp::setTooltip(m_oscAWarpKnob, tr("OSC A Warp / Size / Len"),
+				tr("WT: bends, folds, syncs, or FM-modulates the waveform. GRN: controls grain size. SMP: controls slice window length."),
+				tr("Choose PWM, Sync, Fold, FM B→A, RM B→A, or Quant in the dropdown above."), QStringLiteral("waveforge#oscillators"));
 			m_oscAUniKnob = makeKnob(card, knobRow, inst->oscAUnisonModel(), tr("UNI"), QStringLiteral(" v"));
+			StudioHelp::setTooltip(m_oscAUniKnob, tr("Unison Voices / Grain Density"),
+				tr("Stacks up to 7 detuned stereo copies of OSC A for thick Supersaws, Reeses, and wide pads (or grain density in GRN mode)."),
+				QString(), QStringLiteral("waveforge#oscillators"));
 			m_oscADetKnob = makeKnob(card, knobRow, inst->oscADetuneModel(), tr("DETUNE"), QString());
+			StudioHelp::setTooltip(m_oscADetKnob, tr("Unison Detune / Spray"),
+				tr("Spreads pitch between unison voices (subtle chorus warmth at 15–25%, massive rave/neuro detune above 40%)."),
+				QString(), QStringLiteral("waveforge#oscillators"));
 			m_oscAPhaseKnob = makeKnob(card, knobRow, inst->oscAPhaseRandModel(), tr("PH-RND"), QString());
-			makeKnob(card, knobRow, inst->oscALevelModel(), tr("LEVEL"), QString());
+			StudioHelp::setTooltip(m_oscAPhaseKnob, tr("Phase Randomness"),
+				tr("Randomizes waveform start phase on each note. Keep at 0% for tight, punchy Psytrance/808 basses; raise to 100% for lush pads and supersaws."),
+				QString(), QStringLiteral("waveforge#oscillators"));
+			auto* lvlK = makeKnob(card, knobRow, inst->oscALevelModel(), tr("LEVEL"), QString());
+			StudioHelp::setTooltip(lvlK, tr("OSC A Output Level"),
+				tr("Volume of Oscillator A going into the filter (or direct out when Bypass is enabled)."),
+				QString(), QStringLiteral("waveforge#oscillators"));
 		}
 		else
 		{
-			makeKnob(card, knobRow, inst->oscBPosModel(), tr("POS"), QString());
+			auto* posK = makeKnob(card, knobRow, inst->oscBPosModel(), tr("POS"), QString());
+			StudioHelp::setTooltip(posK, tr("OSC B Position"),
+				tr("Scans OSC B wavetable frames (WT), grain playhead (GRN), or sample start/scrub position (SMP)."),
+				QString(), QStringLiteral("waveforge#oscillators"));
 			m_oscBWarpKnob = makeKnob(card, knobRow, inst->oscBWarpAmtModel(), tr("WARP"), QString());
-			makeKnob(card, knobRow, inst->oscBOctaveModel(), tr("OCT"), QString());
+			StudioHelp::setTooltip(m_oscBWarpKnob, tr("OSC B Warp / Size / Len"),
+				tr("Applies OSC B warp amount (WT), grain size (GRN), or slice length (SMP)."),
+				QString(), QStringLiteral("waveforge#oscillators"));
+			auto* octK = makeKnob(card, knobRow, inst->oscBOctaveModel(), tr("OCT"), QString());
+			StudioHelp::setTooltip(octK, tr("OSC B Octave Shift"),
+				tr("Transposes OSC B up or down in octaves (-2 to +2) for thick sub-layers, fifths, or sparkling high overtones."),
+				QString(), QStringLiteral("waveforge#oscillators"));
 			m_oscBUniKnob = makeKnob(card, knobRow, inst->oscBUnisonModel(), tr("UNI"), QStringLiteral(" v"));
+			StudioHelp::setTooltip(m_oscBUniKnob, tr("OSC B Unison Voices"),
+				tr("Stacks up to 7 stereo detuned copies of OSC B."),
+				QString(), QStringLiteral("waveforge#oscillators"));
 			m_oscBDetKnob = makeKnob(card, knobRow, inst->oscBDetuneModel(), tr("DETUNE"), QString());
-			makeKnob(card, knobRow, inst->oscBLevelModel(), tr("LEVEL"), QString());
+			StudioHelp::setTooltip(m_oscBDetKnob, tr("OSC B Detune / Spray"),
+				tr("Controls pitch detune spread between OSC B unison voices."),
+				QString(), QStringLiteral("waveforge#oscillators"));
+			auto* lvlK = makeKnob(card, knobRow, inst->oscBLevelModel(), tr("LEVEL"), QString());
+			StudioHelp::setTooltip(lvlK, tr("OSC B Output Level"),
+				tr("Volume of Oscillator B. Note: OSC B still modulates OSC A in FM B→A / RM B→A modes even at low level."),
+				QString(), QStringLiteral("waveforge#oscillators"));
 		}
 		lay->addLayout(knobRow);
 		return card;
@@ -3061,7 +3103,9 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		m_drivePostBtn = new QPushButton(tr("PRE"), page);
 		m_drivePostBtn->setCheckable(true);
 		m_drivePostBtn->setFixedSize(46, 20);
-		m_drivePostBtn->setToolTip(tr("Toggle Pre-Filter vs Post-Filter Drive"));
+		StudioHelp::setTooltip(m_drivePostBtn, tr("Pre / Post Filter Drive"),
+			tr("PRE drives saturation into the filter for warm analog compression. POST drives after the filter for aggressive modern neuro/dubstep distortion."),
+			QString(), QStringLiteral("waveforge#filter"));
 		connect(m_drivePostBtn, &QPushButton::toggled, this, [this](bool post) {
 			if (m_inst) { m_inst->filterDrivePostModel().setValue(post); }
 			m_drivePostBtn->setText(post ? tr("POST") : tr("PRE"));
@@ -3072,12 +3116,30 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 
 		auto* knobs = new QHBoxLayout();
 		knobs->setSpacing(4);
-		makeKnob(page, knobs, inst->filterCutoffModel(), tr("CUTOFF"), QStringLiteral(" Hz"));
-		makeKnob(page, knobs, inst->filterResModel(), tr("RES"), QString());
-		makeKnob(page, knobs, inst->filterDriveModel(), tr("DRIVE"), QStringLiteral(" dB"));
-		makeKnob(page, knobs, inst->filterKeytrackModel(), tr("KEYTRK"), QString());
-		makeKnob(page, knobs, inst->filterEnvAmtModel(), tr("E2→CUT"), QString());
-		makeKnob(page, knobs, inst->masterGainModel(), tr("MASTER"), QStringLiteral(" dB"));
+		auto* cutK = makeKnob(page, knobs, inst->filterCutoffModel(), tr("CUTOFF"), QStringLiteral(" Hz"));
+		StudioHelp::setTooltip(cutK, tr("Filter Cutoff Frequency"),
+			tr("Controls overall brightness (20 Hz – 20 kHz) or resonant center frequency in Bandpass, Notch, Formant, and Comb modes."),
+			QString(), QStringLiteral("waveforge#filter"));
+		auto* resK = makeKnob(page, knobs, inst->filterResModel(), tr("RES"), QString());
+		StudioHelp::setTooltip(resK, tr("Filter Resonance (Q)"),
+			tr("Emphasizes frequencies right at the cutoff point — creates acid squelch, hollow vocal formants, or metallic Comb+ ringing."),
+			QString(), QStringLiteral("waveforge#filter"));
+		auto* drvK = makeKnob(page, knobs, inst->filterDriveModel(), tr("DRIVE"), QStringLiteral(" dB"));
+		StudioHelp::setTooltip(drvK, tr("Filter Drive / Saturation"),
+			tr("Adds Soft, Tube, or Wavefold saturation (0–24 dB) either before (PRE) or after (POST) the filter."),
+			QString(), QStringLiteral("waveforge#filter"));
+		auto* ktK = makeKnob(page, knobs, inst->filterKeytrackModel(), tr("KEYTRK"), QString());
+		StudioHelp::setTooltip(ktK, tr("Filter Key Tracking"),
+			tr("Shifts the filter cutoff to follow the MIDI note you play, pivoted around C4. At 100%, cutoff doubles every octave (ideal for pitched noise & Comb melodies)."),
+			QString(), QStringLiteral("waveforge#filter"));
+		auto* envK = makeKnob(page, knobs, inst->filterEnvAmtModel(), tr("E2→CUT"), QString());
+		StudioHelp::setTooltip(envK, tr("Env 2 → Filter Cutoff Depth"),
+			tr("How strongly Envelope 2 sweeps the filter open on each note attack. Positive = snappy pluck/acid; negative = inverted dark swell."),
+			QString(), QStringLiteral("waveforge#filter"));
+		auto* mstK = makeKnob(page, knobs, inst->masterGainModel(), tr("MASTER"), QStringLiteral(" dB"));
+		StudioHelp::setTooltip(mstK, tr("Master Output Trim"),
+			tr("Final WaveForge output gain (-18 to +18 dB) before the track FX chain."),
+			QString(), QStringLiteral("waveforge#filter"));
 		v->addLayout(knobs);
 
 		m_lowerLeftStack->addWidget(page);
@@ -3329,9 +3391,23 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		b->setCheckable(true);
 		b->setChecked(t == 0);
 		b->setFixedHeight(20);
-		if (t == 3)
+		if (t == 0)
 		{
-			b->setToolTip(tr("Zoomable Sample Slice Trim, Sample Gain (-18..+24 dB / Auto-Normalize), & Audition Preview for GRN and SMP"));
+			StudioHelp::setTooltip(b, tr("Wave Sequencer"),
+				tr("8-step tempo-synced pattern or continuous Breakpoint Curve that animates OSC position, Morph X, or Filter Cutoff."),
+				QString(), QStringLiteral("waveforge#morph"));
+		}
+		else if (t == 1)
+		{
+			StudioHelp::setTooltip(b, tr("Per-Voice Mod Matrix"),
+				tr("8 modulation slots connecting Envelopes, LFO 1/2, Velocity, KeyTrack, ModWheel, and Macros to any synth target — including LFO1 R and LFO2 R!"),
+				tr("Tip: Route LFO2 → LFO1 R for accelerating/decelerating modular wobbles."), QStringLiteral("waveforge#mod-matrix"));
+		}
+		else if (t == 3)
+		{
+			StudioHelp::setTooltip(b, tr("Sample Slice, Pitch & Edge Editor"),
+				tr("Zoomable waveform view with draggable Start/End trim, Sample Gain (-18..+24 dB / Auto-Normalize), Pitch (-24..+24 st), Grain Edge hardness, and ▶ Play preview."),
+				QString(), QStringLiteral("waveforge#oscillators"));
 		}
 		m_rightTabBtns[static_cast<size_t>(t)] = b;
 		connect(b, &QPushButton::clicked, this, [this, t]() {
@@ -3343,6 +3419,9 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		});
 		rightTabRow->addWidget(b);
 	}
+	rightTabRow->addWidget(StudioHelp::makeHelpButton(
+		QStringLiteral("waveforge#mod-matrix"),
+		tr("Open the WaveForge Mod Matrix, Wave Seq & Macros guide"), rightCard));
 	rightTabRow->addStretch(1);
 	rightLay->addLayout(rightTabRow);
 

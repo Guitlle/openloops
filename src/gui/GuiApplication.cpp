@@ -33,6 +33,7 @@
 #include "AutomationEditor.h"
 #include "ConfigManager.h"
 #include "ControllerRackView.h"
+#include "DocsViewerPanel.h"
 #include "LoopDeckView.h"
 #include "MixerView.h"
 #include "MainWindow.h"
@@ -288,6 +289,13 @@ GuiApplication::GuiApplication()
 		loopSub->hide();
 	}
 
+	m_docsViewerPanel = new DocsViewerPanel();
+	connect(m_docsViewerPanel, SIGNAL(destroyed(QObject*)), this, SLOT(childDestroyed(QObject*)));
+	if (auto* docsSub = m_mainWindow->addWindowedWidget(m_docsViewerPanel))
+	{
+		docsSub->hide();
+	}
+
 	splashScreen.finish(m_mainWindow);
 	m_mainWindow->finalize();
 
@@ -361,6 +369,10 @@ void GuiApplication::childDestroyed(QObject *obj)
 	else if (obj == m_loopDeckView)
 	{
 		m_loopDeckView = nullptr;
+	}
+	else if (obj == m_docsViewerPanel)
+	{
+		m_docsViewerPanel = nullptr;
 	}
 }
 

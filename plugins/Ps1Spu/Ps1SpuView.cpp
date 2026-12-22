@@ -16,11 +16,13 @@
 #include "Knob.h"
 #include "LedCheckBox.h"
 #include "Ps1SpuControls.h"
+#include "StudioHelp.h"
 
 #include <QComboBox>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 namespace lmms::gui
@@ -61,11 +63,15 @@ Ps1SpuView::Ps1SpuView(Ps1SpuControls* controls)
 
 	m_presetCombo = new QComboBox(this);
 	m_presetCombo->addItems(Ps1SpuControls::presetNames());
-	m_presetCombo->setFixedWidth(155);
+	m_presetCombo->setFixedWidth(145);
 	connect(m_presetCombo, qOverload<int>(&QComboBox::activated), this, [this](int idx) {
 		if (m_controls) { m_controls->applyPreset(idx); }
 	});
 	header->addWidget(m_presetCombo);
+	StudioHelp::setDocTopic(this, QStringLiteral("plugins#ps1-spu"));
+	header->addWidget(StudioHelp::makeHelpButton(
+		QStringLiteral("plugins#ps1-spu"),
+		tr("Open the PS1 SPU Gaussian Resampler, ADPCM Grit & 22 kHz Hardware Reverb guide"), this));
 	root->addLayout(header);
 
 	// Mode & Phase Wide bar

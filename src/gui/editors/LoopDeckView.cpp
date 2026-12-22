@@ -13,6 +13,8 @@
  */
 
 #include "LoopDeckView.h"
+#include "StudioHelp.h"
+#include <QToolButton>
 
 #include <QAbstractSpinBox>
 #include <QApplication>
@@ -326,9 +328,12 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	});
 	topRow->addWidget(m_midiLearnBtn);
 
+	StudioHelp::setDocTopic(this, QStringLiteral("workflows#loopdeck"));
 	m_stageBtn = new QPushButton(tr("Stage"), topBar);
 	m_stageBtn->setCheckable(true);
-	m_stageBtn->setToolTip(tr("Distraction-free Stage Mode with giant Phase Rings, Bar/Beat counter, and Silent Tuner (F11)"));
+	StudioHelp::setTooltip(m_stageBtn, tr("Stage Mode"),
+		tr("Distraction-free live performance view with giant Phase Rings, Bar/Beat counter, and Silent Pitch Tuner."),
+		tr("Shortcut: F11"), QStringLiteral("workflows#loopdeck"));
 	connect(m_stageBtn, &QPushButton::toggled, this, [this](bool on) {
 		if (!m_updatingUi) { setStageMode(on); }
 	});
@@ -337,12 +342,18 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	m_printBtn = new QPushButton(tr("● Print"), topBar);
 	m_printBtn->setObjectName(QStringLiteral("printToSongBtn"));
 	m_printBtn->setCheckable(true);
-	m_printBtn->setToolTip(tr("Record your live Loop Deck performance directly onto the Song Editor timeline"));
+	StudioHelp::setTooltip(m_printBtn, tr("Print Performance to Song Editor"),
+		tr("Records your live Loop Deck state switches and layers directly onto the Song Editor timeline as arrangeable blocks."),
+		QString(), QStringLiteral("workflows#loopdeck"));
 	connect(m_printBtn, &QPushButton::toggled, this, [this](bool on) {
 		if (m_updatingUi || !m_engine) { return; }
 		m_engine->setPrintToSongEnabled(on);
 	});
 	topRow->addWidget(m_printBtn);
+
+	topRow->addWidget(StudioHelp::makeHelpButton(
+		QStringLiteral("workflows#loopdeck"),
+		tr("Open the LoopDeck Guide (Live/Retro Capture, Flow Ribbon & States)"), topBar));
 
 	m_addLoopBtn = new QPushButton(tr("+ Add Loop"), topBar);
 	m_addLoopBtn->setStyleSheet(QStringLiteral(

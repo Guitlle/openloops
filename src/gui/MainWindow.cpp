@@ -76,6 +76,8 @@
 #include "RemotePluginBase.h"
 #include "SessionTelemetryWidget.h"
 #include "SetupDialog.h"
+#include "DocsViewerPanel.h"
+#include "StudioHelp.h"
 #include "SideBar.h"
 #include "SongEditor.h"
 #include "StudioDockWorkspace.h"
@@ -290,6 +292,8 @@ MainWindow::~MainWindow()
 	{
 		journal->disconnect(this);
 	}
+	StudioHelp::setDocsOpener({});
+	delete getGUI()->getDocsViewerPanel();
 	delete getGUI()->getUndoHistoryView();
 	delete getGUI()->getScriptsPanel();
 	delete getGUI()->getLoopDeckView();
@@ -609,6 +613,31 @@ void MainWindow::finalize()
 	auto* loopDeckShortcut = new QShortcut(keySequence(Qt::CTRL, Qt::Key_9), this);
 	connect(loopDeckShortcut, &QShortcut::activated, this, &MainWindow::toggleLoopDeckWin);
 
+	// Global context-sensitive F1 documentation shortcut & StudioHelp opener hook
+	StudioHelp::setDocsOpener([this](const QString& topic) { openDocsTopic(topic); });
+	auto* docsF1Shortcut = new QShortcut(QKeySequence(Qt::Key_F1), this);
+	docsF1Shortcut->setContext(Qt::ApplicationShortcut);
+	connect(docsF1Shortcut, &QShortcut::activated, this, [this]() {
+		QString topic = StudioHelp::docTopicForWidget(QApplication::widgetAt(QCursor::pos()));
+		if (topic.isEmpty())
+		{
+			topic = StudioHelp::docTopicForWidget(QApplication::focusWidget());
+		}
+		openDocsTopic(topic);
+	});
+
+	auto* docsBtn = new QPushButton(tr("? Docs"), m_toolBar);
+	StudioHelp::setTooltip(docsBtn, tr("In-App Documentation"),
+		tr("Open the built-in Markdown guide for WaveForge, Pattern Live-Coding (</>), LoopDeck, DrumRack, and FX."),
+		tr("Shortcut: F1 (context-sensitive on any hovered control)"), QStringLiteral("live-coding"));
+	docsBtn->setStyleSheet(QStringLiteral(
+		"QPushButton { background: #1B2332; color: #CBD5E1; border: 1px solid #334155; "
+		"border-radius: 4px; padding: 2px 8px; font-size: 11px; font-weight: 700; }"
+		"QPushButton:hover { background: #1A3354; border-color: #38BDF8; color: #FFFFFF; }"
+		"QPushButton:pressed { background: #0EA5E9; color: #0F172A; }"));
+	docsBtn->setFixedHeight(26);
+	connect(docsBtn, &QPushButton::clicked, this, &MainWindow::toggleDocsPanel);
+
 	auto* cmdBtn = new QPushButton(tr("Ctrl+K"), m_toolBar);
 	cmdBtn->setToolTip(tr("Open Command Palette & Quick Plugin Launcher (Ctrl+K)"));
 	cmdBtn->setStyleSheet(QStringLiteral(
@@ -767,6 +796,7 @@ void MainWindow::finalize()
 	topRowHbox->addWidget(toolsQuickBtn);
 	topRowHbox->addWidget(m_mixerDrawerBtn);
 	topRowHbox->addWidget(m_windowOverviewBtn);
+	topRowHbox->addWidget(docsBtn);
 	topRowHbox->addSpacing(3);
 	topRowHbox->addWidget(layoutBar);
 	updateUndoRedoButtons();
@@ -1488,6 +1518,22 @@ void MainWindow::showLoopDeckWin()
 	toggleWindow(getGUI()->getLoopDeckView(), true);
 }
 
+void MainWindow::toggleDocsPanel()
+{
+	toggleWindow(getGUI()->getDocsViewerPanel());
+}
+
+void MainWindow::openDocsTopic(const QString& topic)
+{
+	auto* docs = getGUI() ? getGUI()->getDocsViewerPanel() : nullptr;
+	if (!docs) { return; }
+	if (!topic.isEmpty())
+	{
+		docs->openTopic(topic, true);
+	}
+	toggleWindow(docs, true);
+}
+
 
 
 
@@ -1537,6 +1583,10 @@ void MainWindow::updateViewMenu()
 	m_viewMenu->addAction(embed::getIconPixmap("loop_points"),
 			      tr("Loop Deck") + "\tCtrl+9",
 			      this, SLOT(toggleLoopDeckWin())
+		);
+	m_viewMenu->addAction(embed::getIconPixmap("help"),
+			      tr("Documentation") + "\tF1",
+			      this, SLOT(toggleDocsPanel())
 		);
 
 	m_viewMenu->addSeparator();
@@ -2416,7 +2466,8 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 		{StudioDockWorkspace::PanelId::ProjectNotes, gui->getProjectNotes(), tr("Project Notes"), QStringLiteral("dock_project_notes"), "project_notes"},
 		{StudioDockWorkspace::PanelId::UndoHistory, gui->getUndoHistoryView(), tr("Undo History"), QStringLiteral("dock_undo_history"), "edit_undo"},
 		{StudioDockWorkspace::PanelId::Scripts, gui->getScriptsPanel(), tr("Scripts"), QStringLiteral("dock_scripts"), "project_notes"},
-		{StudioDockWorkspace::PanelId::LoopDeck, gui->getLoopDeckView(), tr("Loop Deck"), QStringLiteral("dock_loop_deck"), "loop_point"}
+		{StudioDockWorkspace::PanelId::LoopDeck, gui->getLoopDeckView(), tr("Loop Deck"), QStringLiteral("dock_loop_deck"), "loop_point"},
+		{StudioDockWorkspace::PanelId::Docs, gui->getDocsViewerPanel(), tr("Docs"), QStringLiteral("dock_docs"), "help"}
 	};
 
 	if (enabled)
