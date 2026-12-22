@@ -617,10 +617,10 @@ private slots:
 
 	void factoryXpfPresetsLoadWaveForgeModulatorsMidiFxAndAudioFx()
 	{
-		// Verify discovery of all 32 flagship WaveForge .xpf factory presets
+		// Verify discovery of all 36 flagship WaveForge .xpf factory presets
 		const auto presets = InstrumentTrack::findPresetsForInstrument(QStringLiteral("waveforge"));
-		QVERIFY2(presets.size() == 32,
-			qPrintable(QStringLiteral("Expected 32 flagship WaveForge .xpf presets, found %1").arg(presets.size())));
+		QVERIFY2(presets.size() == 36,
+			qPrintable(QStringLiteral("Expected 36 flagship WaveForge .xpf presets, found %1").arg(presets.size())));
 
 		auto findPresetPath = [&](const QString& substr) -> QString {
 			for (const auto& pair : presets)
