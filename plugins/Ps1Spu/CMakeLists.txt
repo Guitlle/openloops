@@ -1,0 +1,12 @@
+INCLUDE(BuildPlugin)
+BUILD_PLUGIN(ps1spu
+	Ps1SpuDsp.h
+	Ps1SpuControls.cpp
+	Ps1SpuEffect.cpp
+	Ps1SpuView.cpp
+	MOCFILES
+	Ps1SpuControls.h
+	Ps1SpuView.h
+	EMBEDDED_RESOURCES
+	logo.png
+)

@@ -48,6 +48,7 @@ SET(LMMS_PLUGIN_LIST
 	Oscilloscope
 	ParametricEq
 	PeakControllerEffect
+	Ps1Spu
 	ReverbSC
 	SlewDistortion
 	SoftClipper

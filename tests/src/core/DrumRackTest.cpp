@@ -40,7 +40,12 @@
 #include <QPushButton>
 #include <set>
 
+#include "Effect.h"
+#include "EffectChain.h"
+#include "EffectControlDialog.h"
+#include "EffectControls.h"
 #include "plugins/DrumRack/DrumRackDsp.h"
+#include "plugins/Ps1Spu/Ps1SpuDsp.h"
 
 using namespace lmms;
 
@@ -481,6 +486,180 @@ private slots:
 		}
 
 		song->clearProject();
+	}
+
+	void testPadSamplerFeaturesAndBreakSlicing()
+	{
+		// 1. DSP unit tests: Start/End trim, Reverse, Gate release, Bipolar Filter
+		constexpr float sr = 44100.0f;
+		// Build a 1000-frame ramp sample (0.0 -> 1.0) so forward vs reverse is unmistakable
+		std::vector<SampleFrame> ramp(1000);
+		for (int i = 0; i < 1000; ++i)
+		{
+			const float v = static_cast<float>(i) / 1000.0f;
+			ramp[static_cast<size_t>(i)][0] = v;
+			ramp[static_cast<size_t>(i)][1] = v;
+		}
+		DrumRackDsp::SampleView view{ramp.data(), ramp.size(), sr};
+
+		// Reverse playback within [0.2, 0.8] -> starts high (~0.8) and descends toward ~0.2
+		DrumRackDsp dsp;
+		DrumRackDsp::PadParams revP;
+		revP.startNorm = 0.2f;
+		revP.endNorm = 0.8f;
+		revP.reverse = true;
+		dsp.triggerPad(0, 1.0f, 0.0f, 0, view, revP, sr);
+		std::vector<SampleFrame> revOut(600);
+		dsp.render(revOut.data(), 600, 1.0f);
+		const double earlyRev = rmsStereo(revOut, 80, 120);
+		const double lateRev = rmsStereo(revOut, 380, 120);
+		QVERIFY2(earlyRev > lateRev * 1.3, "Reverse ramp should be louder near start than end");
+
+		// Gate mode stops voice shortly after releasePad
+		dsp.reset();
+		const auto longTone = makeToneSample(44100, 440.0f, sr);
+		DrumRackDsp::SampleView toneView{longTone.data(), longTone.size(), sr};
+		DrumRackDsp::PadParams gateP;
+		gateP.gateMode = true;
+		dsp.triggerPad(1, 1.0f, 0.0f, 0, toneView, gateP, sr);
+		QCOMPARE(dsp.activeVoiceCount(), 1);
+		std::vector<SampleFrame> blk(512);
+		dsp.render(blk.data(), 512, 1.0f);
+		QCOMPARE(dsp.activeVoiceCount(), 1);
+		dsp.releasePad(1, sr);
+		dsp.render(blk.data(), 512, 1.0f); // 5 ms release = ~220 frames -> finishes inside 512 frames
+		QCOMPARE(dsp.activeVoiceCount(), 0);
+
+		// Bipolar LP filter (-0.85) heavily attenuates 8 kHz tone compared to unfiltered
+		dsp.reset();
+		const auto hiTone = makeToneSample(4096, 8000.0f, sr);
+		DrumRackDsp::SampleView hiView{hiTone.data(), hiTone.size(), sr};
+		DrumRackDsp::PadParams dryP;
+		dsp.triggerPad(2, 1.0f, 0.0f, 0, hiView, dryP, sr);
+		std::vector<SampleFrame> dryOut(1024);
+		dsp.render(dryOut.data(), 1024, 1.0f);
+		const double dryRms = rmsStereo(dryOut, 256, 512);
+
+		dsp.reset();
+		DrumRackDsp::PadParams lpP;
+		lpP.filterTilt = -0.85f;
+		dsp.triggerPad(2, 1.0f, 0.0f, 0, hiView, lpP, sr);
+		std::vector<SampleFrame> lpOut(1024);
+		dsp.render(lpOut.data(), 1024, 1.0f);
+		const double lpRms = rmsStereo(lpOut, 256, 512);
+		QVERIFY2(lpRms < dryRms * 0.2, "LP filter should strongly attenuate 8 kHz sine");
+
+		// 2. Integration: Slice factory Jungle Break (168 BPM) into Bank E (bankIndex 4)
+		auto* song = Engine::getSong();
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		auto* inst = track->loadInstrument(QStringLiteral("drumrack"));
+		QVERIFY(inst != nullptr);
+
+		bool slicedOk = false;
+		QVERIFY(QMetaObject::invokeMethod(inst, "sliceFactoryBreakIntoBank", Qt::DirectConnection,
+			Q_RETURN_ARG(bool, slicedOk), Q_ARG(int, 4), Q_ARG(int, 0)));
+		QVERIFY2(slicedOk, "Expected Jungle Break (168 BPM) to slice cleanly into Bank E");
+
+		// Verify Bank E pads (MIDI 100..115) produce audible audio
+		int audibleSlices = 0;
+		for (int s = 0; s < 16; ++s)
+		{
+			Note note(TimePos(48), TimePos(0), 100 + s, DefaultVolume, DefaultPanning);
+			auto* nph = NotePlayHandleManager::acquire(track, 0, 1024, note);
+			std::vector<SampleFrame> buf(static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()));
+			double pk = 0.0;
+			inst->playNote(nph, buf.data());
+			for (int b = 0; b < 4; ++b)
+			{
+				inst->play(buf.data());
+				pk = std::max(pk, rmsStereo(buf, 0, static_cast<int>(buf.size())));
+			}
+			inst->deleteNotePluginData(nph);
+			NotePlayHandleManager::release(nph);
+			if (pk > 0.002) { ++audibleSlices; }
+		}
+		QVERIFY2(audibleSlices >= 12, qPrintable(QStringLiteral("Expected >=12 audible break slices, got %1").arg(audibleSlices)));
+
+		song->clearProject();
+	}
+
+	void testPs1SpuDspAndPlugin()
+	{
+		// 1. DSP test: Gaussian rate crunch + ADPCM grit + 22 kHz SPU Hall reverb tail + Phase Wide
+		constexpr float sr = 44100.0f;
+		Ps1SpuDsp dsp;
+		Ps1SpuDsp::Params p;
+		p.clockHz = 22050.0f;
+		p.adpcmGrit = 0.5f;
+		p.spaceMode = Ps1SpuSpaceMode::Hall;
+		p.spaceMix = 0.5f;
+		p.spaceDecay = 0.7f;
+		p.phaseWide = true;
+
+		// Feed a 512-sample burst, then 4096 samples of silence -> must produce finite reverb tail
+		std::vector<SampleFrame> burst = makeToneSample(512, 440.0f, sr);
+		const float pkIn = dsp.processBlock(burst.data(), 512, sr, p);
+		QVERIFY(pkIn > 0.05f && std::isfinite(pkIn));
+
+		std::vector<SampleFrame> tail(4096, SampleFrame{0.0f, 0.0f});
+		const float pkTail = dsp.processBlock(tail.data(), 4096, sr, p);
+		QVERIFY2(pkTail > 0.002f && std::isfinite(pkTail), "Expected audible 22 kHz SPU Hall reverb tail");
+		for (const auto& f : tail)
+		{
+			QVERIFY(std::isfinite(f[0]) && std::isfinite(f[1]));
+		}
+
+		// Test all 6 Space modes (Off, Room, Studio, Hall, SpaceEcho, Delay) for stability & finiteness
+		for (int m = 0; m <= 5; ++m)
+		{
+			dsp.reset();
+			p.spaceMode = static_cast<Ps1SpuSpaceMode>(m);
+			std::vector<SampleFrame> blk = makeToneSample(1024, 330.0f, sr);
+			const float pk = dsp.processBlock(blk.data(), 1024, sr, p);
+			QVERIFY(std::isfinite(pk) && pk < 4.1f);
+		}
+
+		// 2. Plugin instantiation, preset invocation & headless GUI smoke test
+		EffectChain chain(nullptr);
+		std::unique_ptr<Effect> fx(Effect::instantiate("ps1spu", &chain, nullptr));
+		QVERIFY2(fx != nullptr, "Failed to instantiate ps1spu effect plugin");
+		QVERIFY(fx->controls() != nullptr);
+
+		// Apply preset 2 (Wipeout Pad Hall)
+		QVERIFY(QMetaObject::invokeMethod(fx->controls(), "applyPreset", Qt::DirectConnection, Q_ARG(int, 2)));
+
+		const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
+		AudioBuffer ab(fpp, 2);
+		ab.allocateInterleavedBuffer();
+		auto frames = ab.interleavedBuffer().asSampleFrames();
+		for (f_cnt_t i = 0; i < fpp; ++i)
+		{
+			const float v = 0.5f * std::sin(2.0f * 3.14159265358979323846f * 440.0f * static_cast<float>(i) / sr);
+			frames[static_cast<size_t>(i)] = SampleFrame{v, v};
+		}
+		ab.assumeNonSilent(0);
+		ab.assumeNonSilent(1);
+		fx->processAudioBuffer(ab);
+		double sumSq = 0.0;
+		for (f_cnt_t i = 0; i < fpp; ++i)
+		{
+			const float s = frames[static_cast<size_t>(i)][0];
+			sumSq += static_cast<double>(s) * static_cast<double>(s);
+		}
+		QVERIFY(std::sqrt(sumSq / static_cast<double>(fpp)) > 0.01);
+
+		std::unique_ptr<gui::EffectControlDialog> dlg(fx->controls()->createView());
+		QVERIFY(dlg != nullptr);
+		dlg->resize(dlg->sizeHint());
+		const QPixmap shot = dlg->grab();
+		QVERIFY(!shot.isNull());
+		QVERIFY(shot.width() >= 400 && shot.height() >= 180);
+
+		const QString shotDir = qEnvironmentVariable("OPENLOOPS_DRUMRACK_SHOT_DIR");
+		if (!shotDir.isEmpty())
+		{
+			shot.save(shotDir + QStringLiteral("/ps1_spu_fx.png"));
+		}
 	}
 };
 

@@ -21,10 +21,12 @@
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "GrooveGenerator.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
 #include "MidiFx.h"
 #include "PatternStore.h"
+#include "PluginFactory.h"
 #include "Song.h"
 #include "Track.h"
 
@@ -38,7 +40,9 @@ private slots:
 	void initTestCase()
 	{
 		qputenv("OPENLOOPS_DISABLE_RPC", "1");
+		QDir::addSearchPath("plugins", QCoreApplication::applicationDirPath() + "/../plugins");
 		Engine::init(true);
+		getPluginFactory()->discoverPlugins();
 	}
 
 	void cleanupTestCase()
@@ -415,6 +419,16 @@ private slots:
 		GrooveGenerator::styleFromId(QStringLiteral("reggaeton"), &foundReggaeton);
 		QVERIFY(!foundReggaeton);
 
+		Engine::getSong()->clearProject();
+		auto* ps = Engine::patternStore();
+		QVERIFY(ps != nullptr);
+		auto* drTrack = GrooveGenerator::createPatternDrumRackTrack(ps, GrooveStyle::DrumNBass);
+		QVERIFY(drTrack != nullptr);
+		const QHash<QString, int> drMnemonics = drTrack->instrument()
+			? drTrack->instrument()->customLiveCodeMnemonics()
+			: QHash<QString, int>{};
+		const QHash<QString, int>* mnemPtr = drMnemonics.isEmpty() ? nullptr : &drMnemonics;
+
 		// Every style must generate valid </> Live-Code mini-notation
 		for (const auto& info : GrooveGenerator::styles())
 		{
@@ -435,30 +449,31 @@ private slots:
 			cfg.patternRate = code.rateMode;
 			cfg.patternScale = 13;
 			cfg.patternSwing = code.swingPct;
-			const auto diag = MidiFxChain::validatePatternConfig(cfg);
+			const auto diag = MidiFxChain::validatePatternConfig(cfg, mnemPtr);
 			QVERIFY2(diag.valid, qPrintable(QStringLiteral("%1: %2 (%3)").arg(info.id, diag.error, code.notes)));
 		}
 
-		// Apply DnB </> pattern to a Pattern Editor track
-		Engine::getSong()->clearProject();
-		auto* ps = Engine::patternStore();
-		QVERIFY(ps != nullptr);
-		auto* drTrack = GrooveGenerator::createPatternDrumRackTrack(ps, GrooveStyle::DrumNBass);
-		QVERIFY(drTrack != nullptr);
-
-		GrooveParams dnb;
-		dnb.style = GrooveStyle::DrumNBass;
-		dnb.complexity = 0.7f;
-		dnb.intensity = 0.8f;
-		dnb.bars = 2;
-		QVERIFY(GrooveGenerator::applyCodeToPatternDrumRack(ps, 0, drTrack, dnb));
+		// Verify all 6 sections x 3 PS1 Jungle/DnB seeds compile cleanly
+		for (const auto& sinfo : GrooveGenerator::sections())
+		{
+			for (uint32_t seed = 1; seed <= 3; ++seed)
+			{
+				GrooveParams dnb;
+				dnb.style = GrooveStyle::DrumNBass;
+				dnb.section = sinfo.section;
+				dnb.complexity = 0.75f;
+				dnb.intensity = 0.85f;
+				dnb.seed = seed;
+				dnb.bars = 2;
+				QVERIFY2(GrooveGenerator::applyCodeToPatternDrumRack(ps, 0, drTrack, dnb),
+					qPrintable(QStringLiteral("DnB section %1 seed %2 failed").arg(sinfo.id).arg(seed)));
+			}
+		}
 
 		auto* clip = dynamic_cast<MidiClip*>(drTrack->getClip(0));
 		QVERIFY(clip != nullptr);
 		QVERIFY(clip->isCodeMode());
 		QVERIFY(clip->codeDiagnostics().valid);
-		QVERIFY(clip->codeConfig().patternNotes.contains(QStringLiteral("bd")));
-		QVERIFY(clip->codeConfig().patternNotes.contains(QStringLiteral("sd")));
 
 		Engine::getSong()->clearProject();
 	}

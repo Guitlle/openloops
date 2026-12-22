@@ -75,10 +75,17 @@ DrumRackInstrument::DrumRackInstrument(InstrumentTrack* instrumentTrack)
 		p.volume = std::make_unique<FloatModel>(0.0f, -48.0f, 12.0f, 0.1f, this, prefix + tr("Volume"));
 		p.pan = std::make_unique<FloatModel>(0.0f, -1.0f, 1.0f, 0.01f, this, prefix + tr("Pan"));
 		p.pitch = std::make_unique<FloatModel>(0.0f, -24.0f, 24.0f, 0.1f, this, prefix + tr("Pitch"));
+		p.attack = std::make_unique<FloatModel>(0.0f, 0.0f, 500.0f, 0.5f, this, prefix + tr("Attack"));
+		p.attack->setScaleLogarithmic(true);
 		p.decay = std::make_unique<FloatModel>(5000.0f, 20.0f, 5000.0f, 1.0f, this, prefix + tr("Decay"));
 		p.decay->setScaleLogarithmic(true);
+		p.filter = std::make_unique<FloatModel>(0.0f, -1.0f, 1.0f, 0.01f, this, prefix + tr("Filter"));
+		p.startPos = std::make_unique<FloatModel>(0.0f, 0.0f, 0.99f, 0.001f, this, prefix + tr("Start"));
+		p.endPos = std::make_unique<FloatModel>(1.0f, 0.01f, 1.0f, 0.001f, this, prefix + tr("End"));
 		p.chokeGroup = std::make_unique<IntModel>(0, 0, DrumRackDsp::kMaxChokeGroups, this, prefix + tr("Choke"));
 		p.mixerChannel = std::make_unique<IntModel>(0, 0, maxMixCh, this, prefix + tr("FX Channel"));
+		p.reverse = std::make_unique<BoolModel>(false, this, prefix + tr("Reverse"));
+		p.gateMode = std::make_unique<BoolModel>(false, this, prefix + tr("Gate"));
 		p.mute = std::make_unique<BoolModel>(false, this, prefix + tr("Mute"));
 		p.label = defaultPadName(i);
 		p.mnemonic = defaultPadMnemonic(i);
@@ -393,6 +400,16 @@ QStringList DrumRackInstrument::bankLibraryNames()
 	};
 }
 
+QStringList DrumRackInstrument::factoryBreakNames()
+{
+	return {
+		tr("Jungle Break (168 BPM)"),
+		tr("Break 01 (168 BPM)"),
+		tr("Break 02 (141 BPM)"),
+		tr("Break 03 (168 BPM)")
+	};
+}
+
 QString DrumRackInstrument::midiNoteName(int midiNote)
 {
 	static constexpr const char* kNoteNames[12] = {
@@ -452,6 +469,8 @@ bool DrumRackInstrument::loadSampleToPad(int padIndex, const QString& filePath)
 
 	const QString baseName = QFileInfo(absPath).completeBaseName();
 	const QString storedPath = PathUtil::toShortestRelative(filePath);
+	m_pads[static_cast<size_t>(padIndex)].startPos->setValue(0.0f);
+	m_pads[static_cast<size_t>(padIndex)].endPos->setValue(1.0f);
 	setPadSampleBuffer(padIndex, std::move(decoded), baseName, storedPath);
 	return true;
 }
@@ -676,6 +695,222 @@ bool DrumRackInstrument::loadBankLibrary(int bankIndex, int libraryId)
 	return loadedCount > 0;
 }
 
+void DrumRackInstrument::copyPad(int srcPad, int dstPad)
+{
+	if (srcPad < 0 || srcPad >= kNumPads || dstPad < 0 || dstPad >= kNumPads || srcPad == dstPad)
+	{
+		return;
+	}
+	const auto& s = m_pads[static_cast<size_t>(srcPad)];
+	auto& d = m_pads[static_cast<size_t>(dstPad)];
+	d.buffer.store(s.buffer.load(std::memory_order_acquire), std::memory_order_release);
+	d.samplePath = s.samplePath;
+	d.label = s.label;
+	d.volume->setValue(s.volume->value());
+	d.pan->setValue(s.pan->value());
+	d.pitch->setValue(s.pitch->value());
+	d.attack->setValue(s.attack->value());
+	d.decay->setValue(s.decay->value());
+	d.filter->setValue(s.filter->value());
+	d.startPos->setValue(s.startPos->value());
+	d.endPos->setValue(s.endPos->value());
+	d.chokeGroup->setValue(s.chokeGroup->value());
+	d.mixerChannel->setValue(s.mixerChannel->value());
+	d.reverse->setValue(s.reverse->value());
+	d.gateMode->setValue(s.gateMode->value());
+	d.mute->setValue(s.mute->value());
+	emit padSampleChanged(dstPad);
+}
+
+void DrumRackInstrument::swapPads(int padA, int padB)
+{
+	if (padA < 0 || padA >= kNumPads || padB < 0 || padB >= kNumPads || padA == padB)
+	{
+		return;
+	}
+	auto& a = m_pads[static_cast<size_t>(padA)];
+	auto& b = m_pads[static_cast<size_t>(padB)];
+	const SampleBuffer* bufA = a.buffer.load(std::memory_order_acquire);
+	const SampleBuffer* bufB = b.buffer.load(std::memory_order_acquire);
+	a.buffer.store(bufB, std::memory_order_release);
+	b.buffer.store(bufA, std::memory_order_release);
+	std::swap(a.samplePath, b.samplePath);
+	std::swap(a.label, b.label);
+
+	auto swapF = [](FloatModel& x, FloatModel& y) { const float t = x.value(); x.setValue(y.value()); y.setValue(t); };
+	auto swapI = [](IntModel& x, IntModel& y) { const int t = x.value(); x.setValue(y.value()); y.setValue(t); };
+	auto swapB = [](BoolModel& x, BoolModel& y) { const bool t = x.value(); x.setValue(y.value()); y.setValue(t); };
+
+	swapF(*a.volume, *b.volume);
+	swapF(*a.pan, *b.pan);
+	swapF(*a.pitch, *b.pitch);
+	swapF(*a.attack, *b.attack);
+	swapF(*a.decay, *b.decay);
+	swapF(*a.filter, *b.filter);
+	swapF(*a.startPos, *b.startPos);
+	swapF(*a.endPos, *b.endPos);
+	swapI(*a.chokeGroup, *b.chokeGroup);
+	swapI(*a.mixerChannel, *b.mixerChannel);
+	swapB(*a.reverse, *b.reverse);
+	swapB(*a.gateMode, *b.gateMode);
+	swapB(*a.mute, *b.mute);
+
+	emit padSampleChanged(padA);
+	emit padSampleChanged(padB);
+}
+
+bool DrumRackInstrument::sliceLoopIntoBank(int bankIndex, const QString& filePath, bool transientMode)
+{
+	if (bankIndex < 0 || bankIndex >= kNumBanks || filePath.isEmpty()) { return false; }
+
+	const QString absPath = PathUtil::toAbsolute(filePath);
+	if (!QFileInfo::exists(absPath)) { return false; }
+
+	auto decoded = SampleBuffer::fromFile(filePath);
+	if (!decoded || decoded->empty()) { return false; }
+
+	const size_t totalFrames = decoded->size();
+	const float sr = std::max(8000.0f, static_cast<float>(decoded->sampleRate()));
+	const QString baseName = QFileInfo(absPath).completeBaseName();
+	const QString storedPath = PathUtil::toShortestRelative(filePath);
+
+	// Compute 16 slice start positions in [0.0, 1.0)
+	std::vector<double> starts;
+	if (transientMode && totalFrames > 2048)
+	{
+		// Fast RMS energy-flux onset detector (10 ms hop, min 50 ms spacing)
+		const size_t winSize = std::max<size_t>(128, static_cast<size_t>(sr * 0.010f));
+		const size_t numWins = totalFrames / winSize;
+		std::vector<float> env(numWins, 0.0f);
+		const SampleFrame* data = decoded->data();
+		for (size_t w = 0; w < numWins; ++w)
+		{
+			double sum = 0.0;
+			const size_t base = w * winSize;
+			for (size_t k = 0; k < winSize; ++k)
+			{
+				const float m = 0.5f * (data[base + k][0] + data[base + k][1]);
+				sum += static_cast<double>(m) * static_cast<double>(m);
+			}
+			env[w] = static_cast<float>(std::sqrt(sum / static_cast<double>(winSize)));
+		}
+
+		struct Peak { size_t win; float flux; };
+		std::vector<Peak> peaks;
+		for (size_t w = 1; w + 1 < numWins; ++w)
+		{
+			const float flux = env[w] - env[w - 1];
+			if (flux > 0.015f && env[w] >= env[w - 1] && env[w] >= env[w + 1])
+			{
+				peaks.push_back({w, flux});
+			}
+		}
+
+		// Sort by flux strength descending and pick up to 15 strong non-overlapping onsets (+ 0.0)
+		std::sort(peaks.begin(), peaks.end(), [](const Peak& a, const Peak& b) { return a.flux > b.flux; });
+		const size_t minGapWins = std::max<size_t>(4, static_cast<size_t>((0.055f * sr) / static_cast<float>(winSize)));
+		std::vector<size_t> chosen;
+		chosen.push_back(0);
+		for (const auto& pk : peaks)
+		{
+			if (chosen.size() >= kPadsPerBank) { break; }
+			bool tooClose = false;
+			for (size_t c : chosen)
+			{
+				if ((pk.win > c ? pk.win - c : c - pk.win) < minGapWins)
+				{
+					tooClose = true;
+					break;
+				}
+			}
+			if (!tooClose)
+			{
+				chosen.push_back(pk.win);
+			}
+		}
+		std::sort(chosen.begin(), chosen.end());
+		for (size_t w : chosen)
+		{
+			starts.push_back(static_cast<double>(w * winSize) / static_cast<double>(totalFrames));
+		}
+
+		// Subdivide the longest slice iteratively until we have all 16 playable pads
+		while (starts.size() < static_cast<size_t>(kPadsPerBank))
+		{
+			size_t bestIdx = 0;
+			double bestLen = -1.0;
+			for (size_t i = 0; i < starts.size(); ++i)
+			{
+				const double endPos = (i + 1 < starts.size()) ? starts[i + 1] : 1.0;
+				const double len = endPos - starts[i];
+				if (len > bestLen)
+				{
+					bestLen = len;
+					bestIdx = i;
+				}
+			}
+			const double segStart = starts[bestIdx];
+			const double segEnd = (bestIdx + 1 < starts.size()) ? starts[bestIdx + 1] : 1.0;
+			starts.insert(starts.begin() + static_cast<ptrdiff_t>(bestIdx + 1), 0.5 * (segStart + segEnd));
+		}
+	}
+	else
+	{
+		for (int i = 0; i < kPadsPerBank; ++i)
+		{
+			starts.push_back(static_cast<double>(i) / static_cast<double>(kPadsPerBank));
+		}
+	}
+
+	// Retain decoded buffer ONCE — all 16 pads share the same zero-copy buffer pointer!
+	const SampleBuffer* rawPtr = decoded.get();
+	{
+		QMutexLocker locker(&m_retainMutex);
+		m_retainedBuffers.push_back(std::move(decoded));
+	}
+
+	const int bankBase = bankIndex * kPadsPerBank;
+	for (int i = 0; i < kPadsPerBank; ++i)
+	{
+		const int padIdx = bankBase + i;
+		auto& p = m_pads[static_cast<size_t>(padIdx)];
+		const float sPos = std::clamp(static_cast<float>(starts[static_cast<size_t>(i)]), 0.0f, 0.99f);
+		const float ePos = (i + 1 < kPadsPerBank)
+			? std::clamp(static_cast<float>(starts[static_cast<size_t>(i + 1)]), sPos + 0.005f, 1.0f)
+			: 1.0f;
+
+		p.buffer.store(rawPtr, std::memory_order_release);
+		p.samplePath = storedPath;
+		p.label = QStringLiteral("%1 #%2").arg(baseName.left(8)).arg(i + 1, 2, 10, QLatin1Char('0'));
+		p.startPos->setValue(sPos);
+		p.endPos->setValue(ePos);
+		p.attack->setValue(0.0f);
+		p.decay->setValue(5000.0f);
+		p.filter->setValue(0.0f);
+		p.reverse->setValue(false);
+		p.gateMode->setValue(false);
+		p.chokeGroup->setValue(2); // Auto-choke group 2 so break slices cut each other cleanly
+		emit padSampleChanged(padIdx);
+	}
+
+	emit kitChanged();
+	return true;
+}
+
+bool DrumRackInstrument::sliceFactoryBreakIntoBank(int bankIndex, int breakPresetIndex)
+{
+	static constexpr const char* kBreaks[4] = {
+		"beats/jungle01 - 168 BPM.ogg",
+		"beats/break01 - 168 BPM.ogg",
+		"beats/break02 - 141 BPM.ogg",
+		"beats/break03 - 168 BPM.ogg"
+	};
+	const int idx = std::clamp(breakPresetIndex, 0, 3);
+	const QString resolved = resolveFactorySample(QLatin1String(kBreaks[idx]));
+	if (resolved.isEmpty()) { return false; }
+	return sliceLoopIntoBank(bankIndex, resolved, true);
+}
+
 bool DrumRackInstrument::loadStarterKit(int kitIndex)
 {
 	return loadBankLibrary(0, std::clamp(kitIndex, 0, 2));
@@ -725,7 +960,13 @@ void DrumRackInstrument::enqueueTrigger(const TriggerEvent& ev)
 void DrumRackInstrument::triggerPad(int padIndex, float velocity, float notePan, int delayFrames)
 {
 	if (padIndex < 0 || padIndex >= kNumPads) { return; }
-	enqueueTrigger(TriggerEvent{padIndex, velocity, notePan, std::max(0, delayFrames)});
+	enqueueTrigger(TriggerEvent{padIndex, velocity, notePan, std::max(0, delayFrames), false});
+}
+
+void DrumRackInstrument::releasePad(int padIndex)
+{
+	if (padIndex < 0 || padIndex >= kNumPads) { return; }
+	enqueueTrigger(TriggerEvent{padIndex, 0.0f, 0.0f, 0, true});
 }
 
 DrumRackDsp::PadParams DrumRackInstrument::readPadParams(int padIndex) const
@@ -736,25 +977,24 @@ DrumRackDsp::PadParams DrumRackInstrument::readPadParams(int padIndex) const
 	params.gain = (volDb <= -47.9f) ? 0.0f : dbfsToAmp(volDb);
 	params.pan = p.pan->value();
 	params.pitchSemitones = p.pitch->value();
+	params.attackMs = p.attack->value();
 	params.decayMs = p.decay->value();
+	params.filterTilt = p.filter->value();
+	params.startNorm = p.startPos->value();
+	params.endNorm = p.endPos->value();
 	params.chokeGroup = p.chokeGroup->value();
+	params.reverse = p.reverse->value();
+	params.gateMode = p.gateMode->value();
 	params.muted = p.mute->value();
 	return params;
 }
 
 void DrumRackInstrument::playNote(NotePlayHandle* n, SampleFrame* /*workingBuffer*/)
 {
-	if (!n || n->isMasterNote() || (n->hasParent() && n->isReleased()))
+	if (!n || n->isMasterNote())
 	{
 		return;
 	}
-
-	// One-shot trigger on first period of the note
-	if (n->m_pluginData != nullptr)
-	{
-		return;
-	}
-	n->m_pluginData = this;
 
 	const int padIndex = padIndexForMidiNote(n->key());
 	if (padIndex < 0 || padIndex >= kNumPads)
@@ -762,12 +1002,28 @@ void DrumRackInstrument::playNote(NotePlayHandle* n, SampleFrame* /*workingBuffe
 		return;
 	}
 
+	// Gate-mode NoteOff release handling
+	if (n->m_pluginData == this)
+	{
+		if (n->isReleased() && m_pads[static_cast<size_t>(padIndex)].gateMode->value())
+		{
+			n->m_pluginData = reinterpret_cast<void*>(0x2);
+			enqueueTrigger(TriggerEvent{padIndex, 0.0f, 0.0f, 0, true});
+		}
+		return;
+	}
+	if (n->m_pluginData != nullptr || (n->hasParent() && n->isReleased()))
+	{
+		return;
+	}
+	n->m_pluginData = this;
+
 	const float velocity = static_cast<float>(n->getVolume()) / static_cast<float>(DefaultVolume);
 	const float notePan = static_cast<float>(std::clamp(n->getPanning(), PanningLeft, PanningRight))
 		/ static_cast<float>(PanningRight);
 	const int offset = static_cast<int>(std::max<f_cnt_t>(0, n->noteOffset()));
 
-	enqueueTrigger(TriggerEvent{padIndex, velocity, notePan, offset});
+	enqueueTrigger(TriggerEvent{padIndex, velocity, notePan, offset, false});
 }
 
 void DrumRackInstrument::deleteNotePluginData(NotePlayHandle* n)
@@ -795,6 +1051,11 @@ void DrumRackInstrument::play(SampleFrame* workingBuffer)
 		const TriggerEvent& ev = m_triggerQueue[i & kQueueMask];
 		if (ev.padIndex >= 0 && ev.padIndex < kNumPads)
 		{
+			if (ev.isRelease)
+			{
+				m_dsp.releasePad(ev.padIndex, sr);
+				continue;
+			}
 			const SampleBuffer* buf = m_pads[static_cast<size_t>(ev.padIndex)].buffer.load(std::memory_order_acquire);
 			DrumRackDsp::SampleView view;
 			if (buf && !buf->empty())
@@ -873,9 +1134,15 @@ void DrumRackInstrument::saveSettings(QDomDocument& doc, QDomElement& element)
 			std::abs(p.volume->value()) > 1e-4f
 			|| std::abs(p.pan->value()) > 1e-4f
 			|| std::abs(p.pitch->value()) > 1e-4f
+			|| std::abs(p.attack->value()) > 1e-4f
 			|| std::abs(p.decay->value() - 5000.0f) > 1e-2f
+			|| std::abs(p.filter->value()) > 1e-4f
+			|| std::abs(p.startPos->value()) > 1e-4f
+			|| std::abs(p.endPos->value() - 1.0f) > 1e-4f
 			|| p.chokeGroup->value() != 0
 			|| p.mixerChannel->value() != 0
+			|| p.reverse->value()
+			|| p.gateMode->value()
 			|| p.mute->value();
 
 		// Always serialize Bank A (0..15) for compatibility, plus any populated/customized pad in Banks B..H
@@ -892,9 +1159,15 @@ void DrumRackInstrument::saveSettings(QDomDocument& doc, QDomElement& element)
 		p.volume->saveSettings(doc, padEl, "vol");
 		p.pan->saveSettings(doc, padEl, "pan");
 		p.pitch->saveSettings(doc, padEl, "pitch");
+		p.attack->saveSettings(doc, padEl, "attack");
 		p.decay->saveSettings(doc, padEl, "decay");
+		p.filter->saveSettings(doc, padEl, "filter");
+		p.startPos->saveSettings(doc, padEl, "start");
+		p.endPos->saveSettings(doc, padEl, "end");
 		p.chokeGroup->saveSettings(doc, padEl, "choke");
 		p.mixerChannel->saveSettings(doc, padEl, "mixch");
+		p.reverse->saveSettings(doc, padEl, "rev");
+		p.gateMode->saveSettings(doc, padEl, "gate");
 		p.mute->saveSettings(doc, padEl, "mute");
 		element.appendChild(padEl);
 	}
@@ -922,9 +1195,15 @@ void DrumRackInstrument::loadSettings(const QDomElement& element)
 		p.volume->setValue(0.0f);
 		p.pan->setValue(0.0f);
 		p.pitch->setValue(0.0f);
+		p.attack->setValue(0.0f);
 		p.decay->setValue(5000.0f);
+		p.filter->setValue(0.0f);
+		p.startPos->setValue(0.0f);
+		p.endPos->setValue(1.0f);
 		p.chokeGroup->setValue(0);
 		p.mixerChannel->setValue(0);
+		p.reverse->setValue(false);
+		p.gateMode->setValue(false);
 		p.mute->setValue(false);
 		p.mnemonic = defaultPadMnemonic(i);
 		clearPad(i);
@@ -941,13 +1220,17 @@ void DrumRackInstrument::loadSettings(const QDomElement& element)
 			p.volume->loadSettings(padEl, "vol");
 			p.pan->loadSettings(padEl, "pan");
 			p.pitch->loadSettings(padEl, "pitch");
+			if (padEl.hasAttribute(QStringLiteral("attack"))) { p.attack->loadSettings(padEl, "attack"); }
 			p.decay->loadSettings(padEl, "decay");
+			if (padEl.hasAttribute(QStringLiteral("filter"))) { p.filter->loadSettings(padEl, "filter"); }
 			p.chokeGroup->loadSettings(padEl, "choke");
 			if (Engine::mixer())
 			{
 				p.mixerChannel->setRange(0, std::max(1, static_cast<int>(Engine::mixer()->numChannels()) - 1));
 			}
 			p.mixerChannel->loadSettings(padEl, "mixch");
+			if (padEl.hasAttribute(QStringLiteral("rev"))) { p.reverse->loadSettings(padEl, "rev"); }
+			if (padEl.hasAttribute(QStringLiteral("gate"))) { p.gateMode->loadSettings(padEl, "gate"); }
 			p.mute->loadSettings(padEl, "mute");
 
 			const QString mnem = padEl.attribute(QStringLiteral("mnemonic"));
@@ -978,6 +1261,10 @@ void DrumRackInstrument::loadSettings(const QDomElement& element)
 					p.label = lbl;
 				}
 			}
+
+			// Restore slice start/end AFTER loadSampleToPad so saved slice trims are preserved
+			if (padEl.hasAttribute(QStringLiteral("start"))) { p.startPos->loadSettings(padEl, "start"); }
+			if (padEl.hasAttribute(QStringLiteral("end"))) { p.endPos->loadSettings(padEl, "end"); }
 		}
 		padEl = padEl.nextSiblingElement(QStringLiteral("pad"));
 	}

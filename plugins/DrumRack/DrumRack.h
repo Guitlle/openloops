@@ -48,9 +48,15 @@ public:
 		std::unique_ptr<FloatModel> volume;     // -48 .. +12 dB
 		std::unique_ptr<FloatModel> pan;        // -1 .. +1
 		std::unique_ptr<FloatModel> pitch;      // -24 .. +24 st
+		std::unique_ptr<FloatModel> attack;     // 0 .. 500 ms
 		std::unique_ptr<FloatModel> decay;      // 20 .. 5000 ms
+		std::unique_ptr<FloatModel> filter;     // -1 (LP) .. 0 (Off) .. +1 (HP)
+		std::unique_ptr<FloatModel> startPos;   // 0.0 .. 0.99 slice start
+		std::unique_ptr<FloatModel> endPos;     // 0.01 .. 1.0 slice end
 		std::unique_ptr<IntModel> chokeGroup;   // 0..4
 		std::unique_ptr<IntModel> mixerChannel; // 0 = Track default, 1..64 = Direct Mixer FX channel
+		std::unique_ptr<BoolModel> reverse;     // false/true
+		std::unique_ptr<BoolModel> gateMode;    // false=One-Shot, true=Gate
 		std::unique_ptr<BoolModel> mute;        // false/true
 		QString samplePath;
 		QString label;
@@ -78,8 +84,12 @@ public:
 	void setPadSampleBuffer(int padIndex, std::shared_ptr<const SampleBuffer> buffer,
 		const QString& label = QString(), const QString& samplePath = QString());
 	void clearPad(int padIndex);
+	void copyPad(int srcPad, int dstPad);
+	void swapPads(int padA, int padB);
 	Q_INVOKABLE bool loadStarterKit(int kitIndex);
 	Q_INVOKABLE bool loadBankLibrary(int bankIndex, int libraryId);
+	Q_INVOKABLE bool sliceLoopIntoBank(int bankIndex, const QString& filePath, bool transientMode = true);
+	Q_INVOKABLE bool sliceFactoryBreakIntoBank(int bankIndex, int breakPresetIndex);
 	void loadDefaultBanks();
 
 	// Per-pad Live-Code mnemonic management (strict validation: unique & non-reserved)
@@ -98,6 +108,7 @@ public:
 
 	// Thread-safe audition / trigger (safe from GUI or audio thread)
 	void triggerPad(int padIndex, float velocity = 1.0f, float notePan = 0.0f, int delayFrames = 0);
+	void releasePad(int padIndex);
 
 	// Direct accessors for UI and tests
 	PadSlot& pad(int index) { return m_pads[static_cast<size_t>(std::clamp(index, 0, kNumPads - 1))]; }
@@ -115,6 +126,7 @@ public:
 	static bool isReservedMnemonic(const QString& lowerToken);
 	static QString bankName(int bankIndex);
 	static QStringList bankLibraryNames();
+	static QStringList factoryBreakNames();
 	static QString midiNoteName(int midiNote);
 
 signals:
@@ -129,6 +141,7 @@ private:
 		float velocity = 1.0f;
 		float notePan = 0.0f;
 		int delayFrames = 0;
+		bool isRelease = false;
 	};
 
 	static constexpr size_t kQueueCapacity = 64;

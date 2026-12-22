@@ -830,8 +830,185 @@ GrooveCodePattern GrooveGenerator::generateCodePattern(const GrooveParams& param
 	out.bars = bars;
 	out.rateMode = 5; // 1 Bar Cycle (uses <bar1 bar2> alternation when 2 bars differ)
 	out.swingPct = std::clamp(params.swing * 100.0f, 0.0f, 75.0f);
-	const int baseVel = std::clamp(static_cast<int>(std::lround(55.0f + params.intensity * 75.0f)), 40, 140);
-	out.vel = QString::number(baseVel);
+
+	const float inten = std::clamp(params.intensity, 0.0f, 1.0f);
+	const int hiVel = std::clamp(static_cast<int>(std::lround(72.0f + inten * 62.0f)), 55, 140);
+	const int midVel = std::clamp(static_cast<int>(std::lround(hiVel * 0.78f)), 40, 120);
+	const int ghostVel = std::clamp(static_cast<int>(std::lround(hiVel * 0.46f)), 28, 78);
+
+	// Dedicated PS1 Jungle / Atmospheric DnB </> generator (Gran Turismo / Ape Escape / Wipeout)
+	if (params.style == GrooveStyle::DrumNBass)
+	{
+		const float c = std::clamp(params.complexity, 0.0f, 1.0f);
+		const uint32_t seedIdx = (params.seed == 0 ? 0u : (params.seed - 1u)) % 3u;
+		out.vel = QStringLiteral("%1 %2 %3 %4").arg(hiVel).arg(ghostVel).arg(midVel).arg(ghostVel);
+
+		QStringList layers;
+		const bool isIntro = (params.section == GrooveSection::Intro);
+		const bool isChorus = (params.section == GrooveSection::Chorus);
+		const bool isBridge = (params.section == GrooveSection::Bridge);
+		const bool isBreakdown = (params.section == GrooveSection::Breakdown);
+		const bool isTransition = (params.section == GrooveSection::Transition);
+
+		// 1. Kick layer (classic 2-step & Amen/Think syncopated kick)
+		if (params.enableKick && !isBreakdown)
+		{
+			if (isTransition)
+			{
+				layers.append(QStringLiteral("bd ~ [~ ~ bd ~] <~ [bd ~ bd ~]>"));
+			}
+			else if (isBridge)
+			{
+				// Half-time PS1 atmospheric break
+				layers.append(QStringLiteral("bd ~ ~ <~ [~ ~ bd ~]>"));
+			}
+			else if (seedIdx == 0)
+			{
+				// Gran Turismo / Liquid Roller (2-step with bar-2 syncopated pickup)
+				if (c < 0.35f)
+				{
+					layers.append(QStringLiteral("bd ~ [~ ~ bd ~] ~"));
+				}
+				else if (c < 0.70f)
+				{
+					layers.append(QStringLiteral("bd ~ [~ ~ bd ~] <~ [~ ~ ~ bd]>"));
+				}
+				else
+				{
+					layers.append(QStringLiteral("[bd ~ bd ~] ~ [~ ~ bd ~] <~ [~ bd ~ ~]>"));
+				}
+			}
+			else if (seedIdx == 1)
+			{
+				// Ape Escape / Think-Break Jungle
+				if (c < 0.40f)
+				{
+					layers.append(QStringLiteral("bd ~ [~ ~ bd ~] ~"));
+				}
+				else
+				{
+					layers.append(QStringLiteral("bd <~ [~ ~ bd ~]> [~ ~ bd ~] <~ [~ bd ~ ~]>"));
+				}
+			}
+			else
+			{
+				// Wipeout / Amen Techstep
+				if (c < 0.45f)
+				{
+					layers.append(QStringLiteral("[bd ~ bd ~] ~ [~ ~ bd ~] ~"));
+				}
+				else
+				{
+					layers.append(QStringLiteral("[bd ~ bd ~] ~ [~ ~ bd bd] <~ [~ ~ bd ~]>"));
+				}
+			}
+		}
+
+		// 2. Snare + Ghost-Snare Shuffle layer (the heart of PS1 Jungle/DnB!)
+		if (params.enableSnare)
+		{
+			if (isTransition)
+			{
+				layers.append(QStringLiteral("~ sd ~ <[sd ~ sd2 sd] [sd*4]>"));
+			}
+			else if (isIntro || isBreakdown)
+			{
+				layers.append(QStringLiteral("~ [sd ~ ~ sd2] [~ sd2 ~ ~] <[sd ~ ~ ~] [~ ~ sd ~]>"));
+			}
+			else if (isBridge)
+			{
+				layers.append(QStringLiteral("~ ~ sd <[~ ~ ~ sd2] [sd2 ~ sd ~]>"));
+			}
+			else if (seedIdx == 0)
+			{
+				// Liquid Roller: crisp snare + classic steps 7/9/15 ghost roll + Amen bar-2 skip
+				if (c < 0.35f)
+				{
+					layers.append(QStringLiteral("~ sd ~ sd"));
+				}
+				else if (c < 0.70f)
+				{
+					layers.append(QStringLiteral("~ [sd ~ ~ sd2] [~ sd2 ~ ~] <sd [~ ~ sd sd2]>"));
+				}
+				else
+				{
+					layers.append(QStringLiteral("~ [sd ~ ~ sd2] [~ sd2 ~ sd2] <[sd ~ ~ sd2] [~ sd2 sd [sd2 sd]]>"));
+				}
+			}
+			else if (seedIdx == 1)
+			{
+				// Think-Break Jungle: busy rolling ghost snares + rim accents
+				if (c < 0.40f)
+				{
+					layers.append(QStringLiteral("~ [sd ~ ~ sd2] [~ sd2 ~ ~] sd"));
+				}
+				else
+				{
+					layers.append(QStringLiteral("[~ ~ ~ sd2] [sd ~ ~ sd2] [~ sd2 ~ ~] <[sd ~ ~ sd2] [sd ~ sd2 sd]>"));
+				}
+			}
+			else
+			{
+				// Amen Techstep: displaced bar-2 snare & rapid chop fill
+				if (c < 0.40f)
+				{
+					layers.append(QStringLiteral("~ sd [~ sd2 ~ ~] <sd [~ ~ sd ~]>"));
+				}
+				else
+				{
+					layers.append(QStringLiteral("~ [sd ~ ~ sd2] [~ sd2 ~ ~] <[~ ~ sd ~] [sd ~ sd2 [sd*2]]>"));
+				}
+			}
+		}
+
+		// 3. Hats & Driving Ride Cymbal layer (PS1 DnB loves 8th/16th ride + crisp hats)
+		if (params.enableHats)
+		{
+			if (isChorus || (seedIdx == 0 && c >= 0.45f) || (seedIdx == 2 && c >= 0.60f))
+			{
+				// Driving PS1 Jungle Ride + Open Hat accent
+				const QString bar0Lead = isChorus ? QStringLiteral("<cr rd>") : QStringLiteral("rd");
+				layers.append(QStringLiteral("[%1 rd] rd*2 rd*2 <[rd oh] [rd*2]>").arg(bar0Lead));
+			}
+			else if (c < 0.35f)
+			{
+				layers.append(QStringLiteral("hh*2 hh*2 hh*2 [hh oh]"));
+			}
+			else
+			{
+				layers.append(QStringLiteral("hh*2 [hh hh hh oh] hh*2 <[hh*4] [hh*2 oh hh]>"));
+			}
+		}
+
+		// 4. PS1 Percussion / Tambourine / Sweep layer (uses Bank B tmbs/shk1 & Bank D swp!)
+		if (params.enablePerc)
+		{
+			if (isTransition)
+			{
+				layers.append(QStringLiteral("<swp ~> ~ ~ [~ tmbs tmbs tmbs]"));
+			}
+			else if (c >= 0.35f)
+			{
+				if (seedIdx == 1)
+				{
+					layers.append(QStringLiteral("shk1*2 [shk1 ~ rs shk1] shk1*2 <[shk1*2] [tmbs*4]>"));
+				}
+				else if (isChorus || c >= 0.65f)
+				{
+					layers.append(QStringLiteral("tmbs*2 tmbs*2 tmbs*2 <[tmbs*2] [tmbs*4]>"));
+				}
+				else
+				{
+					layers.append(QStringLiteral("~ [~ rs] ~ <~ [~ tmbs]>"));
+				}
+			}
+		}
+
+		out.notes = layers.isEmpty() ? QStringLiteral("bd ~ [~ ~ bd ~] ~ | ~ sd ~ sd") : layers.join(QStringLiteral(" | "));
+		return out;
+	}
+
+	out.vel = QStringLiteral("%1 %2 %3 %4").arg(hiVel).arg(midVel).arg(hiVel).arg(ghostVel);
 
 	GrooveParams cleanParams = params;
 	cleanParams.bars = bars;
