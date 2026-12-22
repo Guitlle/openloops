@@ -485,7 +485,7 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 		m_modSrc[static_cast<size_t>(m)] = std::make_unique<IntModel>(0, 0, 15, this, tr("Mod %1 Source").arg(m + 1));
 		m_modSrc[static_cast<size_t>(m)]->setObjectName(QStringLiteral("mod_src_%1").arg(m));
 
-		m_modDst[static_cast<size_t>(m)] = std::make_unique<IntModel>(0, 0, 17, this, tr("Mod %1 Dest").arg(m + 1));
+		m_modDst[static_cast<size_t>(m)] = std::make_unique<IntModel>(0, 0, 19, this, tr("Mod %1 Dest").arg(m + 1));
 		m_modDst[static_cast<size_t>(m)]->setObjectName(QStringLiteral("mod_dst_%1").arg(m));
 
 		m_modAmt[static_cast<size_t>(m)] = std::make_unique<FloatModel>(0.0f, -1.0f, 1.0f, 0.01f, this, tr("Mod %1 Amount").arg(m + 1));
@@ -1794,7 +1794,7 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	{
 		auto& slot = p.modMatrix[static_cast<size_t>(m)];
 		slot.source = static_cast<WaveForgeModSource>(std::clamp(m_modSrc[static_cast<size_t>(m)]->value(), 0, 15));
-		slot.dest = static_cast<WaveForgeModDest>(std::clamp(m_modDst[static_cast<size_t>(m)]->value(), 0, 17));
+		slot.dest = static_cast<WaveForgeModDest>(std::clamp(m_modDst[static_cast<size_t>(m)]->value(), 0, 19));
 		slot.amount = m_modAmt[static_cast<size_t>(m)]->value();
 	}
 

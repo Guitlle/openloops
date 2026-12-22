@@ -159,7 +159,9 @@ enum class WaveForgeModDest : int
 	VoicePan = 14,
 	VoiceLevel = 15,
 	NoiseLevel = 16,
-	SubLevel = 17
+	SubLevel = 17,
+	Lfo1Rate = 18,
+	Lfo2Rate = 19
 };
 
 enum class WaveForgeMorphMode : int
@@ -1754,6 +1756,8 @@ public:
 			}
 			lfoInc[static_cast<size_t>(l)] = static_cast<float>(hz / sr);
 		}
+		const float minLfoInc = static_cast<float>(0.02 / sr);
+		const float maxLfoInc = static_cast<float>(80.0 / sr);
 
 		// Count active voices BEFORE computing unison tables / envelope coeffs / pow/exp!
 		int activeCount = 0;
@@ -1873,6 +1877,7 @@ public:
 		int activeModCount = 0;
 		bool hasMorphMod = false;
 		bool hasDetuneMod = false;
+		bool hasLfoRateMod[2] = {false, false};
 		for (int m = 0; m < kModMatrixSlots; ++m)
 		{
 			const auto& slot = p.modMatrix[static_cast<size_t>(m)];
@@ -1890,6 +1895,8 @@ public:
 				{
 					hasDetuneMod = true;
 				}
+				if (slot.dest == WaveForgeModDest::Lfo1Rate) { hasLfoRateMod[0] = true; }
+				if (slot.dest == WaveForgeModDest::Lfo2Rate) { hasLfoRateMod[1] = true; }
 				++activeModCount;
 			}
 		}
@@ -2083,7 +2090,7 @@ public:
 					stepEnv(v.env3, env3C);
 				}
 
-				// Step 2 per-voice LFOs (retrig or free-running)
+				// Step 2 per-voice LFOs (retrig or free-running; rate-modulated LFOs step per-voice)
 				float lfoVal[2] = {0.0f, 0.0f};
 				for (int l = 0; l < 2; ++l)
 				{
@@ -2091,9 +2098,16 @@ public:
 					auto& ls = v.lfo[static_cast<size_t>(l)];
 					float ph = 0.0f;
 					bool wrapped = false;
-					if (lp.retrigger)
+					if (lp.retrigger || hasLfoRateMod[l])
 					{
-						ls.phase += lfoInc[static_cast<size_t>(l)];
+						float effInc = lfoInc[static_cast<size_t>(l)];
+						if (hasLfoRateMod[l])
+						{
+							effInc = std::clamp(
+								effInc * std::exp2(std::clamp(ls.rateModOct, -4.0f, 4.0f)),
+								minLfoInc, maxLfoInc);
+						}
+						ls.phase += effInc;
 						if (ls.phase >= 1.0f)
 						{
 							ls.phase -= std::floor(ls.phase);
@@ -2122,6 +2136,7 @@ public:
 				float mCutOct = 0.0f, mRes = 0.0f, mDriveDb = 0.0f;
 				float mDetune = 0.0f, mMorphX = 0.0f, mMorphY = 0.0f;
 				float mPan = 0.0f, mLevel = 0.0f, mNoise = 0.0f, mSub = 0.0f;
+				float mLfo1RateOct = 0.0f, mLfo2RateOct = 0.0f;
 
 				// Fast keytrack octave offset from C4 (log2(261.6256) = 8.031384f; zero std::log2 per sample!)
 				const float voiceKeyOct = v.currentLog2Freq - 8.031384f;
@@ -2172,9 +2187,13 @@ public:
 							case WaveForgeModDest::VoiceLevel:   mLevel += delta; break;
 							case WaveForgeModDest::NoiseLevel:   mNoise += delta; break;
 							case WaveForgeModDest::SubLevel:     mSub += delta; break;
+							case WaveForgeModDest::Lfo1Rate:     mLfo1RateOct += delta * 4.0f; break;
+							case WaveForgeModDest::Lfo2Rate:     mLfo2RateOct += delta * 4.0f; break;
 						}
 					}
 				}
+				v.lfo[0].rateModOct = mLfo1RateOct;
+				v.lfo[1].rateModOct = mLfo2RateOct;
 
 				const MorphOffsets morph = hasMorphMod
 					? evalMorphOffsets(std::clamp(baseMx + mMorphX, 0.0f, 1.0f),
@@ -2679,6 +2698,7 @@ private:
 		float freeOffset = 0.0f;
 		float shVal = 0.0f;
 		float lastFreeWrap = 0.0f;
+		float rateModOct = 0.0f;
 	};
 
 	struct MorphOffsets
@@ -3323,6 +3343,7 @@ private:
 			v.lfo[static_cast<size_t>(l)].freeOffset = std::fmod(static_cast<float>(slot) * 0.073f, 1.0f);
 			v.lfo[static_cast<size_t>(l)].shVal = nextRand01() * 2.0f - 1.0f;
 			v.lfo[static_cast<size_t>(l)].lastFreeWrap = m_freeLfoPhase[static_cast<size_t>(l)];
+			v.lfo[static_cast<size_t>(l)].rateModOct = 0.0f;
 		}
 
 		// Initialize unison phases according to Phase Random (0% = punchy phase-locked bass)

@@ -423,6 +423,68 @@ private slots:
 			dsp.render(out.data(), 1024, sr, 120.0, p);
 			QVERIFY(rmsOf(out, 64) > 0.05);
 		}
+
+		// 5. LFO2 -> LFO1 Rate & Macro1 -> LFO1 Rate (per-voice exponential LFO frequency modulation)
+		{
+			auto countTremoloPeaks = [&](WaveForgeModSource rateSrc, float rateAmt, float macroVal) {
+				WaveForgeDsp dsp;
+				WaveForgeDsp::Params p;
+				p.bankA = &bankA;
+				p.oscAPos = 0.0f;
+				p.oscBLevel = 0.0f;
+				p.subLevel = 0.0f;
+				p.filterCutoffHz = 18000.0f;
+				p.lfo[0].shape = WaveForgeLfoShape::Sine;
+				p.lfo[0].sync = false;
+				p.lfo[0].rateHz = 4.0f;
+				p.lfo[0].retrigger = true;
+				p.lfo[1].shape = WaveForgeLfoShape::Sine;
+				p.lfo[1].sync = false;
+				p.lfo[1].rateHz = 1.0f;
+				p.lfo[1].retrigger = true;
+				p.modMatrix[0] = {WaveForgeModSource::Lfo1, WaveForgeModDest::VoiceLevel, 0.85f};
+				p.modMatrix[1] = {rateSrc, WaveForgeModDest::Lfo1Rate, rateAmt};
+				p.macros[0] = macroVal;
+				dsp.noteOn(1, 220.0f, 0.9f, 0.0f);
+				// Render 1.0 second in 256-sample blocks and count local envelope maxima
+				constexpr int totalSamples = 48000;
+				std::vector<SampleFrame> out(totalSamples);
+				dsp.render(out.data(), totalSamples, sr, 120.0, p);
+				constexpr int win = 240; // 5 ms RMS window
+				std::vector<double> env;
+				env.reserve(totalSamples / win);
+				double minR = 1e9, maxR = 0.0;
+				for (int i = 0; i + win <= totalSamples; i += win)
+				{
+					double sq = 0.0;
+					for (int j = 0; j < win; ++j) { sq += static_cast<double>(out[i + j][0]) * out[i + j][0]; }
+					const double rms = std::sqrt(sq / win);
+					env.push_back(rms);
+					if (i >= 2400) { minR = std::min(minR, rms); maxR = std::max(maxR, rms); }
+				}
+				const double hi = minR + (maxR - minR) * 0.65;
+				const double lo = minR + (maxR - minR) * 0.35;
+				int crossings = 0;
+				bool above = false;
+				for (size_t i = 10; i < env.size(); ++i)
+				{
+					if (!above && env[i] > hi) { above = true; ++crossings; }
+					else if (above && env[i] < lo) { above = false; }
+				}
+				return crossings;
+			};
+
+			const int baseCycles = countTremoloPeaks(WaveForgeModSource::None, 0.0f, 0.0f);
+			const int fastCycles = countTremoloPeaks(WaveForgeModSource::Macro1, 0.5f, 1.0f); // +2 octaves = 4x rate
+			const int lfo2FmCycles = countTremoloPeaks(WaveForgeModSource::Lfo2, 0.6f, 0.0f);
+			QVERIFY2(baseCycles >= 3 && baseCycles <= 5,
+				qPrintable(QStringLiteral("Expected ~4 base LFO1 cycles/sec, got %1").arg(baseCycles)));
+			QVERIFY2(fastCycles >= 13 && fastCycles <= 18,
+				qPrintable(QStringLiteral("Expected ~16 Macro1->Lfo1Rate cycles/sec, got %1").arg(fastCycles)));
+			QVERIFY2(lfo2FmCycles > baseCycles + 1,
+				qPrintable(QStringLiteral("Expected LFO2->Lfo1Rate to increase cycle count over base (%1 vs %2)")
+					.arg(lfo2FmCycles).arg(baseCycles)));
+		}
 	}
 
 	void v21MacrosMonoLegatoGlideAndScalaMicrotuning()

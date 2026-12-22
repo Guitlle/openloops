@@ -147,7 +147,9 @@ QStringList modDestNames()
 		QStringLiteral("Pan"),
 		QStringLiteral("Level"),
 		QStringLiteral("Noise"),
-		QStringLiteral("Sub")
+		QStringLiteral("Sub"),
+		QStringLiteral("LFO1 R"),
+		QStringLiteral("LFO2 R")
 	};
 }
 
