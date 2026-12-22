@@ -94,7 +94,8 @@ public:
 		const float sr = std::max(8000.0f, hostSampleRate);
 		const float targetHz = std::clamp(p.clockHz, 8000.0f, sr);
 		const float rateStep = std::clamp(targetHz / sr, 0.05f, 1.0f);
-		const float aaCoeff = std::clamp(0.85f * rateStep, 0.04f, 1.0f);
+		// Authentic dark PS1 Gaussian pre-LP curve (dramatic velvety warmth below 24 kHz)
+		const float aaCoeff = std::clamp(0.42f * rateStep * rateStep + 0.14f * rateStep, 0.03f, 1.0f);
 		const float grit = std::clamp(p.adpcmGrit, 0.0f, 1.0f);
 		const float mix = (p.spaceMode == Ps1SpuSpaceMode::Off) ? 0.0f : std::clamp(p.spaceMix, 0.0f, 1.0f);
 		const float decay = std::clamp(p.spaceDecay, 0.0f, 0.98f);
@@ -102,7 +103,7 @@ public:
 
 		// Configure 22.05 kHz half-rate SPU reverb delay tap lengths based on mode
 		const ModeSpec spec = modeSpec(p.spaceMode, sr * 0.5f);
-		const float fb = std::clamp(spec.baseFeedback + decay * spec.decaySpan, 0.05f, 0.94f);
+		const float fb = std::clamp(spec.baseFeedback + decay * spec.decaySpan, 0.08f, 0.94f);
 		const float damp = spec.dampCoeff;
 
 		float peakOut = 0.0f;
@@ -112,7 +113,7 @@ public:
 			float inL = std::isfinite(buf[i][0]) ? buf[i][0] : 0.0f;
 			float inR = std::isfinite(buf[i][1]) ? buf[i][1] : 0.0f;
 
-			// 1. Pre-LP anti-alias + Variable-Rate SPU Clock with 4-Point Gaussian Interpolation
+			// 1. Cascaded Pre-LP + Variable-Rate SPU Clock with 4-Point Gaussian Interpolation
 			float spuL = inL;
 			float spuR = inR;
 			if (rateStep < 0.995f)
@@ -138,11 +139,11 @@ public:
 				spuR = gaussianInterp4(m_histR[0], m_histR[1], m_histR[2], m_histR[3], m_phase);
 			}
 
-			// 2. 4-bit Predictive ADPCM Grit ("Velvet Haze")
+			// 2. Authentic 4-bit Block-Shift BRR ADPCM Grit + Console Warmth
 			if (grit > 0.001f)
 			{
-				const float qL = processAdpcmChannel(spuL, m_adpcmPrevL, m_adpcmEnvL);
-				const float qR = processAdpcmChannel(spuR, m_adpcmPrevR, m_adpcmEnvR);
+				const float qL = processAdpcmChannel(spuL, m_adpcmPrevL, m_adpcmEnvL, grit);
+				const float qR = processAdpcmChannel(spuR, m_adpcmPrevR, m_adpcmEnvR, grit);
 				spuL = spuL + grit * (qL - spuL);
 				spuR = spuR + grit * (qR - spuR);
 			}
@@ -171,9 +172,9 @@ public:
 						const float dR = m_delayLineR.read(spec.combR[0]);
 						m_revLpL += damp * (dL - m_revLpL);
 						m_revLpR += damp * (dR - m_revLpR);
-						// Cross-coupled dark dub echo
-						m_delayLineL.write(flushDenormal(avgInL + m_revLpR * fb));
-						m_delayLineR.write(flushDenormal(avgInR + m_revLpL * fb));
+						// Cross-coupled dark dub echo with soft console saturation
+						m_delayLineL.write(flushDenormal(std::tanh(avgInL + m_revLpR * fb)));
+						m_delayLineR.write(flushDenormal(std::tanh(avgInR + m_revLpL * fb)));
 						rL = m_revLpL;
 						rR = m_revLpR;
 					}
@@ -182,26 +183,26 @@ public:
 						// 4 parallel combs per side with subtle cross-channel coupling
 						float sumL = 0.0f;
 						float sumR = 0.0f;
-						const float inMixL = avgInL + 0.18f * avgInR;
-						const float inMixR = avgInR + 0.18f * avgInL;
+						const float inMixL = avgInL + 0.22f * avgInR;
+						const float inMixR = avgInR + 0.22f * avgInL;
 						for (int c = 0; c < 4; ++c)
 						{
 							sumL += m_combL[static_cast<size_t>(c)].process(inMixL, spec.combL[static_cast<size_t>(c)], fb, damp);
 							sumR += m_combR[static_cast<size_t>(c)].process(inMixR, spec.combR[static_cast<size_t>(c)], fb, damp);
 						}
-						rL = sumL * 0.28f;
-						rR = sumR * 0.28f;
+						rL = std::tanh(sumL * 0.46f);
+						rR = std::tanh(sumR * 0.46f);
 
 						// 2 series Schroeder all-pass diffusers
 						for (int a = 0; a < 2; ++a)
 						{
-							rL = m_apL[static_cast<size_t>(a)].process(rL, spec.apL[static_cast<size_t>(a)], 0.55f);
-							rR = m_apR[static_cast<size_t>(a)].process(rR, spec.apR[static_cast<size_t>(a)], 0.55f);
+							rL = m_apL[static_cast<size_t>(a)].process(rL, spec.apL[static_cast<size_t>(a)], 0.58f);
+							rR = m_apR[static_cast<size_t>(a)].process(rR, spec.apR[static_cast<size_t>(a)], 0.58f);
 						}
 
-						// Subtle 14-bit SPU integer truncation grain on the reverb tail
-						rL = std::round(rL * 4096.0f) * (1.0f / 4096.0f);
-						rR = std::round(rR * 4096.0f) * (1.0f / 4096.0f);
+						// Subtle 12-bit SPU integer truncation grain on the reverb tail
+						rL = std::round(rL * 2048.0f) * (1.0f / 2048.0f);
+						rR = std::round(rR * 2048.0f) * (1.0f / 2048.0f);
 					}
 
 					m_revOutCurrL = flushDenormal(rL);
@@ -218,8 +219,10 @@ public:
 				wetR = -wetR;
 			}
 
-			const float outL = (spuL * (1.0f - 0.35f * mix) + wetL * mix) * outGain;
-			const float outR = (spuR * (1.0f - 0.35f * mix) + wetR * mix) * outGain;
+			const float dryGain = 1.0f - 0.65f * mix;
+			const float wetGain = (p.spaceMode == Ps1SpuSpaceMode::Delay) ? (mix * 1.15f) : (mix * 1.45f);
+			const float outL = (spuL * dryGain + wetL * wetGain) * outGain;
+			const float outR = (spuR * dryGain + wetR * wetGain) * outGain;
 
 			buf[i][0] = std::clamp(outL, -4.0f, 4.0f);
 			buf[i][1] = std::clamp(outR, -4.0f, 4.0f);
@@ -394,17 +397,23 @@ private:
 		return (w0 * y0 + w1 * y1 + w2 * y2 + w3 * y3) * inv;
 	}
 
-	// 4-bit block-envelope predictive ADPCM model
-	static inline float processAdpcmChannel(float x, float& prev, float& env) noexcept
+	// 4-bit block-envelope predictive BRR ADPCM model with console warmth
+	static inline float processAdpcmChannel(float x, float& prev, float& env, float grit) noexcept
 	{
-		const float absX = std::abs(x);
-		// Fast attack / slower block release envelope (mimics 28-sample ADPCM shift factor)
-		env = (absX > env) ? (env + 0.25f * (absX - env)) : (env + 0.008f * (absX - env));
-		const float scale = std::max(0.015f, env * 1.15f);
-		const float pred = 0.62f * prev;
-		const float diff = x - pred;
-		// Quantize residual to 4-bit signed (-8..+7)
-		const float step = scale / 7.5f;
+		// Soft pre-saturation mimics hot 90s sampler input into BRR encoder
+		const float driven = std::tanh(x * (1.0f + 1.35f * grit));
+		const float absX = std::abs(driven);
+		// Block-hold envelope (slower release mimics 28-sample PS1 BRR shift blocks)
+		env = (absX > env) ? (env + 0.18f * (absX - env)) : (env + 0.0025f * (absX - env));
+		// Quantize block scale to discrete power-of-2 BRR shift factors
+		const float rawScale = std::max(0.025f, env * 1.45f);
+		const float shiftExp = std::floor(std::log2(rawScale));
+		const float scale = std::exp2(shiftExp + 1.0f);
+		const float pred = 0.52f * prev;
+		const float diff = driven - pred;
+		// Coarser 3.5-to-4-bit signed step quantization as grit increases
+		const float levels = 7.0f - 3.5f * grit; // 7.0 (4-bit) down to 3.5 (crunchy 3-bit BRR)
+		const float step = scale / std::max(2.5f, levels);
 		const float qDiff = std::clamp(std::round(diff / step), -8.0f, 7.0f) * step;
 		const float recon = std::clamp(pred + qDiff, -1.5f, 1.5f);
 		prev = flushDenormal(recon);

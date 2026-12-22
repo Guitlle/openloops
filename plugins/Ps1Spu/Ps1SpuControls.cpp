@@ -91,44 +91,44 @@ void Ps1SpuControls::applyPreset(int presetIndex)
 	switch (presetIndex)
 	{
 		case 0: // Jungle Break Bus
-			m_clockHz.setValue(22050.0f);
-			m_adpcmGrit.setValue(42.0f);
+			m_clockHz.setValue(16500.0f);
+			m_adpcmGrit.setValue(55.0f);
 			m_spaceMode.setValue(1); // Room
-			m_spaceMix.setValue(22.0f);
-			m_spaceDecay.setValue(35.0f);
+			m_spaceMix.setValue(32.0f);
+			m_spaceDecay.setValue(42.0f);
 			m_phaseWide.setValue(false);
 			m_outputGain.setValue(0.5f);
 			break;
 		case 1: // 90s Snare Studio
-			m_clockHz.setValue(24000.0f);
-			m_adpcmGrit.setValue(30.0f);
+			m_clockHz.setValue(18000.0f);
+			m_adpcmGrit.setValue(45.0f);
 			m_spaceMode.setValue(2); // Studio
-			m_spaceMix.setValue(36.0f);
-			m_spaceDecay.setValue(52.0f);
+			m_spaceMix.setValue(44.0f);
+			m_spaceDecay.setValue(58.0f);
 			m_phaseWide.setValue(false);
 			m_outputGain.setValue(0.0f);
 			break;
 		case 2: // Wipeout Pad Hall
-			m_clockHz.setValue(22050.0f);
-			m_adpcmGrit.setValue(20.0f);
+			m_clockHz.setValue(18000.0f);
+			m_adpcmGrit.setValue(32.0f);
 			m_spaceMode.setValue(3); // Hall
-			m_spaceMix.setValue(55.0f);
-			m_spaceDecay.setValue(78.0f);
+			m_spaceMix.setValue(60.0f);
+			m_spaceDecay.setValue(80.0f);
 			m_phaseWide.setValue(true);
 			m_outputGain.setValue(0.0f);
 			break;
 		case 3: // Silent Hill Fog
-			m_clockHz.setValue(16000.0f);
-			m_adpcmGrit.setValue(55.0f);
+			m_clockHz.setValue(12500.0f);
+			m_adpcmGrit.setValue(68.0f);
 			m_spaceMode.setValue(4); // Space Echo
-			m_spaceMix.setValue(68.0f);
+			m_spaceMix.setValue(74.0f);
 			m_spaceDecay.setValue(88.0f);
 			m_phaseWide.setValue(true);
 			m_outputGain.setValue(0.0f);
 			break;
 		case 4: // 11 kHz Dusty Sampler
-			m_clockHz.setValue(11025.0f);
-			m_adpcmGrit.setValue(75.0f);
+			m_clockHz.setValue(9500.0f);
+			m_adpcmGrit.setValue(88.0f);
 			m_spaceMode.setValue(0); // Off
 			m_spaceMix.setValue(0.0f);
 			m_spaceDecay.setValue(30.0f);
@@ -136,11 +136,11 @@ void Ps1SpuControls::applyPreset(int presetIndex)
 			m_outputGain.setValue(0.5f);
 			break;
 		case 5: // Dub SPU Delay
-			m_clockHz.setValue(22050.0f);
-			m_adpcmGrit.setValue(35.0f);
+			m_clockHz.setValue(16000.0f);
+			m_adpcmGrit.setValue(48.0f);
 			m_spaceMode.setValue(5); // Delay
-			m_spaceMix.setValue(45.0f);
-			m_spaceDecay.setValue(70.0f);
+			m_spaceMix.setValue(55.0f);
+			m_spaceDecay.setValue(74.0f);
 			m_phaseWide.setValue(false);
 			m_outputGain.setValue(0.0f);
 			break;
