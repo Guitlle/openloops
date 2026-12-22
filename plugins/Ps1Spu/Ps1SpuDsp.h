@@ -209,8 +209,8 @@ public:
 					m_revActiveEnergy = 0.995f * m_revActiveEnergy + 0.005f * (std::abs(m_revOutCurrL) + std::abs(m_revOutCurrR));
 				}
 
-				wetL = m_halfToggle ? m_revOutCurrL : 0.5f * (m_revOutPrevL + m_revOutCurrL);
-				wetR = m_halfToggle ? m_revOutCurrR : 0.5f * (m_revOutPrevR + m_revOutCurrR);
+				wetL = m_halfToggle ? 0.5f * (m_revOutPrevL + m_revOutCurrL) : m_revOutCurrL;
+				wetR = m_halfToggle ? 0.5f * (m_revOutPrevR + m_revOutCurrR) : m_revOutCurrR;
 			}
 
 			if (p.phaseWide)
