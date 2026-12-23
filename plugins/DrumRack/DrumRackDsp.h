@@ -278,6 +278,24 @@ public:
 		}
 	}
 
+	static inline float softClipSample(float x) noexcept
+	{
+		const float ax = std::abs(x);
+		if (ax <= 0.85f) { return x; }
+		const float excess = (ax - 0.85f) / 0.14f;
+		const float clipped = 0.85f + 0.14f * std::tanh(excess);
+		return x < 0.0f ? -clipped : clipped;
+	}
+
+	static inline void softClipBuffer(SampleFrame* buf, int frames) noexcept
+	{
+		for (int f = 0; f < frames; ++f)
+		{
+			buf[f][0] = softClipSample(buf[f][0]);
+			buf[f][1] = softClipSample(buf[f][1]);
+		}
+	}
+
 	void render(SampleFrame* outBuf, int frames, float masterGain)
 	{
 		if (!outBuf || frames <= 0) { return; }
@@ -293,6 +311,7 @@ public:
 			if (!v.active) { continue; }
 			renderVoice(v, outBuf, frames, masterGain);
 		}
+		softClipBuffer(outBuf, frames);
 	}
 
 	template <typename EmitAuxFn>
@@ -338,6 +357,7 @@ public:
 				}
 			}
 		}
+		softClipBuffer(mainOutBuf, frames);
 
 		for (int i = 0; i < auxCount; ++i)
 		{
@@ -358,6 +378,7 @@ public:
 					renderVoice(v, auxScratch, frames, masterGain);
 				}
 			}
+			softClipBuffer(auxScratch, frames);
 			emitAuxChannel(ch, auxScratch, frames);
 		}
 	}
