@@ -660,10 +660,10 @@ bool DrumRackInstrument::loadBankLibrary(int bankIndex, int libraryId)
 			"drumsynth/electro/Hi-q.ds", "drumsynth/electro/Hi-q_2.ds",
 			nullptr, nullptr
 		},
-		// 13: Jungle / DnB (Core) — tight pitched breakbeat palette with dedicated quiet ghost snare
+		// 13: Jungle / DnB (Core) — ear-verified punchy breakbeat palette with fat snare & tight ghost snare
 		{
-			"drums/bassdrum_acoustic01.ogg", "drums/sidestick01.ogg", "drums/snare_acoustic01.ogg", "drums/clap02.ogg",
-			"drums/snare_acoustic01.ogg", "drums/tom05.ogg", "drums/hihat_closed02.ogg", "drums/tom02.ogg",
+			"drums/kick_hard01.ogg", "drums/sidestick01.ogg", "drums/snare_hiphop01.ogg", "drums/clap02.ogg",
+			"drums/snare_short01.ogg", "drums/tom05.ogg", "drums/hihat_closed02.ogg", "drums/tom02.ogg",
 			"drums/hihat_foot_pedal01.ogg", "drums/tom03.ogg", "drums/hihat_opened02.ogg", "drums/wood01.ogg",
 			"drums/crash02.ogg", "drums/shaker02.ogg", "drums/ride01.ogg", "drums/zap01.ogg"
 		}
@@ -710,25 +710,25 @@ bool DrumRackInstrument::loadBankLibrary(int bankIndex, int libraryId)
 
 		if (clampedLib == 13)
 		{
-			// Jungle / DnB breakbeat mix: punchy pitched kick & snare, quiet tight ghost snare (sd2),
-			// and crisp tucked-in hats / ride / shaker that glue at 165-178 BPM without mud or wash.
+			// Jungle / DnB breakbeat mix: punchy kick & fat snappy snare with full body,
+			// tucked-in tight ghost snare (sd2), and natural crisp hats / ride / shaker.
 			struct PadMix { float volDb; float pan; float pitchSt; float decayMs; float filter; };
 			static constexpr PadMix kDnbMix[kPadsPerBank] = {
-				{  2.5f,  0.00f,  4.0f,  180.0f,  0.00f }, // 0  bd  (tight pitched break kick)
-				{ -4.0f, -0.18f,  3.0f,  140.0f,  0.10f }, // 1  rs  (crisp rim accent)
-				{  2.0f,  0.00f,  4.5f,  240.0f,  0.08f }, // 2  sd  (snappy 90s jungle crack)
-				{ -3.0f,  0.00f,  2.0f,  200.0f,  0.10f }, // 3  cp  (tight clap)
-				{ -8.5f,  0.10f,  6.5f,  110.0f,  0.18f }, // 4  sd2 (quiet pitched-up ghost snare!)
-				{ -2.0f, -0.30f,  3.0f,  280.0f,  0.00f }, // 5  lt
-				{ -7.0f,  0.15f,  4.0f,   85.0f,  0.22f }, // 6  hh  (crisp tight closed hat)
-				{ -2.5f,  0.05f,  3.0f,  240.0f,  0.00f }, // 7  mt
-				{ -8.0f,  0.12f,  3.0f,   95.0f,  0.20f }, // 8  ph
-				{ -2.5f,  0.30f,  3.0f,  220.0f,  0.00f }, // 9  ht
-				{ -6.5f,  0.20f,  3.5f,  260.0f,  0.22f }, // 10 oh  (controlled open hat)
-				{ -6.0f, -0.22f,  2.0f,  120.0f,  0.12f }, // 11 cl
-				{ -7.5f, -0.25f,  2.0f, 1400.0f,  0.18f }, // 12 cr
-				{ -9.5f, -0.20f,  3.0f,  100.0f,  0.25f }, // 13 sh  (silky background shaker)
-				{ -9.0f,  0.28f,  4.0f,  320.0f,  0.28f }, // 14 rd  (tight tucked PS1 jungle ride)
+				{  1.5f,  0.00f,  0.5f,  240.0f,  0.00f }, // 0  bd  (punchy tight DnB kick)
+				{ -4.0f, -0.18f,  1.0f,  180.0f,  0.05f }, // 1  rs  (crisp rim accent)
+				{  2.5f,  0.00f,  1.5f,  320.0f,  0.00f }, // 2  sd  (fat snappy breakbeat snare)
+				{ -3.0f,  0.00f,  1.0f,  240.0f,  0.05f }, // 3  cp  (tight clap)
+				{ -6.0f,  0.08f,  2.0f,  160.0f,  0.05f }, // 4  sd2 (clean tucked ghost snare)
+				{ -2.0f, -0.30f,  1.0f,  320.0f,  0.00f }, // 5  lt
+				{ -6.0f,  0.12f,  1.0f,  140.0f,  0.08f }, // 6  hh  (natural crisp closed hat)
+				{ -2.5f,  0.05f,  1.0f,  280.0f,  0.00f }, // 7  mt
+				{ -7.5f,  0.10f,  1.0f,  140.0f,  0.08f }, // 8  ph
+				{ -2.5f,  0.30f,  1.5f,  260.0f,  0.00f }, // 9  ht
+				{ -6.0f,  0.18f,  1.0f,  340.0f,  0.10f }, // 10 oh  (controlled open hat)
+				{ -6.0f, -0.22f,  1.0f,  160.0f,  0.05f }, // 11 cl
+				{ -7.5f, -0.25f,  0.5f, 1600.0f,  0.10f }, // 12 cr
+				{ -8.5f, -0.18f,  1.0f,  160.0f,  0.10f }, // 13 sh  (silky background shaker)
+				{ -8.0f,  0.25f,  1.5f,  480.0f,  0.12f }, // 14 rd  (smooth tucked jungle ride)
 				{ -6.0f,  0.00f,  0.0f,  350.0f,  0.00f }  // 15 fx
 			};
 			for (int i = 0; i < kPadsPerBank; ++i)
