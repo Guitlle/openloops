@@ -1354,6 +1354,109 @@ private slots:
 		QVERIFY(chain.clipCodeLiveStatus().active);
 		QCOMPARE(chain.clipCodeLiveStatus().passIndex, 2);
 	}
+
+	void testTonnetzNeoRiemannianTextPatterns()
+	{
+		// Helper to compile a pattern and evaluate 1 bar of NoteOn groups by tick
+		auto evalBar = [](const QString& notes, int baseOct = 3, int bars = 1) {
+			MidiFxDeviceConfig cfg;
+			cfg.type = MidiFxType::Pattern;
+			cfg.patternNotes = notes;
+			cfg.patternRate = 5; // 1 Bar Cycle
+			cfg.patternBaseOctave = baseOct;
+			cfg.patternGate = 85.0f;
+
+			QString err;
+			MidiFxChain::ClipCodeSnapshot snap;
+			snap.revision = 1;
+			snap.patternRate = cfg.patternRate;
+			snap.patternBaseOctave = cfg.patternBaseOctave;
+			snap.patternGate = cfg.patternGate;
+			if (!MidiFxChain::compilePatternForClip(cfg, snap.compiled, &err))
+			{
+				qWarning() << "Tonnetz compile error:" << err;
+				return std::vector<std::vector<int>>{};
+			}
+
+			MidiFxChain chain;
+			std::vector<std::vector<int>> chords;
+			const uintptr_t clipId = 0x7777;
+			const f_cnt_t fpt = 500;
+			for (int b = 0; b < bars; ++b)
+			{
+				for (tick_t t = 0; t < DefaultTicksPerBar; ++t)
+				{
+					chain.pushClipCodeTickSpan(&snap, t, DefaultTicksPerBar, 0, fpt, clipId);
+					MidiFxEvent out[64];
+					const size_t n = chain.processBlock(fpt, 120.0, 48000.0, out, 64, b);
+					std::vector<int> atTick;
+					for (size_t i = 0; i < n; ++i)
+					{
+						if (out[i].type == MidiFxEvent::Type::NoteOn) { atTick.push_back(out[i].key); }
+					}
+					if (!atTick.empty())
+					{
+						std::sort(atTick.begin(), atTick.end());
+						chords.push_back(atTick);
+					}
+				}
+			}
+			return chords;
+		};
+
+		// 1. Classic Fm -> L (Db) -> R (Bbm) -> P (Bb): parsimonious smooth voice-leading (<= 2 st per step!)
+		const auto walk1 = evalBar(QStringLiteral("tz(Fm: . L R P)"), 3, 1);
+		QCOMPARE(static_cast<int>(walk1.size()), 4);
+		for (const auto& c : walk1) { QCOMPARE(static_cast<int>(c.size()), 3); }
+		// Fm = {F3(53), Ab3(56), C4(60)}
+		QCOMPARE(walk1[0], (std::vector<int>{53, 56, 60}));
+		// L -> Db = {F3(53), Ab3(56), Db4(61)} (1 semitone move!)
+		QCOMPARE(walk1[1], (std::vector<int>{53, 56, 61}));
+		// R -> Bbm = {F3(53), Bb3(58), Db4(61)} (2 semitone move!)
+		QCOMPARE(walk1[2], (std::vector<int>{53, 58, 61}));
+		// P -> Bb = {F3(53), Bb3(58), D4(62)} (1 semitone move!)
+		QCOMPARE(walk1[3], (std::vector<int>{53, 58, 62}));
+
+		// 2. Slowed /4 across 4 bars (1 chord per bar!)
+		const auto walkSlow = evalBar(QStringLiteral("tz(Fm: . L R P)/4"), 3, 4);
+		QCOMPARE(static_cast<int>(walkSlow.size()), 4);
+		QCOMPARE(walkSlow[0], walk1[0]);
+		QCOMPARE(walkSlow[3], walk1[3]);
+
+		// 3. @root mode extracts clean bass roots (F, Db, Bb, Bb)
+		const auto roots = evalBar(QStringLiteral("tz(Fm@root: . L R P)"), 1, 1);
+		QCOMPARE(static_cast<int>(roots.size()), 4);
+		QCOMPARE(roots[0][0] % 12, 5);  // F
+		QCOMPARE(roots[1][0] % 12, 1);  // Db
+		QCOMPARE(roots[2][0] % 12, 10); // Bb
+		QCOMPARE(roots[3][0] % 12, 10); // Bb
+
+		// 4. 7th chord mode (Fm7 -> 4 notes per chord)
+		const auto walk7 = evalBar(QStringLiteral("tz(Fm7: . L R P)"), 3, 1);
+		QCOMPARE(static_cast<int>(walk7.size()), 4);
+		for (const auto& c : walk7) { QCOMPARE(static_cast<int>(c.size()), 4); }
+
+		// 5. @arp mode arpeggiates 3 notes per chord step -> 12 single notes across 1 bar
+		const auto arp = evalBar(QStringLiteral("tz(C@arp: . L R P)"), 3, 1);
+		QCOMPARE(static_cast<int>(arp.size()), 12);
+
+		// 6. Compound transforms (PL, N, S, X, H) & algorithmic ? walk
+		const auto compound = evalBar(QStringLiteral("tz(C: . PL N S X H ? ?)"), 3, 1);
+		QCOMPARE(static_cast<int>(compound.size()), 8);
+		// Verify H returned to C major pitch classes {0, 4, 7}
+		std::vector<int> hPcs = { compound[5][0] % 12, compound[5][1] % 12, compound[5][2] % 12 };
+		std::sort(hPcs.begin(), hPcs.end());
+		QCOMPARE(hPcs, (std::vector<int>{0, 4, 7}));
+
+		// 7. Invalid syntax must fail cleanly with an error message
+		MidiFxDeviceConfig badCfg;
+		badCfg.type = MidiFxType::Pattern;
+		badCfg.patternNotes = QStringLiteral("tz(Fm: . Z)");
+		MidiFxChain::CompiledMidiPattern badPat;
+		QString badErr;
+		QVERIFY(!MidiFxChain::compilePatternForClip(badCfg, badPat, &badErr));
+		QVERIFY(badErr.contains(QStringLiteral("Tonnetz")));
+	}
 };
 
 QTEST_MAIN(MidiFxTest)

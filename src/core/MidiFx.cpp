@@ -1420,6 +1420,451 @@ struct MidiFxChain::PatternEngine
 		return static_cast<uint16_t>(std::min<uint32_t>(256u, std::max<uint32_t>(1u, total)));
 	}
 
+	// ------------------------------------------------------------------------
+	// Tonnetz / Neo-Riemannian Text Preprocessor: tz(<start>: <walk>)
+	// ------------------------------------------------------------------------
+	enum class TonnetzMode : uint8_t { Chord = 0, Root = 1, Top = 2, Arp = 3 };
+
+	static QString midiToLiteral(int midi)
+	{
+		static constexpr const char* kNames[12] = {
+			"c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b"
+		};
+		const int m = std::clamp(midi, 0, NumKeys - 1);
+		const int pc = m % 12;
+		const int oct = (m / 12) - 1;
+		return QStringLiteral("%1%2").arg(QLatin1String(kNames[pc])).arg(oct);
+	}
+
+	static bool parseTonnetzHeader(
+		const QString& rawHeader, int& outRootPc, bool& outIsMinor,
+		int& outSeventhSemi, TonnetzMode& outMode, QString* errOut)
+	{
+		QString h = rawHeader.trimmed();
+		if (h.isEmpty())
+		{
+			if (errOut) { *errOut = QStringLiteral("Tonnetz: empty start triad before ':'"); }
+			return false;
+		}
+
+		outMode = TonnetzMode::Chord;
+		const int atPos = h.indexOf(QLatin1Char('@'));
+		if (atPos >= 0)
+		{
+			const QString modeStr = h.mid(atPos + 1).trimmed().toLower();
+			h = h.left(atPos).trimmed();
+			if (modeStr == QLatin1String("root") || modeStr == QLatin1String("bass")) { outMode = TonnetzMode::Root; }
+			else if (modeStr == QLatin1String("top") || modeStr == QLatin1String("melody")) { outMode = TonnetzMode::Top; }
+			else if (modeStr == QLatin1String("arp")) { outMode = TonnetzMode::Arp; }
+			else if (modeStr == QLatin1String("chord") || modeStr == QLatin1String("triad")) { outMode = TonnetzMode::Chord; }
+			else
+			{
+				if (errOut) { *errOut = QStringLiteral("Tonnetz: unknown mode '@%1' (use @root, @top, @arp)").arg(modeStr); }
+				return false;
+			}
+		}
+
+		if (h.isEmpty())
+		{
+			if (errOut) { *errOut = QStringLiteral("Tonnetz: missing start triad"); }
+			return false;
+		}
+
+		int idx = 0;
+		const QChar c0 = h[idx].toLower();
+		int basePc = -1;
+		switch (c0.unicode())
+		{
+			case 'c': basePc = 0; break;
+			case 'd': basePc = 2; break;
+			case 'e': basePc = 4; break;
+			case 'f': basePc = 5; break;
+			case 'g': basePc = 7; break;
+			case 'a': basePc = 9; break;
+			case 'b': basePc = 11; break;
+			default:
+				if (errOut) { *errOut = QStringLiteral("Tonnetz: invalid root '%1'").arg(h); }
+				return false;
+		}
+		++idx;
+
+		int alter = 0;
+		while (idx < h.size())
+		{
+			const QChar ac = h[idx];
+			if (ac == QLatin1Char('#') || ac == QLatin1Char('s') || ac == QLatin1Char('S'))
+			{
+				++alter;
+				++idx;
+			}
+			else if (ac == QLatin1Char('b'))
+			{
+				--alter;
+				++idx;
+			}
+			else
+			{
+				break;
+			}
+		}
+		outRootPc = (((basePc + alter) % 12) + 12) % 12;
+
+		const QString qual = h.mid(idx).trimmed().toLower();
+		outIsMinor = false;
+		outSeventhSemi = 0;
+		if (qual.isEmpty() || qual == QLatin1String("maj"))
+		{
+			outIsMinor = false;
+		}
+		else if (qual == QLatin1String("m") || qual == QLatin1String("min"))
+		{
+			outIsMinor = true;
+		}
+		else if (qual == QLatin1String("m7") || qual == QLatin1String("min7"))
+		{
+			outIsMinor = true;
+			outSeventhSemi = 10;
+		}
+		else if (qual == QLatin1String("maj7"))
+		{
+			outIsMinor = false;
+			outSeventhSemi = 11;
+		}
+		else if (qual == QLatin1String("7"))
+		{
+			outIsMinor = false;
+			outSeventhSemi = 10;
+		}
+		else
+		{
+			if (errOut) { *errOut = QStringLiteral("Tonnetz: unsupported triad quality '%1'").arg(qual); }
+			return false;
+		}
+		return true;
+	}
+
+	static bool applyTonnetzOp(QChar opUpper, int& rootPc, bool& isMinor)
+	{
+		switch (opUpper.unicode())
+		{
+			case 'P': // Parallel: C <-> Cm
+				isMinor = !isMinor;
+				return true;
+			case 'R': // Relative: C <-> Am
+				rootPc = (rootPc + (isMinor ? 3 : 9)) % 12;
+				isMinor = !isMinor;
+				return true;
+			case 'L': // Leading-tone (Leittonwechsel): C <-> Em
+				rootPc = (rootPc + (isMinor ? 8 : 4)) % 12;
+				isMinor = !isMinor;
+				return true;
+			case 'N': // Nebenverwandt (RLP): C <-> Fm
+				rootPc = (rootPc + (isMinor ? 7 : 5)) % 12;
+				isMinor = !isMinor;
+				return true;
+			case 'S': // Slide (LPR): C <-> C#m
+				rootPc = (rootPc + (isMinor ? 11 : 1)) % 12;
+				isMinor = !isMinor;
+				return true;
+			case 'X': // Hexatonic pole (LPL): C <-> Abm
+				rootPc = (rootPc + (isMinor ? 4 : 8)) % 12;
+				isMinor = !isMinor;
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	static int nearestMidiForPc(int targetPc, int refMidi)
+	{
+		int best = refMidi;
+		int bestDist = 999;
+		const int baseOct = std::max(0, (refMidi / 12) - 1);
+		for (int o = baseOct; o <= baseOct + 2; ++o)
+		{
+			const int cand = o * 12 + targetPc;
+			if (cand < 12 || cand > 115) { continue; }
+			const int d = std::abs(cand - refMidi);
+			if (d < bestDist)
+			{
+				bestDist = d;
+				best = cand;
+			}
+		}
+		return best;
+	}
+
+	static std::array<int, 3> voiceLeadTriad(
+		int rootPc, bool isMinor, const std::array<int, 3>& prev, int homeCenter)
+	{
+		const std::array<int, 3> pcs = {
+			rootPc,
+			(rootPc + (isMinor ? 3 : 4)) % 12,
+			(rootPc + 7) % 12
+		};
+		static constexpr int kPerms[6][3] = {
+			{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}
+		};
+
+		std::array<int, 3> best = prev;
+		int bestCost = 1000000;
+		for (const auto& perm : kPerms)
+		{
+			std::array<int, 3> cand{};
+			int moveCost = 0;
+			int sumMidi = 0;
+			for (int i = 0; i < 3; ++i)
+			{
+				cand[static_cast<size_t>(i)] = nearestMidiForPc(pcs[static_cast<size_t>(perm[i])], prev[static_cast<size_t>(i)]);
+				moveCost += std::abs(cand[static_cast<size_t>(i)] - prev[static_cast<size_t>(i)]);
+				sumMidi += cand[static_cast<size_t>(i)];
+			}
+			const int centroid = sumMidi / 3;
+			const int drift = std::abs(centroid - homeCenter);
+			const int driftPenalty = (drift > 5) ? (drift - 5) * 3 : 0;
+			const int total = moveCost * 4 + driftPenalty;
+			if (total < bestCost)
+			{
+				bestCost = total;
+				best = cand;
+			}
+		}
+		std::sort(best.begin(), best.end());
+		return best;
+	}
+
+	static QString emitTonnetzStep(
+		int rootPc, bool isMinor, int seventhSemi, TonnetzMode mode,
+		const std::array<int, 3>& voiced, int baseOctave)
+	{
+		if (mode == TonnetzMode::Root)
+		{
+			const int targetRef = std::clamp((baseOctave + 1) * 12 + 4, 24, 96);
+			return midiToLiteral(nearestMidiForPc(rootPc, targetRef));
+		}
+		if (mode == TonnetzMode::Top)
+		{
+			return midiToLiteral(voiced[2]);
+		}
+
+		QStringList notes;
+		notes.append(midiToLiteral(voiced[0]));
+		notes.append(midiToLiteral(voiced[1]));
+		notes.append(midiToLiteral(voiced[2]));
+		if (seventhSemi > 0)
+		{
+			const int eff7 = isMinor ? 10 : (seventhSemi == 10 ? 10 : 11);
+			const int pc7 = (rootPc + eff7) % 12;
+			int m7 = nearestMidiForPc(pc7, voiced[2] + 2);
+			if (m7 <= voiced[0]) { m7 += 12; }
+			notes.append(midiToLiteral(m7));
+		}
+
+		if (mode == TonnetzMode::Arp)
+		{
+			return QStringLiteral("[%1]").arg(notes.join(QLatin1Char(' ')));
+		}
+		return QStringLiteral("(%1)").arg(notes.join(QLatin1Char(',')));
+	}
+
+	static bool expandSingleTonnetz(
+		const QString& body, int baseOctave, QString& outExpanded, QString* errOut)
+	{
+		const int colonPos = body.indexOf(QLatin1Char(':'));
+		if (colonPos < 0)
+		{
+			if (errOut) { *errOut = QStringLiteral("Tonnetz: expected 'tz(<start>: <walk>)'"); }
+			return false;
+		}
+
+		int homeRoot = 0;
+		bool homeMinor = false;
+		int seventhSemi = 0;
+		TonnetzMode mode = TonnetzMode::Chord;
+		if (!parseTonnetzHeader(body.left(colonPos), homeRoot, homeMinor, seventhSemi, mode, errOut))
+		{
+			return false;
+		}
+
+		const QString walk = body.mid(colonPos + 1);
+		int curRoot = homeRoot;
+		bool curMinor = homeMinor;
+		const int rootMidi = std::clamp((baseOctave + 1) * 12 + homeRoot, 24, 96);
+		std::array<int, 3> voiced = {
+			rootMidi,
+			rootMidi + (homeMinor ? 3 : 4),
+			rootMidi + 7
+		};
+		const int homeCenter = (voiced[0] + voiced[1] + voiced[2]) / 3;
+
+		QString out;
+		out.reserve(walk.size() * 4 + 8);
+		out.append(QLatin1Char('['));
+
+		int stepIdx = 0;
+		int lastRandOp = -1;
+		int i = 0;
+		const int n = walk.size();
+		while (i < n)
+		{
+			const QChar ch = walk[i];
+			if (ch.isSpace() || ch == QLatin1Char('[') || ch == QLatin1Char(']')
+				|| ch == QLatin1Char('<') || ch == QLatin1Char('>') || ch == QLatin1Char('|')
+				|| ch == QLatin1Char('~') || ch == QLatin1Char('_') || ch == QLatin1Char(','))
+			{
+				out.append(ch);
+				++i;
+				continue;
+			}
+
+			// Preserve postfix modifiers (*N, /N, @W, (k,n)) directly after a token or group
+			if (ch == QLatin1Char('*') || ch == QLatin1Char('/') || ch == QLatin1Char('@'))
+			{
+				out.append(ch);
+				++i;
+				while (i < n && (walk[i].isDigit() || walk[i] == QLatin1Char('.')))
+				{
+					out.append(walk[i]);
+					++i;
+				}
+				continue;
+			}
+			if (ch == QLatin1Char('('))
+			{
+				int closeP = walk.indexOf(QLatin1Char(')'), i);
+				if (closeP < 0)
+				{
+					if (errOut) { *errOut = QStringLiteral("Tonnetz: unclosed '(' inside walk"); }
+					return false;
+				}
+				out.append(walk.mid(i, closeP - i + 1));
+				i = closeP + 1;
+				continue;
+			}
+
+			// Read transform token
+			const int start = i;
+			while (i < n && !walk[i].isSpace()
+				&& walk[i] != QLatin1Char('[') && walk[i] != QLatin1Char(']')
+				&& walk[i] != QLatin1Char('<') && walk[i] != QLatin1Char('>')
+				&& walk[i] != QLatin1Char('|') && walk[i] != QLatin1Char(',')
+				&& walk[i] != QLatin1Char('*') && walk[i] != QLatin1Char('/')
+				&& walk[i] != QLatin1Char('@') && walk[i] != QLatin1Char('(')
+				&& walk[i] != QLatin1Char('~') && walk[i] != QLatin1Char('_'))
+			{
+				++i;
+			}
+			const QString tok = walk.mid(start, i - start);
+			const QString up = tok.toUpper();
+
+			if (up == QLatin1String(".") || up == QLatin1String("0"))
+			{
+				// Stay on current triad
+			}
+			else if (up == QLatin1String("H"))
+			{
+				curRoot = homeRoot;
+				curMinor = homeMinor;
+				voiced = voiceLeadTriad(curRoot, curMinor, voiced, homeCenter);
+				lastRandOp = -1;
+			}
+			else if (up == QLatin1String("?"))
+			{
+				static constexpr QChar kRandOps[3] = { QLatin1Char('P'), QLatin1Char('L'), QLatin1Char('R') };
+				uint32_t h = static_cast<uint32_t>(stepIdx * 2654435761u)
+					^ static_cast<uint32_t>((homeRoot + 1) * 2246822519u)
+					^ static_cast<uint32_t>((curRoot + 3) * 3266489917u)
+					^ (curMinor ? 0x9E3779B9u : 0x85EBCA6Bu);
+				h ^= h >> 13;
+				h *= 0x5bd1e995u;
+				h ^= h >> 15;
+				int pick = static_cast<int>(h % 3u);
+				if (pick == lastRandOp) { pick = (pick + 1) % 3; }
+				lastRandOp = pick;
+				applyTonnetzOp(kRandOps[pick], curRoot, curMinor);
+				voiced = voiceLeadTriad(curRoot, curMinor, voiced, homeCenter);
+			}
+			else
+			{
+				for (const QChar op : up)
+				{
+					if (!applyTonnetzOp(op, curRoot, curMinor))
+					{
+						if (errOut) { *errOut = QStringLiteral("Tonnetz: unknown transform '%1'").arg(tok); }
+						return false;
+					}
+				}
+				voiced = voiceLeadTriad(curRoot, curMinor, voiced, homeCenter);
+				lastRandOp = -1;
+			}
+
+			out.append(emitTonnetzStep(curRoot, curMinor, seventhSemi, mode, voiced, baseOctave));
+			++stepIdx;
+		}
+
+		if (stepIdx == 0)
+		{
+			if (errOut) { *errOut = QStringLiteral("Tonnetz: empty walk after ':'"); }
+			return false;
+		}
+		out.append(QLatin1Char(']'));
+		outExpanded = out;
+		return true;
+	}
+
+	static bool expandTonnetzExpressions(
+		const QString& input, int baseOctave, QString& output, QString* errOut)
+	{
+		if (!input.contains(QLatin1String("tz("), Qt::CaseInsensitive))
+		{
+			output = input;
+			return true;
+		}
+
+		QString result;
+		result.reserve(input.size() * 2);
+		int pos = 0;
+		const int n = input.size();
+		while (pos < n)
+		{
+			const bool atWordBoundary = (pos == 0) || (!input[pos - 1].isLetterOrNumber() && input[pos - 1] != QLatin1Char('_'));
+			if (atWordBoundary && pos + 3 <= n
+				&& input[pos].toLower() == QLatin1Char('t')
+				&& input[pos + 1].toLower() == QLatin1Char('z')
+				&& input[pos + 2] == QLatin1Char('('))
+			{
+				int depth = 1;
+				int j = pos + 3;
+				while (j < n && depth > 0)
+				{
+					if (input[j] == QLatin1Char('(')) { ++depth; }
+					else if (input[j] == QLatin1Char(')')) { --depth; }
+					++j;
+				}
+				if (depth != 0)
+				{
+					if (errOut) { *errOut = QStringLiteral("Tonnetz: unclosed 'tz('"); }
+					return false;
+				}
+				const QString body = input.mid(pos + 3, j - (pos + 3) - 1);
+				QString expanded;
+				if (!expandSingleTonnetz(body, baseOctave, expanded, errOut))
+				{
+					return false;
+				}
+				result.append(expanded);
+				pos = j;
+			}
+			else
+			{
+				result.append(input[pos]);
+				++pos;
+			}
+		}
+		output = result;
+		return true;
+	}
+
 	template <size_t MaxNodes>
 	static bool compileTree(
 		const QString& text, bool scalarOnly, CompiledPatternTree<MaxNodes>& outTree, QString* errOut,
@@ -1473,7 +1918,13 @@ struct MidiFxChain::PatternEngine
 	{
 		outPat = CompiledMidiPattern{};
 		QString err;
-		if (!compileTree(cfg.patternNotes, false, outPat.notes, &err, customMnemonics))
+		QString expandedNotes;
+		if (!expandTonnetzExpressions(cfg.patternNotes, cfg.patternBaseOctave, expandedNotes, &err))
+		{
+			if (errOut) { *errOut = tr("Notes: %1").arg(err); }
+			return false;
+		}
+		if (!compileTree(expandedNotes, false, outPat.notes, &err, customMnemonics))
 		{
 			if (errOut) { *errOut = tr("Notes: %1").arg(err); }
 			return false;

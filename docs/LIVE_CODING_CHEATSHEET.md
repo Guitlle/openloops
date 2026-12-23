@@ -70,8 +70,33 @@ Because `|` stacks independent voices with their own rhythms and scale degrees, 
 
 ---
 
+## Tonnetz / Neo-Riemannian Harmony (`tz(...)`) {#tonnetz}
+
+Walk Euler's Tonnetz harmonic lattice directly inside any `</>` pattern with automatic parsimonious voice-leading (each move slides only 1–2 notes by a semitone or whole step):
+
+```text
+tz(Fm: . L R P)/4
+```
+
+| Token | Move | Example (from `C`) |
+| :--- | :--- | :--- |
+| `.` or `0` | Hold current triad | `C` |
+| `H` | Jump back Home | Start triad |
+| `P` | **Parallel** (Major ↔ Minor) | `C → Cm` |
+| `R` | **Relative** (Major ↔ Rel. Minor) | `C → Am` |
+| `L` | **Leading-tone** (dreamy 1-semitone shift) | `C → Em` |
+| `PL`, `LP`, `PR`, `RL` | Chain any ops in one step (chromatic mediants) | `C → Ab`, `C → Eb` |
+| `N` / `S` / `X` | Nebenverwandt (`C→Fm`), Slide (`C→C#m`), Hexatonic (`C→Abm`) | Cinematic shifts |
+| `?` | Algorithmic step (deterministic smooth `P/L/R` walk) | Wandering harmony |
+
+- **7th chords:** Add `7`, `m7`, or `maj7` to the start triad (`tz(Fm7: . L R P)/4`).
+- **Voice extraction modes:** `@root` for Bass (`tz(Fm@root: . L R P)/4`), `@top` for top-note melody, `@arp` to arpeggiate each triad (`tz(Fm@arp: . L R P)`).
+
+---
+
 ## Parameter Lanes & Baking to Piano Roll {#baking}
 
 - **Vel / Oct / Dur lanes:** Pair your note pattern with space-separated velocity (`110 70 95 60`), octave (`0 0 1 0`), or duration patterns for human groove and accents.
 - **Bake to Notes:** Click **Bake** anytime to convert a live-coded `</>` pattern into editable MIDI notes in the Piano Roll.
 - **Python Script Track:** Place Python trigger clips on a **Script Track** in the Song Editor to live-swap `</>` patterns, mute tracks, or automate macros at exact bars.
+
