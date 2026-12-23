@@ -532,8 +532,8 @@ bool DrumRackInstrument::loadBankLibrary(int bankIndex, int libraryId)
 	static constexpr const char* kLibraries[14][kPadsPerBank] = {
 		// 0: Electronic (Core)
 		{
-			"drums/kick01.ogg", "drums/rim01.ogg", "drums/snare04.ogg", "drums/clap01.ogg",
-			"drums/snare01.ogg", "drums/tom_low01.ogg", "drums/hihat_closed01.ogg", "drums/tom_mid01.ogg",
+			"drums/kick_hard01.ogg", "drums/rim01.ogg", "drums/snare_hiphop01.ogg", "drums/clap01.ogg",
+			"drums/snare_short01.ogg", "drums/tom_low01.ogg", "drums/hihat_closed01.ogg", "drums/tom_mid01.ogg",
 			"drums/hihat_foot_pedal01.ogg", "drums/tom_hi01.ogg", "drums/hihat_opened01.ogg", "drums/clav01.ogg",
 			"drums/crash01.ogg", "drums/shaker01.ogg", "drums/ride01.ogg", "drums/zap01.ogg"
 		},
