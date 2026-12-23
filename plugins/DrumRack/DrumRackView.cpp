@@ -534,7 +534,8 @@ DrumRackView::DrumRackView(Instrument* instrument, QWidget* parent)
 	m_kitCombo->addItem(tr("Electronic"));
 	m_kitCombo->addItem(tr("Acoustic"));
 	m_kitCombo->addItem(tr("Hip-Hop / Lo-Fi"));
-	m_kitCombo->setFixedWidth(116);
+	m_kitCombo->addItem(tr("Jungle / DnB"));
+	m_kitCombo->setFixedWidth(120);
 	m_kitCombo->setToolTip(tr("Switch Bank A core kit without altering Banks B-H"));
 	connect(m_kitCombo, qOverload<int>(&QComboBox::activated), this, &DrumRackView::onKitSelected);
 	headerLayout->addWidget(m_kitCombo);
@@ -1071,7 +1072,7 @@ void DrumRackView::onLoadBankLibraryClicked()
 	const QStringList names = DrumRackInstrument::bankLibraryNames();
 	for (int i = 0; i < names.size(); ++i)
 	{
-		if (i == 3 || i == 6 || i == 13)
+		if (i == 3 || i == 6 || i == 13 || i == 14)
 		{
 			menu.addSeparator();
 		}

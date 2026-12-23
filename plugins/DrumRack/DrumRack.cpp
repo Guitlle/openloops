@@ -396,6 +396,7 @@ QStringList DrumRackInstrument::bankLibraryNames()
 		tr("CR-8000"),
 		tr("R&B"),
 		tr("Electro"),
+		tr("Jungle / DnB (Core)"),
 		tr("Clear Bank")
 	};
 }
@@ -517,8 +518,8 @@ bool DrumRackInstrument::loadBankLibrary(int bankIndex, int libraryId)
 
 	const int basePad = bankIndex * kPadsPerBank;
 
-	// Library ID 13 = Clear Bank
-	if (libraryId == 13)
+	// Library ID 14 = Clear Bank
+	if (libraryId == 14)
 	{
 		for (int i = 0; i < kPadsPerBank; ++i)
 		{
@@ -528,7 +529,7 @@ bool DrumRackInstrument::loadBankLibrary(int bankIndex, int libraryId)
 		return true;
 	}
 
-	static constexpr const char* kLibraries[13][kPadsPerBank] = {
+	static constexpr const char* kLibraries[14][kPadsPerBank] = {
 		// 0: Electronic (Core)
 		{
 			"drums/kick01.ogg", "drums/rim01.ogg", "drums/snare04.ogg", "drums/clap01.ogg",
@@ -658,37 +659,97 @@ bool DrumRackInstrument::loadBankLibrary(int bankIndex, int libraryId)
 			"drumsynth/electro/H_open.ds", "drumsynth/electro/Syntom_2.ds",
 			"drumsynth/electro/Hi-q.ds", "drumsynth/electro/Hi-q_2.ds",
 			nullptr, nullptr
+		},
+		// 13: Jungle / DnB (Core) — tight pitched breakbeat palette with dedicated quiet ghost snare
+		{
+			"drums/bassdrum_acoustic01.ogg", "drums/sidestick01.ogg", "drums/snare_acoustic01.ogg", "drums/clap02.ogg",
+			"drums/snare_acoustic01.ogg", "drums/tom05.ogg", "drums/hihat_closed02.ogg", "drums/tom02.ogg",
+			"drums/hihat_foot_pedal01.ogg", "drums/tom03.ogg", "drums/hihat_opened02.ogg", "drums/wood01.ogg",
+			"drums/crash02.ogg", "drums/shaker02.ogg", "drums/ride01.ogg", "drums/zap01.ogg"
 		}
 	};
 
-	const int clampedLib = std::clamp(libraryId, 0, 12);
+	const int clampedLib = std::clamp(libraryId, 0, 13);
 	int loadedCount = 0;
 
 	for (int i = 0; i < kPadsPerBank; ++i)
 	{
+		const int padIdx = basePad + i;
+		auto& pad = m_pads[static_cast<size_t>(padIdx)];
+		pad.volume->setValue(0.0f);
+		pad.pan->setValue(0.0f);
+		pad.pitch->setValue(0.0f);
+		pad.attack->setValue(0.0f);
+		pad.decay->setValue(5000.0f);
+		pad.filter->setValue(0.0f);
+
 		const char* rel = kLibraries[clampedLib][i];
 		if (!rel)
 		{
-			clearPad(basePad + i);
+			clearPad(padIdx);
 			continue;
 		}
 		const QString resolved = resolveFactorySample(QLatin1String(rel));
-		if (!resolved.isEmpty() && loadSampleToPad(basePad + i, resolved))
+		if (!resolved.isEmpty() && loadSampleToPad(padIdx, resolved))
 		{
 			++loadedCount;
 		}
 		else
 		{
-			clearPad(basePad + i);
+			clearPad(padIdx);
 		}
 	}
 
-	if (bankIndex == 0 && clampedLib <= 2)
+	const bool isCoreKit = (clampedLib <= 2 || clampedLib == 13);
+	if (bankIndex == 0 && isCoreKit)
 	{
 		// Ensure hi-hat choke group is active on standard GM hat pads in Bank A
 		m_pads[6].chokeGroup->setValue(1);
 		m_pads[8].chokeGroup->setValue(1);
 		m_pads[10].chokeGroup->setValue(1);
+
+		if (clampedLib == 13)
+		{
+			// Jungle / DnB breakbeat mix: punchy pitched kick & snare, quiet tight ghost snare (sd2),
+			// and crisp tucked-in hats / ride / shaker that glue at 165-178 BPM without mud or wash.
+			struct PadMix { float volDb; float pan; float pitchSt; float decayMs; float filter; };
+			static constexpr PadMix kDnbMix[kPadsPerBank] = {
+				{  2.5f,  0.00f,  4.0f,  180.0f,  0.00f }, // 0  bd  (tight pitched break kick)
+				{ -4.0f, -0.18f,  3.0f,  140.0f,  0.10f }, // 1  rs  (crisp rim accent)
+				{  2.0f,  0.00f,  4.5f,  240.0f,  0.08f }, // 2  sd  (snappy 90s jungle crack)
+				{ -3.0f,  0.00f,  2.0f,  200.0f,  0.10f }, // 3  cp  (tight clap)
+				{ -8.5f,  0.10f,  6.5f,  110.0f,  0.18f }, // 4  sd2 (quiet pitched-up ghost snare!)
+				{ -2.0f, -0.30f,  3.0f,  280.0f,  0.00f }, // 5  lt
+				{ -7.0f,  0.15f,  4.0f,   85.0f,  0.22f }, // 6  hh  (crisp tight closed hat)
+				{ -2.5f,  0.05f,  3.0f,  240.0f,  0.00f }, // 7  mt
+				{ -8.0f,  0.12f,  3.0f,   95.0f,  0.20f }, // 8  ph
+				{ -2.5f,  0.30f,  3.0f,  220.0f,  0.00f }, // 9  ht
+				{ -6.5f,  0.20f,  3.5f,  260.0f,  0.22f }, // 10 oh  (controlled open hat)
+				{ -6.0f, -0.22f,  2.0f,  120.0f,  0.12f }, // 11 cl
+				{ -7.5f, -0.25f,  2.0f, 1400.0f,  0.18f }, // 12 cr
+				{ -9.5f, -0.20f,  3.0f,  100.0f,  0.25f }, // 13 sh  (silky background shaker)
+				{ -9.0f,  0.28f,  4.0f,  320.0f,  0.28f }, // 14 rd  (tight tucked PS1 jungle ride)
+				{ -6.0f,  0.00f,  0.0f,  350.0f,  0.00f }  // 15 fx
+			};
+			for (int i = 0; i < kPadsPerBank; ++i)
+			{
+				auto& pad = m_pads[static_cast<size_t>(i)];
+				pad.volume->setValue(kDnbMix[i].volDb);
+				pad.pan->setValue(kDnbMix[i].pan);
+				pad.pitch->setValue(kDnbMix[i].pitchSt);
+				pad.decay->setValue(kDnbMix[i].decayMs);
+				pad.filter->setValue(kDnbMix[i].filter);
+			}
+			m_pads[4].label = QStringLiteral("Ghost SD");
+		}
+		else
+		{
+			// Gentle balance for Electronic / Acoustic / Hip-Hop core kits so ghosts & cymbals sit well
+			m_pads[4].volume->setValue(-4.5f);  // sd2 ghost snare
+			m_pads[12].volume->setValue(-5.0f); // cr crash
+			m_pads[13].volume->setValue(-5.5f); // sh shaker
+			m_pads[14].volume->setValue(-5.5f); // rd ride
+		}
 	}
 
 	emit kitChanged();
@@ -914,6 +975,10 @@ bool DrumRackInstrument::sliceFactoryBreakIntoBank(int bankIndex, int breakPrese
 
 bool DrumRackInstrument::loadStarterKit(int kitIndex)
 {
+	if (kitIndex == 3)
+	{
+		return loadBankLibrary(0, 13);
+	}
 	return loadBankLibrary(0, std::clamp(kitIndex, 0, 2));
 }
 

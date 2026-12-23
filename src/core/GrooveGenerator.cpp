@@ -770,7 +770,6 @@ int GrooveGenerator::starterKitIndexForStyle(GrooveStyle style)
 		case GrooveStyle::House:
 		case GrooveStyle::Trap:
 		case GrooveStyle::Breakbeat:
-		case GrooveStyle::DrumNBass:
 			return 0; // Electronic
 		case GrooveStyle::Rock:
 		case GrooveStyle::Blues:
@@ -778,6 +777,8 @@ int GrooveGenerator::starterKitIndexForStyle(GrooveStyle style)
 			return 1; // Acoustic
 		case GrooveStyle::HipHop:
 			return 2; // Hip-Hop / Lo-Fi
+		case GrooveStyle::DrumNBass:
+			return 3; // Jungle / DnB (pitched breakbeat mix)
 	}
 	return 0;
 }
@@ -841,7 +842,10 @@ GrooveCodePattern GrooveGenerator::generateCodePattern(const GrooveParams& param
 	{
 		const float c = std::clamp(params.complexity, 0.0f, 1.0f);
 		const uint32_t seedIdx = (params.seed == 0 ? 0u : (params.seed - 1u)) % 3u;
-		out.vel = QStringLiteral("%1 %2 %3 %4").arg(hiVel).arg(ghostVel).arg(midVel).arg(ghostVel);
+		// Accent anchors: Beat 1 (bd), Beat 2 (sd), Beat 3.5 (2-step bd), Beat 4 (sd);
+		// soft ghost velocity on steps 7, 9, and 15 where sd2 ghost snares sit.
+		out.vel = QStringLiteral("[%1 %2] [%1 %2 %2 %3] [%2 %3 %1 %2] [%1 %2 %2 %3]")
+			.arg(hiVel).arg(midVel).arg(ghostVel);
 
 		QStringList layers;
 		const bool isIntro = (params.section == GrooveSection::Intro);
@@ -980,26 +984,26 @@ GrooveCodePattern GrooveGenerator::generateCodePattern(const GrooveParams& param
 			}
 		}
 
-		// 4. PS1 Percussion / Tambourine / Sweep layer (uses Bank B tmbs/shk1 & Bank D swp!)
+		// 4. Percussion / Shaker / Rim layer (uses balanced Bank A sh/rs + Bank D swp for transitions)
 		if (params.enablePerc)
 		{
 			if (isTransition)
 			{
-				layers.append(QStringLiteral("<swp ~> ~ ~ [~ tmbs tmbs tmbs]"));
+				layers.append(QStringLiteral("<swp ~> ~ ~ [~ sh sh sh]"));
 			}
 			else if (c >= 0.35f)
 			{
 				if (seedIdx == 1)
 				{
-					layers.append(QStringLiteral("shk1*2 [shk1 ~ rs shk1] shk1*2 <[shk1*2] [tmbs*4]>"));
+					layers.append(QStringLiteral("sh*2 [sh ~ rs sh] sh*2 <[sh*2] [sh*4]>"));
 				}
 				else if (isChorus || c >= 0.65f)
 				{
-					layers.append(QStringLiteral("tmbs*2 tmbs*2 tmbs*2 <[tmbs*2] [tmbs*4]>"));
+					layers.append(QStringLiteral("sh*2 sh*2 sh*2 <[sh*2] [sh*4]>"));
 				}
 				else
 				{
-					layers.append(QStringLiteral("~ [~ rs] ~ <~ [~ tmbs]>"));
+					layers.append(QStringLiteral("~ [~ rs] ~ <~ [~ sh]>"));
 				}
 			}
 		}

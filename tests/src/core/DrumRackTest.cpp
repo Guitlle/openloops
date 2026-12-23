@@ -363,15 +363,21 @@ private slots:
 		QVERIFY(loadedOk);
 		QVERIFY2(triggerE(100) > 0.005, "Bank E Pad 1 should play TR-808 Kick after loadBankLibrary");
 
-		// Clear Bank E (libraryId 13)
+		// Clear Bank E (libraryId 14)
 		bool clearedOk = false;
 		QVERIFY(QMetaObject::invokeMethod(instE, "loadBankLibrary", Qt::DirectConnection,
-			Q_RETURN_ARG(bool, clearedOk), Q_ARG(int, 4), Q_ARG(int, 13)));
+			Q_RETURN_ARG(bool, clearedOk), Q_ARG(int, 4), Q_ARG(int, 14)));
 		QVERIFY(clearedOk);
 		// Drain any prior tail
 		std::vector<SampleFrame> drainBuf(static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()));
 		for (int b = 0; b < 80; ++b) { instE->play(drainBuf.data()); }
 		QVERIFY2(triggerE(100) < 1e-6, "Bank E Pad 1 should be silent after Clear Bank");
+
+		// Load Jungle / DnB starter kit (kitIndex 3 -> libraryId 13) into Bank A
+		bool dnbOk = false;
+		QVERIFY(QMetaObject::invokeMethod(instE, "loadStarterKit", Qt::DirectConnection,
+			Q_RETURN_ARG(bool, dnbOk), Q_ARG(int, 3)));
+		QVERIFY(dnbOk);
 
 		song->clearProject();
 	}
