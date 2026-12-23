@@ -386,6 +386,14 @@ void CommandPalette::rebuildDefaultItems()
 			[mw]() { mw->showGrooveDesigner(); }
 		});
 		items.push_back({
+			QStringLiteral("tool.tonnetz"),
+			tr("Tonnetz Explorer (Live Ambient & </>)"),
+			tr("Interactive Euler Tonnetz lattice for live legato ambient play, auto-walk & tz(...) loops"),
+			QStringLiteral("TOOL"),
+			QStringLiteral("Ctrl+Shift+T"),
+			[mw]() { mw->showTonnetzExplorer(); }
+		});
+		items.push_back({
 			QStringLiteral("tool.audiorec"),
 			tr("Open Audio Recorder & Clip Editor"),
 			tr("Live WAV recording, Count-In, On-Input trigger, WSOLA & Transient slicing"),

@@ -100,6 +100,7 @@ SET(LMMS_SRCS
 	gui/modals/ExportProjectDialog.cpp
 	gui/modals/FileDialog.cpp
 	gui/modals/GrooveDesignerDialog.cpp
+	gui/modals/TonnetzDialog.cpp
 	gui/modals/RenameDialog.cpp
 	gui/modals/SetupDialog.cpp
 	gui/modals/VersionedSaveDialog.cpp

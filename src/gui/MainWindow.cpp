@@ -43,6 +43,7 @@
 #include "CommandPalette.h"
 #include "ContentManagerDialog.h"
 #include "GrooveDesignerDialog.h"
+#include "TonnetzDialog.h"
 #include "AutomationEditor.h"
 #include "ControllerRackView.h"
 #include "DeprecationHelper.h"
@@ -431,6 +432,8 @@ void MainWindow::finalize()
 	audioToolsAct->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_R));
 	auto* grooveAct = m_toolsMenu->addAction(tr("Rhythm & Groove Designer..."), this, &MainWindow::showGrooveDesigner);
 	grooveAct->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_G));
+	auto* tonnetzAct = m_toolsMenu->addAction(tr("Tonnetz Explorer (Live Ambient && </>)..."), this, &MainWindow::showTonnetzExplorer);
+	tonnetzAct->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_T));
 	auto* contentAct = m_toolsMenu->addAction(tr("Content & Plugin Manager..."), this, &MainWindow::showContentManager);
 	contentAct->setShortcut(keySequence(Qt::CTRL, Qt::SHIFT, Qt::Key_P));
 	menuBar()->addMenu(m_toolsMenu);
@@ -548,6 +551,7 @@ void MainWindow::finalize()
 	toolsQuickBtn->setFixedHeight(26);
 	auto* toolsQuickMenu = new QMenu(toolsQuickBtn);
 	toolsQuickMenu->addAction(tr("Rhythm & Groove Designer...\tCtrl+Shift+G"), this, &MainWindow::showGrooveDesigner);
+	toolsQuickMenu->addAction(tr("Tonnetz Explorer (Live Ambient)...\tCtrl+Shift+T"), this, &MainWindow::showTonnetzExplorer);
 	toolsQuickMenu->addAction(tr("Live Audio Recorder & Clips...\tCtrl+Shift+R"), this, [this]() { showAudioTools(nullptr); });
 	toolsQuickMenu->addAction(tr("Content & Plugin Manager...\tCtrl+Shift+P"), this, &MainWindow::showContentManager);
 	toolsQuickMenu->addAction(tr("Project Scripts & Macros\tCtrl+8"), this, &MainWindow::toggleScriptsPanel);
@@ -1282,6 +1286,19 @@ void MainWindow::showGrooveDesigner()
 	m_grooveDesignerDialog->show();
 	m_grooveDesignerDialog->raise();
 	m_grooveDesignerDialog->activateWindow();
+}
+
+void MainWindow::showTonnetzExplorer()
+{
+	if (!m_tonnetzDialog)
+	{
+		m_tonnetzDialog = new TonnetzDialog(this);
+		m_tonnetzDialog->setAttribute(Qt::WA_DeleteOnClose, false);
+	}
+	m_tonnetzDialog->refreshTargets();
+	m_tonnetzDialog->show();
+	m_tonnetzDialog->raise();
+	m_tonnetzDialog->activateWindow();
 }
 
 void MainWindow::showAudioTools(SampleClip* clip, SampleTrack* track)

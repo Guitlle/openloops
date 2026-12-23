@@ -39,6 +39,7 @@
 #include "OpenLoopsRpcServer.h"
 #include "PluginFactory.h"
 #include "Song.h"
+#include "TonnetzDialog.h"
 
 using namespace lmms;
 
@@ -1487,6 +1488,34 @@ private slots:
 		badCfg.patternNotes = QStringLiteral("tz(Fm@{0 1: . L)");
 		QVERIFY(!MidiFxChain::compilePatternForClip(badCfg, badPat, &badErr));
 		QVERIFY(badErr.contains(QStringLiteral("Tonnetz")));
+	}
+
+	void testTonnetzDialogGuiAndLatticeGeometry()
+	{
+		// Verify exact Euler Tonnetz P/L/R adjacency on C Major (0, 0, false)
+		const gui::TonnetzTriad cMaj{0, 0, false};
+		QCOMPARE(gui::TonnetzLatticeWidget::chordLabel(cMaj), QStringLiteral("C"));
+		const auto adj = gui::TonnetzLatticeWidget::adjacentTriads(cMaj);
+		QCOMPARE(gui::TonnetzLatticeWidget::chordLabel(adj[0]), QStringLiteral("Cm")); // P
+		QCOMPARE(gui::TonnetzLatticeWidget::chordLabel(adj[1]), QStringLiteral("Em")); // L
+		QCOMPARE(gui::TonnetzLatticeWidget::chordLabel(adj[2]), QStringLiteral("Am")); // R
+		QCOMPARE(gui::TonnetzLatticeWidget::shortestOpBetween(cMaj, adj[0]), QStringLiteral("P"));
+		QCOMPARE(gui::TonnetzLatticeWidget::shortestOpBetween(cMaj, adj[1]), QStringLiteral("L"));
+		QCOMPARE(gui::TonnetzLatticeWidget::shortestOpBetween(cMaj, adj[2]), QStringLiteral("R"));
+
+		// Verify TonnetzDialog instantiates, renders cleanly, and generates valid tz(...) pattern
+		gui::TonnetzDialog dlg;
+		dlg.resize(760, 560);
+		dlg.show();
+		QCoreApplication::processEvents();
+		QVERIFY(dlg.currentPatternString().startsWith(QStringLiteral("tz(")));
+
+		const QByteArray dumpPath = qgetenv("OPENLOOPS_DUMP_TONNETZ_PNG");
+		if (!dumpPath.isEmpty())
+		{
+			dlg.grab().save(QString::fromUtf8(dumpPath));
+		}
+		dlg.hide();
 	}
 };
 

@@ -56,6 +56,7 @@ namespace gui
 class AudioToolsDialog;
 class CommandPalette;
 class GrooveDesignerDialog;
+class TonnetzDialog;
 class PluginView;
 class SessionTelemetryWidget;
 class StudioDockWorkspace;
@@ -194,6 +195,7 @@ public slots:
 	void saveProjectAsDefaultTemplate();
 	void showSettingsDialog();
 	void showGrooveDesigner();
+	void showTonnetzExplorer();
 	void showAudioTools(lmms::SampleClip* clip = nullptr, lmms::SampleTrack* track = nullptr);
 	void showAudioToolsForLoopLayer(lmms::LoopDeckEngine* engine, uint32_t loopId, uint32_t layerId);
 	void showContentManager();
@@ -309,6 +311,7 @@ private:
 
 	ToolButton * m_metronomeToggle;
 	QPointer<GrooveDesignerDialog> m_grooveDesignerDialog;
+	QPointer<TonnetzDialog> m_tonnetzDialog;
 	QPointer<AudioToolsDialog> m_audioToolsDialog;
 	QPointer<CommandPalette> m_commandPalette;
 	SessionTelemetryWidget* m_telemetryWidget = nullptr;
