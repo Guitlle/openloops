@@ -1458,12 +1458,33 @@ private slots:
 		std::sort(hPcs.begin(), hPcs.end());
 		QCOMPARE(hPcs, (std::vector<int>{0, 4, 7}));
 
+		// 6b. Custom @{...} chord-tone arpeggio templates (Alberti, syncopation, dyads, octave wrap)
+		const auto alberti = evalBar(QStringLiteral("tz(C@{0 2 1 2}: .)"), 3, 1);
+		QCOMPARE(static_cast<int>(alberti.size()), 4);
+		QCOMPARE(alberti[0][0], 48); // C3 (0)
+		QCOMPARE(alberti[1][0], 55); // G3 (2)
+		QCOMPARE(alberti[2][0], 52); // E3 (1)
+		QCOMPARE(alberti[3][0], 55); // G3 (2)
+
+		const auto customSync = evalBar(QStringLiteral("tz(Fm7@{0 ~ 2 [1 3]}: . L)/2"), 3, 2);
+		QCOMPARE(static_cast<int>(customSync.size()), 8); // 4 notes per bar * 2 bars
+
+		const auto dyadOct = evalBar(QStringLiteral("tz(C@{(0,2) 3 -1}: .)"), 3, 1);
+		QCOMPARE(static_cast<int>(dyadOct.size()), 3);
+		QCOMPARE(dyadOct[0], (std::vector<int>{48, 55})); // (C3, G3)
+		QCOMPARE(dyadOct[1][0], 60); // C4 (index 3 wraps +1 oct)
+		QCOMPARE(dyadOct[2][0], 43); // G2 (index -1 wraps -1 oct)
+
 		// 7. Invalid syntax must fail cleanly with an error message
 		MidiFxDeviceConfig badCfg;
 		badCfg.type = MidiFxType::Pattern;
 		badCfg.patternNotes = QStringLiteral("tz(Fm: . Z)");
 		MidiFxChain::CompiledMidiPattern badPat;
 		QString badErr;
+		QVERIFY(!MidiFxChain::compilePatternForClip(badCfg, badPat, &badErr));
+		QVERIFY(badErr.contains(QStringLiteral("Tonnetz")));
+
+		badCfg.patternNotes = QStringLiteral("tz(Fm@{0 1: . L)");
 		QVERIFY(!MidiFxChain::compilePatternForClip(badCfg, badPat, &badErr));
 		QVERIFY(badErr.contains(QStringLiteral("Tonnetz")));
 	}

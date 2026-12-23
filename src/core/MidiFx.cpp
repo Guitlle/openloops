@@ -1423,7 +1423,7 @@ struct MidiFxChain::PatternEngine
 	// ------------------------------------------------------------------------
 	// Tonnetz / Neo-Riemannian Text Preprocessor: tz(<start>: <walk>)
 	// ------------------------------------------------------------------------
-	enum class TonnetzMode : uint8_t { Chord = 0, Root = 1, Top = 2, Arp = 3, ArpDown = 4, ArpUpDown = 5, Arp8 = 6, Mid = 7 };
+	enum class TonnetzMode : uint8_t { Chord = 0, Root = 1, Top = 2, Arp = 3, ArpDown = 4, ArpUpDown = 5, Arp8 = 6, Mid = 7, Custom = 8 };
 
 	static QString midiToLiteral(int midi)
 	{
@@ -1438,9 +1438,10 @@ struct MidiFxChain::PatternEngine
 
 	static bool parseTonnetzHeader(
 		const QString& rawHeader, int& outRootPc, bool& outIsMinor,
-		int& outSeventhSemi, TonnetzMode& outMode, QString* errOut)
+		int& outSeventhSemi, TonnetzMode& outMode, QString& outCustomTemplate, QString* errOut)
 	{
 		QString h = rawHeader.trimmed();
+		outCustomTemplate.clear();
 		if (h.isEmpty())
 		{
 			if (errOut) { *errOut = QStringLiteral("Tonnetz: empty start triad before ':'"); }
@@ -1451,20 +1452,39 @@ struct MidiFxChain::PatternEngine
 		const int atPos = h.indexOf(QLatin1Char('@'));
 		if (atPos >= 0)
 		{
-			const QString modeStr = h.mid(atPos + 1).trimmed().toLower();
+			const QString rawMode = h.mid(atPos + 1).trimmed();
 			h = h.left(atPos).trimmed();
-			if (modeStr == QLatin1String("root") || modeStr == QLatin1String("bass")) { outMode = TonnetzMode::Root; }
-			else if (modeStr == QLatin1String("top") || modeStr == QLatin1String("melody")) { outMode = TonnetzMode::Top; }
-			else if (modeStr == QLatin1String("mid") || modeStr == QLatin1String("middle")) { outMode = TonnetzMode::Mid; }
-			else if (modeStr == QLatin1String("arp") || modeStr == QLatin1String("arpu")) { outMode = TonnetzMode::Arp; }
-			else if (modeStr == QLatin1String("arpd") || modeStr == QLatin1String("down")) { outMode = TonnetzMode::ArpDown; }
-			else if (modeStr == QLatin1String("arpud") || modeStr == QLatin1String("wave")) { outMode = TonnetzMode::ArpUpDown; }
-			else if (modeStr == QLatin1String("arp8") || modeStr == QLatin1String("cascade")) { outMode = TonnetzMode::Arp8; }
-			else if (modeStr == QLatin1String("chord") || modeStr == QLatin1String("triad")) { outMode = TonnetzMode::Chord; }
+			if (rawMode.startsWith(QLatin1Char('{')))
+			{
+				if (!rawMode.endsWith(QLatin1Char('}')))
+				{
+					if (errOut) { *errOut = QStringLiteral("Tonnetz: unclosed '@{...}' template"); }
+					return false;
+				}
+				outCustomTemplate = rawMode.mid(1, rawMode.size() - 2).trimmed();
+				if (outCustomTemplate.isEmpty())
+				{
+					if (errOut) { *errOut = QStringLiteral("Tonnetz: empty '@{...}' template"); }
+					return false;
+				}
+				outMode = TonnetzMode::Custom;
+			}
 			else
 			{
-				if (errOut) { *errOut = QStringLiteral("Tonnetz: unknown mode '@%1' (use @root, @mid, @top, @arp, @arpd, @arpud, @arp8)").arg(modeStr); }
-				return false;
+				const QString modeStr = rawMode.toLower();
+				if (modeStr == QLatin1String("root") || modeStr == QLatin1String("bass")) { outMode = TonnetzMode::Root; }
+				else if (modeStr == QLatin1String("top") || modeStr == QLatin1String("melody")) { outMode = TonnetzMode::Top; }
+				else if (modeStr == QLatin1String("mid") || modeStr == QLatin1String("middle")) { outMode = TonnetzMode::Mid; }
+				else if (modeStr == QLatin1String("arp") || modeStr == QLatin1String("arpu")) { outMode = TonnetzMode::Arp; }
+				else if (modeStr == QLatin1String("arpd") || modeStr == QLatin1String("down")) { outMode = TonnetzMode::ArpDown; }
+				else if (modeStr == QLatin1String("arpud") || modeStr == QLatin1String("wave")) { outMode = TonnetzMode::ArpUpDown; }
+				else if (modeStr == QLatin1String("arp8") || modeStr == QLatin1String("cascade")) { outMode = TonnetzMode::Arp8; }
+				else if (modeStr == QLatin1String("chord") || modeStr == QLatin1String("triad")) { outMode = TonnetzMode::Chord; }
+				else
+				{
+					if (errOut) { *errOut = QStringLiteral("Tonnetz: unknown mode '@%1' (use @root, @mid, @top, @arp, @arpd, @arpud, @arp8, or @{...})").arg(modeStr); }
+					return false;
+				}
 			}
 		}
 
@@ -1637,9 +1657,70 @@ struct MidiFxChain::PatternEngine
 		return best;
 	}
 
+	static int chordToneMidi(const std::vector<int>& mids, int idx)
+	{
+		const int n = static_cast<int>(mids.size());
+		if (n <= 0) { return 60; }
+		int oct = idx / n;
+		int rem = idx % n;
+		if (rem < 0)
+		{
+			rem += n;
+			--oct;
+		}
+		return std::clamp(mids[static_cast<size_t>(rem)] + oct * 12, 12, 115);
+	}
+
+	static QString expandCustomTonnetzTemplate(const QString& tmpl, const std::vector<int>& mids)
+	{
+		QString out;
+		out.reserve(tmpl.size() * 3 + 4);
+		out.append(QLatin1Char('['));
+		int i = 0;
+		const int n = tmpl.size();
+		while (i < n)
+		{
+			const QChar ch = tmpl[i];
+			// Preserve postfix modifiers (*N, /N, @W) verbatim with their numeric argument
+			if (ch == QLatin1Char('*') || ch == QLatin1Char('/') || ch == QLatin1Char('@'))
+			{
+				out.append(ch);
+				++i;
+				while (i < n && (tmpl[i].isDigit() || tmpl[i] == QLatin1Char('.')))
+				{
+					out.append(tmpl[i]);
+					++i;
+				}
+				continue;
+			}
+			// Signed integer chord-tone index (e.g., 0, 1, 2, 3, -1)
+			if (ch.isDigit() || (ch == QLatin1Char('-') && i + 1 < n && tmpl[i + 1].isDigit()))
+			{
+				const int start = i;
+				if (ch == QLatin1Char('-')) { ++i; }
+				while (i < n && tmpl[i].isDigit()) { ++i; }
+				bool ok = false;
+				const int idx = tmpl.mid(start, i - start).toInt(&ok);
+				if (ok)
+				{
+					out.append(midiToLiteral(chordToneMidi(mids, idx)));
+				}
+				else
+				{
+					out.append(tmpl.mid(start, i - start));
+				}
+				continue;
+			}
+			out.append(ch);
+			++i;
+		}
+		out.append(QLatin1Char(']'));
+		return out;
+	}
+
 	static QString emitTonnetzStep(
 		int rootPc, bool isMinor, int seventhSemi, TonnetzMode mode,
-		const std::array<int, 3>& voiced, int baseOctave)
+		const QString& customTemplate, const std::array<int, 3>& voiced, int baseOctave)
 	{
 		if (mode == TonnetzMode::Root)
 		{
@@ -1664,6 +1745,11 @@ struct MidiFxChain::PatternEngine
 			if (m7 <= voiced[0]) { m7 += 12; }
 			mids.push_back(m7);
 			std::sort(mids.begin(), mids.end());
+		}
+
+		if (mode == TonnetzMode::Custom)
+		{
+			return expandCustomTonnetzTemplate(customTemplate, mids);
 		}
 
 		auto toList = [](const std::vector<int>& v) {
@@ -1717,7 +1803,8 @@ struct MidiFxChain::PatternEngine
 		bool homeMinor = false;
 		int seventhSemi = 0;
 		TonnetzMode mode = TonnetzMode::Chord;
-		if (!parseTonnetzHeader(body.left(colonPos), homeRoot, homeMinor, seventhSemi, mode, errOut))
+		QString customTemplate;
+		if (!parseTonnetzHeader(body.left(colonPos), homeRoot, homeMinor, seventhSemi, mode, customTemplate, errOut))
 		{
 			return false;
 		}
@@ -1834,7 +1921,7 @@ struct MidiFxChain::PatternEngine
 				lastRandOp = -1;
 			}
 
-			out.append(emitTonnetzStep(curRoot, curMinor, seventhSemi, mode, voiced, baseOctave));
+			out.append(emitTonnetzStep(curRoot, curMinor, seventhSemi, mode, customTemplate, voiced, baseOctave));
 			++stepIdx;
 		}
 

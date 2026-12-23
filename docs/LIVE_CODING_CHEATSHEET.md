@@ -92,7 +92,11 @@ tz(Fm: . L R P)/4
 - **7th chords:** Add `7`, `m7`, or `maj7` to the start triad (`tz(Fm7: . L R P)/4`).
 - **Melodic & arpeggio modes:**
   - `@root` (Bass root), `@mid` (middle voice), `@top` (top-voice melody)
-  - `@arp` (up triad), `@arpd` (down), `@arpud` (4-note up-down wave), `@arp8` (8-note 2-octave cascading wave — e.g. `tz(Am@arp8: . L R P)/4`)
+  - `@arp` (up triad), `@arpd` (down), `@arpud` (4-note up-down wave), `@arp8` (8-note 2-octave cascading wave)
+  - **`@{...}` custom chord-tone templates:** Index the active chord's voices directly (`0` = low, `1` = mid, `2` = high, `3`/`4` = 7th or upper octave, `-1` = lower octave), with rests `~`, subdivisions `[...]`, and dyads `(0,2)`:
+    - Alberti bass: `tz(C@{0 2 1 2}: . L R P)/4`
+    - Syncopated riff: `tz(Fm7@{0 ~ 2 [1 3]}: . L R P)/4`
+    - Dyad + sparkle: `tz(Dm@{(0,2) 1 3 4 ~ 3 2 1}: . R L P)/4`
 
 ---
 
