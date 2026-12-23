@@ -90,7 +90,9 @@ tz(Fm: . L R P)/4
 | `?` | Algorithmic step (deterministic smooth `P/L/R` walk) | Wandering harmony |
 
 - **7th chords:** Add `7`, `m7`, or `maj7` to the start triad (`tz(Fm7: . L R P)/4`).
-- **Voice extraction modes:** `@root` for Bass (`tz(Fm@root: . L R P)/4`), `@top` for top-note melody, `@arp` to arpeggiate each triad (`tz(Fm@arp: . L R P)`).
+- **Melodic & arpeggio modes:**
+  - `@root` (Bass root), `@mid` (middle voice), `@top` (top-voice melody)
+  - `@arp` (up triad), `@arpd` (down), `@arpud` (4-note up-down wave), `@arp8` (8-note 2-octave cascading wave — e.g. `tz(Am@arp8: . L R P)/4`)
 
 ---
 

@@ -1436,9 +1436,19 @@ private slots:
 		QCOMPARE(static_cast<int>(walk7.size()), 4);
 		for (const auto& c : walk7) { QCOMPARE(static_cast<int>(c.size()), 4); }
 
-		// 5. @arp mode arpeggiates 3 notes per chord step -> 12 single notes across 1 bar
+		// 5. @arp, @arpd, @arpud, @arp8, @mid melodic arpeggio & voice modes
 		const auto arp = evalBar(QStringLiteral("tz(C@arp: . L R P)"), 3, 1);
 		QCOMPARE(static_cast<int>(arp.size()), 12);
+		const auto arpud = evalBar(QStringLiteral("tz(C@arpud: . L R P)"), 3, 1);
+		QCOMPARE(static_cast<int>(arpud.size()), 16);
+		const auto arp8 = evalBar(QStringLiteral("tz(Am@arp8: . L R P)/4"), 3, 4);
+		QCOMPARE(static_cast<int>(arp8.size()), 32);
+		const auto arpd = evalBar(QStringLiteral("tz(C@arpd: .)"), 3, 1);
+		QCOMPARE(static_cast<int>(arpd.size()), 3);
+		QVERIFY(arpd[0][0] > arpd[2][0]); // Descending!
+		const auto midV = evalBar(QStringLiteral("tz(C@mid: .)"), 3, 1);
+		QCOMPARE(static_cast<int>(midV.size()), 1);
+		QCOMPARE(midV[0][0] % 12, 4); // E (middle voice of C major)
 
 		// 6. Compound transforms (PL, N, S, X, H) & algorithmic ? walk
 		const auto compound = evalBar(QStringLiteral("tz(C: . PL N S X H ? ?)"), 3, 1);

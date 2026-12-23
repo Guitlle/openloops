@@ -1423,7 +1423,7 @@ struct MidiFxChain::PatternEngine
 	// ------------------------------------------------------------------------
 	// Tonnetz / Neo-Riemannian Text Preprocessor: tz(<start>: <walk>)
 	// ------------------------------------------------------------------------
-	enum class TonnetzMode : uint8_t { Chord = 0, Root = 1, Top = 2, Arp = 3 };
+	enum class TonnetzMode : uint8_t { Chord = 0, Root = 1, Top = 2, Arp = 3, ArpDown = 4, ArpUpDown = 5, Arp8 = 6, Mid = 7 };
 
 	static QString midiToLiteral(int midi)
 	{
@@ -1455,11 +1455,15 @@ struct MidiFxChain::PatternEngine
 			h = h.left(atPos).trimmed();
 			if (modeStr == QLatin1String("root") || modeStr == QLatin1String("bass")) { outMode = TonnetzMode::Root; }
 			else if (modeStr == QLatin1String("top") || modeStr == QLatin1String("melody")) { outMode = TonnetzMode::Top; }
-			else if (modeStr == QLatin1String("arp")) { outMode = TonnetzMode::Arp; }
+			else if (modeStr == QLatin1String("mid") || modeStr == QLatin1String("middle")) { outMode = TonnetzMode::Mid; }
+			else if (modeStr == QLatin1String("arp") || modeStr == QLatin1String("arpu")) { outMode = TonnetzMode::Arp; }
+			else if (modeStr == QLatin1String("arpd") || modeStr == QLatin1String("down")) { outMode = TonnetzMode::ArpDown; }
+			else if (modeStr == QLatin1String("arpud") || modeStr == QLatin1String("wave")) { outMode = TonnetzMode::ArpUpDown; }
+			else if (modeStr == QLatin1String("arp8") || modeStr == QLatin1String("cascade")) { outMode = TonnetzMode::Arp8; }
 			else if (modeStr == QLatin1String("chord") || modeStr == QLatin1String("triad")) { outMode = TonnetzMode::Chord; }
 			else
 			{
-				if (errOut) { *errOut = QStringLiteral("Tonnetz: unknown mode '@%1' (use @root, @top, @arp)").arg(modeStr); }
+				if (errOut) { *errOut = QStringLiteral("Tonnetz: unknown mode '@%1' (use @root, @mid, @top, @arp, @arpd, @arpud, @arp8)").arg(modeStr); }
 				return false;
 			}
 		}
@@ -1642,29 +1646,61 @@ struct MidiFxChain::PatternEngine
 			const int targetRef = std::clamp((baseOctave + 1) * 12 + 4, 24, 96);
 			return midiToLiteral(nearestMidiForPc(rootPc, targetRef));
 		}
+		if (mode == TonnetzMode::Mid)
+		{
+			return midiToLiteral(voiced[1]);
+		}
 		if (mode == TonnetzMode::Top)
 		{
 			return midiToLiteral(voiced[2]);
 		}
 
-		QStringList notes;
-		notes.append(midiToLiteral(voiced[0]));
-		notes.append(midiToLiteral(voiced[1]));
-		notes.append(midiToLiteral(voiced[2]));
+		std::vector<int> mids = { voiced[0], voiced[1], voiced[2] };
 		if (seventhSemi > 0)
 		{
 			const int eff7 = isMinor ? 10 : (seventhSemi == 10 ? 10 : 11);
 			const int pc7 = (rootPc + eff7) % 12;
 			int m7 = nearestMidiForPc(pc7, voiced[2] + 2);
 			if (m7 <= voiced[0]) { m7 += 12; }
-			notes.append(midiToLiteral(m7));
+			mids.push_back(m7);
+			std::sort(mids.begin(), mids.end());
 		}
+
+		auto toList = [](const std::vector<int>& v) {
+			QStringList s;
+			s.reserve(static_cast<int>(v.size()));
+			for (int m : v) { s.append(midiToLiteral(m)); }
+			return s;
+		};
 
 		if (mode == TonnetzMode::Arp)
 		{
-			return QStringLiteral("[%1]").arg(notes.join(QLatin1Char(' ')));
+			return QStringLiteral("[%1]").arg(toList(mids).join(QLatin1Char(' ')));
 		}
-		return QStringLiteral("(%1)").arg(notes.join(QLatin1Char(',')));
+		if (mode == TonnetzMode::ArpDown)
+		{
+			std::vector<int> rev(mids.rbegin(), mids.rend());
+			return QStringLiteral("[%1]").arg(toList(rev).join(QLatin1Char(' ')));
+		}
+		if (mode == TonnetzMode::ArpUpDown)
+		{
+			// Classic 4-note wave: [n0 n1 n2 n1] (or [n0 n1 n2 n3] for 7ths)
+			std::vector<int> wave = (mids.size() >= 4)
+				? std::vector<int>{ mids[0], mids[1], mids[2], mids[3] }
+				: std::vector<int>{ mids[0], mids[1], mids[2], mids[1] };
+			return QStringLiteral("[%1]").arg(toList(wave).join(QLatin1Char(' ')));
+		}
+		if (mode == TonnetzMode::Arp8)
+		{
+			// Cascading 8-note 2-octave wave: up to octave-top and back down
+			const int hi0 = std::min(115, mids[0] + 12);
+			const int hi1 = std::min(115, mids[1] + 12);
+			std::vector<int> casc = (mids.size() >= 4)
+				? std::vector<int>{ mids[0], mids[1], mids[2], mids[3], hi0, mids[3], mids[2], mids[1] }
+				: std::vector<int>{ mids[0], mids[1], mids[2], hi0, hi1, hi0, mids[2], mids[1] };
+			return QStringLiteral("[%1]").arg(toList(casc).join(QLatin1Char(' ')));
+		}
+		return QStringLiteral("(%1)").arg(toList(mids).join(QLatin1Char(',')));
 	}
 
 	static bool expandSingleTonnetz(
