@@ -1547,7 +1547,7 @@ struct MidiFxChain::PatternEngine
 		else if (qual == QLatin1String("m7") || qual == QLatin1String("min7"))
 		{
 			outIsMinor = true;
-			outSeventhSemi = 10;
+			outSeventhSemi = 11; // Diatonic lush 7th: min7 on minor, maj7 on major
 		}
 		else if (qual == QLatin1String("maj7"))
 		{
@@ -1557,7 +1557,7 @@ struct MidiFxChain::PatternEngine
 		else if (qual == QLatin1String("7"))
 		{
 			outIsMinor = false;
-			outSeventhSemi = 10;
+			outSeventhSemi = 10; // Explicit dominant 7th on major
 		}
 		else
 		{

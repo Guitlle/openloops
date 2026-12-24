@@ -643,9 +643,11 @@ TonnetzDialog::TonnetzDialog(QWidget* parent)
 	codeRow->addWidget(m_applyBtn);
 	root->addLayout(codeRow);
 
-	// Timer for Ambient Walk
+	// Timers for Ambient Walk & Live Arpeggio Mode
 	m_ambientTimer = new QTimer(this);
 	connect(m_ambientTimer, &QTimer::timeout, this, &TonnetzDialog::onAmbientStepTick);
+	m_arpTimer = new QTimer(this);
+	connect(m_arpTimer, &QTimer::timeout, this, &TonnetzDialog::onArpStepTick);
 
 	// Connections
 	connect(m_lattice, &TonnetzLatticeWidget::triadPressed, this, &TonnetzDialog::onTriadPressed);
@@ -666,6 +668,11 @@ TonnetzDialog::TonnetzDialog(QWidget* parent)
 	connect(m_modeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &TonnetzDialog::onModeChanged);
 	connect(m_customArpEdit, &QLineEdit::textChanged, this, [this](const QString&) { updatePatternPreview(); });
 	connect(m_barsCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { updatePatternPreview(); });
+
+	if (auto* song = Engine::getSong())
+	{
+		connect(song, &Song::playbackStateChanged, this, &TonnetzDialog::onSongPlaybackStateChanged);
+	}
 
 	// Start with an inviting 4-chord classic Tonnetz walk (Fm -> L -> R -> P) ready to preview or clear
 	const TonnetzTriad home{-1, 0, true}; // F minor (col=-1, row=0 -> root at (-1,1) = -7+4 = -3 = 9? Let's place Fm cleanly!)
@@ -791,13 +798,13 @@ std::vector<int> TonnetzDialog::voiceLeadToTriad(const TonnetzTriad& t)
 {
 	const int rootPc = TonnetzLatticeWidget::rootPitchClass(t);
 	const int baseOct = m_octaveSpin ? m_octaveSpin->value() : 3;
-	const int homeCenter = std::clamp((baseOct + 1) * 12 + 4, 36, 84);
 
 	std::array<int, 3> voiced{};
 	if (!m_hasPrevVoiced)
 	{
-		const int rootMidi = std::clamp((baseOct + 1) * 12 + rootPc, 24, 90);
+		const int rootMidi = std::clamp((baseOct + 1) * 12 + rootPc, 24, 96);
 		voiced = { rootMidi, rootMidi + (t.isMinor ? 3 : 4), rootMidi + 7 };
+		m_homeCenter = (voiced[0] + voiced[1] + voiced[2]) / 3;
 	}
 	else
 	{
@@ -821,7 +828,7 @@ std::vector<int> TonnetzDialog::voiceLeadToTriad(const TonnetzTriad& t)
 				move += std::abs(cand[static_cast<size_t>(i)] - m_prevVoiced[static_cast<size_t>(i)]);
 				sum += cand[static_cast<size_t>(i)];
 			}
-			const int drift = std::abs((sum / 3) - homeCenter);
+			const int drift = std::abs((sum / 3) - m_homeCenter);
 			const int cost = move * 4 + (drift > 5 ? (drift - 5) * 3 : 0);
 			if (cost < bestCost)
 			{
@@ -845,6 +852,240 @@ std::vector<int> TonnetzDialog::voiceLeadToTriad(const TonnetzTriad& t)
 		std::sort(out.begin(), out.end());
 	}
 	return out;
+}
+
+std::vector<std::vector<int>> TonnetzDialog::buildLiveStepsForMode(
+	const TonnetzTriad& t, const std::vector<int>& chordNotes) const
+{
+	if (chordNotes.empty()) { return {}; }
+	const QString modeTag = m_modeCombo ? m_modeCombo->currentData().toString() : QString();
+	const int baseOct = m_octaveSpin ? m_octaveSpin->value() : 3;
+
+	if (modeTag.isEmpty())
+	{
+		// Chord (Pad): single sustained chord
+		return { chordNotes };
+	}
+	if (modeTag == QLatin1String("@root"))
+	{
+		const int targetRef = std::clamp((baseOct + 1) * 12 + 4, 24, 96);
+		return { { nearestMidiForPc(TonnetzLatticeWidget::rootPitchClass(t), targetRef) } };
+	}
+	if (modeTag == QLatin1String("@mid"))
+	{
+		return { { chordNotes[std::min<size_t>(1, chordNotes.size() - 1)] } };
+	}
+	if (modeTag == QLatin1String("@top"))
+	{
+		return { { chordNotes[std::min<size_t>(2, chordNotes.size() - 1)] } };
+	}
+	if (modeTag == QLatin1String("@arp"))
+	{
+		std::vector<std::vector<int>> steps;
+		for (int m : chordNotes) { steps.push_back({ m }); }
+		return steps;
+	}
+	if (modeTag == QLatin1String("@arpd"))
+	{
+		std::vector<std::vector<int>> steps;
+		for (auto it = chordNotes.rbegin(); it != chordNotes.rend(); ++it) { steps.push_back({ *it }); }
+		return steps;
+	}
+	if (modeTag == QLatin1String("@arpud"))
+	{
+		std::vector<int> wave = (chordNotes.size() >= 4)
+			? std::vector<int>{ chordNotes[0], chordNotes[1], chordNotes[2], chordNotes[3] }
+			: std::vector<int>{ chordNotes[0], chordNotes[1], chordNotes[2], chordNotes[1] };
+		std::vector<std::vector<int>> steps;
+		for (int m : wave) { steps.push_back({ m }); }
+		return steps;
+	}
+	if (modeTag == QLatin1String("@arp8"))
+	{
+		const int hi0 = std::min(115, chordNotes[0] + 12);
+		const int hi1 = std::min(115, chordNotes[std::min<size_t>(1, chordNotes.size() - 1)] + 12);
+		std::vector<int> casc = (chordNotes.size() >= 4)
+			? std::vector<int>{ chordNotes[0], chordNotes[1], chordNotes[2], chordNotes[3], hi0, chordNotes[3], chordNotes[2], chordNotes[1] }
+			: std::vector<int>{ chordNotes[0], chordNotes[1], chordNotes[2], hi0, hi1, hi0, chordNotes[2], chordNotes[1] };
+		std::vector<std::vector<int>> steps;
+		for (int m : casc) { steps.push_back({ m }); }
+		return steps;
+	}
+	if (modeTag == QLatin1String("@custom"))
+	{
+		const QString tmpl = m_customArpEdit ? m_customArpEdit->text().trimmed() : QString();
+		auto chordTone = [&](int idx) {
+			const int n = static_cast<int>(chordNotes.size());
+			int oct = idx / n;
+			int rem = idx % n;
+			if (rem < 0) { rem += n; --oct; }
+			return std::clamp(chordNotes[static_cast<size_t>(rem)] + oct * 12, 12, 115);
+		};
+
+		std::vector<std::vector<int>> steps;
+		int i = 0;
+		const int n = tmpl.size();
+		while (i < n)
+		{
+			const QChar ch = tmpl[i];
+			if (ch.isSpace() || ch == QLatin1Char('[') || ch == QLatin1Char(']') || ch == QLatin1Char(','))
+			{
+				++i;
+				continue;
+			}
+			if (ch == QLatin1Char('~') || ch == QLatin1Char('.'))
+			{
+				steps.push_back({}); // Rest
+				++i;
+				continue;
+			}
+			if (ch == QLatin1Char('('))
+			{
+				const int closeP = tmpl.indexOf(QLatin1Char(')'), i);
+				const QString inner = (closeP > i) ? tmpl.mid(i + 1, closeP - i - 1) : QString();
+				std::vector<int> dyad;
+				for (const QString& part : inner.split(QLatin1Char(','), Qt::SkipEmptyParts))
+				{
+					bool ok = false;
+					const int idx = part.trimmed().toInt(&ok);
+					if (ok) { dyad.push_back(chordTone(idx)); }
+				}
+				if (!dyad.empty()) { steps.push_back(dyad); }
+				i = (closeP > i) ? (closeP + 1) : (i + 1);
+				continue;
+			}
+			if (ch.isDigit() || (ch == QLatin1Char('-') && i + 1 < n && tmpl[i + 1].isDigit()))
+			{
+				const int start = i;
+				if (ch == QLatin1Char('-')) { ++i; }
+				while (i < n && tmpl[i].isDigit()) { ++i; }
+				bool ok = false;
+				const int idx = tmpl.mid(start, i - start).toInt(&ok);
+				if (ok) { steps.push_back({ chordTone(idx) }); }
+				continue;
+			}
+			++i;
+		}
+		if (!steps.empty()) { return steps; }
+	}
+	return { chordNotes };
+}
+
+void TonnetzDialog::ensureExclusiveLivePlay(InstrumentTrack* trk)
+{
+	// Stop Song/Pattern playback so live Tonnetz playing never clashes with pattern playback
+	if (auto* song = Engine::getSong(); song && song->isPlaying())
+	{
+		song->stop();
+	}
+
+	// Temporarily bypass any MidiFxType::Pattern device on the target track while auditioning live
+	if (m_bypassedTrack && m_bypassedTrack != trk)
+	{
+		restoreBypassedPatternFx();
+	}
+	if (trk && trk->midiFxChain() && m_bypassedPatternFxIndices.empty())
+	{
+		auto* chain = trk->midiFxChain();
+		const auto& devs = chain->devices();
+		for (size_t i = 0; i < devs.size(); ++i)
+		{
+			if (devs[i].type == MidiFxType::Pattern && devs[i].enabled)
+			{
+				m_bypassedTrack = trk;
+				m_bypassedPatternFxIndices.push_back(i);
+				chain->setDeviceEnabled(i, false);
+			}
+		}
+	}
+}
+
+void TonnetzDialog::restoreBypassedPatternFx()
+{
+	if (m_bypassedTrack && m_bypassedTrack->midiFxChain())
+	{
+		auto* chain = m_bypassedTrack->midiFxChain();
+		const size_t count = chain->devices().size();
+		for (size_t idx : m_bypassedPatternFxIndices)
+		{
+			if (idx < count)
+			{
+				chain->setDeviceEnabled(idx, true);
+			}
+		}
+	}
+	m_bypassedTrack = nullptr;
+	m_bypassedPatternFxIndices.clear();
+}
+
+void TonnetzDialog::playTriadLive(const TonnetzTriad& triad)
+{
+	InstrumentTrack* trk = selectedTrack();
+	if (!trk) { return; }
+	ensureExclusiveLivePlay(trk);
+
+	const auto chordNotes = voiceLeadToTriad(triad);
+	const auto steps = buildLiveStepsForMode(triad, chordNotes);
+
+	if (steps.size() <= 1)
+	{
+		if (m_arpTimer) { m_arpTimer->stop(); }
+		m_arpSteps.clear();
+		m_arpStepIndex = 0;
+		sendLegatoNotes(steps.empty() ? chordNotes : steps[0]);
+		return;
+	}
+
+	// Tempo-synced live arpeggio playback matching 1 bar per chord (like tz(...)/N)
+	m_arpSteps = steps;
+	m_arpStepIndex = 0;
+	const double bpm = (Engine::getSong() && Engine::getSong()->getTempo() > 20)
+		? static_cast<double>(Engine::getSong()->getTempo()) : 120.0;
+	const double barMs = (60000.0 / bpm) * 4.0;
+	const int stepMs = std::clamp(static_cast<int>(std::lround(barMs / static_cast<double>(m_arpSteps.size()))), 55, 1000);
+	if (m_arpTimer)
+	{
+		m_arpTimer->setInterval(stepMs);
+		onArpStepTick();
+		m_arpTimer->start();
+	}
+}
+
+void TonnetzDialog::onArpStepTick()
+{
+	if (m_arpSteps.empty())
+	{
+		if (m_arpTimer) { m_arpTimer->stop(); }
+		return;
+	}
+	const auto& stepNotes = m_arpSteps[m_arpStepIndex % m_arpSteps.size()];
+	m_arpStepIndex = (m_arpStepIndex + 1) % m_arpSteps.size();
+
+	// Release previous step notes cleanly before triggering next arp note (even if repeated note!)
+	InstrumentTrack* trk = selectedTrack();
+	if (!trk) { return; }
+	if (m_soundingTrack && m_soundingTrack != trk) { releaseAllActiveNotes(); }
+	m_soundingTrack = trk;
+	for (int oldKey : m_soundingNotes)
+	{
+		trk->processInEvent(MidiEvent(MidiNoteOff, 0, oldKey, 0), TimePos(0), 0);
+	}
+	m_soundingNotes.clear();
+	for (int k : stepNotes)
+	{
+		trk->processInEvent(MidiEvent(MidiNoteOn, 0, k, 96), TimePos(0), 0);
+		m_soundingNotes.push_back(k);
+	}
+}
+
+void TonnetzDialog::onSongPlaybackStateChanged()
+{
+	if (auto* song = Engine::getSong(); song && song->isPlaying())
+	{
+		// User started DAW playback -> stop live Tonnetz so only the pattern/song plays!
+		if (m_ambientBtn && m_ambientBtn->isChecked()) { m_ambientBtn->setChecked(false); }
+		releaseAllActiveNotes();
+	}
 }
 
 void TonnetzDialog::sendLegatoNotes(const std::vector<int>& newNotes)
@@ -881,6 +1122,10 @@ void TonnetzDialog::sendLegatoNotes(const std::vector<int>& newNotes)
 
 void TonnetzDialog::releaseAllActiveNotes()
 {
+	if (m_arpTimer) { m_arpTimer->stop(); }
+	m_arpSteps.clear();
+	m_arpStepIndex = 0;
+
 	if (m_soundingTrack)
 	{
 		for (int key : m_soundingNotes)
@@ -889,6 +1134,7 @@ void TonnetzDialog::releaseAllActiveNotes()
 		}
 	}
 	m_soundingNotes.clear();
+	restoreBypassedPatternFx();
 	if (m_lattice) { m_lattice->setActiveTriad(m_lattice->activeTriad(), false); }
 }
 
@@ -917,8 +1163,8 @@ void TonnetzDialog::recordTriadStep(const TonnetzTriad& triad)
 
 void TonnetzDialog::onTriadPressed(const TonnetzTriad& triad)
 {
-	const auto notes = voiceLeadToTriad(triad);
-	sendLegatoNotes(notes);
+	if (m_walk.empty()) { m_hasPrevVoiced = false; }
+	playTriadLive(triad);
 	recordTriadStep(triad);
 	m_nowPlayingLabel->setText(tr("Playing: %1%2  (live MIDI captured to LoopDeck MIDI Strip)")
 		.arg(TonnetzLatticeWidget::chordLabel(triad))
@@ -927,8 +1173,7 @@ void TonnetzDialog::onTriadPressed(const TonnetzTriad& triad)
 
 void TonnetzDialog::onTriadGlided(const TonnetzTriad& triad)
 {
-	const auto notes = voiceLeadToTriad(triad);
-	sendLegatoNotes(notes);
+	playTriadLive(triad);
 	recordTriadStep(triad);
 	m_nowPlayingLabel->setText(tr("Gliding: %1%2")
 		.arg(TonnetzLatticeWidget::chordLabel(triad))
@@ -1016,8 +1261,7 @@ void TonnetzDialog::onAmbientStepTick()
 	}
 
 	m_lattice->setActiveTriad(best, true);
-	const auto notes = voiceLeadToTriad(best);
-	sendLegatoNotes(notes);
+	playTriadLive(best);
 	recordTriadStep(best);
 	m_nowPlayingLabel->setText(tr("Ambient Walk → %1%2")
 		.arg(TonnetzLatticeWidget::chordLabel(best))
@@ -1054,7 +1298,7 @@ void TonnetzDialog::onHomeClicked()
 	if (m_walk.empty()) { return; }
 	const TonnetzTriad home = m_walk.front().triad;
 	m_lattice->setActiveTriad(home, true);
-	sendLegatoNotes(voiceLeadToTriad(home));
+	playTriadLive(home);
 	m_walk.push_back({ home, QStringLiteral("H") });
 	m_lattice->setWalkPath(m_walk);
 	updatePatternPreview();
@@ -1070,6 +1314,10 @@ void TonnetzDialog::onModeChanged(int)
 	const bool isCustom = m_modeCombo && (m_modeCombo->currentData().toString() == QLatin1String("@custom"));
 	if (m_customArpEdit) { m_customArpEdit->setEnabled(isCustom); }
 	updatePatternPreview();
+	if (m_lattice && m_lattice->hasActiveTriad() && (!m_soundingNotes.empty() || (m_arpTimer && m_arpTimer->isActive())))
+	{
+		playTriadLive(m_lattice->activeTriad());
+	}
 }
 
 QString TonnetzDialog::currentPatternString() const
@@ -1137,6 +1385,10 @@ void TonnetzDialog::onCopyTextClicked()
 
 void TonnetzDialog::onApplyToLoopClicked()
 {
+	// Stop any active live Tonnetz notes / Ambient Walk & restore Pattern MidiFx before applying
+	if (m_ambientBtn && m_ambientBtn->isChecked()) { m_ambientBtn->setChecked(false); }
+	releaseAllActiveNotes();
+
 	InstrumentTrack* trk = selectedTrack();
 	if (!trk)
 	{

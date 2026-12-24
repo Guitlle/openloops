@@ -138,10 +138,16 @@ private slots:
 	void onModeChanged(int index);
 	void onApplyToLoopClicked();
 	void onCopyTextClicked();
+	void onArpStepTick();
+	void onSongPlaybackStateChanged();
 
 private:
 	InstrumentTrack* selectedTrack() const;
 	std::vector<int> voiceLeadToTriad(const TonnetzTriad& t);
+	std::vector<std::vector<int>> buildLiveStepsForMode(const TonnetzTriad& t, const std::vector<int>& chordNotes) const;
+	void playTriadLive(const TonnetzTriad& triad);
+	void ensureExclusiveLivePlay(InstrumentTrack* trk);
+	void restoreBypassedPatternFx();
 	void sendLegatoNotes(const std::vector<int>& newNotes);
 	void releaseAllActiveNotes();
 	void recordTriadStep(const TonnetzTriad& triad);
@@ -175,11 +181,17 @@ private:
 	QPushButton* m_applyBtn = nullptr;
 
 	QTimer* m_ambientTimer = nullptr;
+	QTimer* m_arpTimer = nullptr;
 	std::vector<TonnetzStep> m_walk;
 	std::vector<int> m_soundingNotes;
+	std::vector<std::vector<int>> m_arpSteps;
+	size_t m_arpStepIndex = 0;
 	std::array<int, 3> m_prevVoiced{53, 56, 60};
+	int m_homeCenter = 56;
 	bool m_hasPrevVoiced = false;
 	QPointer<InstrumentTrack> m_soundingTrack;
+	QPointer<InstrumentTrack> m_bypassedTrack;
+	std::vector<size_t> m_bypassedPatternFxIndices;
 	uint32_t m_rngState = 0x51A7F329u;
 };
 
