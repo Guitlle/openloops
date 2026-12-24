@@ -89,7 +89,10 @@ tz(Fm: . L R P)/4
 | `N` / `S` / `X` | Nebenverwandt (`C→Fm`), Slide (`C→C#m`), Hexatonic (`C→Abm`) | Cinematic shifts |
 | `?` | Algorithmic step (deterministic smooth `P/L/R` walk) | Wandering harmony |
 
-- **7th chords:** Add `7`, `m7`, or `maj7` to the start triad (`tz(Fm7: . L R P)/4`).
+- **Chord flavors & per-step modifiers:** Append `tri`, `maj7`, `m7`, `7` (dom7), `9`/`maj9`/`m9`, `sus2`/`sus4`, `m7b5` (half-dim), or `dim7` to the start chord **or any step**:
+  - **Coltrane Changes (*Giant Steps*):** `tz(Bmaj7: . PR7 NPmaj7 PR7 NPmaj7 PR7 NPmaj7 H)/8`
+  - **Jazz turnaround with dim7:** `tz(Fm: . Lmaj7 R9 Pdim7 H)/4`
+- **Visual Tonnetz Explorer (`Ctrl+Shift+T`):** Press keys **`1`–`7`** to switch flavors live, **Right-click** any triangle for instant `dim7` tension, or turn on **▶ Ambient Walk** (notes capture live into LoopDeck's MIDI Strip!).
 - **Melodic & arpeggio modes:**
   - `@root` (Bass root), `@mid` (middle voice), `@top` (top-voice melody)
   - `@arp` (up triad), `@arpd` (down), `@arpud` (4-note up-down wave), `@arp8` (8-note 2-octave cascading wave)

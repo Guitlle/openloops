@@ -1476,6 +1476,32 @@ private slots:
 		QCOMPARE(dyadOct[1][0], 60); // C4 (index 3 wraps +1 oct)
 		QCOMPARE(dyadOct[2][0], 43); // G2 (index -1 wraps -1 oct)
 
+		// 6c. Coltrane Changes (Giant Steps: Bmaj7 -> D7 -> Gmaj7 -> Bb7 -> Ebmaj7 -> F#7 -> Bmaj7) + dim7/m7b5/9th
+		const auto coltrane = evalBar(QStringLiteral("tz(Bmaj7: . PR7 NPmaj7 PR7 NPmaj7 PR7 NPmaj7 H)/8"), 3, 8);
+		QCOMPARE(static_cast<int>(coltrane.size()), 8);
+		for (const auto& c : coltrane) { QCOMPARE(static_cast<int>(c.size()), 4); }
+		auto hasPc = [](const std::vector<int>& notes, int pc) {
+			for (int n : notes) { if (((n % 12) + 12) % 12 == pc) { return true; } }
+			return false;
+		};
+		// Step 0 = Bmaj7 {B=11, D#=3, F#=6, A#=10}
+		QVERIFY(hasPc(coltrane[0], 11) && hasPc(coltrane[0], 3) && hasPc(coltrane[0], 6) && hasPc(coltrane[0], 10));
+		// Step 1 = D7 {D=2, F#=6, A=9, C=0}
+		QVERIFY(hasPc(coltrane[1], 2) && hasPc(coltrane[1], 6) && hasPc(coltrane[1], 9) && hasPc(coltrane[1], 0));
+		// Step 2 = Gmaj7 {G=7, B=11, D=2, F#=6}
+		QVERIFY(hasPc(coltrane[2], 7) && hasPc(coltrane[2], 11) && hasPc(coltrane[2], 2) && hasPc(coltrane[2], 6));
+		// Step 3 = Bb7 {Bb=10, D=2, F=5, Ab=8}
+		QVERIFY(hasPc(coltrane[3], 10) && hasPc(coltrane[3], 2) && hasPc(coltrane[3], 5) && hasPc(coltrane[3], 8));
+		// Step 4 = Ebmaj7 {Eb=3, G=7, Bb=10, D=2}
+		QVERIFY(hasPc(coltrane[4], 3) && hasPc(coltrane[4], 7) && hasPc(coltrane[4], 10) && hasPc(coltrane[4], 2));
+
+		const auto flavors = evalBar(QStringLiteral("tz(C: .9 .sus4 .m7b5 .dim7)"), 3, 1);
+		QCOMPARE(static_cast<int>(flavors.size()), 4);
+		QCOMPARE(static_cast<int>(flavors[0].size()), 5); // Cmaj9 (5 notes)
+		QVERIFY(hasPc(flavors[1], 5) && !hasPc(flavors[1], 4)); // Csus4 has F, no E
+		QVERIFY(hasPc(flavors[2], 3) && hasPc(flavors[2], 6) && hasPc(flavors[2], 10)); // Cm7b5
+		QVERIFY(hasPc(flavors[3], 3) && hasPc(flavors[3], 6) && hasPc(flavors[3], 9));  // Cdim7
+
 		// 7. Invalid syntax must fail cleanly with an error message
 		MidiFxDeviceConfig badCfg;
 		badCfg.type = MidiFxType::Pattern;

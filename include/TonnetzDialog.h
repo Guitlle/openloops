@@ -56,7 +56,8 @@ struct TonnetzTriad
 struct TonnetzStep
 {
 	TonnetzTriad triad;
-	QString op; //!< ".", "P", "L", "R", "PL", "H", etc.
+	QString op;      //!< ".", "P", "L", "R", "PL", "H", etc.
+	int flavor = 1;  //!< 0=Triad, 1=7th, 2=Dom7, 3=9th, 4=Sus4, 5=m7b5, 6=Dim7
 };
 
 //! Interactive glowing Euler Tonnetz lattice widget (point-and-click, legato glide, path display)
@@ -79,6 +80,7 @@ public:
 
 signals:
 	void triadPressed(const TonnetzTriad& triad);
+	void triadTensionPressed(const TonnetzTriad& triad);
 	void triadGlided(const TonnetzTriad& triad);
 	void triadReleased();
 
@@ -122,9 +124,11 @@ public:
 protected:
 	void showEvent(QShowEvent* event) override;
 	void hideEvent(QHideEvent* event) override;
+	void keyPressEvent(QKeyEvent* event) override;
 
 private slots:
 	void onTriadPressed(const TonnetzTriad& triad);
+	void onTriadTensionPressed(const TonnetzTriad& triad);
 	void onTriadGlided(const TonnetzTriad& triad);
 	void onTriadReleased();
 	void onAmbientWalkToggled(bool enabled);
@@ -136,6 +140,7 @@ private slots:
 	void onHomeClicked();
 	void onRandomStepClicked();
 	void onModeChanged(int index);
+	void onFlavorChanged(int index);
 	void onApplyToLoopClicked();
 	void onCopyTextClicked();
 	void onArpStepTick();
@@ -143,14 +148,18 @@ private slots:
 
 private:
 	InstrumentTrack* selectedTrack() const;
-	std::vector<int> voiceLeadToTriad(const TonnetzTriad& t);
+	int currentFlavorIndex() const;
+	static QString flavorSuffixForStart(int flavorIdx, bool isMinor);
+	static QString flavorSuffixForStep(int flavorIdx, bool isMinor);
+	static QString flavorDisplayName(int flavorIdx);
+	std::vector<int> voiceLeadToTriad(const TonnetzTriad& t, int flavorOverride = -1);
 	std::vector<std::vector<int>> buildLiveStepsForMode(const TonnetzTriad& t, const std::vector<int>& chordNotes) const;
-	void playTriadLive(const TonnetzTriad& triad);
+	void playTriadLive(const TonnetzTriad& triad, int flavorOverride = -1);
 	void ensureExclusiveLivePlay(InstrumentTrack* trk);
 	void restoreBypassedPatternFx();
 	void sendLegatoNotes(const std::vector<int>& newNotes);
 	void releaseAllActiveNotes();
-	void recordTriadStep(const TonnetzTriad& triad);
+	void recordTriadStep(const TonnetzTriad& triad, int flavorOverride = -1);
 	void updatePatternPreview();
 	void updateWalkTimerInterval();
 
@@ -166,7 +175,7 @@ private:
 	TonnetzLatticeWidget* m_lattice = nullptr;
 	QLabel* m_nowPlayingLabel = nullptr;
 
-	QCheckBox* m_seventhCheck = nullptr;
+	QComboBox* m_flavorCombo = nullptr;
 	QSpinBox* m_octaveSpin = nullptr;
 	QComboBox* m_modeCombo = nullptr;
 	QLineEdit* m_customArpEdit = nullptr;

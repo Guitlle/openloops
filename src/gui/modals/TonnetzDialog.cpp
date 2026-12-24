@@ -25,6 +25,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHideEvent>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -431,13 +432,20 @@ void TonnetzLatticeWidget::paintEvent(QPaintEvent*)
 
 void TonnetzLatticeWidget::mousePressEvent(QMouseEvent* event)
 {
-	if (event->button() != Qt::LeftButton) { return; }
+	if (event->button() != Qt::LeftButton && event->button() != Qt::RightButton) { return; }
 	TonnetzTriad hit;
 	if (hitTest(event->position(), hit))
 	{
-		m_mouseDown = true;
+		m_mouseDown = (event->button() == Qt::LeftButton);
 		setActiveTriad(hit, true);
-		emit triadPressed(hit);
+		if (event->button() == Qt::RightButton)
+		{
+			emit triadTensionPressed(hit);
+		}
+		else
+		{
+			emit triadPressed(hit);
+		}
 	}
 }
 
@@ -568,14 +576,22 @@ TonnetzDialog::TonnetzDialog(QWidget* parent)
 	m_nowPlayingLabel->setStyleSheet(QStringLiteral("color: #8fa6c4; font-size: 11px;"));
 	root->addWidget(m_nowPlayingLabel);
 
-	// Row 3: Voicing, Arpeggio Mode & Custom @{...} Template
+	// Row 3: Chord Flavor (1-7 hotkeys), Voicing, Arpeggio Mode & Custom @{...} Template
 	auto* modeRow = new QHBoxLayout();
 	modeRow->setSpacing(6);
 
-	m_seventhCheck = new QCheckBox(tr("7th"), this);
-	m_seventhCheck->setChecked(true);
-	m_seventhCheck->setToolTip(tr("Add a lush 7th color tone (m7 / maj7) to both live chords and tz(...) output"));
-	modeRow->addWidget(m_seventhCheck);
+	modeRow->addWidget(new QLabel(tr("Flavor:"), this));
+	m_flavorCombo = new QComboBox(this);
+	m_flavorCombo->addItem(tr("1: Triad"), 0);
+	m_flavorCombo->addItem(tr("2: 7th"), 1);
+	m_flavorCombo->addItem(tr("3: Dom7"), 2);
+	m_flavorCombo->addItem(tr("4: 9th"), 3);
+	m_flavorCombo->addItem(tr("5: Sus4"), 4);
+	m_flavorCombo->addItem(tr("6: m7b5"), 5);
+	m_flavorCombo->addItem(tr("7: Dim7"), 6);
+	m_flavorCombo->setCurrentIndex(1);
+	m_flavorCombo->setToolTip(tr("Chord flavor applied to clicked triangles (press keys 1-7 to switch live; right-click any triangle for instant Dim7 tension)"));
+	modeRow->addWidget(m_flavorCombo);
 
 	modeRow->addWidget(new QLabel(tr("Oct:"), this));
 	m_octaveSpin = new QSpinBox(this);
@@ -651,6 +667,7 @@ TonnetzDialog::TonnetzDialog(QWidget* parent)
 
 	// Connections
 	connect(m_lattice, &TonnetzLatticeWidget::triadPressed, this, &TonnetzDialog::onTriadPressed);
+	connect(m_lattice, &TonnetzLatticeWidget::triadTensionPressed, this, &TonnetzDialog::onTriadTensionPressed);
 	connect(m_lattice, &TonnetzLatticeWidget::triadGlided, this, &TonnetzDialog::onTriadGlided);
 	connect(m_lattice, &TonnetzLatticeWidget::triadReleased, this, &TonnetzDialog::onTriadReleased);
 	connect(m_ambientBtn, &QPushButton::toggled, this, &TonnetzDialog::onAmbientWalkToggled);
@@ -664,7 +681,7 @@ TonnetzDialog::TonnetzDialog(QWidget* parent)
 	connect(m_copyBtn, &QPushButton::clicked, this, &TonnetzDialog::onCopyTextClicked);
 	connect(m_applyBtn, &QPushButton::clicked, this, &TonnetzDialog::onApplyToLoopClicked);
 
-	connect(m_seventhCheck, &QCheckBox::toggled, this, [this](bool) { updatePatternPreview(); });
+	connect(m_flavorCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &TonnetzDialog::onFlavorChanged);
 	connect(m_modeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &TonnetzDialog::onModeChanged);
 	connect(m_customArpEdit, &QLineEdit::textChanged, this, [this](const QString&) { updatePatternPreview(); });
 	connect(m_barsCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { updatePatternPreview(); });
@@ -721,6 +738,78 @@ void TonnetzDialog::hideEvent(QHideEvent* event)
 	if (m_ambientBtn && m_ambientBtn->isChecked()) { m_ambientBtn->setChecked(false); }
 	releaseAllActiveNotes();
 	QDialog::hideEvent(event);
+}
+
+void TonnetzDialog::keyPressEvent(QKeyEvent* event)
+{
+	// Keys 1-7 switch Chord Flavor live unless focus is inside a text/number editor
+	QWidget* fw = focusWidget();
+	const bool inTextInput = qobject_cast<QLineEdit*>(fw) != nullptr || qobject_cast<QSpinBox*>(fw) != nullptr;
+	if (!inTextInput && event->modifiers() == Qt::NoModifier)
+	{
+		const int k = event->key();
+		if (k >= Qt::Key_1 && k <= Qt::Key_7 && m_flavorCombo)
+		{
+			const int idx = k - Qt::Key_1;
+			if (idx < m_flavorCombo->count())
+			{
+				m_flavorCombo->setCurrentIndex(idx);
+				event->accept();
+				return;
+			}
+		}
+	}
+	QDialog::keyPressEvent(event);
+}
+
+int TonnetzDialog::currentFlavorIndex() const
+{
+	return m_flavorCombo ? std::clamp(m_flavorCombo->currentData().toInt(), 0, 6) : 1;
+}
+
+QString TonnetzDialog::flavorSuffixForStart(int flavorIdx, bool isMinor)
+{
+	switch (flavorIdx)
+	{
+		case 0: return QString();                                       // Triad
+		case 1: return isMinor ? QStringLiteral("7") : QStringLiteral("maj7"); // 7th (Fm7 / Cmaj7)
+		case 2: return QStringLiteral("7");                             // Dom7 (C7 / Fm7)
+		case 3: return isMinor ? QStringLiteral("9") : QStringLiteral("maj9"); // 9th
+		case 4: return QStringLiteral("sus4");                          // Sus4
+		case 5: return QStringLiteral("m7b5");                          // Half-Dim
+		case 6: return QStringLiteral("dim7");                          // Dim7
+		default: return QString();
+	}
+}
+
+QString TonnetzDialog::flavorSuffixForStep(int flavorIdx, bool isMinor)
+{
+	switch (flavorIdx)
+	{
+		case 0: return QStringLiteral("tri");
+		case 1: return isMinor ? QStringLiteral("m7") : QStringLiteral("maj7");
+		case 2: return QStringLiteral("7");
+		case 3: return QStringLiteral("9");
+		case 4: return QStringLiteral("sus4");
+		case 5: return QStringLiteral("m7b5");
+		case 6: return QStringLiteral("dim7");
+		default: return QString();
+	}
+}
+
+QString TonnetzDialog::flavorDisplayName(int flavorIdx)
+{
+	switch (flavorIdx)
+	{
+		case 0: return QString();
+		case 1: return QStringLiteral("7");
+		case 2: return QStringLiteral("7 (dom)");
+		case 3: return QStringLiteral("9");
+		case 4: return QStringLiteral("sus4");
+		case 5: return QStringLiteral("m7b5");
+		case 6: return QStringLiteral("dim7");
+		default: return QString();
+	}
 }
 
 void TonnetzDialog::refreshTargets(InstrumentTrack* selectTrack)
@@ -794,7 +883,7 @@ InstrumentTrack* TonnetzDialog::selectedTrack() const
 	return (contains(Engine::getSong()) || contains(Engine::patternStore())) ? cand : nullptr;
 }
 
-std::vector<int> TonnetzDialog::voiceLeadToTriad(const TonnetzTriad& t)
+std::vector<int> TonnetzDialog::voiceLeadToTriad(const TonnetzTriad& t, int flavorOverride)
 {
 	const int rootPc = TonnetzLatticeWidget::rootPitchClass(t);
 	const int baseOct = m_octaveSpin ? m_octaveSpin->value() : 3;
@@ -843,14 +932,61 @@ std::vector<int> TonnetzDialog::voiceLeadToTriad(const TonnetzTriad& t)
 	m_hasPrevVoiced = true;
 
 	std::vector<int> out = { voiced[0], voiced[1], voiced[2] };
-	if (m_seventhCheck && m_seventhCheck->isChecked())
+	const int flv = (flavorOverride >= 0) ? flavorOverride : currentFlavorIndex();
+
+	auto replacePc = [&](int oldPc, int newPc) {
+		for (int& m : out)
+		{
+			if (((m % 12) + 12) % 12 == oldPc)
+			{
+				m = nearestMidiForPc(newPc, m);
+				break;
+			}
+		}
+	};
+	auto addColorPc = [&](int pc, int refMidi) {
+		int m = nearestMidiForPc(pc, refMidi);
+		if (m <= out[0]) { m += 12; }
+		if (std::find(out.begin(), out.end(), m) == out.end())
+		{
+			out.push_back(m);
+		}
+	};
+
+	const int thirdPc = (rootPc + (t.isMinor ? 3 : 4)) % 12;
+	const int fifthPc = (rootPc + 7) % 12;
+
+	switch (flv)
 	{
-		const int pc7 = (rootPc + (t.isMinor ? 10 : 11)) % 12;
-		int m7 = nearestMidiForPc(pc7, voiced[2] + 2);
-		if (m7 <= voiced[0]) { m7 += 12; }
-		out.push_back(m7);
-		std::sort(out.begin(), out.end());
+		case 0: // Triad
+			break;
+		case 1: // 7th (diatonic lush)
+			addColorPc((rootPc + (t.isMinor ? 10 : 11)) % 12, voiced[2] + 2);
+			break;
+		case 2: // Dom7
+			addColorPc((rootPc + 10) % 12, voiced[2] + 2);
+			break;
+		case 3: // 9th
+			addColorPc((rootPc + (t.isMinor ? 10 : 11)) % 12, voiced[2] + 2);
+			addColorPc((rootPc + 2) % 12, voiced[2] + 4);
+			break;
+		case 4: // Sus4
+			replacePc(thirdPc, (rootPc + 5) % 12);
+			break;
+		case 5: // m7b5
+			replacePc(thirdPc, (rootPc + 3) % 12);
+			replacePc(fifthPc, (rootPc + 6) % 12);
+			addColorPc((rootPc + 10) % 12, voiced[2] + 2);
+			break;
+		case 6: // Dim7
+			replacePc(thirdPc, (rootPc + 3) % 12);
+			replacePc(fifthPc, (rootPc + 6) % 12);
+			addColorPc((rootPc + 9) % 12, voiced[2] + 2);
+			break;
+		default:
+			break;
 	}
+	std::sort(out.begin(), out.end());
 	return out;
 }
 
@@ -1018,13 +1154,13 @@ void TonnetzDialog::restoreBypassedPatternFx()
 	m_bypassedPatternFxIndices.clear();
 }
 
-void TonnetzDialog::playTriadLive(const TonnetzTriad& triad)
+void TonnetzDialog::playTriadLive(const TonnetzTriad& triad, int flavorOverride)
 {
 	InstrumentTrack* trk = selectedTrack();
 	if (!trk) { return; }
 	ensureExclusiveLivePlay(trk);
 
-	const auto chordNotes = voiceLeadToTriad(triad);
+	const auto chordNotes = voiceLeadToTriad(triad, flavorOverride);
 	const auto steps = buildLiveStepsForMode(triad, chordNotes);
 
 	if (steps.size() <= 1)
@@ -1138,13 +1274,14 @@ void TonnetzDialog::releaseAllActiveNotes()
 	if (m_lattice) { m_lattice->setActiveTriad(m_lattice->activeTriad(), false); }
 }
 
-void TonnetzDialog::recordTriadStep(const TonnetzTriad& triad)
+void TonnetzDialog::recordTriadStep(const TonnetzTriad& triad, int flavorOverride)
 {
 	if (!m_recordWalkCheck || !m_recordWalkCheck->isChecked()) { return; }
+	const int flv = (flavorOverride >= 0) ? flavorOverride : currentFlavorIndex();
 
 	if (m_walk.empty())
 	{
-		m_walk.push_back({ triad, QStringLiteral(".") });
+		m_walk.push_back({ triad, QStringLiteral("."), flv });
 	}
 	else
 	{
@@ -1155,7 +1292,7 @@ void TonnetzDialog::recordTriadStep(const TonnetzTriad& triad)
 			m_walk.front().op = QStringLiteral(".");
 		}
 		const QString op = TonnetzLatticeWidget::shortestOpBetween(m_walk.back().triad, triad);
-		m_walk.push_back({ triad, op });
+		m_walk.push_back({ triad, op, flv });
 	}
 	m_lattice->setWalkPath(m_walk);
 	updatePatternPreview();
@@ -1164,20 +1301,29 @@ void TonnetzDialog::recordTriadStep(const TonnetzTriad& triad)
 void TonnetzDialog::onTriadPressed(const TonnetzTriad& triad)
 {
 	if (m_walk.empty()) { m_hasPrevVoiced = false; }
-	playTriadLive(triad);
-	recordTriadStep(triad);
-	m_nowPlayingLabel->setText(tr("Playing: %1%2  (live MIDI captured to LoopDeck MIDI Strip)")
-		.arg(TonnetzLatticeWidget::chordLabel(triad))
-		.arg((m_seventhCheck && m_seventhCheck->isChecked()) ? QStringLiteral("7") : QString()));
+	const int flv = currentFlavorIndex();
+	playTriadLive(triad, flv);
+	recordTriadStep(triad, flv);
+	m_nowPlayingLabel->setText(tr("Playing: %1%2  (keys 1-7 switch flavor live; right-click = Dim7 tension)")
+		.arg(TonnetzLatticeWidget::chordLabel(triad), flavorDisplayName(flv)));
+}
+
+void TonnetzDialog::onTriadTensionPressed(const TonnetzTriad& triad)
+{
+	if (m_walk.empty()) { m_hasPrevVoiced = false; }
+	playTriadLive(triad, 6); // 6 = Dim7 passing tension chord
+	recordTriadStep(triad, 6);
+	m_nowPlayingLabel->setText(tr("Tension (Right-Click): %1dim7  — click adjacent triangle to resolve!")
+		.arg(TonnetzLatticeWidget::chordLabel(triad)));
 }
 
 void TonnetzDialog::onTriadGlided(const TonnetzTriad& triad)
 {
-	playTriadLive(triad);
-	recordTriadStep(triad);
+	const int flv = currentFlavorIndex();
+	playTriadLive(triad, flv);
+	recordTriadStep(triad, flv);
 	m_nowPlayingLabel->setText(tr("Gliding: %1%2")
-		.arg(TonnetzLatticeWidget::chordLabel(triad))
-		.arg((m_seventhCheck && m_seventhCheck->isChecked()) ? QStringLiteral("7") : QString()));
+		.arg(TonnetzLatticeWidget::chordLabel(triad), flavorDisplayName(flv)));
 }
 
 void TonnetzDialog::onTriadReleased()
@@ -1260,12 +1406,12 @@ void TonnetzDialog::onAmbientStepTick()
 		}
 	}
 
+	const int flv = currentFlavorIndex();
 	m_lattice->setActiveTriad(best, true);
-	playTriadLive(best);
-	recordTriadStep(best);
+	playTriadLive(best, flv);
+	recordTriadStep(best, flv);
 	m_nowPlayingLabel->setText(tr("Ambient Walk → %1%2")
-		.arg(TonnetzLatticeWidget::chordLabel(best))
-		.arg((m_seventhCheck && m_seventhCheck->isChecked()) ? QStringLiteral("7") : QString()));
+		.arg(TonnetzLatticeWidget::chordLabel(best), flavorDisplayName(flv)));
 }
 
 void TonnetzDialog::onStopNotesClicked()
@@ -1297,9 +1443,10 @@ void TonnetzDialog::onHomeClicked()
 {
 	if (m_walk.empty()) { return; }
 	const TonnetzTriad home = m_walk.front().triad;
+	const int flv = currentFlavorIndex();
 	m_lattice->setActiveTriad(home, true);
-	playTriadLive(home);
-	m_walk.push_back({ home, QStringLiteral("H") });
+	playTriadLive(home, flv);
+	m_walk.push_back({ home, QStringLiteral("H"), flv });
 	m_lattice->setWalkPath(m_walk);
 	updatePatternPreview();
 }
@@ -1320,17 +1467,33 @@ void TonnetzDialog::onModeChanged(int)
 	}
 }
 
+void TonnetzDialog::onFlavorChanged(int)
+{
+	updatePatternPreview();
+	if (m_lattice && m_lattice->hasActiveTriad() && (!m_soundingNotes.empty() || (m_arpTimer && m_arpTimer->isActive())))
+	{
+		playTriadLive(m_lattice->activeTriad());
+	}
+}
+
 QString TonnetzDialog::currentPatternString() const
 {
 	if (m_walk.empty())
 	{
-		return QStringLiteral("tz(Fm: . L R P)/4");
+		return QStringLiteral("tz(Fm7: . L R P)/4");
 	}
 	const TonnetzTriad& home = m_walk.front().triad;
-	QString start = TonnetzLatticeWidget::chordLabel(home);
-	if (m_seventhCheck && m_seventhCheck->isChecked())
+	const int homeFlv = m_walk.front().flavor;
+	// For Sus4 / m7b5 / Dim7, use bare root name (e.g. Fdim7, Fm7b5, Fsus4) without double 'm'
+	QString start;
+	if (homeFlv == 4 || homeFlv == 5 || homeFlv == 6)
 	{
-		start += home.isMinor ? QStringLiteral("7") : QStringLiteral("maj7");
+		start = QLatin1String(pitchClassName(TonnetzLatticeWidget::rootPitchClass(home)))
+			+ flavorSuffixForStart(homeFlv, home.isMinor);
+	}
+	else
+	{
+		start = TonnetzLatticeWidget::chordLabel(home) + flavorSuffixForStart(homeFlv, home.isMinor);
 	}
 
 	if (m_modeCombo)
@@ -1354,7 +1517,12 @@ QString TonnetzDialog::currentPatternString() const
 	ops.reserve(static_cast<int>(m_walk.size()));
 	for (size_t i = 0; i < m_walk.size(); ++i)
 	{
-		ops.append(i == 0 ? QStringLiteral(".") : m_walk[i].op);
+		QString stepTok = (i == 0) ? QStringLiteral(".") : m_walk[i].op;
+		if (i > 0 && m_walk[i].flavor != homeFlv)
+		{
+			stepTok += flavorSuffixForStep(m_walk[i].flavor, m_walk[i].triad.isMinor);
+		}
+		ops.append(stepTok);
 	}
 
 	int bars = m_barsCombo ? m_barsCombo->currentData().toInt() : 0;

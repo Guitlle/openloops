@@ -1424,6 +1424,7 @@ struct MidiFxChain::PatternEngine
 	// Tonnetz / Neo-Riemannian Text Preprocessor: tz(<start>: <walk>)
 	// ------------------------------------------------------------------------
 	enum class TonnetzMode : uint8_t { Chord = 0, Root = 1, Top = 2, Arp = 3, ArpDown = 4, ArpUpDown = 5, Arp8 = 6, Mid = 7, Custom = 8 };
+	enum class TonnetzFlavor : uint8_t { Triad = 0, Seventh = 1, Dom7 = 2, Ninth = 3, Sus2 = 4, Sus4 = 5, HalfDim = 6, Dim7 = 7 };
 
 	static QString midiToLiteral(int midi)
 	{
@@ -1438,7 +1439,7 @@ struct MidiFxChain::PatternEngine
 
 	static bool parseTonnetzHeader(
 		const QString& rawHeader, int& outRootPc, bool& outIsMinor,
-		int& outSeventhSemi, TonnetzMode& outMode, QString& outCustomTemplate, QString* errOut)
+		TonnetzFlavor& outFlavor, TonnetzMode& outMode, QString& outCustomTemplate, QString* errOut)
 	{
 		QString h = rawHeader.trimmed();
 		outCustomTemplate.clear();
@@ -1535,29 +1536,61 @@ struct MidiFxChain::PatternEngine
 
 		const QString qual = h.mid(idx).trimmed().toLower();
 		outIsMinor = false;
-		outSeventhSemi = 0;
-		if (qual.isEmpty() || qual == QLatin1String("maj"))
+		outFlavor = TonnetzFlavor::Triad;
+		if (qual.isEmpty() || qual == QLatin1String("maj") || qual == QLatin1String("tri"))
 		{
 			outIsMinor = false;
+			outFlavor = TonnetzFlavor::Triad;
 		}
 		else if (qual == QLatin1String("m") || qual == QLatin1String("min"))
 		{
 			outIsMinor = true;
+			outFlavor = TonnetzFlavor::Triad;
 		}
 		else if (qual == QLatin1String("m7") || qual == QLatin1String("min7"))
 		{
 			outIsMinor = true;
-			outSeventhSemi = 11; // Diatonic lush 7th: min7 on minor, maj7 on major
+			outFlavor = TonnetzFlavor::Seventh;
 		}
 		else if (qual == QLatin1String("maj7"))
 		{
 			outIsMinor = false;
-			outSeventhSemi = 11;
+			outFlavor = TonnetzFlavor::Seventh;
 		}
 		else if (qual == QLatin1String("7"))
 		{
 			outIsMinor = false;
-			outSeventhSemi = 10; // Explicit dominant 7th on major
+			outFlavor = TonnetzFlavor::Dom7;
+		}
+		else if (qual == QLatin1String("m9") || qual == QLatin1String("min9"))
+		{
+			outIsMinor = true;
+			outFlavor = TonnetzFlavor::Ninth;
+		}
+		else if (qual == QLatin1String("maj9") || qual == QLatin1String("9"))
+		{
+			outIsMinor = false;
+			outFlavor = TonnetzFlavor::Ninth;
+		}
+		else if (qual == QLatin1String("sus2"))
+		{
+			outIsMinor = false;
+			outFlavor = TonnetzFlavor::Sus2;
+		}
+		else if (qual == QLatin1String("sus4") || qual == QLatin1String("sus"))
+		{
+			outIsMinor = false;
+			outFlavor = TonnetzFlavor::Sus4;
+		}
+		else if (qual == QLatin1String("m7b5") || qual == QLatin1String("hd"))
+		{
+			outIsMinor = true;
+			outFlavor = TonnetzFlavor::HalfDim;
+		}
+		else if (qual == QLatin1String("dim7") || qual == QLatin1String("dim"))
+		{
+			outIsMinor = true;
+			outFlavor = TonnetzFlavor::Dim7;
 		}
 		else
 		{
@@ -1565,6 +1598,41 @@ struct MidiFxChain::PatternEngine
 			return false;
 		}
 		return true;
+	}
+
+	static void splitTonnetzStepFlavor(
+		const QString& rawTok, TonnetzFlavor defaultFlavor,
+		QString& outOpsUpper, TonnetzFlavor& outFlavor)
+	{
+		outFlavor = defaultFlavor;
+		const QString low = rawTok.toLower();
+		struct SuffixRule { const char* sfx; TonnetzFlavor flv; };
+		static constexpr SuffixRule kRules[] = {
+			{ "m7b5", TonnetzFlavor::HalfDim },
+			{ "dim7", TonnetzFlavor::Dim7 },
+			{ "maj9", TonnetzFlavor::Ninth },
+			{ "maj7", TonnetzFlavor::Seventh },
+			{ "sus4", TonnetzFlavor::Sus4 },
+			{ "sus2", TonnetzFlavor::Sus2 },
+			{ "dim",  TonnetzFlavor::Dim7 },
+			{ "tri",  TonnetzFlavor::Triad },
+			{ "m9",   TonnetzFlavor::Ninth },
+			{ "m7",   TonnetzFlavor::Seventh },
+			{ "hd",   TonnetzFlavor::HalfDim },
+			{ "9",    TonnetzFlavor::Ninth },
+			{ "7",    TonnetzFlavor::Dom7 }
+		};
+		for (const auto& rule : kRules)
+		{
+			const QLatin1String sfx(rule.sfx);
+			if (low.endsWith(sfx) && low.size() > sfx.size())
+			{
+				outFlavor = rule.flv;
+				outOpsUpper = rawTok.left(rawTok.size() - sfx.size()).toUpper();
+				return;
+			}
+		}
+		outOpsUpper = rawTok.toUpper();
 	}
 
 	static bool applyTonnetzOp(QChar opUpper, int& rootPc, bool& isMinor)
@@ -1718,8 +1786,69 @@ struct MidiFxChain::PatternEngine
 		return out;
 	}
 
+	static std::vector<int> applyTonnetzFlavor(
+		int rootPc, bool isMinor, TonnetzFlavor flavor, const std::array<int, 3>& voiced)
+	{
+		std::vector<int> mids = { voiced[0], voiced[1], voiced[2] };
+		auto replacePc = [&](int oldPc, int newPc) {
+			for (int& m : mids)
+			{
+				if (((m % 12) + 12) % 12 == oldPc)
+				{
+					m = nearestMidiForPc(newPc, m);
+					break;
+				}
+			}
+		};
+		auto addColorPc = [&](int pc, int refMidi) {
+			int m = nearestMidiForPc(pc, refMidi);
+			if (m <= mids[0]) { m += 12; }
+			if (std::find(mids.begin(), mids.end(), m) == mids.end())
+			{
+				mids.push_back(m);
+			}
+		};
+
+		const int thirdPc = (rootPc + (isMinor ? 3 : 4)) % 12;
+		const int fifthPc = (rootPc + 7) % 12;
+
+		switch (flavor)
+		{
+			case TonnetzFlavor::Triad:
+				break;
+			case TonnetzFlavor::Seventh:
+				addColorPc((rootPc + (isMinor ? 10 : 11)) % 12, voiced[2] + 2);
+				break;
+			case TonnetzFlavor::Dom7:
+				addColorPc((rootPc + 10) % 12, voiced[2] + 2);
+				break;
+			case TonnetzFlavor::Ninth:
+				addColorPc((rootPc + (isMinor ? 10 : 11)) % 12, voiced[2] + 2);
+				addColorPc((rootPc + 2) % 12, voiced[2] + 4);
+				break;
+			case TonnetzFlavor::Sus2:
+				replacePc(thirdPc, (rootPc + 2) % 12);
+				break;
+			case TonnetzFlavor::Sus4:
+				replacePc(thirdPc, (rootPc + 5) % 12);
+				break;
+			case TonnetzFlavor::HalfDim:
+				replacePc(thirdPc, (rootPc + 3) % 12);
+				replacePc(fifthPc, (rootPc + 6) % 12);
+				addColorPc((rootPc + 10) % 12, voiced[2] + 2);
+				break;
+			case TonnetzFlavor::Dim7:
+				replacePc(thirdPc, (rootPc + 3) % 12);
+				replacePc(fifthPc, (rootPc + 6) % 12);
+				addColorPc((rootPc + 9) % 12, voiced[2] + 2);
+				break;
+		}
+		std::sort(mids.begin(), mids.end());
+		return mids;
+	}
+
 	static QString emitTonnetzStep(
-		int rootPc, bool isMinor, int seventhSemi, TonnetzMode mode,
+		int rootPc, bool isMinor, TonnetzFlavor flavor, TonnetzMode mode,
 		const QString& customTemplate, const std::array<int, 3>& voiced, int baseOctave)
 	{
 		if (mode == TonnetzMode::Root)
@@ -1727,26 +1856,17 @@ struct MidiFxChain::PatternEngine
 			const int targetRef = std::clamp((baseOctave + 1) * 12 + 4, 24, 96);
 			return midiToLiteral(nearestMidiForPc(rootPc, targetRef));
 		}
+
+		const std::vector<int> mids = applyTonnetzFlavor(rootPc, isMinor, flavor, voiced);
+
 		if (mode == TonnetzMode::Mid)
 		{
-			return midiToLiteral(voiced[1]);
+			return midiToLiteral(mids[std::min<size_t>(1, mids.size() - 1)]);
 		}
 		if (mode == TonnetzMode::Top)
 		{
-			return midiToLiteral(voiced[2]);
+			return midiToLiteral(mids.back());
 		}
-
-		std::vector<int> mids = { voiced[0], voiced[1], voiced[2] };
-		if (seventhSemi > 0)
-		{
-			const int eff7 = isMinor ? 10 : (seventhSemi == 10 ? 10 : 11);
-			const int pc7 = (rootPc + eff7) % 12;
-			int m7 = nearestMidiForPc(pc7, voiced[2] + 2);
-			if (m7 <= voiced[0]) { m7 += 12; }
-			mids.push_back(m7);
-			std::sort(mids.begin(), mids.end());
-		}
-
 		if (mode == TonnetzMode::Custom)
 		{
 			return expandCustomTonnetzTemplate(customTemplate, mids);
@@ -1770,7 +1890,6 @@ struct MidiFxChain::PatternEngine
 		}
 		if (mode == TonnetzMode::ArpUpDown)
 		{
-			// Classic 4-note wave: [n0 n1 n2 n1] (or [n0 n1 n2 n3] for 7ths)
 			std::vector<int> wave = (mids.size() >= 4)
 				? std::vector<int>{ mids[0], mids[1], mids[2], mids[3] }
 				: std::vector<int>{ mids[0], mids[1], mids[2], mids[1] };
@@ -1778,9 +1897,8 @@ struct MidiFxChain::PatternEngine
 		}
 		if (mode == TonnetzMode::Arp8)
 		{
-			// Cascading 8-note 2-octave wave: up to octave-top and back down
 			const int hi0 = std::min(115, mids[0] + 12);
-			const int hi1 = std::min(115, mids[1] + 12);
+			const int hi1 = std::min(115, mids[std::min<size_t>(1, mids.size() - 1)] + 12);
 			std::vector<int> casc = (mids.size() >= 4)
 				? std::vector<int>{ mids[0], mids[1], mids[2], mids[3], hi0, mids[3], mids[2], mids[1] }
 				: std::vector<int>{ mids[0], mids[1], mids[2], hi0, hi1, hi0, mids[2], mids[1] };
@@ -1801,10 +1919,10 @@ struct MidiFxChain::PatternEngine
 
 		int homeRoot = 0;
 		bool homeMinor = false;
-		int seventhSemi = 0;
+		TonnetzFlavor homeFlavor = TonnetzFlavor::Triad;
 		TonnetzMode mode = TonnetzMode::Chord;
 		QString customTemplate;
-		if (!parseTonnetzHeader(body.left(colonPos), homeRoot, homeMinor, seventhSemi, mode, customTemplate, errOut))
+		if (!parseTonnetzHeader(body.left(colonPos), homeRoot, homeMinor, homeFlavor, mode, customTemplate, errOut))
 		{
 			return false;
 		}
@@ -1865,7 +1983,7 @@ struct MidiFxChain::PatternEngine
 				continue;
 			}
 
-			// Read transform token
+			// Read transform token + optional per-step flavor suffix (e.g., PR7, NPmaj7, Pdim7, Rm7b5, L9)
 			const int start = i;
 			while (i < n && !walk[i].isSpace()
 				&& walk[i] != QLatin1Char('[') && walk[i] != QLatin1Char(']')
@@ -1878,7 +1996,9 @@ struct MidiFxChain::PatternEngine
 				++i;
 			}
 			const QString tok = walk.mid(start, i - start);
-			const QString up = tok.toUpper();
+			QString up;
+			TonnetzFlavor stepFlavor = homeFlavor;
+			splitTonnetzStepFlavor(tok, homeFlavor, up, stepFlavor);
 
 			if (up == QLatin1String(".") || up == QLatin1String("0"))
 			{
@@ -1921,7 +2041,7 @@ struct MidiFxChain::PatternEngine
 				lastRandOp = -1;
 			}
 
-			out.append(emitTonnetzStep(curRoot, curMinor, seventhSemi, mode, customTemplate, voiced, baseOctave));
+			out.append(emitTonnetzStep(curRoot, curMinor, stepFlavor, mode, customTemplate, voiced, baseOctave));
 			++stepIdx;
 		}
 
