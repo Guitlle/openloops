@@ -596,7 +596,7 @@ TonnetzDialog::TonnetzDialog(QWidget* parent)
 	modeRow->addWidget(new QLabel(tr("Oct:"), this));
 	m_octaveSpin = new QSpinBox(this);
 	m_octaveSpin->setRange(1, 5);
-	m_octaveSpin->setValue(3);
+	m_octaveSpin->setValue(2);
 	m_octaveSpin->setFixedWidth(48);
 	modeRow->addWidget(m_octaveSpin);
 
@@ -886,107 +886,145 @@ InstrumentTrack* TonnetzDialog::selectedTrack() const
 std::vector<int> TonnetzDialog::voiceLeadToTriad(const TonnetzTriad& t, int flavorOverride)
 {
 	const int rootPc = TonnetzLatticeWidget::rootPitchClass(t);
-	const int baseOct = m_octaveSpin ? m_octaveSpin->value() : 3;
+	const int baseOct = m_octaveSpin ? m_octaveSpin->value() : 2;
+	const int flv = (flavorOverride >= 0) ? flavorOverride : currentFlavorIndex();
 
-	std::array<int, 3> voiced{};
+	const int thirdInt = t.isMinor ? 3 : 4;
+	const int sevInt = t.isMinor ? 10 : 11;
+	const int thirdPc = (rootPc + thirdInt) % 12;
+	const int fifthPc = (rootPc + 7) % 12;
+
+	std::vector<int> pcs;
+	switch (flv)
+	{
+		case 0: pcs = { rootPc, thirdPc, fifthPc }; break;
+		case 1: pcs = { rootPc, thirdPc, fifthPc, (rootPc + sevInt) % 12 }; break;
+		case 2: pcs = { rootPc, thirdPc, fifthPc, (rootPc + 10) % 12 }; break;
+		case 3: pcs = { rootPc, thirdPc, fifthPc, (rootPc + sevInt) % 12, (rootPc + 2) % 12 }; break;
+		case 4: pcs = { rootPc, (rootPc + 5) % 12, fifthPc }; break;
+		case 5: pcs = { rootPc, (rootPc + 3) % 12, (rootPc + 6) % 12, (rootPc + 10) % 12 }; break;
+		case 6: pcs = { rootPc, (rootPc + 3) % 12, (rootPc + 6) % 12, (rootPc + 9) % 12 }; break;
+		default: pcs = { rootPc, thirdPc, fifthPc }; break;
+	}
+
+	std::vector<int> out;
 	if (!m_hasPrevVoiced)
 	{
 		const int rootMidi = std::clamp((baseOct + 1) * 12 + rootPc, 24, 96);
-		voiced = { rootMidi, rootMidi + (t.isMinor ? 3 : 4), rootMidi + 7 };
-		m_homeCenter = (voiced[0] + voiced[1] + voiced[2]) / 3;
+		switch (flv)
+		{
+			case 0: out = { rootMidi, rootMidi + thirdInt, rootMidi + 7 }; break;
+			case 1: out = { rootMidi, rootMidi + thirdInt, rootMidi + 7, rootMidi + sevInt }; break;
+			case 2: out = { rootMidi, rootMidi + thirdInt, rootMidi + 7, rootMidi + 10 }; break;
+			case 3: out = { rootMidi, rootMidi + thirdInt, rootMidi + 7, rootMidi + sevInt, rootMidi + 14 }; break;
+			case 4: out = { rootMidi, rootMidi + 5, rootMidi + 7 }; break;
+			case 5: out = { rootMidi, rootMidi + 3, rootMidi + 6, rootMidi + 10 }; break;
+			case 6: out = { rootMidi, rootMidi + 3, rootMidi + 6, rootMidi + 9 }; break;
+			default: out = { rootMidi, rootMidi + thirdInt, rootMidi + 7 }; break;
+		}
+		int sum = 0;
+		for (int m : out) { sum += m; }
+		m_homeCenter = out.empty() ? 60 : (sum / static_cast<int>(out.size()));
 	}
 	else
 	{
-		const std::array<int, 3> pcs = {
-			rootPc,
-			(rootPc + (t.isMinor ? 3 : 4)) % 12,
-			(rootPc + 7) % 12
+		auto voiceLeadSet = [&](const std::vector<int>& setIn, const std::vector<int>& prev) {
+			std::vector<int> sp = setIn;
+			std::sort(sp.begin(), sp.end());
+			sp.erase(std::unique(sp.begin(), sp.end()), sp.end());
+			const int n = static_cast<int>(sp.size());
+			const int octStart = std::clamp((m_homeCenter / 12) - 1, 1, 7);
+			std::vector<int> best;
+			int bestCost = 10000000;
+			for (int oct = octStart; oct <= octStart + 2; ++oct)
+			{
+				for (int rot = 0; rot < n; ++rot)
+				{
+					std::vector<int> cand;
+					cand.reserve(static_cast<size_t>(n));
+					int cur = oct * 12 + sp[static_cast<size_t>(rot)];
+					if (cur < 12 || cur > 108) { continue; }
+					cand.push_back(cur);
+					for (int k = 1; k < n; ++k)
+					{
+						const int pc = sp[static_cast<size_t>((rot + k) % n)];
+						int next = ((cur / 12) * 12) + pc;
+						if (next <= cur) { next += 12; }
+						cand.push_back(next);
+						cur = next;
+					}
+					if (cand.back() > 115) { continue; }
+
+					int moveCost = 0;
+					if (!prev.empty())
+					{
+						if (prev.size() == cand.size())
+						{
+							for (size_t i = 0; i < cand.size(); ++i)
+							{
+								moveCost += std::abs(cand[i] - prev[i]);
+							}
+						}
+						else
+						{
+							int sumA = 0;
+							for (int c : cand)
+							{
+								int d = 999;
+								for (int p : prev) { d = std::min(d, std::abs(c - p)); }
+								sumA += d;
+							}
+							int sumB = 0;
+							for (int p : prev)
+							{
+								int d = 999;
+								for (int c : cand) { d = std::min(d, std::abs(c - p)); }
+								sumB += d;
+							}
+							moveCost = (sumA + sumB) / 2;
+						}
+						moveCost += std::abs(cand.back() - prev.back()) * 2;
+						moveCost += std::abs(cand.front() - prev.front());
+					}
+					int sum = 0;
+					for (int m : cand) { sum += m; }
+					const int drift = std::abs((sum / n) - m_homeCenter);
+					const int cost = moveCost * 4 + (drift > 2 ? (drift - 2) * 3 : 0);
+					if (cost < bestCost)
+					{
+						bestCost = cost;
+						best = std::move(cand);
+					}
+				}
+			}
+			return best.empty() ? prev : best;
 		};
-		static constexpr int kPerms[6][3] = {
-			{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}
-		};
-		int bestCost = 1000000;
-		for (const auto& perm : kPerms)
+
+		if (flv == 3 && pcs.size() == 5)
 		{
-			std::array<int, 3> cand{};
-			int move = 0;
-			int sum = 0;
-			for (int i = 0; i < 3; ++i)
+			std::vector<int> corePcs(pcs.begin(), pcs.begin() + 4);
+			std::vector<int> prevCore = (m_prevVoiced.size() >= 4)
+				? std::vector<int>(m_prevVoiced.begin(), m_prevVoiced.begin() + 4)
+				: m_prevVoiced;
+			out = voiceLeadSet(corePcs, prevCore);
+			const int refTop = m_prevVoiced.empty() ? (out.back() + 2) : m_prevVoiced.back();
+			int ninthMidi = nearestMidiForPc(pcs[4], refTop);
+			while (ninthMidi <= out[1]) { ninthMidi += 12; }
+			if (ninthMidi > out.back() + 7 && ninthMidi - 12 > out[1]) { ninthMidi -= 12; }
+			if (std::find(out.begin(), out.end(), ninthMidi) == out.end())
 			{
-				cand[static_cast<size_t>(i)] = nearestMidiForPc(pcs[static_cast<size_t>(perm[i])], m_prevVoiced[static_cast<size_t>(i)]);
-				move += std::abs(cand[static_cast<size_t>(i)] - m_prevVoiced[static_cast<size_t>(i)]);
-				sum += cand[static_cast<size_t>(i)];
+				out.push_back(ninthMidi);
 			}
-			const int drift = std::abs((sum / 3) - m_homeCenter);
-			const int cost = move * 4 + (drift > 5 ? (drift - 5) * 3 : 0);
-			if (cost < bestCost)
-			{
-				bestCost = cost;
-				voiced = cand;
-			}
+			std::sort(out.begin(), out.end());
 		}
-		std::sort(voiced.begin(), voiced.end());
+		else
+		{
+			out = voiceLeadSet(pcs, m_prevVoiced);
+		}
 	}
 
-	m_prevVoiced = voiced;
+	m_prevVoiced = out;
 	m_hasPrevVoiced = true;
-
-	std::vector<int> out = { voiced[0], voiced[1], voiced[2] };
-	const int flv = (flavorOverride >= 0) ? flavorOverride : currentFlavorIndex();
-
-	auto replacePc = [&](int oldPc, int newPc) {
-		for (int& m : out)
-		{
-			if (((m % 12) + 12) % 12 == oldPc)
-			{
-				m = nearestMidiForPc(newPc, m);
-				break;
-			}
-		}
-	};
-	auto addColorPc = [&](int pc, int refMidi) {
-		int m = nearestMidiForPc(pc, refMidi);
-		if (m <= out[0]) { m += 12; }
-		if (std::find(out.begin(), out.end(), m) == out.end())
-		{
-			out.push_back(m);
-		}
-	};
-
-	const int thirdPc = (rootPc + (t.isMinor ? 3 : 4)) % 12;
-	const int fifthPc = (rootPc + 7) % 12;
-
-	switch (flv)
-	{
-		case 0: // Triad
-			break;
-		case 1: // 7th (diatonic lush)
-			addColorPc((rootPc + (t.isMinor ? 10 : 11)) % 12, voiced[2] + 2);
-			break;
-		case 2: // Dom7
-			addColorPc((rootPc + 10) % 12, voiced[2] + 2);
-			break;
-		case 3: // 9th
-			addColorPc((rootPc + (t.isMinor ? 10 : 11)) % 12, voiced[2] + 2);
-			addColorPc((rootPc + 2) % 12, voiced[2] + 4);
-			break;
-		case 4: // Sus4
-			replacePc(thirdPc, (rootPc + 5) % 12);
-			break;
-		case 5: // m7b5
-			replacePc(thirdPc, (rootPc + 3) % 12);
-			replacePc(fifthPc, (rootPc + 6) % 12);
-			addColorPc((rootPc + 10) % 12, voiced[2] + 2);
-			break;
-		case 6: // Dim7
-			replacePc(thirdPc, (rootPc + 3) % 12);
-			replacePc(fifthPc, (rootPc + 6) % 12);
-			addColorPc((rootPc + 9) % 12, voiced[2] + 2);
-			break;
-		default:
-			break;
-	}
-	std::sort(out.begin(), out.end());
 	return out;
 }
 

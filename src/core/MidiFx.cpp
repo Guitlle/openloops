@@ -1686,43 +1686,168 @@ struct MidiFxChain::PatternEngine
 		return best;
 	}
 
-	static std::array<int, 3> voiceLeadTriad(
-		int rootPc, bool isMinor, const std::array<int, 3>& prev, int homeCenter)
+	static std::vector<int> flavorPitchClasses(int rootPc, bool isMinor, TonnetzFlavor flavor)
 	{
-		const std::array<int, 3> pcs = {
-			rootPc,
-			(rootPc + (isMinor ? 3 : 4)) % 12,
-			(rootPc + 7) % 12
-		};
-		static constexpr int kPerms[6][3] = {
-			{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}
-		};
-
-		std::array<int, 3> best = prev;
-		int bestCost = 1000000;
-		for (const auto& perm : kPerms)
+		const int third = (rootPc + (isMinor ? 3 : 4)) % 12;
+		const int fifth = (rootPc + 7) % 12;
+		switch (flavor)
 		{
-			std::array<int, 3> cand{};
-			int moveCost = 0;
-			int sumMidi = 0;
-			for (int i = 0; i < 3; ++i)
+			case TonnetzFlavor::Triad:
+				return { rootPc, third, fifth };
+			case TonnetzFlavor::Seventh:
+				return { rootPc, third, fifth, (rootPc + (isMinor ? 10 : 11)) % 12 };
+			case TonnetzFlavor::Dom7:
+				return { rootPc, third, fifth, (rootPc + 10) % 12 };
+			case TonnetzFlavor::Ninth:
+				return { rootPc, third, fifth, (rootPc + (isMinor ? 10 : 11)) % 12, (rootPc + 2) % 12 };
+			case TonnetzFlavor::Sus2:
+				return { rootPc, (rootPc + 2) % 12, fifth };
+			case TonnetzFlavor::Sus4:
+				return { rootPc, (rootPc + 5) % 12, fifth };
+			case TonnetzFlavor::HalfDim:
+				return { rootPc, (rootPc + 3) % 12, (rootPc + 6) % 12, (rootPc + 10) % 12 };
+			case TonnetzFlavor::Dim7:
+				return { rootPc, (rootPc + 3) % 12, (rootPc + 6) % 12, (rootPc + 9) % 12 };
+		}
+		return { rootPc, third, fifth };
+	}
+
+	static std::vector<int> initialChordVoicing(
+		int rootPc, bool isMinor, TonnetzFlavor flavor, int baseOctave)
+	{
+		const int rootMidi = std::clamp((baseOctave + 1) * 12 + rootPc, 24, 96);
+		const int thirdInt = isMinor ? 3 : 4;
+		const int sevInt = isMinor ? 10 : 11;
+		switch (flavor)
+		{
+			case TonnetzFlavor::Triad:
+				return { rootMidi, rootMidi + thirdInt, rootMidi + 7 };
+			case TonnetzFlavor::Seventh:
+				return { rootMidi, rootMidi + thirdInt, rootMidi + 7, rootMidi + sevInt };
+			case TonnetzFlavor::Dom7:
+				return { rootMidi, rootMidi + thirdInt, rootMidi + 7, rootMidi + 10 };
+			case TonnetzFlavor::Ninth:
+				return { rootMidi, rootMidi + thirdInt, rootMidi + 7, rootMidi + sevInt, rootMidi + 14 };
+			case TonnetzFlavor::Sus2:
+				return { rootMidi, rootMidi + 2, rootMidi + 7 };
+			case TonnetzFlavor::Sus4:
+				return { rootMidi, rootMidi + 5, rootMidi + 7 };
+			case TonnetzFlavor::HalfDim:
+				return { rootMidi, rootMidi + 3, rootMidi + 6, rootMidi + 10 };
+			case TonnetzFlavor::Dim7:
+				return { rootMidi, rootMidi + 3, rootMidi + 6, rootMidi + 9 };
+		}
+		return { rootMidi, rootMidi + thirdInt, rootMidi + 7 };
+	}
+
+	static std::vector<int> voiceLeadCloseSet(
+		const std::vector<int>& pcsIn, const std::vector<int>& prev, int homeCenter)
+	{
+		std::vector<int> pcs = pcsIn;
+		std::sort(pcs.begin(), pcs.end());
+		pcs.erase(std::unique(pcs.begin(), pcs.end()), pcs.end());
+		const int n = static_cast<int>(pcs.size());
+		if (n == 0) { return prev; }
+
+		const int baseOct = std::clamp((homeCenter / 12) - 1, 1, 7);
+		std::vector<int> best;
+		int bestCost = 10000000;
+
+		for (int oct = baseOct; oct <= baseOct + 2; ++oct)
+		{
+			for (int rot = 0; rot < n; ++rot)
 			{
-				cand[static_cast<size_t>(i)] = nearestMidiForPc(pcs[static_cast<size_t>(perm[i])], prev[static_cast<size_t>(i)]);
-				moveCost += std::abs(cand[static_cast<size_t>(i)] - prev[static_cast<size_t>(i)]);
-				sumMidi += cand[static_cast<size_t>(i)];
-			}
-			const int centroid = sumMidi / 3;
-			const int drift = std::abs(centroid - homeCenter);
-			const int driftPenalty = (drift > 5) ? (drift - 5) * 3 : 0;
-			const int total = moveCost * 4 + driftPenalty;
-			if (total < bestCost)
-			{
-				bestCost = total;
-				best = cand;
+				std::vector<int> cand;
+				cand.reserve(static_cast<size_t>(n));
+				int cur = oct * 12 + pcs[static_cast<size_t>(rot)];
+				if (cur < 12 || cur > 108) { continue; }
+				cand.push_back(cur);
+				for (int k = 1; k < n; ++k)
+				{
+					const int pc = pcs[static_cast<size_t>((rot + k) % n)];
+					int next = ((cur / 12) * 12) + pc;
+					if (next <= cur) { next += 12; }
+					cand.push_back(next);
+					cur = next;
+				}
+				if (cand.back() > 115) { continue; }
+
+				int moveCost = 0;
+				if (!prev.empty())
+				{
+					if (prev.size() == cand.size())
+					{
+						for (size_t i = 0; i < cand.size(); ++i)
+						{
+							moveCost += std::abs(cand[i] - prev[i]);
+						}
+					}
+					else
+					{
+						int sumA = 0;
+						for (int c : cand)
+						{
+							int d = 999;
+							for (int p : prev) { d = std::min(d, std::abs(c - p)); }
+							sumA += d;
+						}
+						int sumB = 0;
+						for (int p : prev)
+						{
+							int d = 999;
+							for (int c : cand) { d = std::min(d, std::abs(c - p)); }
+							sumB += d;
+						}
+						moveCost = (sumA + sumB) / 2;
+					}
+					// Keep outer voices (top melody & bottom bass) cohesive
+					moveCost += std::abs(cand.back() - prev.back()) * 2;
+					moveCost += std::abs(cand.front() - prev.front());
+				}
+
+				int sumMidi = 0;
+				for (int m : cand) { sumMidi += m; }
+				const int centroid = sumMidi / n;
+				const int drift = std::abs(centroid - homeCenter);
+				const int driftPenalty = (drift > 2) ? (drift - 2) * 3 : 0;
+				const int total = moveCost * 4 + driftPenalty;
+
+				if (total < bestCost)
+				{
+					bestCost = total;
+					best = std::move(cand);
+				}
 			}
 		}
-		std::sort(best.begin(), best.end());
-		return best;
+		return best.empty() ? prev : best;
+	}
+
+	static std::vector<int> voiceLeadChord(
+		int rootPc, bool isMinor, TonnetzFlavor flavor,
+		const std::vector<int>& prev, int homeCenter)
+	{
+		const std::vector<int> pcs = flavorPitchClasses(rootPc, isMinor, flavor);
+		if (flavor == TonnetzFlavor::Ninth && pcs.size() == 5)
+		{
+			// Voice-lead the 4-note 7th core smoothly, then place the 9th cleanly in the upper register
+			std::vector<int> corePcs(pcs.begin(), pcs.begin() + 4);
+			std::vector<int> prevCore = (prev.size() >= 4)
+				? std::vector<int>(prev.begin(), prev.begin() + 4)
+				: prev;
+			std::vector<int> voiced = voiceLeadCloseSet(corePcs, prevCore, homeCenter);
+			const int ninthPc = pcs[4];
+			const int refTop = prev.empty() ? (voiced.back() + 2) : prev.back();
+			int ninthMidi = nearestMidiForPc(ninthPc, refTop);
+			while (ninthMidi <= voiced[1]) { ninthMidi += 12; }
+			if (ninthMidi > voiced.back() + 7 && ninthMidi - 12 > voiced[1]) { ninthMidi -= 12; }
+			if (std::find(voiced.begin(), voiced.end(), ninthMidi) == voiced.end())
+			{
+				voiced.push_back(ninthMidi);
+			}
+			std::sort(voiced.begin(), voiced.end());
+			return voiced;
+		}
+		return voiceLeadCloseSet(pcs, prev, homeCenter);
 	}
 
 	static int chordToneMidi(const std::vector<int>& mids, int idx)
@@ -1786,70 +1911,9 @@ struct MidiFxChain::PatternEngine
 		return out;
 	}
 
-	static std::vector<int> applyTonnetzFlavor(
-		int rootPc, bool isMinor, TonnetzFlavor flavor, const std::array<int, 3>& voiced)
-	{
-		std::vector<int> mids = { voiced[0], voiced[1], voiced[2] };
-		auto replacePc = [&](int oldPc, int newPc) {
-			for (int& m : mids)
-			{
-				if (((m % 12) + 12) % 12 == oldPc)
-				{
-					m = nearestMidiForPc(newPc, m);
-					break;
-				}
-			}
-		};
-		auto addColorPc = [&](int pc, int refMidi) {
-			int m = nearestMidiForPc(pc, refMidi);
-			if (m <= mids[0]) { m += 12; }
-			if (std::find(mids.begin(), mids.end(), m) == mids.end())
-			{
-				mids.push_back(m);
-			}
-		};
-
-		const int thirdPc = (rootPc + (isMinor ? 3 : 4)) % 12;
-		const int fifthPc = (rootPc + 7) % 12;
-
-		switch (flavor)
-		{
-			case TonnetzFlavor::Triad:
-				break;
-			case TonnetzFlavor::Seventh:
-				addColorPc((rootPc + (isMinor ? 10 : 11)) % 12, voiced[2] + 2);
-				break;
-			case TonnetzFlavor::Dom7:
-				addColorPc((rootPc + 10) % 12, voiced[2] + 2);
-				break;
-			case TonnetzFlavor::Ninth:
-				addColorPc((rootPc + (isMinor ? 10 : 11)) % 12, voiced[2] + 2);
-				addColorPc((rootPc + 2) % 12, voiced[2] + 4);
-				break;
-			case TonnetzFlavor::Sus2:
-				replacePc(thirdPc, (rootPc + 2) % 12);
-				break;
-			case TonnetzFlavor::Sus4:
-				replacePc(thirdPc, (rootPc + 5) % 12);
-				break;
-			case TonnetzFlavor::HalfDim:
-				replacePc(thirdPc, (rootPc + 3) % 12);
-				replacePc(fifthPc, (rootPc + 6) % 12);
-				addColorPc((rootPc + 10) % 12, voiced[2] + 2);
-				break;
-			case TonnetzFlavor::Dim7:
-				replacePc(thirdPc, (rootPc + 3) % 12);
-				replacePc(fifthPc, (rootPc + 6) % 12);
-				addColorPc((rootPc + 9) % 12, voiced[2] + 2);
-				break;
-		}
-		std::sort(mids.begin(), mids.end());
-		return mids;
-	}
-
 	static QString emitTonnetzStep(
-		int rootPc, bool isMinor, TonnetzFlavor flavor, TonnetzMode mode,
-		const QString& customTemplate, const std::array<int, 3>& voiced, int baseOctave)
+		int rootPc, TonnetzMode mode,
+		const QString& customTemplate, const std::vector<int>& mids, int baseOctave)
 	{
 		if (mode == TonnetzMode::Root)
 		{
@@ -1857,7 +1921,7 @@ struct MidiFxChain::PatternEngine
 			return midiToLiteral(nearestMidiForPc(rootPc, targetRef));
 		}
 
-		const std::vector<int> mids = applyTonnetzFlavor(rootPc, isMinor, flavor, voiced);
+		if (mids.empty()) { return QStringLiteral("~"); }
 
 		if (mode == TonnetzMode::Mid)
 		{
@@ -1930,13 +1994,11 @@ struct MidiFxChain::PatternEngine
 		const QString walk = body.mid(colonPos + 1);
 		int curRoot = homeRoot;
 		bool curMinor = homeMinor;
-		const int rootMidi = std::clamp((baseOctave + 1) * 12 + homeRoot, 24, 96);
-		std::array<int, 3> voiced = {
-			rootMidi,
-			rootMidi + (homeMinor ? 3 : 4),
-			rootMidi + 7
-		};
-		const int homeCenter = (voiced[0] + voiced[1] + voiced[2]) / 3;
+		TonnetzFlavor curFlavor = homeFlavor;
+		std::vector<int> voiced = initialChordVoicing(homeRoot, homeMinor, homeFlavor, baseOctave);
+		int sumHome = 0;
+		for (int m : voiced) { sumHome += m; }
+		const int homeCenter = voiced.empty() ? 60 : (sumHome / static_cast<int>(voiced.size()));
 
 		QString out;
 		out.reserve(walk.size() * 4 + 8);
@@ -2000,15 +2062,19 @@ struct MidiFxChain::PatternEngine
 			TonnetzFlavor stepFlavor = homeFlavor;
 			splitTonnetzStepFlavor(tok, homeFlavor, up, stepFlavor);
 
+			bool changed = false;
 			if (up == QLatin1String(".") || up == QLatin1String("0"))
 			{
-				// Stay on current triad
+				if (stepFlavor != curFlavor)
+				{
+					changed = true;
+				}
 			}
 			else if (up == QLatin1String("H"))
 			{
 				curRoot = homeRoot;
 				curMinor = homeMinor;
-				voiced = voiceLeadTriad(curRoot, curMinor, voiced, homeCenter);
+				changed = true;
 				lastRandOp = -1;
 			}
 			else if (up == QLatin1String("?"))
@@ -2025,7 +2091,7 @@ struct MidiFxChain::PatternEngine
 				if (pick == lastRandOp) { pick = (pick + 1) % 3; }
 				lastRandOp = pick;
 				applyTonnetzOp(kRandOps[pick], curRoot, curMinor);
-				voiced = voiceLeadTriad(curRoot, curMinor, voiced, homeCenter);
+				changed = true;
 			}
 			else
 			{
@@ -2037,11 +2103,17 @@ struct MidiFxChain::PatternEngine
 						return false;
 					}
 				}
-				voiced = voiceLeadTriad(curRoot, curMinor, voiced, homeCenter);
+				changed = true;
 				lastRandOp = -1;
 			}
 
-			out.append(emitTonnetzStep(curRoot, curMinor, stepFlavor, mode, customTemplate, voiced, baseOctave));
+			if (changed)
+			{
+				voiced = voiceLeadChord(curRoot, curMinor, stepFlavor, voiced, homeCenter);
+				curFlavor = stepFlavor;
+			}
+
+			out.append(emitTonnetzStep(curRoot, mode, customTemplate, voiced, baseOctave));
 			++stepIdx;
 		}
 

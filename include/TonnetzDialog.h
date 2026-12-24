@@ -195,7 +195,7 @@ private:
 	std::vector<int> m_soundingNotes;
 	std::vector<std::vector<int>> m_arpSteps;
 	size_t m_arpStepIndex = 0;
-	std::array<int, 3> m_prevVoiced{53, 56, 60};
+	std::vector<int> m_prevVoiced{53, 56, 60};
 	int m_homeCenter = 56;
 	bool m_hasPrevVoiced = false;
 	QPointer<InstrumentTrack> m_soundingTrack;

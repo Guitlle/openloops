@@ -1494,6 +1494,11 @@ private slots:
 		QVERIFY(hasPc(coltrane[3], 10) && hasPc(coltrane[3], 2) && hasPc(coltrane[3], 5) && hasPc(coltrane[3], 8));
 		// Step 4 = Ebmaj7 {Eb=3, G=7, Bb=10, D=2}
 		QVERIFY(hasPc(coltrane[4], 3) && hasPc(coltrane[4], 7) && hasPc(coltrane[4], 10) && hasPc(coltrane[4], 2));
+		// Smooth full-chord voice-leading: top voice never jumps more than 3 semitones across changes!
+		for (size_t s = 1; s < coltrane.size(); ++s)
+		{
+			QVERIFY(std::abs(coltrane[s].back() - coltrane[s - 1].back()) <= 3);
+		}
 
 		const auto flavors = evalBar(QStringLiteral("tz(C: .9 .sus4 .m7b5 .dim7)"), 3, 1);
 		QCOMPARE(static_cast<int>(flavors.size()), 4);
