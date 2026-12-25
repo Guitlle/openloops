@@ -46,6 +46,7 @@
 #include "PatternStore.h"
 #include "PatternTrack.h"
 #include "ProjectJournal.h"
+#include "InteractionModeManager.h"
 #include "SampleTrack.h"
 #include "Song.h"
 
@@ -71,6 +72,11 @@ Track::Track(Type type, TrackContainer* tc)
 
 Track::~Track()
 {
+	if (auto* imm = InteractionModeManager::instance())
+	{
+		imm->notifyTrackInvalidated(this);
+	}
+
 	// Clean up any AutomationTrack sub-lanes owned by this track before removing ourselves
 	std::vector<QPointer<AutomationTrack>> ownedLanes;
 	if (m_trackContainer && canOwnAutomationLanes())

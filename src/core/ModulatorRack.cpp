@@ -27,6 +27,7 @@
 #include "Engine.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
+#include "InteractionModeManager.h"
 #include "Mixer.h"
 #include "ProjectJournal.h"
 #include "Song.h"
@@ -1465,6 +1466,18 @@ void ModulationRouter::beginMapping(ModulatorRack* rack, uint32_t modId)
 		endMapping();
 		return;
 	}
+	if (auto* imm = InteractionModeManager::instance())
+	{
+		const auto* cfg = rack->findModulator(modId);
+		const QString desc = cfg ? tr("Modulator Mapping: %1").arg(cfg->name) : tr("Modulator Mapping");
+		imm->enterMode(
+			InteractionMode::ModulatorMapping,
+			this,
+			desc,
+			[this]() { endMapping(); },
+			rack->ownerTrack(),
+			nullptr);
+	}
 	m_mappingRack = rack;
 	m_mappingModId = modId;
 	notifyVisualRepaint();
@@ -1473,9 +1486,20 @@ void ModulationRouter::beginMapping(ModulatorRack* rack, uint32_t modId)
 
 void ModulationRouter::endMapping()
 {
-	if (m_mappingRack.isNull() && m_mappingModId == 0) { return; }
+	if (m_mappingRack.isNull() && m_mappingModId == 0)
+	{
+		if (auto* imm = InteractionModeManager::instance())
+		{
+			imm->leaveMode(InteractionMode::ModulatorMapping, this);
+		}
+		return;
+	}
 	m_mappingRack.clear();
 	m_mappingModId = 0;
+	if (auto* imm = InteractionModeManager::instance())
+	{
+		imm->leaveMode(InteractionMode::ModulatorMapping, this);
+	}
 	notifyVisualRepaint();
 	emit mappingChanged();
 }

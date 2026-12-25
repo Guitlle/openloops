@@ -65,6 +65,9 @@ class StepRecorder : public QObject
 		return m_isRecording;
 	}
 
+	signals:
+	void recordingStateChanged(bool recording);
+
 	private slots:
 	void removeNotesReleasedForTooLong();
 

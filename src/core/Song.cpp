@@ -54,6 +54,7 @@
 #include "GuiApplication.h"
 #include "ExportFilter.h"
 #include "InstrumentTrack.h"
+#include "InteractionModeManager.h"
 #include "Keymap.h"
 #include "LoopDeck.h"
 #include "LoopStateClip.h"
@@ -1867,6 +1868,11 @@ void Song::clearProject()
 	using gui::getGUI;
 
 	Engine::projectJournal()->setJournalling( false );
+
+	if (auto* imm = InteractionModeManager::instance())
+	{
+		imm->notifyProjectReset();
+	}
 
 	if( m_playing )
 	{

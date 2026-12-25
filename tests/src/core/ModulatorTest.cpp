@@ -38,7 +38,10 @@
 #include "Fader.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
+#include "InteractionModeManager.h"
 #include "Knob.h"
+#include "LoopDeck.h"
+#include "MidiClip.h"
 #include "ModulatorRack.h"
 #include "ModulatorRackView.h"
 #include "NotePlayHandle.h"
@@ -783,6 +786,90 @@ private slots:
 
 		song->removeTrack(track);
 		delete track;
+	}
+
+	void testInteractionModeManagerExclusivityAndLifecycle()
+	{
+		auto* song = Engine::getSong();
+		auto* imm = InteractionModeManager::instance();
+		auto* router = ModulationRouter::instance();
+		auto* deck = Engine::audioEngine() ? Engine::audioEngine()->loopDeck() : nullptr;
+		QVERIFY(song != nullptr && imm != nullptr && router != nullptr && deck != nullptr);
+
+		imm->cancelActiveMode();
+		QCOMPARE(imm->activeMode(), InteractionMode::None);
+
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		track->loadInstrument(QStringLiteral("tripleoscillator"));
+		ModulatorRack* rack = track->modulatorRack();
+		QVERIFY(rack != nullptr);
+
+		ModulatorConfig macro;
+		macro.type = ModulatorType::Macro;
+		macro.name = QStringLiteral("Macro 1");
+		const uint32_t modId = rack->addModulator(macro);
+		QVERIFY(modId != 0);
+
+		// 1. Mutual exclusion: ModulatorMapping -> LoopDeckMidiLearn -> ModulatorMapping
+		router->beginMapping(rack, modId);
+		QVERIFY(router->isMapping());
+		QCOMPARE(imm->activeMode(), InteractionMode::ModulatorMapping);
+
+		deck->beginMidiLearn(LoopBindingTarget::LoopPrimaryPedal, 1);
+		QVERIFY(deck->isMidiLearning());
+		QVERIFY2(!router->isMapping(), "Entering LoopDeckMidiLearn must automatically cancel ModulatorMapping!");
+		QCOMPARE(imm->activeMode(), InteractionMode::LoopDeckMidiLearn);
+
+		router->beginMapping(rack, modId);
+		QVERIFY(router->isMapping());
+		QVERIFY2(!deck->isMidiLearning(), "Entering ModulatorMapping must automatically cancel LoopDeckMidiLearn!");
+		QCOMPARE(imm->activeMode(), InteractionMode::ModulatorMapping);
+
+		// 2. Instrument swap / preset reload while ModulatorMapping is active must exit ModulatorMapping
+		track->loadInstrument(QStringLiteral("tripleoscillator"));
+		QVERIFY2(!router->isMapping(), "Swapping/reloading instrument must automatically exit ModulatorMapping!");
+		QCOMPARE(imm->activeMode(), InteractionMode::None);
+
+		// 3. Clip deletion cancels clip-bound StepRecording mode
+		auto* clip = new MidiClip(track);
+		bool stepCancelled = false;
+		QObject dummyStepOwner;
+		imm->enterMode(
+			InteractionMode::StepRecording,
+			&dummyStepOwner,
+			QStringLiteral("Step Recording"),
+			[&stepCancelled]() { stepCancelled = true; },
+			track,
+			clip);
+		QCOMPARE(imm->activeMode(), InteractionMode::StepRecording);
+		delete clip;
+		QVERIFY2(stepCancelled, "Deleting bound MidiClip must cancel StepRecording!");
+		QCOMPARE(imm->activeMode(), InteractionMode::None);
+
+		// 4. Track deletion cancels track-bound TonnetzLive mode
+		bool tonnetzCancelled = false;
+		QObject dummyTonnetzOwner;
+		imm->enterMode(
+			InteractionMode::TonnetzLive,
+			&dummyTonnetzOwner,
+			QStringLiteral("Tonnetz Live"),
+			[&tonnetzCancelled]() { tonnetzCancelled = true; },
+			track,
+			nullptr);
+		QCOMPARE(imm->activeMode(), InteractionMode::TonnetzLive);
+		song->removeTrack(track);
+		delete track;
+		QVERIFY2(tonnetzCancelled, "Deleting bound InstrumentTrack must cancel TonnetzLive!");
+		QCOMPARE(imm->activeMode(), InteractionMode::None);
+
+		// 5. Project reset cancels active global modes (e.g. LoopDeckMidiLearn)
+		deck->beginMidiLearn(LoopBindingTarget::LoopPrimaryPedal, 1);
+		QVERIFY(deck->isMidiLearning());
+		QCOMPARE(imm->activeMode(), InteractionMode::LoopDeckMidiLearn);
+		song->clearProject();
+		QVERIFY2(!deck->isMidiLearning(), "Song::clearProject() must cancel LoopDeckMidiLearn!");
+		QCOMPARE(imm->activeMode(), InteractionMode::None);
 	}
 };
 

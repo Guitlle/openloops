@@ -24,6 +24,7 @@
 
 #include <vector>
 
+#include "InteractionModeManager.h"
 #include "MidiClip.h"
 #include "StepRecorderWidget.h"
 #include "PianoRoll.h"
@@ -53,6 +54,17 @@ void StepRecorder::initialize()
 
 void StepRecorder::start(const TimePos& currentPosition, const TimePos& stepLength)
 {
+	if (auto* imm = InteractionModeManager::instance())
+	{
+		imm->enterMode(
+			InteractionMode::StepRecording,
+			this,
+			m_midiClip ? tr("Step Recording: %1").arg(m_midiClip->name()) : tr("Step Recording"),
+			[this]() { stop(); },
+			m_midiClip ? m_midiClip->getTrack() : nullptr,
+			m_midiClip);
+	}
+
 	m_isRecording = true;
 
 	setStepsLength(stepLength);
@@ -71,12 +83,24 @@ void StepRecorder::start(const TimePos& currentPosition, const TimePos& stepLeng
 	m_stepRecorderWidget.showHint();
 
 	prepareNewStep();
+	emit recordingStateChanged(true);
 }
 
 void StepRecorder::stop()
 {
+	const bool wasRecording = m_isRecording;
+	m_updateReleasedTimer.stop();
+	dismissStep();
 	m_stepRecorderWidget.hide();
 	m_isRecording = false;
+	if (auto* imm = InteractionModeManager::instance())
+	{
+		imm->leaveMode(InteractionMode::StepRecording, this);
+	}
+	if (wasRecording)
+	{
+		emit recordingStateChanged(false);
+	}
 }
 
 void StepRecorder::notePressed(const Note & n)

@@ -37,6 +37,7 @@
 #include "Mixer.h"
 #include "InstrumentTrackView.h"
 #include "Instrument.h"
+#include "InteractionModeManager.h"
 #include "Keymap.h"
 #include "LoopDeck.h"
 #include "MidiClient.h"
@@ -197,6 +198,10 @@ float InstrumentTrack::baseFreq() const
 
 InstrumentTrack::~InstrumentTrack()
 {
+	if (auto* imm = InteractionModeManager::instance())
+	{
+		imm->notifyTrackInvalidated(this);
+	}
 	MidiRouter::instance()->clearFocusedTrack(this);
 	// De-assign midi device
 	if (s_autoAssignedTrack == this)
@@ -1276,6 +1281,14 @@ void InstrumentTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& 
 
 void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement )
 {
+	if (!m_previewMode)
+	{
+		if (auto* imm = InteractionModeManager::instance())
+		{
+			imm->notifyTrackPresetReloading(this);
+		}
+	}
+
 	// don't delete instrument in preview mode if it's the same
 	// we can't do this for other situations due to some issues with linked models
 	bool reuseInstrument = m_previewMode && m_instrument && m_instrument->nodeName() == getSavedInstrumentName(thisElement);
@@ -1527,6 +1540,14 @@ Instrument * InstrumentTrack::loadInstrument(const QString & _plugin_name,
 {
 	if(keyFromDnd)
 		Q_ASSERT(!key);
+
+	if (!m_previewMode)
+	{
+		if (auto* imm = InteractionModeManager::instance())
+		{
+			imm->notifyTrackPresetReloading(this);
+		}
+	}
 
 	silenceAllNotes( true );
 

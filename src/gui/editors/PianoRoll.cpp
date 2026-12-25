@@ -5902,6 +5902,9 @@ PianoRollWindow::PianoRollWindow() :
 			acts.at(mode)->setChecked(true);
 		}
 	});
+	connect(&m_editor->m_stepRecorder, &StepRecorder::recordingStateChanged, this, [this](bool) {
+		updateStepRecordingIcon();
+	});
 
 	// Crisp vector portamento/slide triangle icon for the 1-click Slide Note toggle
 	auto makeSlideIcon = []() -> QIcon {

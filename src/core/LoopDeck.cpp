@@ -29,6 +29,7 @@
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "InstrumentTrack.h"
+#include "InteractionModeManager.h"
 #include "LoopStateClip.h"
 #include "LoopStateTrack.h"
 #include "MidiClip.h"
@@ -4774,6 +4775,10 @@ void LoopDeckEngine::processPendingMainThreadEvents()
 				refreshMidiInterestLocked();
 			}
 			addMidiBinding(learned);
+			if (auto* imm = InteractionModeManager::instance())
+			{
+				imm->leaveMode(InteractionMode::LoopDeckMidiLearn, this);
+			}
 			emit midiLearnChanged(false, QString());
 			emit statusMessage(tr("MIDI Learned %1 %2 (Ch %3)")
 				.arg(learned.isNote ? tr("Note") : tr("CC"))
@@ -6977,13 +6982,26 @@ void LoopDeckEngine::beginMidiLearn(LoopBindingTarget target, uint32_t targetId)
 		refreshMidiInterestLocked();
 	}
 	lbl = midiLearnTargetLabel();
+	if (auto* imm = InteractionModeManager::instance())
+	{
+		imm->enterMode(
+			InteractionMode::LoopDeckMidiLearn,
+			this,
+			tr("LoopDeck MIDI Learn: %1").arg(lbl),
+			[this]() { cancelMidiLearn(); });
+	}
 	emit midiLearnChanged(true, lbl);
 	emit statusMessage(tr("MIDI Learn active for %1 — press any footswitch, CC, or pad (Esc to cancel)").arg(lbl));
 }
 
 void LoopDeckEngine::cancelMidiLearn()
 {
-	if (!m_midiLearnActive.exchange(false, std::memory_order_acq_rel)) { return; }
+	const bool wasLearning = m_midiLearnActive.exchange(false, std::memory_order_acq_rel);
+	if (auto* imm = InteractionModeManager::instance())
+	{
+		imm->leaveMode(InteractionMode::LoopDeckMidiLearn, this);
+	}
+	if (!wasLearning) { return; }
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		refreshMidiInterestLocked();

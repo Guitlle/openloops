@@ -41,6 +41,7 @@
 
 #include "Engine.h"
 #include "InstrumentTrack.h"
+#include "InteractionModeManager.h"
 #include "MidiClip.h"
 #include "MidiEvent.h"
 #include "MidiFx.h"
@@ -1169,6 +1170,20 @@ std::vector<std::vector<int>> TonnetzDialog::buildLiveStepsForMode(
 
 void TonnetzDialog::ensureExclusiveLivePlay(InstrumentTrack* trk)
 {
+	if (auto* imm = InteractionModeManager::instance())
+	{
+		imm->enterMode(
+			InteractionMode::TonnetzLive,
+			this,
+			trk ? tr("Tonnetz Live: %1").arg(trk->name()) : tr("Tonnetz Live"),
+			[this]() {
+				if (m_ambientBtn && m_ambientBtn->isChecked()) { m_ambientBtn->setChecked(false); }
+				releaseAllActiveNotes();
+			},
+			trk,
+			nullptr);
+	}
+
 	// Stop Song/Pattern playback so live Tonnetz playing never clashes with pattern playback
 	if (auto* song = Engine::getSong(); song && song->isPlaying())
 	{
@@ -1308,7 +1323,11 @@ void TonnetzDialog::sendLegatoNotes(const std::vector<int>& newNotes)
 
 	if (m_soundingTrack && m_soundingTrack != trk)
 	{
-		releaseAllActiveNotes();
+		for (int oldKey : m_soundingNotes)
+		{
+			m_soundingTrack->processInEvent(MidiEvent(MidiNoteOff, 0, oldKey, 0), TimePos(0), 0);
+		}
+		m_soundingNotes.clear();
 	}
 	m_soundingTrack = trk;
 
@@ -1349,6 +1368,14 @@ void TonnetzDialog::releaseAllActiveNotes()
 	m_soundingNotes.clear();
 	restoreBypassedPatternFx();
 	if (m_lattice) { m_lattice->setActiveTriad(m_lattice->activeTriad(), false); }
+
+	if (!(m_ambientBtn && m_ambientBtn->isChecked()))
+	{
+		if (auto* imm = InteractionModeManager::instance())
+		{
+			imm->leaveMode(InteractionMode::TonnetzLive, this);
+		}
+	}
 }
 
 void TonnetzDialog::recordTriadStep(const TonnetzTriad& triad, int flavorOverride)

@@ -30,6 +30,7 @@
 #include "AutomationClip.h"
 #include "Engine.h"
 #include "GuiApplication.h"
+#include "InteractionModeManager.h"
 #include "Song.h"
 #include "Track.h"
 #include "TrackContainer.h"
@@ -78,6 +79,11 @@ Clip::Clip(const Clip& other):
 
 Clip::~Clip()
 {
+	if (auto* imm = InteractionModeManager::instance())
+	{
+		imm->notifyClipInvalidated(this);
+	}
+
 	emit destroyedClip();
 
 	if( getTrack() )

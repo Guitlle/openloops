@@ -60,6 +60,7 @@
 #include "ImportFilter.h"
 #include "InstrumentTrackView.h"
 #include "InstrumentTrackWindow.h"
+#include "InteractionModeManager.h"
 #include "MicrotunerConfig.h"
 #include "PathUtil.h"
 #include "LoopDeckView.h"
@@ -1917,6 +1918,16 @@ void MainWindow::keyPressEvent( QKeyEvent * _ke )
 				if (m_keyMods.m_shift) { Editor::lastPlayedEditor()->togglePause(); }
 				else { Editor::lastPlayedEditor()->togglePlayStop(); }
 			}
+			break;
+		}
+		case Qt::Key_Escape:
+		{
+			if (auto* imm = InteractionModeManager::instance(); imm && imm->cancelActiveMode())
+			{
+				_ke->accept();
+				break;
+			}
+			QMainWindow::keyPressEvent(_ke);
 			break;
 		}
 		default:
