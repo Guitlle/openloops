@@ -686,10 +686,29 @@ TonnetzDialog::TonnetzDialog(QWidget* parent)
 	connect(m_customArpEdit, &QLineEdit::textChanged, this, [this](const QString&) { updatePatternPreview(); });
 	connect(m_barsCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { updatePatternPreview(); });
 
+	auto bindContainerLifecycle = [this](TrackContainer* tc) {
+		if (!tc) { return; }
+		connect(tc, &TrackContainer::trackAdded, this, [this](Track*) { refreshTargets(); });
+		connect(tc, &TrackContainer::trackRemoved, this, [this]() {
+			if (!selectedTrack())
+			{
+				if (m_ambientBtn && m_ambientBtn->isChecked()) { m_ambientBtn->setChecked(false); }
+				releaseAllActiveNotes();
+			}
+			refreshTargets();
+		});
+	};
 	if (auto* song = Engine::getSong())
 	{
 		connect(song, &Song::playbackStateChanged, this, &TonnetzDialog::onSongPlaybackStateChanged);
+		connect(song, &Song::projectLoaded, this, [this]() {
+			if (m_ambientBtn && m_ambientBtn->isChecked()) { m_ambientBtn->setChecked(false); }
+			releaseAllActiveNotes();
+			refreshTargets();
+		});
+		bindContainerLifecycle(song);
 	}
+	bindContainerLifecycle(Engine::patternStore());
 
 	// Start with an inviting 4-chord classic Tonnetz walk (Fm -> L -> R -> P) ready to preview or clear
 	const TonnetzTriad home{-1, 0, true}; // F minor (col=-1, row=0 -> root at (-1,1) = -7+4 = -3 = 9? Let's place Fm cleanly!)

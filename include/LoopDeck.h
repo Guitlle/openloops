@@ -35,6 +35,7 @@
 #include "SampleFrame.h"
 #include "TimePos.h"
 #include "lmms_export.h"
+#include "rt/RtPrimitives.h"
 
 namespace lmms
 {
@@ -821,10 +822,8 @@ private:
 		sample_rate_t sr,
 		const QString& layerLabel);
 
-	// Lock-free rolling MIDI retrospective ring (pre-sized in ctor; written on RT/MIDI thread, read on main thread)
-	std::vector<RetroMidiEvent> m_retroMidiRing;
-	std::array<std::atomic<uint64_t>, kRetroMidiCapacity> m_retroMidiSeq{};
-	alignas(64) std::atomic<uint64_t> m_retroMidiWrite{0};
+	// Lock-free rolling MIDI retrospective ring (written on RT/MIDI thread, read safely on main thread)
+	rt::SeqlockRing<RetroMidiEvent, kRetroMidiCapacity> m_retroMidiRing;
 
 	// Pass 2: RT Song Timeline State Playback (zero allocations, zero overhead when unused)
 	struct TimelinePlayingNote

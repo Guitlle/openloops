@@ -34,6 +34,7 @@
 #include "Hardware.h"
 #include "InstrumentTrack.h"
 #include "LoopDeck.h"
+#include "MidiClip.h"
 #include "MidiRouter.h"
 #include "Mixer.h"
 #include "PatternStore.h"
@@ -136,6 +137,23 @@ AudioEngine::AudioEngine(bool renderOnly)
 			{
 				m_loopDeck->processPendingMainThreadEvents();
 			}
+			// Drain bar-quantized `</>` Live-Code promotions & retire old snapshots even when Pattern Editor is closed
+			auto drainContainer = [](TrackContainer* tc) {
+				if (!tc) { return; }
+				for (Track* tr : tc->tracks())
+				{
+					if (!tr || tr->type() != Track::Type::Instrument) { continue; }
+					for (Clip* cl : tr->getClips())
+					{
+						if (auto* mc = dynamic_cast<MidiClip*>(cl))
+						{
+							mc->consumeQueuedCodePromotion();
+						}
+					}
+				}
+			};
+			drainContainer(Engine::getSong());
+			drainContainer(Engine::patternStore());
 		});
 		reclaimTimer->start();
 	}
@@ -827,6 +845,21 @@ void AudioEngine::removePlayHandlesOfTypes(Track * track, PlayHandle::Types type
 		else
 		{
 			++it;
+		}
+	}
+
+	// Purge any matching stale entries from m_playHandlesToRemove so a pooled NotePlayHandle
+	// address recycled on a subsequent block cannot be spuriously deleted (ABA bug).
+	ConstPlayHandleList::Iterator remIt = m_playHandlesToRemove.begin();
+	while (remIt != m_playHandlesToRemove.end())
+	{
+		if (*remIt && (*remIt)->isFromTrack(track) && ((*remIt)->type() & types))
+		{
+			remIt = m_playHandlesToRemove.erase(remIt);
+		}
+		else
+		{
+			++remIt;
 		}
 	}
 	doneChangeInModel();

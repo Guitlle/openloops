@@ -25,6 +25,8 @@
 #ifndef LMMS_SLICERT_H
 #define LMMS_SLICERT_H
 
+#include <array>
+#include <atomic>
 #include <mutex>
 
 #include "AutomatableModel.h"
@@ -72,7 +74,24 @@ public:
 
 	std::vector<Note> getMidi();
 
+	void readPlaybackTelemetry(float& outCurrent, float& outStart, float& outEnd) const noexcept
+	{
+		outCurrent = m_rtPlayCurrent.load(std::memory_order_relaxed);
+		outStart = m_rtPlayStart.load(std::memory_order_relaxed);
+		outEnd = m_rtPlayEnd.load(std::memory_order_relaxed);
+	}
+
 private:
+	static constexpr size_t kVoicePoolSize = 32;
+	struct VoicePoolSlot
+	{
+		std::atomic<bool> inUse{false};
+		Sample::PlaybackState state{};
+	};
+
+	VoicePoolSlot* acquireVoiceSlotRT(int startFrame) noexcept;
+	void releaseVoiceSlotRT(VoicePoolSlot* slot) noexcept;
+
 	FloatModel m_noteThreshold;
 	FloatModel m_fadeOutFrames;
 	IntModel m_originalBPM;
@@ -84,6 +103,11 @@ private:
 
 	std::vector<float> m_slicePoints;
 	mutable std::mutex m_stateMutex;
+
+	std::array<VoicePoolSlot, kVoicePoolSize> m_voicePool{};
+	std::atomic<float> m_rtPlayCurrent{-1.0f};
+	std::atomic<float> m_rtPlayStart{0.0f};
+	std::atomic<float> m_rtPlayEnd{0.0f};
 
 	InstrumentTrack* m_parentTrack;
 

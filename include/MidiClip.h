@@ -34,6 +34,7 @@
 #include "Clip.h"
 #include "MidiFx.h"
 #include "Note.h"
+#include "rt/RtPrimitives.h"
 
 
 namespace lmms
@@ -211,8 +212,9 @@ public:
 	const std::vector<MidiFxChain::PreviewHit>& codePreviewHits() const { return m_codePreviewHits; }
 	QString codeScaleBadgeText() const;
 	QString codeRateBadgeText() const;
-	const MidiFxChain::ClipCodeSnapshot* rtCodeSnapshot() const noexcept
+	const MidiFxChain::ClipCodeSnapshot* rtCodeSnapshot() noexcept
 	{
+		m_codeSnapshotPool.advanceEpochRT();
 		return m_rtCodeSnapshot.load(std::memory_order_acquire);
 	}
 	//! Bakes the current `</>` Live-Code pattern into editable Note events and switches to Piano Roll / Step mode.
@@ -262,8 +264,8 @@ private:
 	MidiFxChain::CompiledMidiPattern m_lastValidCompiledCode{};
 	bool m_hasValidCompiledCode = false;
 	uint64_t m_codeRevision = 0;
-	std::array<std::unique_ptr<MidiFxChain::ClipCodeSnapshot>, 8> m_codeSnapshotRing{};
-	size_t m_codeSnapshotRingIdx = 0;
+	rt::Snapshot<MidiFxChain::ClipCodeSnapshot> m_codeSnapshotPool;
+	std::shared_ptr<const MidiFxChain::ClipCodeSnapshot> m_queuedCodeSnapshotOwner;
 	std::atomic<const MidiFxChain::ClipCodeSnapshot*> m_rtCodeSnapshot{nullptr};
 	std::atomic<const MidiFxChain::ClipCodeSnapshot*> m_queuedCodeSnapshot{nullptr};
 	std::atomic<bool> m_queuedCodePromoted{false};

@@ -1490,22 +1490,19 @@ void MidiClip::syncCodeSnapshotToRt()
 		m_cachedCodeLoopTicks = MidiFxChain::computePatternLoopTicks(compiled, m_codeConfig.patternRate);
 	}
 
-	auto& slot = m_codeSnapshotRing[m_codeSnapshotRingIdx];
-	if (!slot)
-	{
-		slot = std::make_unique<MidiFxChain::ClipCodeSnapshot>();
-	}
-	slot->revision = ++m_codeRevision;
-	slot->compiled = m_hasValidCompiledCode ? m_lastValidCompiledCode : compiled;
-	slot->patternRate = m_codeConfig.patternRate;
-	slot->patternRoot = m_codeConfig.patternRoot;
-	slot->patternScale = m_codeConfig.patternScale;
-	slot->patternBaseOctave = m_codeConfig.patternBaseOctave;
-	slot->patternGate = m_codeConfig.patternGate;
-	slot->patternSwing = m_codeConfig.patternSwing;
+	auto snap = std::make_shared<MidiFxChain::ClipCodeSnapshot>();
+	snap->revision = ++m_codeRevision;
+	snap->compiled = m_hasValidCompiledCode ? m_lastValidCompiledCode : compiled;
+	snap->patternRate = m_codeConfig.patternRate;
+	snap->patternRoot = m_codeConfig.patternRoot;
+	snap->patternScale = m_codeConfig.patternScale;
+	snap->patternBaseOctave = m_codeConfig.patternBaseOctave;
+	snap->patternGate = m_codeConfig.patternGate;
+	snap->patternSwing = m_codeConfig.patternSwing;
 
-	m_rtCodeSnapshot.store(slot.get(), std::memory_order_release);
-	m_codeSnapshotRingIdx = (m_codeSnapshotRingIdx + 1) % m_codeSnapshotRing.size();
+	const auto* rawSnap = snap.get();
+	m_codeSnapshotPool.publish(std::move(snap));
+	m_rtCodeSnapshot.store(rawSnap, std::memory_order_release);
 }
 
 
@@ -1604,25 +1601,27 @@ bool MidiClip::queueCodeNotesText(const QString& notesExpr)
 		return false;
 	}
 
-	auto& slot = m_codeSnapshotRing[m_codeSnapshotRingIdx];
-	if (!slot)
-	{
-		slot = std::make_unique<MidiFxChain::ClipCodeSnapshot>();
-	}
-	slot->revision = ++m_codeRevision;
-	slot->compiled = compiled;
-	slot->patternRate = std::clamp(next.patternRate, 0, 8);
-	slot->patternRoot = std::clamp(next.patternRoot, 0, 11);
-	slot->patternScale = std::clamp(next.patternScale, 0, 13);
-	slot->patternBaseOctave = std::clamp(next.patternBaseOctave, 0, 7);
-	slot->patternGate = std::clamp(next.patternGate, 10.0f, 150.0f);
-	slot->patternSwing = std::clamp(next.patternSwing, 0.0f, 75.0f);
+	auto snap = std::make_shared<MidiFxChain::ClipCodeSnapshot>();
+	snap->revision = ++m_codeRevision;
+	snap->compiled = compiled;
+	snap->patternRate = std::clamp(next.patternRate, 0, 8);
+	snap->patternRoot = std::clamp(next.patternRoot, 0, 11);
+	snap->patternScale = std::clamp(next.patternScale, 0, 13);
+	snap->patternBaseOctave = std::clamp(next.patternBaseOctave, 0, 7);
+	snap->patternGate = std::clamp(next.patternGate, 10.0f, 150.0f);
+	snap->patternSwing = std::clamp(next.patternSwing, 0.0f, 75.0f);
 
+	const auto* rawSnap = snap.get();
+	if (m_queuedCodeSnapshotOwner)
+	{
+		// Retire any previously queued snapshot via epoch-safe pool before replacing
+		m_codeSnapshotPool.publish(std::move(m_queuedCodeSnapshotOwner));
+	}
+	m_queuedCodeSnapshotOwner = std::move(snap);
 	m_queuedCodeConfig = next;
 	m_codeDiagnostics = diag;
 	m_queuedCodePromoted.store(false, std::memory_order_release);
-	m_queuedCodeSnapshot.store(slot.get(), std::memory_order_release);
-	m_codeSnapshotRingIdx = (m_codeSnapshotRingIdx + 1) % m_codeSnapshotRing.size();
+	m_queuedCodeSnapshot.store(rawSnap, std::memory_order_release);
 
 	emit codeChanged();
 	return true;
@@ -1634,6 +1633,7 @@ void MidiClip::cancelQueuedCode()
 	if (m_queuedCodeSnapshot.exchange(nullptr, std::memory_order_acq_rel) != nullptr)
 	{
 		m_queuedCodePromoted.store(false, std::memory_order_release);
+		m_queuedCodeSnapshotOwner.reset();
 		QHash<QString, int> customMnemonics;
 		if (m_instrumentTrack && m_instrumentTrack->instrument())
 		{
@@ -1660,9 +1660,14 @@ bool MidiClip::promoteQueuedCodeSnapshotRt() noexcept
 
 bool MidiClip::consumeQueuedCodePromotion()
 {
+	m_codeSnapshotPool.collect();
 	if (!m_queuedCodePromoted.exchange(false, std::memory_order_acq_rel))
 	{
 		return false;
+	}
+	if (m_queuedCodeSnapshotOwner)
+	{
+		m_codeSnapshotPool.publish(std::move(m_queuedCodeSnapshotOwner));
 	}
 	addJournalCheckPoint(tr("Live-Code Bar Eval"), QStringLiteral("Pattern"));
 	const tick_t prevLoopTicks = m_cachedCodeLoopTicks;

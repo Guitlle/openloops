@@ -76,6 +76,26 @@ SlicerT::SlicerT(InstrumentTrack* instrumentTrack)
 	m_sliceSnap.setValue(0);
 }
 
+SlicerT::VoicePoolSlot* SlicerT::acquireVoiceSlotRT(int startFrame) noexcept
+{
+	for (auto& slot : m_voicePool)
+	{
+		bool expected = false;
+		if (slot.inUse.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+		{
+			slot.state = Sample::PlaybackState(AudioResampler::Mode::Linear, startFrame);
+			return &slot;
+		}
+	}
+	return nullptr;
+}
+
+void SlicerT::releaseVoiceSlotRT(VoicePoolSlot* slot) noexcept
+{
+	if (!slot) { return; }
+	slot->inUse.store(false, std::memory_order_release);
+}
+
 void SlicerT::playNote(NotePlayHandle* handle, SampleFrame* workingBuffer)
 {
 	std::unique_lock<std::mutex> stateLock(m_stateMutex, std::try_to_lock);
@@ -106,14 +126,19 @@ void SlicerT::playNote(NotePlayHandle* handle, SampleFrame* workingBuffer)
 	}
 	else
 	{
-		emit isPlaying(-1, 0, 0);
+		m_rtPlayCurrent.store(-1.0f, std::memory_order_relaxed);
 		return;
 	}
 
 	const auto startFrame = static_cast<int>(sliceStart * m_originalSample.sampleSize());
-	if (!handle->m_pluginData) { handle->m_pluginData = new Sample::PlaybackState(AudioResampler::Mode::Linear, startFrame); }
+	if (!handle->m_pluginData)
+	{
+		handle->m_pluginData = acquireVoiceSlotRT(startFrame);
+		if (!handle->m_pluginData) { return; }
+	}
 
-	auto playbackState = static_cast<Sample::PlaybackState*>(handle->m_pluginData);
+	auto* slot = static_cast<VoicePoolSlot*>(handle->m_pluginData);
+	auto* playbackState = &slot->state;
 	const auto endFrame = sliceEnd * m_originalSample.sampleSize();
 	const auto framesLeft = endFrame - playbackState->frameIndex();
 
@@ -136,16 +161,21 @@ void SlicerT::playNote(NotePlayHandle* handle, SampleFrame* workingBuffer)
 		}
 
 		const auto currentNote = static_cast<float>(playbackState->frameIndex()) / m_originalSample.sampleSize();
-		emit isPlaying(currentNote, sliceStart, sliceEnd);
+		m_rtPlayStart.store(sliceStart, std::memory_order_relaxed);
+		m_rtPlayEnd.store(sliceEnd, std::memory_order_relaxed);
+		m_rtPlayCurrent.store(currentNote, std::memory_order_relaxed);
 	}
-	else { emit isPlaying(-1, 0, 0); }
+	else
+	{
+		m_rtPlayCurrent.store(-1.0f, std::memory_order_relaxed);
+	}
 }
 
 void SlicerT::deleteNotePluginData(NotePlayHandle* handle)
 {
-	delete static_cast<Sample::PlaybackState*>(handle->m_pluginData);
+	releaseVoiceSlotRT(static_cast<VoicePoolSlot*>(handle->m_pluginData));
 	handle->m_pluginData = nullptr;
-	emit isPlaying(-1, 0, 0);
+	m_rtPlayCurrent.store(-1.0f, std::memory_order_relaxed);
 }
 
 // uses the spectral flux to determine the change in magnitude

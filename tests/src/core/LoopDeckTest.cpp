@@ -2737,6 +2737,79 @@ private slots:
 
 		song->clearProject();
 	}
+
+	void testRtPrimitivesSeqlockSpscAndSnapshot()
+	{
+		// 1. rt::SeqlockRing: multi-threaded concurrent push/tryRead must never observe torn structs
+		struct PairItem { uint64_t a = 0; uint64_t b = 0; };
+		rt::SeqlockRing<PairItem, 64> ring;
+		std::atomic<bool> done{false};
+		std::atomic<int> tornReads{0};
+		std::atomic<int> okReads{0};
+
+		std::thread writer([&]() {
+			for (uint64_t i = 1; i <= 20000; ++i)
+			{
+				ring.push(PairItem{ i, i ^ 0xA5A5A5A5A5A5A5A5ull });
+			}
+			done.store(true, std::memory_order_release);
+		});
+
+		while (!done.load(std::memory_order_acquire))
+		{
+			const uint64_t w = ring.writeCount();
+			if (w == 0) { continue; }
+			PairItem item{};
+			if (ring.tryRead(w - 1, item))
+			{
+				if (item.a != 0 && item.b != (item.a ^ 0xA5A5A5A5A5A5A5A5ull))
+				{
+					tornReads.fetch_add(1, std::memory_order_relaxed);
+				}
+				okReads.fetch_add(1, std::memory_order_relaxed);
+			}
+		}
+		writer.join();
+		QCOMPARE(tornReads.load(), 0);
+		QCOMPARE(ring.writeCount(), uint64_t{20000});
+
+		ring.transformAll([](PairItem& p) { p.a += 10; });
+		PairItem shifted{};
+		QVERIFY(ring.tryRead(19999, shifted));
+		QCOMPARE(shifted.a, uint64_t{20010});
+
+		// 2. rt::SpscRing: bounded FIFO order and full/empty handling
+		rt::SpscRing<int, 8> q;
+		QVERIFY(q.empty());
+		for (int i = 0; i < 7; ++i) { QVERIFY(q.push(i + 100)); }
+		QVERIFY(!q.push(999)); // Full (capacity - 1)
+		for (int i = 0; i < 7; ++i)
+		{
+			int v = 0;
+			QVERIFY(q.pop(v));
+			QCOMPARE(v, i + 100);
+		}
+		QVERIFY(q.empty());
+
+		// 3. rt::Snapshot<T>: atomic publish + epoch-based deferred reclamation
+		rt::Snapshot<int> snap;
+		QVERIFY(snap.acquireRT() == nullptr);
+		snap.publish(std::make_shared<const int>(42));
+		QVERIFY(snap.acquireRT() != nullptr);
+		QCOMPARE(*snap.acquireRT(), 42);
+		QCOMPARE(snap.retiredCount(), size_t{0});
+
+		snap.publish(std::make_shared<const int>(99));
+		QCOMPARE(*snap.acquireRT(), 99);
+		QCOMPARE(snap.retiredCount(), size_t{1});
+
+		snap.advanceEpochRT();
+		snap.collect();
+		QCOMPARE(snap.retiredCount(), size_t{1}); // Still within safety window
+		snap.advanceEpochRT();
+		snap.collect();
+		QCOMPARE(snap.retiredCount(), size_t{0}); // Reclaimed cleanly!
+	}
 };
 
 QTEST_MAIN(LoopDeckTest)
