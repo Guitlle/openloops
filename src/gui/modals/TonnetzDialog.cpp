@@ -1007,15 +1007,18 @@ std::vector<int> TonnetzDialog::voiceLeadToTriad(const TonnetzTriad& t, int flav
 				? std::vector<int>(m_prevVoiced.begin(), m_prevVoiced.begin() + 4)
 				: m_prevVoiced;
 			out = voiceLeadSet(corePcs, prevCore);
-			const int refTop = m_prevVoiced.empty() ? (out.back() + 2) : m_prevVoiced.back();
-			int ninthMidi = nearestMidiForPc(pcs[4], refTop);
-			while (ninthMidi <= out[1]) { ninthMidi += 12; }
-			if (ninthMidi > out.back() + 7 && ninthMidi - 12 > out[1]) { ninthMidi -= 12; }
-			if (std::find(out.begin(), out.end(), ninthMidi) == out.end())
+			if (out.size() >= 2)
 			{
-				out.push_back(ninthMidi);
+				const int refTop = m_prevVoiced.empty() ? (out.back() + 2) : m_prevVoiced.back();
+				int ninthMidi = nearestMidiForPc(pcs[4], refTop);
+				while (ninthMidi <= out[1]) { ninthMidi += 12; }
+				if (ninthMidi > out.back() + 7 && ninthMidi - 12 > out[1]) { ninthMidi -= 12; }
+				if (std::find(out.begin(), out.end(), ninthMidi) == out.end())
+				{
+					out.push_back(ninthMidi);
+				}
+				std::sort(out.begin(), out.end());
 			}
-			std::sort(out.begin(), out.end());
 		}
 		else
 		{
@@ -1232,19 +1235,36 @@ void TonnetzDialog::onArpStepTick()
 		if (m_arpTimer) { m_arpTimer->stop(); }
 		return;
 	}
-	const auto& stepNotes = m_arpSteps[m_arpStepIndex % m_arpSteps.size()];
+	// Copy by value so track changes or re-entrant callbacks can never invalidate stepNotes
+	const std::vector<int> stepNotes = m_arpSteps[m_arpStepIndex % m_arpSteps.size()];
 	m_arpStepIndex = (m_arpStepIndex + 1) % m_arpSteps.size();
 
 	// Release previous step notes cleanly before triggering next arp note (even if repeated note!)
 	InstrumentTrack* trk = selectedTrack();
-	if (!trk) { return; }
-	if (m_soundingTrack && m_soundingTrack != trk) { releaseAllActiveNotes(); }
-	m_soundingTrack = trk;
-	for (int oldKey : m_soundingNotes)
+	if (!trk)
 	{
-		trk->processInEvent(MidiEvent(MidiNoteOff, 0, oldKey, 0), TimePos(0), 0);
+		releaseAllActiveNotes();
+		return;
 	}
-	m_soundingNotes.clear();
+	if (m_soundingTrack && m_soundingTrack != trk)
+	{
+		for (int oldKey : m_soundingNotes)
+		{
+			m_soundingTrack->processInEvent(MidiEvent(MidiNoteOff, 0, oldKey, 0), TimePos(0), 0);
+		}
+		m_soundingNotes.clear();
+		restoreBypassedPatternFx();
+		ensureExclusiveLivePlay(trk);
+	}
+	else
+	{
+		for (int oldKey : m_soundingNotes)
+		{
+			trk->processInEvent(MidiEvent(MidiNoteOff, 0, oldKey, 0), TimePos(0), 0);
+		}
+		m_soundingNotes.clear();
+	}
+	m_soundingTrack = trk;
 	for (int k : stepNotes)
 	{
 		trk->processInEvent(MidiEvent(MidiNoteOn, 0, k, 96), TimePos(0), 0);

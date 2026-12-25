@@ -1835,16 +1835,19 @@ struct MidiFxChain::PatternEngine
 				? std::vector<int>(prev.begin(), prev.begin() + 4)
 				: prev;
 			std::vector<int> voiced = voiceLeadCloseSet(corePcs, prevCore, homeCenter);
-			const int ninthPc = pcs[4];
-			const int refTop = prev.empty() ? (voiced.back() + 2) : prev.back();
-			int ninthMidi = nearestMidiForPc(ninthPc, refTop);
-			while (ninthMidi <= voiced[1]) { ninthMidi += 12; }
-			if (ninthMidi > voiced.back() + 7 && ninthMidi - 12 > voiced[1]) { ninthMidi -= 12; }
-			if (std::find(voiced.begin(), voiced.end(), ninthMidi) == voiced.end())
+			if (voiced.size() >= 2)
 			{
-				voiced.push_back(ninthMidi);
+				const int ninthPc = pcs[4];
+				const int refTop = prev.empty() ? (voiced.back() + 2) : prev.back();
+				int ninthMidi = nearestMidiForPc(ninthPc, refTop);
+				while (ninthMidi <= voiced[1]) { ninthMidi += 12; }
+				if (ninthMidi > voiced.back() + 7 && ninthMidi - 12 > voiced[1]) { ninthMidi -= 12; }
+				if (std::find(voiced.begin(), voiced.end(), ninthMidi) == voiced.end())
+				{
+					voiced.push_back(ninthMidi);
+				}
+				std::sort(voiced.begin(), voiced.end());
 			}
-			std::sort(voiced.begin(), voiced.end());
 			return voiced;
 		}
 		return voiceLeadCloseSet(pcs, prev, homeCenter);

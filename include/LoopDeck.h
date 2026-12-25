@@ -823,6 +823,7 @@ private:
 
 	// Lock-free rolling MIDI retrospective ring (pre-sized in ctor; written on RT/MIDI thread, read on main thread)
 	std::vector<RetroMidiEvent> m_retroMidiRing;
+	std::array<std::atomic<uint64_t>, kRetroMidiCapacity> m_retroMidiSeq{};
 	alignas(64) std::atomic<uint64_t> m_retroMidiWrite{0};
 
 	// Pass 2: RT Song Timeline State Playback (zero allocations, zero overhead when unused)

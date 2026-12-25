@@ -2227,7 +2227,19 @@ std::vector<FlowMidiNote> LoopDeckEngine::recentFlowMidiNotes(double windowBeats
 
 	for (uint64_t i = 0; i < avail; ++i)
 	{
-		const RetroMidiEvent& ev = m_retroMidiRing[static_cast<size_t>((startIdx + i) & kRetroMidiMask)];
+		const size_t slotIdx = static_cast<size_t>((startIdx + i) & kRetroMidiMask);
+		RetroMidiEvent ev{};
+		bool okRead = false;
+		for (int attempt = 0; attempt < 3; ++attempt)
+		{
+			const uint64_t s1 = m_retroMidiSeq[slotIdx].load(std::memory_order_acquire);
+			if (s1 & 1ull) { continue; }
+			ev = m_retroMidiRing[slotIdx];
+			std::atomic_thread_fence(std::memory_order_acquire);
+			const uint64_t s2 = m_retroMidiSeq[slotIdx].load(std::memory_order_relaxed);
+			if (s1 == s2) { okRead = true; break; }
+		}
+		if (!okRead) { continue; }
 		if (ev.beat < windowStart - 4.0 || ev.beat > nowBeat + 0.01) { continue; }
 		if (ev.isNoteOn)
 		{
@@ -3066,9 +3078,17 @@ bool LoopDeckEngine::updateFlowPreviewBounds(double selStartBeat, double selEndB
 	}
 
 	const bool wasActive = m_flowPreviewActive.load(std::memory_order_relaxed);
+	QPointer<InstrumentTrack> oldPreviewTrack;
+	std::vector<int> oldPreviewKeys;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
-		silenceFlowPreviewMidiRT();
+		if (!m_flowPreviewPlayingNotes.empty())
+		{
+			oldPreviewTrack = m_flowPreviewTrack;
+			oldPreviewKeys.reserve(m_flowPreviewPlayingNotes.size());
+			for (const auto& n : m_flowPreviewPlayingNotes) { oldPreviewKeys.push_back(n.key); }
+			m_flowPreviewPlayingNotes.clear();
+		}
 		m_flowPreviewStartBeat = s0;
 		m_flowPreviewEndBeat = s1;
 		m_flowPreviewLenBeats = selBeats;
@@ -3102,6 +3122,13 @@ bool LoopDeckEngine::updateFlowPreviewBounds(double selStartBeat, double selEndB
 		m_flowPreviewActive.store(true, std::memory_order_release);
 		refreshActiveFlagLocked();
 	}
+	if (InstrumentTrack* oldTr = oldPreviewTrack.data())
+	{
+		for (int key : oldPreviewKeys)
+		{
+			oldTr->processInEvent(MidiEvent(MidiNoteOff, 0, key, 0, nullptr, MidiEvent::Source::Internal));
+		}
+	}
 	watchInstrumentTrack(bestTrack);
 	if (!wasActive) { emit flowPreviewChanged(true); }
 	return true;
@@ -3110,9 +3137,17 @@ bool LoopDeckEngine::updateFlowPreviewBounds(double selStartBeat, double selEndB
 void LoopDeckEngine::stopFlowPreview()
 {
 	const bool wasActive = m_flowPreviewActive.exchange(false, std::memory_order_acq_rel);
+	QPointer<InstrumentTrack> oldPreviewTrack;
+	std::vector<int> oldPreviewKeys;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
-		silenceFlowPreviewMidiRT();
+		if (!m_flowPreviewPlayingNotes.empty())
+		{
+			oldPreviewTrack = m_flowPreviewTrack;
+			oldPreviewKeys.reserve(m_flowPreviewPlayingNotes.size());
+			for (const auto& n : m_flowPreviewPlayingNotes) { oldPreviewKeys.push_back(n.key); }
+			m_flowPreviewPlayingNotes.clear();
+		}
 		m_flowPreviewPhaseBeats = 0.0;
 		m_flowPreviewAudioPos = 0.0;
 		m_flowPreviewPhaseTel.store(0.0f, std::memory_order_relaxed);
@@ -3120,6 +3155,13 @@ void LoopDeckEngine::stopFlowPreview()
 		m_flowPreviewMidi.clear();
 		m_flowPreviewTrack.clear();
 		refreshActiveFlagLocked();
+	}
+	if (InstrumentTrack* oldTr = oldPreviewTrack.data())
+	{
+		for (int key : oldPreviewKeys)
+		{
+			oldTr->processInEvent(MidiEvent(MidiNoteOff, 0, key, 0, nullptr, MidiEvent::Source::Internal));
+		}
 	}
 	if (wasActive) { emit flowPreviewChanged(false); }
 }
@@ -4580,11 +4622,16 @@ void LoopDeckEngine::captureLiveMidiRT(InstrumentTrack* track, const MidiEvent& 
 	const bool isNoteOn = (ev.type() == MidiNoteOn && ev.velocity() > 0);
 	const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
 
-	// 1. Always push into lock-free MIDI retrospective ring
-	const uint64_t w = m_retroMidiWrite.fetch_add(1, std::memory_order_relaxed);
-	m_retroMidiRing[static_cast<size_t>(w & kRetroMidiMask)] = {
+	// 1. Always push into lock-free MIDI retrospective ring (per-slot seqlock prevents torn reads)
+	const uint64_t w = m_retroMidiWrite.fetch_add(1, std::memory_order_acq_rel);
+	const size_t slotIdx = static_cast<size_t>(w & kRetroMidiMask);
+	const uint64_t prevSeq = m_retroMidiSeq[slotIdx].load(std::memory_order_relaxed);
+	m_retroMidiSeq[slotIdx].store(prevSeq | 1ull, std::memory_order_relaxed);
+	std::atomic_thread_fence(std::memory_order_release);
+	m_retroMidiRing[slotIdx] = {
 		nowBeat, track, ev.key(), ev.velocity(), isNoteOn
 	};
+	m_retroMidiSeq[slotIdx].store((prevSeq + 2ull) & ~1ull, std::memory_order_release);
 
 	// 2. Capture into any actively Recording / Overdubbing MIDI loop targeting this track
 	std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
