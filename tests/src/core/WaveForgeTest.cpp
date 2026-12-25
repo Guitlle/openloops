@@ -44,6 +44,7 @@
 #include "EffectControls.h"
 #include "Engine.h"
 #include "Instrument.h"
+#include "InstrumentCodeView.h"
 #include "InstrumentTrack.h"
 #include "MidiEvent.h"
 #include "MidiFx.h"
@@ -3746,6 +3747,134 @@ private slots:
 		renderNoise(makeNoiseParams(WaveForgeFilterMode::CombNeg, 0.95f, 1.0f), kC5Hz, peak, finite);
 		QVERIFY2(finite && peak < 2.0,
 			qPrintable(QStringLiteral("Comb- unstable at RES=0.95: finite=%1 peak=%2").arg(finite).arg(peak)));
+	}
+
+	void spectralGrainsDspAndInstrumentCodeView()
+	{
+		// 1. Offline STFT spectral partial analyzer populates frames on default granular sample
+		auto sample = std::make_unique<WaveForgeGranularSample>();
+		WaveForgeTableBuilder::buildDefaultGranularSample(*sample, 44100.0);
+		QVERIFY2(!sample->spectralFrames.empty(), "Expected non-empty spectralFrames");
+		QVERIFY(sample->spectralFrames[sample->spectralFrames.size() / 2].count >= 3);
+
+		// 2. All 3 Spectral Grains modes (SpecCloud, SpecHarm, SpecBlur) produce finite, stereo, non-silent audio
+		auto runMode = [&](WaveForgeGranularMode mode, const WaveForgeSpectralParams& sp) {
+			WaveForgeDsp dsp;
+			WaveForgeDsp::Params p;
+			p.oscAEngine = WaveForgeOscEngine::Granular;
+			p.oscAGranMode = mode;
+			p.granularA = sample.get();
+			p.oscAPos = 0.4f;
+			p.oscAWarpAmt = 0.35f;
+			p.oscAUnison = 6;
+			p.oscADetune = 0.35f;
+			p.oscASpread = 0.85f;
+			p.oscALevel = 0.9f;
+			p.oscBLevel = 0.0f;
+			p.subLevel = 0.0f;
+			p.filterCutoffHz = 18000.0f;
+			p.oscASpec = sp;
+			dsp.noteOn(1, 261.6256f, 0.9f, 0.0f);
+
+			std::vector<SampleFrame> buf(2048);
+			double energy = 0.0;
+			double peak = 0.0;
+			double stereoDiff = 0.0;
+			for (int b = 0; b < 8; ++b)
+			{
+				dsp.render(buf.data(), 256, 44100.0, 120.0, p);
+				for (int i = 0; i < 256; ++i)
+				{
+					const float l = buf[static_cast<size_t>(i)][0];
+					const float r = buf[static_cast<size_t>(i)][1];
+					QVERIFY(std::isfinite(l) && std::isfinite(r));
+					energy += static_cast<double>(l * l + r * r);
+					peak = std::max(peak, static_cast<double>(std::max(std::abs(l), std::abs(r))));
+					stereoDiff += std::abs(static_cast<double>(l - r));
+				}
+			}
+			QVERIFY2(energy > 0.05 && peak > 0.01 && peak < 2.5,
+				qPrintable(QStringLiteral("Spectral mode %1 out of range: energy=%2 peak=%3")
+					.arg(static_cast<int>(mode)).arg(energy).arg(peak)));
+			QVERIFY2(stereoDiff > 0.01, "Expected stereo partial spread in spectral mode");
+		};
+
+		WaveForgeSpectralParams defSp{};
+		runMode(WaveForgeGranularMode::SpecCloud, defSp);
+		runMode(WaveForgeGranularMode::SpecHarm, defSp);
+		runMode(WaveForgeGranularMode::SpecBlur, defSp);
+
+		// Open-code spectral overrides (formant, inharm, tilt, dropout, partials, phase, stereo)
+		WaveForgeSpectralParams customSp{};
+		customSp.snap = 0.95f;
+		customSp.formant = -7.0f;
+		customSp.inharm = 0.35f;
+		customSp.tilt = 0.45f;
+		customSp.dropout = 0.40f;
+		customSp.partials = 24;
+		customSp.phaseMode = 2;
+		customSp.stereoMode = 3;
+		runMode(WaveForgeGranularMode::SpecHarm, customSp);
+
+		// 3. Universal InstrumentCodeView: safe parsing, clamping, atomic error rejection & round-trip
+		auto* song = Engine::getSong();
+		auto* track = new InstrumentTrack(song);
+		Instrument* inst = track->loadInstrument(QStringLiteral("waveforge"));
+		QVERIFY(inst != nullptr);
+
+		gui::InstrumentCodeView codeView(track);
+		codeView.resize(540, 340);
+		codeView.show();
+		QCoreApplication::processEvents();
+
+		const QString exported = codeView.exportConfigText(2); // Spectral / Adv scope
+		QVERIFY(exported.contains(QStringLiteral("osc_a_spec_snap")));
+		QVERIFY(exported.contains(QStringLiteral("osc_a_spec_formant")));
+		QVERIFY(exported.contains(QStringLiteral("osc_a_spec_inharm")));
+		QVERIFY(exported.contains(QStringLiteral("osc_a_spec_tilt")));
+
+		// Valid apply + safe range clamping (formant=999 must clamp to +24, snap=0.85 applied)
+		QString msg;
+		int changed = 0;
+		const bool okValid = codeView.applyConfigText(
+			QStringLiteral("osc_a_gran_mode = 7\nosc_a_spec_snap = 0.85\nosc_a_spec_formant = 999\n"),
+			&msg, &changed);
+		QVERIFY2(okValid, qPrintable(msg));
+		QCOMPARE(changed, 3);
+		QVERIFY(msg.contains(QStringLiteral("clamped")));
+
+		auto* snapModel = inst->findChild<AutomatableModel*>(QStringLiteral("osc_a_spec_snap"));
+		auto* formantModel = inst->findChild<AutomatableModel*>(QStringLiteral("osc_a_spec_formant"));
+		QVERIFY(snapModel && formantModel);
+		QVERIFY(std::abs(snapModel->value<float>() - 0.85f) < 0.02f);
+		QVERIFY(std::abs(formantModel->value<float>() - 24.0f) < 0.05f);
+
+		// Atomic rejection on garbage / unknown key: earlier valid line must NOT mutate models!
+		const bool okBad = codeView.applyConfigText(
+			QStringLiteral("osc_a_spec_snap = 0.10\nnot_a_real_param = 42\n"),
+			&msg, &changed);
+		QVERIFY(!okBad);
+		QVERIFY(msg.contains(QStringLiteral("unknown parameter")));
+		QVERIFY(std::abs(snapModel->value<float>() - 0.85f) < 0.02f); // Unchanged!
+
+		// Reject NaN / garbage numbers atomically
+		const bool okNaN = codeView.applyConfigText(
+			QStringLiteral("osc_a_spec_snap = NaN\n"), &msg, &changed);
+		QVERIFY(!okNaN);
+		QVERIFY(std::abs(snapModel->value<float>() - 0.85f) < 0.02f);
+
+		// Optional screenshot capture of Code tab
+		const QByteArray codeShot = qgetenv("OPENLOOPS_DUMP_CODE_TAB_PNG");
+		if (!codeShot.isEmpty())
+		{
+			codeView.refreshFromInstrument();
+			QCoreApplication::processEvents();
+			codeView.grab().save(QString::fromUtf8(codeShot));
+		}
+
+		codeView.hide();
+		song->removeTrack(track);
+		delete track;
 	}
 };
 

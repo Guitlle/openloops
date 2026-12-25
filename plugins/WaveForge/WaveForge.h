@@ -320,6 +320,14 @@ private:
 	FloatModel m_oscASampleGainDb;
 	FloatModel m_oscASamplePitch;
 	FloatModel m_oscAGrainEdge;
+	FloatModel m_oscASpecSnap;
+	FloatModel m_oscASpecFormant;
+	FloatModel m_oscASpecInharm;
+	FloatModel m_oscASpecTilt;
+	FloatModel m_oscASpecDropout;
+	IntModel m_oscASpecPartials;
+	IntModel m_oscASpecPhase;
+	IntModel m_oscASpecStereo;
 
 	// OSC B models
 	IntModel m_oscBEngine;
@@ -343,6 +351,14 @@ private:
 	FloatModel m_oscBSampleGainDb;
 	FloatModel m_oscBSamplePitch;
 	FloatModel m_oscBGrainEdge;
+	FloatModel m_oscBSpecSnap;
+	FloatModel m_oscBSpecFormant;
+	FloatModel m_oscBSpecInharm;
+	FloatModel m_oscBSpecTilt;
+	FloatModel m_oscBSpecDropout;
+	IntModel m_oscBSpecPartials;
+	IntModel m_oscBSpecPhase;
+	IntModel m_oscBSpecStereo;
 
 	// Sub & Noise / Transient
 	FloatModel m_subLevel;

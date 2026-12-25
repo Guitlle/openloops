@@ -49,6 +49,7 @@
 #include "GuiApplication.h"
 #include "Instrument.h"
 #include "InstrumentMidiIOView.h"
+#include "InstrumentCodeView.h"
 #include "InstrumentTuningView.h"
 #include "InstrumentSoundShapingView.h"
 #include "InstrumentTrack.h"
@@ -269,12 +270,16 @@ InstrumentTrackWindow::InstrumentTrackWindow( InstrumentTrackView * _itv ) :
 	// Tuning tab
 	m_tuningView = new InstrumentTuningView(m_track, m_tabWidget);
 
+	// Code / Advanced Config tab
+	m_codeView = new InstrumentCodeView(m_track, m_tabWidget);
+
 
 	m_tabWidget->addTab(m_ssView, tr("Envelope, filter & LFO"), "env_lfo_tab", 1);
 	m_tabWidget->addTab(m_midiFxView, tr("MIDI FX"), "func_tab", 2);
 	m_tabWidget->addTab(m_effectView, tr("Effects"), "fx_tab", 3);
 	m_tabWidget->addTab(m_midiView, tr("MIDI"), "midi_tab", 4);
 	m_tabWidget->addTab(m_tuningView, tr("Tuning and transposition"), "tuning_tab", 5);
+	m_tabWidget->addTab(m_codeView, tr("Code / Advanced Config"), "misc_tab", 6);
 
 	// Bitwig-style collapsible inline Modulator bay (visible across ALL tabs so you can map directly onto Plugin/Env/FX knobs!)
 	m_modulatorRackView = new ModulatorRackView(m_track, this);
@@ -460,6 +465,10 @@ void InstrumentTrackWindow::modelChanged()
 
 	m_ssView->setModel(&m_track->m_soundShaping);
 	m_midiFxView->setTrack(m_track);
+	if (m_codeView)
+	{
+		m_codeView->setTrack(m_track);
+	}
 	if (m_modulatorRackView)
 	{
 		m_modulatorRackView->setTrack(m_track);

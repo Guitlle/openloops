@@ -56,7 +56,29 @@ enum class WaveForgeGranularMode : int
 	SubCloud = 2,
 	Reverse = 3,
 	Chaos = 4,
-	Freeze = 5
+	Freeze = 5,
+	SpecCloud = 6,
+	SpecHarm = 7,
+	SpecBlur = 8
+};
+
+constexpr bool isSpectralGranularMode(WaveForgeGranularMode m) noexcept
+{
+	return m == WaveForgeGranularMode::SpecCloud
+		|| m == WaveForgeGranularMode::SpecHarm
+		|| m == WaveForgeGranularMode::SpecBlur;
+}
+
+struct WaveForgeSpectralParams
+{
+	float snap = -1.0f;       // -1 = mode default, else 0..1 harmonic lock to played note
+	float formant = 0.0f;     // -24..+24 semitones spectral formant shift
+	float inharm = 0.0f;      // -1..+1 partial stretch/compression (bell/glass)
+	float tilt = 0.0f;        // -1..+1 spectral tilt (-1 warm/dark, +1 glassy/bright)
+	float dropout = -1.0f;    // -1 = mode default, else 0..1 crystalline partial sparsity
+	int partials = 0;         // 0 = auto from density, else 4..32 active partials
+	int phaseMode = -1;       // -1 = mode default, 0=Coherent, 1=Random, 2=Wander
+	int stereoMode = -1;      // -1 = mode default, 0=Mono, 1=Alt, 2=Scatter, 3=HighsWide
 };
 
 enum class WaveForgeSamplerMode : int
@@ -203,9 +225,24 @@ struct WaveForgeGranularSample
 {
 	static constexpr int kMaxFrames = 48000 * 60; // 60 s cap @ 48 kHz
 	static constexpr int kOverviewBins = 128;
+	static constexpr int kMaxSpecFrames = 128;
+	static constexpr int kSpecPartials = 32;
+
+	struct SpectralPartial
+	{
+		float freqRatio = 1.0f; // partialHz / rootFreqHz
+		float amp = 0.0f;       // normalized magnitude 0..1
+	};
+
+	struct SpectralFrame
+	{
+		std::array<SpectralPartial, kSpecPartials> partials{};
+		int count = 0;
+	};
 
 	std::vector<SampleFrame> frames;
 	std::array<float, kOverviewBins> peakOverview{};
+	std::vector<SpectralFrame> spectralFrames;
 	double sampleRate = 44100.0;
 	float rootFreqHz = 261.6256f; // C4 reference
 	float samplerGain = 1.0f;     // Clean boost for quiet recordings in Linear Sampler (SMP) mode
@@ -702,6 +739,134 @@ public:
 			}
 		}
 		out.rebuildOverview();
+		buildSpectralFrames(out);
+	}
+
+	// Offline (non-RT) STFT spectral partial bank analyzer for Spectral Grains modes.
+	// Extracts up to kMaxSpecFrames time slices x top kSpecPartials frequency peaks per frame.
+	static void buildSpectralFrames(WaveForgeGranularSample& sample)
+	{
+		sample.spectralFrames.clear();
+		const size_t nFrames = sample.frames.size();
+		if (nFrames < 64) { return; }
+
+		constexpr int kFftSize = 1024;
+		constexpr int kHalf = kFftSize / 2;
+		const double sr = (sample.sampleRate >= 8000.0 && std::isfinite(sample.sampleRate))
+			? sample.sampleRate : 44100.0;
+		const float rootHz = (sample.rootFreqHz > 15.0f && std::isfinite(sample.rootFreqHz))
+			? sample.rootFreqHz : 261.6256f;
+		const float binHz = static_cast<float>(sr / static_cast<double>(kFftSize));
+
+		const int numSlices = std::clamp(
+			static_cast<int>(nFrames / 512) + 1,
+			1, WaveForgeGranularSample::kMaxSpecFrames);
+		sample.spectralFrames.resize(static_cast<size_t>(numSlices));
+
+		std::array<float, kFftSize> hann{};
+		constexpr float kTwoPi = 2.0f * std::numbers::pi_v<float>;
+		for (int i = 0; i < kFftSize; ++i)
+		{
+			hann[static_cast<size_t>(i)] = 0.5f * (1.0f - std::cos(kTwoPi * static_cast<float>(i) / static_cast<float>(kFftSize - 1)));
+		}
+
+		std::array<float, kFftSize> re{};
+		std::array<float, kFftSize> im{};
+		std::array<float, kHalf> mag{};
+		struct PeakCand { float freqRatio; float amp; int bin; };
+		std::vector<PeakCand> peaks;
+		peaks.reserve(128);
+
+		for (int s = 0; s < numSlices; ++s)
+		{
+			const double frac = (numSlices > 1)
+				? (static_cast<double>(s) / static_cast<double>(numSlices - 1)) : 0.5;
+			const int minCenter = (nFrames > static_cast<size_t>(kFftSize)) ? (kFftSize / 2) : 0;
+			const int maxCenter = (nFrames > static_cast<size_t>(kFftSize))
+				? static_cast<int>(nFrames) - (kFftSize / 2) : static_cast<int>(nFrames - 1);
+			const int centerIdx = minCenter + static_cast<int>(frac * static_cast<double>(std::max(0, maxCenter - minCenter)));
+			const int startIdx = centerIdx - (kFftSize / 2);
+
+			for (int i = 0; i < kFftSize; ++i)
+			{
+				const int idx = std::clamp(startIdx + i, 0, static_cast<int>(nFrames - 1));
+				const auto& fr = sample.frames[static_cast<size_t>(idx)];
+				const float mono = 0.5f * ((std::isfinite(fr[0]) ? fr[0] : 0.0f) + (std::isfinite(fr[1]) ? fr[1] : 0.0f));
+				re[static_cast<size_t>(i)] = mono * hann[static_cast<size_t>(i)];
+				im[static_cast<size_t>(i)] = 0.0f;
+			}
+
+			fft(re.data(), im.data(), kFftSize, false);
+
+			float maxMag = 0.0f;
+			for (int b = 0; b < kHalf; ++b)
+			{
+				const float m = std::sqrt(re[static_cast<size_t>(b)] * re[static_cast<size_t>(b)]
+					+ im[static_cast<size_t>(b)] * im[static_cast<size_t>(b)]);
+				mag[static_cast<size_t>(b)] = m;
+				if (b >= 1) { maxMag = std::max(maxMag, m); }
+			}
+
+			auto& dst = sample.spectralFrames[static_cast<size_t>(s)];
+			dst.count = 0;
+			if (maxMag < 1e-5f) { continue; }
+
+			peaks.clear();
+			for (int b = 1; b < kHalf - 1; ++b)
+			{
+				const float m0 = mag[static_cast<size_t>(b - 1)];
+				const float m1 = mag[static_cast<size_t>(b)];
+				const float m2 = mag[static_cast<size_t>(b + 1)];
+				if (m1 >= m0 && m1 >= m2 && m1 > maxMag * 0.015f)
+				{
+					// Parabolic bin interpolation for accurate partial frequency
+					const float denom = m0 - 2.0f * m1 + m2;
+					const float delta = (std::abs(denom) > 1e-8f)
+						? std::clamp(0.5f * (m0 - m2) / denom, -0.5f, 0.5f) : 0.0f;
+					const float freqHz = (static_cast<float>(b) + delta) * binHz;
+					if (freqHz >= 25.0f && freqHz < static_cast<float>(sr) * 0.44f)
+					{
+						peaks.push_back(PeakCand{ freqHz / rootHz, m1, b });
+					}
+				}
+			}
+
+			std::sort(peaks.begin(), peaks.end(), [](const PeakCand& a, const PeakCand& b) {
+				return a.amp > b.amp;
+			});
+
+			// Pick top kSpecPartials peaks with >= 2-bin separation, then sort ascending by frequency
+			std::vector<WaveForgeGranularSample::SpectralPartial> chosen;
+			chosen.reserve(WaveForgeGranularSample::kSpecPartials);
+			std::vector<int> usedBins;
+			usedBins.reserve(WaveForgeGranularSample::kSpecPartials);
+			float sumSq = 0.0f;
+			for (const auto& pk : peaks)
+			{
+				if (static_cast<int>(chosen.size()) >= WaveForgeGranularSample::kSpecPartials) { break; }
+				bool tooClose = false;
+				for (int ub : usedBins)
+				{
+					if (std::abs(ub - pk.bin) < 2) { tooClose = true; break; }
+				}
+				if (tooClose) { continue; }
+				usedBins.push_back(pk.bin);
+				chosen.push_back(WaveForgeGranularSample::SpectralPartial{ pk.freqRatio, pk.amp });
+				sumSq += pk.amp * pk.amp;
+			}
+
+			const float rmsNorm = (sumSq > 1e-10f) ? (1.0f / std::sqrt(sumSq)) : 0.0f;
+			std::sort(chosen.begin(), chosen.end(), [](const auto& a, const auto& b) {
+				return a.freqRatio < b.freqRatio;
+			});
+
+			dst.count = static_cast<int>(chosen.size());
+			for (int k = 0; k < dst.count; ++k)
+			{
+				dst.partials[static_cast<size_t>(k)].freqRatio = chosen[static_cast<size_t>(k)].freqRatio;
+				dst.partials[static_cast<size_t>(k)].amp = chosen[static_cast<size_t>(k)].amp * rmsNorm;
+			}
+		}
 	}
 
 	// Offline (non-RT) YIN fundamental pitch estimator for loaded granular samples.
@@ -1328,6 +1493,7 @@ public:
 		float oscASampleGainDb = 0.0f; // -18..+24 dB (GRN & SMP slice gain trim)
 		float oscASamplePitch = 0.0f;  // -24..+24 st (GRN & SMP pitch & fine tune)
 		float oscAGrainEdge = 0.0f;    // 0..1 (GRN Tukey grain window hardness: 0=Hann, 1=Flat-Top)
+		WaveForgeSpectralParams oscASpec{};
 
 		// Oscillator B
 		WaveForgeOscEngine oscBEngine = WaveForgeOscEngine::Wavetable;
@@ -1352,6 +1518,7 @@ public:
 		float oscBSampleGainDb = 0.0f; // -18..+24 dB (GRN & SMP slice gain trim)
 		float oscBSamplePitch = 0.0f;  // -24..+24 st (GRN & SMP pitch & fine tune)
 		float oscBGrainEdge = 0.0f;    // 0..1 (GRN Tukey grain window hardness: 0=Hann, 1=Flat-Top)
+		WaveForgeSpectralParams oscBSpec{};
 
 		// Sub & Noise / Attack Transient
 		float subLevel = 0.2f;      // 0..1
@@ -2261,11 +2428,22 @@ public:
 						const WaveForgeGranularSample& gSrcB = (p.granularB && !p.granularB->frames.empty())
 							? *p.granularB : m_defaultGranular;
 						const float sprayB = std::clamp(p.oscBDetune * detScale, 0.0f, 1.0f);
-						renderGranularOsc(
-							v.grainsB, v.grainSpawnTimerB, gSrcB, freqB, posB, warpB,
-							uniB, sprayB, p.oscBSpread, p.oscBPhaseRand,
-							p.oscBSampleStart, p.oscBSampleEnd, p.oscBSampleGainDb, p.oscBGrainEdge,
-							p.oscBGranMode, sr, bL, bR);
+						if (isSpectralGranularMode(p.oscBGranMode))
+						{
+							renderSpectralGranularOsc(
+								v.specB, gSrcB, freqB, posB, warpB,
+								uniB, sprayB, p.oscBSpread, p.oscBPhaseRand,
+								p.oscBSampleStart, p.oscBSampleEnd, p.oscBSampleGainDb, p.oscBGrainEdge,
+								p.oscBGranMode, p.oscBSpec, sr, bL, bR);
+						}
+						else
+						{
+							renderGranularOsc(
+								v.grainsB, v.grainSpawnTimerB, gSrcB, freqB, posB, warpB,
+								uniB, sprayB, p.oscBSpread, p.oscBPhaseRand,
+								p.oscBSampleStart, p.oscBSampleEnd, p.oscBSampleGainDb, p.oscBGrainEdge,
+								p.oscBGranMode, sr, bL, bR);
+						}
 						bMono = 0.5f * (bL + bR);
 					}
 					else if (bIsSmp)
@@ -2317,11 +2495,22 @@ public:
 						const WaveForgeGranularSample& gSrcA = (p.granularA && !p.granularA->frames.empty())
 							? *p.granularA : m_defaultGranular;
 						const float sprayA = std::clamp(p.oscADetune * detScale, 0.0f, 1.0f);
-						renderGranularOsc(
-							v.grainsA, v.grainSpawnTimerA, gSrcA, freqA, posA, warpA,
-							uniA, sprayA, p.oscASpread, p.oscAPhaseRand,
-							p.oscASampleStart, p.oscASampleEnd, p.oscASampleGainDb, p.oscAGrainEdge,
-							p.oscAGranMode, sr, aL, aR);
+						if (isSpectralGranularMode(p.oscAGranMode))
+						{
+							renderSpectralGranularOsc(
+								v.specA, gSrcA, freqA, posA, warpA,
+								uniA, sprayA, p.oscASpread, p.oscAPhaseRand,
+								p.oscASampleStart, p.oscASampleEnd, p.oscASampleGainDb, p.oscAGrainEdge,
+								p.oscAGranMode, p.oscASpec, sr, aL, aR);
+						}
+						else
+						{
+							renderGranularOsc(
+								v.grainsA, v.grainSpawnTimerA, gSrcA, freqA, posA, warpA,
+								uniA, sprayA, p.oscASpread, p.oscAPhaseRand,
+								p.oscASampleStart, p.oscASampleEnd, p.oscASampleGainDb, p.oscAGrainEdge,
+								p.oscAGranMode, sr, aL, aR);
+						}
 					}
 					else if (aIsSmp)
 					{
@@ -2774,6 +2963,23 @@ private:
 		std::array<double, kMaxUnison> scrubVel{};
 	};
 
+	struct SpectralState
+	{
+		static constexpr int kPartials = WaveForgeGranularSample::kSpecPartials;
+		bool initialized = false;
+		int updateCounter = 0;
+		uint32_t rng = 0x517cc1b7u;
+		std::array<float, kPartials> phase{};
+		std::array<float, kPartials> curFreqHz{};
+		std::array<float, kPartials> tgtFreqHz{};
+		std::array<float, kPartials> curAmp{};
+		std::array<float, kPartials> tgtAmp{};
+		std::array<float, kPartials> panL{};
+		std::array<float, kPartials> panR{};
+		std::array<float, kPartials> gate{};
+		std::array<float, kPartials> driftHz{};
+	};
+
 	struct Voice
 	{
 		bool active = false;
@@ -2795,6 +3001,8 @@ private:
 		float grainSpawnTimerB = 0.0f;
 		SamplerState samplerA{};
 		SamplerState samplerB{};
+		SpectralState specA{};
+		SpectralState specB{};
 		float subPhase = 0.0f;
 		float noiseLp = 0.0f;
 		float pink0 = 0.0f;
@@ -3366,6 +3574,10 @@ private:
 		}
 		v.samplerA = SamplerState{};
 		v.samplerB = SamplerState{};
+		v.specA = SpectralState{};
+		v.specB = SpectralState{};
+		v.specA.rng = 0x517cc1b7u ^ (v.tag * 2654435761u);
+		v.specB.rng = 0x9e3779b9u ^ (v.tag * 2246822519u);
 		v.transientPos = 0.0;
 	}
 
@@ -3721,6 +3933,283 @@ private:
 		if (!anyAlive) { st.stopped = true; }
 		outL = sumL * smpGain;
 		outR = sumR * smpGain;
+	}
+
+	static float fastSin01(float phase01) noexcept LMMS_NONBLOCKING
+	{
+		static constexpr int kLutSize = 256;
+		static const std::array<float, kLutSize + 1> kLut = []() {
+			std::array<float, kLutSize + 1> t{};
+			constexpr float kTwoPi = 2.0f * std::numbers::pi_v<float>;
+			for (int i = 0; i <= kLutSize; ++i)
+			{
+				t[static_cast<size_t>(i)] = std::sin(kTwoPi * static_cast<float>(i) / static_cast<float>(kLutSize));
+			}
+			return t;
+		}();
+		float p = phase01 - std::floor(phase01);
+		const float fIdx = p * static_cast<float>(kLutSize);
+		const int i0 = static_cast<int>(fIdx) & (kLutSize - 1);
+		const float frac = fIdx - static_cast<float>(i0);
+		return kLut[static_cast<size_t>(i0)] + frac * (kLut[static_cast<size_t>(i0 + 1)] - kLut[static_cast<size_t>(i0)]);
+	}
+
+	static float specRand01(uint32_t& state) noexcept LMMS_NONBLOCKING
+	{
+		state = state * 1664525u + 1013904223u;
+		return static_cast<float>((state >> 8) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+	}
+
+	void renderSpectralGranularOsc(
+		SpectralState& st,
+		const WaveForgeGranularSample& sample,
+		float freqHz,
+		float pos01,
+		float sizeNorm,
+		int density,
+		float spray,
+		float spread,
+		float pitchJitter,
+		float trimStart01,
+		float trimEnd01,
+		float sampleGainDb,
+		float grainEdge,
+		WaveForgeGranularMode mode,
+		const WaveForgeSpectralParams& sp,
+		double sr,
+		float& outL,
+		float& outR) noexcept LMMS_NONBLOCKING
+	{
+		outL = 0.0f;
+		outR = 0.0f;
+		const size_t nSpec = sample.spectralFrames.size();
+		if (nSpec == 0) { return; }
+
+		const float srF = static_cast<float>(std::max(8000.0, sr));
+		const float invSr = 1.0f / srF;
+		const float nyqLimit = srF * 0.44f;
+		const float gainLin = sampleGainDbToLinear(sampleGainDb);
+
+		// Resolve mode defaults with open-code parameter overrides
+		const float edge = std::clamp(std::isfinite(grainEdge) ? grainEdge : 0.0f, 0.0f, 1.0f);
+		const float sz = std::clamp(std::isfinite(sizeNorm) ? sizeNorm : 0.4f, 0.0f, 1.0f);
+		const float spSpread = std::clamp(std::isfinite(spread) ? spread : 0.65f, 0.0f, 1.0f);
+		const float spSpray = std::clamp(std::isfinite(spray) ? spray : 0.25f, 0.0f, 1.0f);
+		const float jit = std::clamp(std::isfinite(pitchJitter) ? pitchJitter : 0.0f, 0.0f, 1.0f);
+
+		float snap = sp.snap;
+		if (snap < 0.0f)
+		{
+			if (mode == WaveForgeGranularMode::SpecHarm) { snap = 0.65f + 0.35f * edge; }
+			else if (mode == WaveForgeGranularMode::SpecCloud) { snap = 0.15f + 0.55f * edge; }
+			else { snap = 0.20f * edge; }
+		}
+		snap = std::clamp(snap, 0.0f, 1.0f);
+
+		float dropout = sp.dropout;
+		if (dropout < 0.0f)
+		{
+			if (mode == WaveForgeGranularMode::SpecCloud) { dropout = 0.25f + 0.45f * spSpray; }
+			else if (mode == WaveForgeGranularMode::SpecHarm) { dropout = 0.08f * spSpray; }
+			else { dropout = 0.0f; }
+		}
+		dropout = std::clamp(dropout, 0.0f, 0.92f);
+
+		const float formantMul = std::exp2(std::clamp(sp.formant, -24.0f, 24.0f) / 12.0f);
+		const float inharm = std::clamp(sp.inharm, -1.0f, 1.0f);
+		const float tilt = std::clamp(sp.tilt, -1.0f, 1.0f);
+
+		const int maxPartials = (sp.partials >= 4)
+			? std::clamp(sp.partials, 4, SpectralState::kPartials)
+			: std::clamp(6 + std::clamp(density, 1, 8) * 3, 8, SpectralState::kPartials);
+
+		int phaseMode = sp.phaseMode;
+		if (phaseMode < 0)
+		{
+			if (mode == WaveForgeGranularMode::SpecBlur) { phaseMode = 2; }      // Wander (PaulStretch wash)
+			else if (mode == WaveForgeGranularMode::SpecCloud) { phaseMode = 1; } // Random
+			else { phaseMode = 0; }                                              // Coherent
+		}
+
+		int stereoMode = sp.stereoMode;
+		if (stereoMode < 0)
+		{
+			if (mode == WaveForgeGranularMode::SpecCloud) { stereoMode = 2; }    // Scatter
+			else if (mode == WaveForgeGranularMode::SpecBlur) { stereoMode = 3; } // HighsWide
+			else { stereoMode = 1; }                                             // AlternatePartials
+		}
+
+		if (!st.initialized)
+		{
+			st.initialized = true;
+			st.updateCounter = 0;
+			for (int p = 0; p < SpectralState::kPartials; ++p)
+			{
+				const size_t idx = static_cast<size_t>(p);
+				st.phase[idx] = (phaseMode == 0) ? 0.0f : specRand01(st.rng);
+				st.curFreqHz[idx] = std::max(20.0f, freqHz) * static_cast<float>(p + 1);
+				st.tgtFreqHz[idx] = st.curFreqHz[idx];
+				st.curAmp[idx] = 0.0f;
+				st.tgtAmp[idx] = 0.0f;
+				st.gate[idx] = 1.0f;
+				st.driftHz[idx] = (specRand01(st.rng) * 2.0f - 1.0f) * (0.35f + 0.12f * static_cast<float>(p));
+				float pan = 0.0f;
+				if (stereoMode == 1) { pan = (p % 2 == 0) ? -1.0f : 1.0f; }
+				else if (stereoMode == 2) { pan = specRand01(st.rng) * 2.0f - 1.0f; }
+				else if (stereoMode == 3)
+				{
+					const float hi = static_cast<float>(p) / static_cast<float>(SpectralState::kPartials - 1);
+					pan = ((p % 2 == 0) ? -1.0f : 1.0f) * hi;
+				}
+				pan *= spSpread;
+				const float ang = (pan * 0.5f + 0.5f) * (0.5f * std::numbers::pi_v<float>);
+				st.panL[idx] = std::cos(ang);
+				st.panR[idx] = std::sin(ang);
+			}
+		}
+
+		// Control-rate spectral frame lookup & crystalline grain update (every 32 samples)
+		if (st.updateCounter <= 0)
+		{
+			st.updateCounter = 32;
+
+			const float tStart = std::clamp(std::isfinite(trimStart01) ? trimStart01 : 0.0f, 0.0f, 0.99f);
+			const float tEnd = std::clamp(std::isfinite(trimEnd01) ? trimEnd01 : 1.0f, tStart + 0.01f, 1.0f);
+			const float centerNorm = tStart + std::clamp(std::isfinite(pos01) ? pos01 : 0.5f, 0.0f, 1.0f) * (tEnd - tStart);
+
+			float samplePosNorm = centerNorm;
+			if (mode != WaveForgeGranularMode::SpecBlur && spSpray > 0.005f)
+			{
+				const float off = (specRand01(st.rng) * 2.0f - 1.0f) * spSpray * 0.16f * (tEnd - tStart);
+				samplePosNorm = std::clamp(centerNorm + off, tStart, tEnd);
+			}
+
+			const float fPos = samplePosNorm * static_cast<float>(nSpec > 1 ? (nSpec - 1) : 0);
+			const size_t f0 = std::min(nSpec - 1, static_cast<size_t>(std::max(0.0f, std::floor(fPos))));
+			const size_t f1 = std::min(nSpec - 1, f0 + 1);
+			const float frac = fPos - static_cast<float>(f0);
+			const auto& fr0 = sample.spectralFrames[f0];
+			const auto& fr1 = sample.spectralFrames[f1];
+
+			// Gate refresh probability scales inversely with Size (larger Size = longer spectral grains)
+			const float refreshProb = (0.012f + (1.0f - sz) * 0.09f);
+			const float noteHz = std::max(16.0f, std::isfinite(freqHz) ? freqHz : 220.0f);
+
+			for (int p = 0; p < SpectralState::kPartials; ++p)
+			{
+				const size_t idx = static_cast<size_t>(p);
+				if (p >= maxPartials)
+				{
+					st.tgtAmp[idx] = 0.0f;
+					continue;
+				}
+
+				const bool has0 = (p < fr0.count);
+				const bool has1 = (p < fr1.count);
+				if (!has0 && !has1)
+				{
+					st.tgtAmp[idx] = 0.0f;
+					continue;
+				}
+
+				const float r0 = has0 ? fr0.partials[idx].freqRatio : fr1.partials[idx].freqRatio;
+				const float r1 = has1 ? fr1.partials[idx].freqRatio : fr0.partials[idx].freqRatio;
+				const float a0 = has0 ? fr0.partials[idx].amp : 0.0f;
+				const float a1 = has1 ? fr1.partials[idx].amp : 0.0f;
+
+				float ratio = r0 + frac * (r1 - r0);
+				float amp = a0 + frac * (a1 - a0);
+
+				// Apply formant shift & inharmonicity, then harmonic snap toward note's overtone series
+				ratio = std::max(0.125f, ratio * formantMul);
+				if (std::abs(inharm) > 0.001f)
+				{
+					ratio = std::pow(ratio, 1.0f + inharm * 0.35f);
+				}
+				if (snap > 0.001f)
+				{
+					const float nearestHarm = std::max(1.0f, std::round(ratio));
+					ratio += snap * (nearestHarm - ratio);
+				}
+
+				float pHz = noteHz * ratio;
+				if (phaseMode == 2)
+				{
+					// PaulStretch-style micro-wander for buzz-free infinite freeze
+					pHz += st.driftHz[idx] * (0.4f + 1.8f * spSpray + 1.2f * jit);
+				}
+				else if (jit > 0.01f)
+				{
+					pHz *= (1.0f + st.driftHz[idx] * jit * 0.012f);
+				}
+
+				// Spectral tilt (-1 warm/dark, +1 bright/glassy)
+				if (std::abs(tilt) > 0.001f)
+				{
+					const float tiltGain = std::pow(static_cast<float>(p + 1) * 0.16f, tilt * 0.75f);
+					amp *= std::clamp(tiltGain, 0.08f, 3.0f);
+				}
+
+				// Crystalline spectral grain gating & pan scatter
+				if (dropout > 0.01f)
+				{
+					if (specRand01(st.rng) < refreshProb)
+					{
+						st.gate[idx] = (specRand01(st.rng) >= dropout) ? 1.0f : 0.0f;
+						if (stereoMode == 2 && st.gate[idx] > 0.5f)
+						{
+							const float pan = (specRand01(st.rng) * 2.0f - 1.0f) * spSpread;
+							const float ang = (pan * 0.5f + 0.5f) * (0.5f * std::numbers::pi_v<float>);
+							st.panL[idx] = std::cos(ang);
+							st.panR[idx] = std::sin(ang);
+						}
+					}
+				}
+				else
+				{
+					st.gate[idx] = 1.0f;
+				}
+
+				if (pHz >= nyqLimit || pHz < 16.0f)
+				{
+					amp = 0.0f;
+				}
+				st.tgtFreqHz[idx] = std::clamp(pHz, 16.0f, nyqLimit);
+				st.tgtAmp[idx] = amp * st.gate[idx];
+			}
+		}
+		--st.updateCounter;
+
+		// Time-smear smoothing coefficient from Size (small Size = snappy/sparkly, large Size = lush/smeared)
+		const float smearSec = (mode == WaveForgeGranularMode::SpecBlur)
+			? (0.045f + sz * 0.35f)
+			: (0.008f + sz * sz * 0.14f);
+		const float ampAlpha = std::clamp(1.0f - std::exp(-invSr / smearSec), 0.0002f, 0.25f);
+		const float freqAlpha = std::clamp(ampAlpha * 2.5f, 0.0005f, 0.35f);
+
+		float sumL = 0.0f;
+		float sumR = 0.0f;
+		for (int p = 0; p < maxPartials; ++p)
+		{
+			const size_t idx = static_cast<size_t>(p);
+			st.curAmp[idx] += ampAlpha * (st.tgtAmp[idx] - st.curAmp[idx]);
+			st.curFreqHz[idx] += freqAlpha * (st.tgtFreqHz[idx] - st.curFreqHz[idx]);
+			const float a = st.curAmp[idx];
+			if (a < 1e-5f) { continue; }
+
+			float ph = st.phase[idx] + st.curFreqHz[idx] * invSr;
+			if (ph >= 1.0f) { ph -= std::floor(ph); }
+			st.phase[idx] = ph;
+
+			const float s = fastSin01(ph) * a;
+			sumL += s * st.panL[idx];
+			sumR += s * st.panR[idx];
+		}
+
+		// Compensate gain for partial count & dropout so spectral modes match standard granular loudness
+		const float normGain = 0.72f * gainLin / (1.0f - dropout * 0.45f);
+		outL = sumL * normGain;
+		outR = sumR * normGain;
 	}
 
 	void renderGranularOsc(

@@ -239,7 +239,7 @@ QList<QPair<QString, QStringList>> WaveForgeInstrument::bundledGranularCategorie
 WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	: Instrument(instrumentTrack, &waveforge_plugin_descriptor, nullptr, Flag::IsSingleStreamed)
 	, m_oscAEngine(0, 0, 2, this, tr("OSC A Engine"))
-	, m_oscAGranMode(0, 0, 5, this, tr("OSC A Granular Mode"))
+	, m_oscAGranMode(0, 0, 8, this, tr("OSC A Granular Mode"))
 	, m_oscASamplerMode(0, 0, 4, this, tr("OSC A Sampler Mode"))
 	, m_oscABank(0, 0, kFactoryBankCount, this, tr("OSC A Bank"))
 	, m_oscAPos(0.25f, 0.0f, 1.0f, 0.005f, this, tr("OSC A Position"))
@@ -259,8 +259,16 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	, m_oscASampleGainDb(0.0f, -18.0f, 24.0f, 0.1f, this, tr("OSC A Sample Gain"))
 	, m_oscASamplePitch(0.0f, -24.0f, 24.0f, 0.1f, this, tr("OSC A Sample Pitch"))
 	, m_oscAGrainEdge(0.0f, 0.0f, 1.0f, 0.01f, this, tr("OSC A Grain Edge"))
+	, m_oscASpecSnap(-1.0f, -1.0f, 1.0f, 0.01f, this, tr("OSC A Spectral Snap"))
+	, m_oscASpecFormant(0.0f, -24.0f, 24.0f, 0.1f, this, tr("OSC A Spectral Formant"))
+	, m_oscASpecInharm(0.0f, -1.0f, 1.0f, 0.01f, this, tr("OSC A Spectral Inharm"))
+	, m_oscASpecTilt(0.0f, -1.0f, 1.0f, 0.01f, this, tr("OSC A Spectral Tilt"))
+	, m_oscASpecDropout(-1.0f, -1.0f, 0.92f, 0.01f, this, tr("OSC A Spectral Dropout"))
+	, m_oscASpecPartials(0, 0, 32, this, tr("OSC A Spectral Partials"))
+	, m_oscASpecPhase(-1, -1, 2, this, tr("OSC A Spectral Phase Mode"))
+	, m_oscASpecStereo(-1, -1, 3, this, tr("OSC A Spectral Stereo Mode"))
 	, m_oscBEngine(0, 0, 2, this, tr("OSC B Engine"))
-	, m_oscBGranMode(0, 0, 5, this, tr("OSC B Granular Mode"))
+	, m_oscBGranMode(0, 0, 8, this, tr("OSC B Granular Mode"))
 	, m_oscBSamplerMode(0, 0, 4, this, tr("OSC B Sampler Mode"))
 	, m_oscBBank(1, 0, kFactoryBankCount, this, tr("OSC B Bank"))
 	, m_oscBPos(0.45f, 0.0f, 1.0f, 0.005f, this, tr("OSC B Position"))
@@ -280,6 +288,14 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	, m_oscBSampleGainDb(0.0f, -18.0f, 24.0f, 0.1f, this, tr("OSC B Sample Gain"))
 	, m_oscBSamplePitch(0.0f, -24.0f, 24.0f, 0.1f, this, tr("OSC B Sample Pitch"))
 	, m_oscBGrainEdge(0.0f, 0.0f, 1.0f, 0.01f, this, tr("OSC B Grain Edge"))
+	, m_oscBSpecSnap(-1.0f, -1.0f, 1.0f, 0.01f, this, tr("OSC B Spectral Snap"))
+	, m_oscBSpecFormant(0.0f, -24.0f, 24.0f, 0.1f, this, tr("OSC B Spectral Formant"))
+	, m_oscBSpecInharm(0.0f, -1.0f, 1.0f, 0.01f, this, tr("OSC B Spectral Inharm"))
+	, m_oscBSpecTilt(0.0f, -1.0f, 1.0f, 0.01f, this, tr("OSC B Spectral Tilt"))
+	, m_oscBSpecDropout(-1.0f, -1.0f, 0.92f, 0.01f, this, tr("OSC B Spectral Dropout"))
+	, m_oscBSpecPartials(0, 0, 32, this, tr("OSC B Spectral Partials"))
+	, m_oscBSpecPhase(-1, -1, 2, this, tr("OSC B Spectral Phase Mode"))
+	, m_oscBSpecStereo(-1, -1, 3, this, tr("OSC B Spectral Stereo Mode"))
 	, m_subLevel(0.20f, 0.0f, 1.0f, 0.005f, this, tr("Sub Level"))
 	, m_subOctave(-1, -2, -1, this, tr("Sub Octave"))
 	, m_subBypassFilter(false, this, tr("Sub Direct Out"))
@@ -368,6 +384,14 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	m_oscASampleGainDb.setObjectName(QStringLiteral("osc_a_smp_gain"));
 	m_oscASamplePitch.setObjectName(QStringLiteral("osc_a_smp_pitch"));
 	m_oscAGrainEdge.setObjectName(QStringLiteral("osc_a_gran_edge"));
+	m_oscASpecSnap.setObjectName(QStringLiteral("osc_a_spec_snap"));
+	m_oscASpecFormant.setObjectName(QStringLiteral("osc_a_spec_formant"));
+	m_oscASpecInharm.setObjectName(QStringLiteral("osc_a_spec_inharm"));
+	m_oscASpecTilt.setObjectName(QStringLiteral("osc_a_spec_tilt"));
+	m_oscASpecDropout.setObjectName(QStringLiteral("osc_a_spec_dropout"));
+	m_oscASpecPartials.setObjectName(QStringLiteral("osc_a_spec_partials"));
+	m_oscASpecPhase.setObjectName(QStringLiteral("osc_a_spec_phase"));
+	m_oscASpecStereo.setObjectName(QStringLiteral("osc_a_spec_stereo"));
 	m_oscBEngine.setObjectName(QStringLiteral("osc_b_engine"));
 	m_oscBGranMode.setObjectName(QStringLiteral("osc_b_gran_mode"));
 	m_oscBSamplerMode.setObjectName(QStringLiteral("osc_b_smp_mode"));
@@ -389,6 +413,14 @@ WaveForgeInstrument::WaveForgeInstrument(InstrumentTrack* instrumentTrack)
 	m_oscBSampleGainDb.setObjectName(QStringLiteral("osc_b_smp_gain"));
 	m_oscBSamplePitch.setObjectName(QStringLiteral("osc_b_smp_pitch"));
 	m_oscBGrainEdge.setObjectName(QStringLiteral("osc_b_gran_edge"));
+	m_oscBSpecSnap.setObjectName(QStringLiteral("osc_b_spec_snap"));
+	m_oscBSpecFormant.setObjectName(QStringLiteral("osc_b_spec_formant"));
+	m_oscBSpecInharm.setObjectName(QStringLiteral("osc_b_spec_inharm"));
+	m_oscBSpecTilt.setObjectName(QStringLiteral("osc_b_spec_tilt"));
+	m_oscBSpecDropout.setObjectName(QStringLiteral("osc_b_spec_dropout"));
+	m_oscBSpecPartials.setObjectName(QStringLiteral("osc_b_spec_partials"));
+	m_oscBSpecPhase.setObjectName(QStringLiteral("osc_b_spec_phase"));
+	m_oscBSpecStereo.setObjectName(QStringLiteral("osc_b_spec_stereo"));
 
 	m_subLevel.setObjectName(QStringLiteral("sub_level"));
 	m_subOctave.setObjectName(QStringLiteral("sub_oct"));
@@ -1016,6 +1048,7 @@ bool WaveForgeInstrument::loadGranularFile(int oscSlot, const QString& filePath)
 		? 261.6256f
 		: WaveForgeTableBuilder::estimateGranularRootFreq(sample->frames, sample->sampleRate);
 	sample->rebuildOverview();
+	WaveForgeTableBuilder::buildSpectralFrames(*sample);
 
 	const QString label = QFileInfo(absPath).completeBaseName();
 	const QString stored = isFactoryPrefix ? filePath : PathUtil::toShortestRelative(filePath);
@@ -1228,6 +1261,7 @@ bool WaveForgeInstrument::captureFromMonoBuffer(
 			}
 		}
 		sample->rebuildOverview();
+	WaveForgeTableBuilder::buildSpectralFrames(*sample);
 		publishGranularSample(oscSlot, std::move(sample), label.isEmpty() ? tr("Mic Cloud") : label, QString());
 		return true;
 	}
@@ -1682,7 +1716,7 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 
 	WaveForgeDsp::Params p;
 	p.oscAEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscAEngine.value(), 0, 2));
-	p.oscAGranMode = static_cast<WaveForgeGranularMode>(std::clamp(m_oscAGranMode.value(), 0, 5));
+	p.oscAGranMode = static_cast<WaveForgeGranularMode>(std::clamp(m_oscAGranMode.value(), 0, 8));
 	p.oscASamplerMode = static_cast<WaveForgeSamplerMode>(std::clamp(m_oscASamplerMode.value(), 0, 4));
 	p.bankA = m_activeBankA.load(std::memory_order_acquire);
 	p.granularA = m_activeGranularA.load(std::memory_order_acquire);
@@ -1703,9 +1737,17 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	p.oscASampleGainDb = m_oscASampleGainDb.value();
 	p.oscASamplePitch = m_oscASamplePitch.value();
 	p.oscAGrainEdge = m_oscAGrainEdge.value();
+	p.oscASpec.snap = m_oscASpecSnap.value();
+	p.oscASpec.formant = m_oscASpecFormant.value();
+	p.oscASpec.inharm = m_oscASpecInharm.value();
+	p.oscASpec.tilt = m_oscASpecTilt.value();
+	p.oscASpec.dropout = m_oscASpecDropout.value();
+	p.oscASpec.partials = m_oscASpecPartials.value();
+	p.oscASpec.phaseMode = m_oscASpecPhase.value();
+	p.oscASpec.stereoMode = m_oscASpecStereo.value();
 
 	p.oscBEngine = static_cast<WaveForgeOscEngine>(std::clamp(m_oscBEngine.value(), 0, 2));
-	p.oscBGranMode = static_cast<WaveForgeGranularMode>(std::clamp(m_oscBGranMode.value(), 0, 5));
+	p.oscBGranMode = static_cast<WaveForgeGranularMode>(std::clamp(m_oscBGranMode.value(), 0, 8));
 	p.oscBSamplerMode = static_cast<WaveForgeSamplerMode>(std::clamp(m_oscBSamplerMode.value(), 0, 4));
 	p.bankB = m_activeBankB.load(std::memory_order_acquire);
 	p.granularB = m_activeGranularB.load(std::memory_order_acquire);
@@ -1726,6 +1768,14 @@ void WaveForgeInstrument::play(SampleFrame* workingBuffer)
 	p.oscBSampleGainDb = m_oscBSampleGainDb.value();
 	p.oscBSamplePitch = m_oscBSamplePitch.value();
 	p.oscBGrainEdge = m_oscBGrainEdge.value();
+	p.oscBSpec.snap = m_oscBSpecSnap.value();
+	p.oscBSpec.formant = m_oscBSpecFormant.value();
+	p.oscBSpec.inharm = m_oscBSpecInharm.value();
+	p.oscBSpec.tilt = m_oscBSpecTilt.value();
+	p.oscBSpec.dropout = m_oscBSpecDropout.value();
+	p.oscBSpec.partials = m_oscBSpecPartials.value();
+	p.oscBSpec.phaseMode = m_oscBSpecPhase.value();
+	p.oscBSpec.stereoMode = m_oscBSpecStereo.value();
 
 	p.subLevel = m_subLevel.value();
 	p.subOctave = m_subOctave.value();
@@ -1967,6 +2017,14 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 	m_oscASampleGainDb.saveSettings(doc, el, "osc_a_smp_gain");
 	m_oscASamplePitch.saveSettings(doc, el, "osc_a_smp_pitch");
 	m_oscAGrainEdge.saveSettings(doc, el, "osc_a_gran_edge");
+	m_oscASpecSnap.saveSettings(doc, el, "osc_a_spec_snap");
+	m_oscASpecFormant.saveSettings(doc, el, "osc_a_spec_formant");
+	m_oscASpecInharm.saveSettings(doc, el, "osc_a_spec_inharm");
+	m_oscASpecTilt.saveSettings(doc, el, "osc_a_spec_tilt");
+	m_oscASpecDropout.saveSettings(doc, el, "osc_a_spec_dropout");
+	m_oscASpecPartials.saveSettings(doc, el, "osc_a_spec_partials");
+	m_oscASpecPhase.saveSettings(doc, el, "osc_a_spec_phase");
+	m_oscASpecStereo.saveSettings(doc, el, "osc_a_spec_stereo");
 
 	m_oscBEngine.saveSettings(doc, el, "osc_b_engine");
 	m_oscBGranMode.saveSettings(doc, el, "osc_b_gran_mode");
@@ -1989,6 +2047,14 @@ void WaveForgeInstrument::saveSettings(QDomDocument& doc, QDomElement& el)
 	m_oscBSampleGainDb.saveSettings(doc, el, "osc_b_smp_gain");
 	m_oscBSamplePitch.saveSettings(doc, el, "osc_b_smp_pitch");
 	m_oscBGrainEdge.saveSettings(doc, el, "osc_b_gran_edge");
+	m_oscBSpecSnap.saveSettings(doc, el, "osc_b_spec_snap");
+	m_oscBSpecFormant.saveSettings(doc, el, "osc_b_spec_formant");
+	m_oscBSpecInharm.saveSettings(doc, el, "osc_b_spec_inharm");
+	m_oscBSpecTilt.saveSettings(doc, el, "osc_b_spec_tilt");
+	m_oscBSpecDropout.saveSettings(doc, el, "osc_b_spec_dropout");
+	m_oscBSpecPartials.saveSettings(doc, el, "osc_b_spec_partials");
+	m_oscBSpecPhase.saveSettings(doc, el, "osc_b_spec_phase");
+	m_oscBSpecStereo.saveSettings(doc, el, "osc_b_spec_stereo");
 
 	m_subLevel.saveSettings(doc, el, "sub_level");
 	m_subOctave.saveSettings(doc, el, "sub_oct");
@@ -2283,6 +2349,14 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 	loadOpt(m_oscASampleGainDb, QStringLiteral("osc_a_smp_gain"), 0.0f);
 	loadOpt(m_oscASamplePitch, QStringLiteral("osc_a_smp_pitch"), 0.0f);
 	loadOpt(m_oscAGrainEdge, QStringLiteral("osc_a_gran_edge"), 0.0f);
+	loadOpt(m_oscASpecSnap, QStringLiteral("osc_a_spec_snap"), -1.0f);
+	loadOpt(m_oscASpecFormant, QStringLiteral("osc_a_spec_formant"), 0.0f);
+	loadOpt(m_oscASpecInharm, QStringLiteral("osc_a_spec_inharm"), 0.0f);
+	loadOpt(m_oscASpecTilt, QStringLiteral("osc_a_spec_tilt"), 0.0f);
+	loadOpt(m_oscASpecDropout, QStringLiteral("osc_a_spec_dropout"), -1.0f);
+	loadOpt(m_oscASpecPartials, QStringLiteral("osc_a_spec_partials"), 0);
+	loadOpt(m_oscASpecPhase, QStringLiteral("osc_a_spec_phase"), -1);
+	loadOpt(m_oscASpecStereo, QStringLiteral("osc_a_spec_stereo"), -1);
 
 	m_oscBSampleEnd.setValue(1.0f);
 	loadOpt(m_oscBSampleStart, QStringLiteral("osc_b_smp_start"), 0.0f);
@@ -2290,6 +2364,14 @@ void WaveForgeInstrument::loadSettings(const QDomElement& el)
 	loadOpt(m_oscBSampleGainDb, QStringLiteral("osc_b_smp_gain"), 0.0f);
 	loadOpt(m_oscBSamplePitch, QStringLiteral("osc_b_smp_pitch"), 0.0f);
 	loadOpt(m_oscBGrainEdge, QStringLiteral("osc_b_gran_edge"), 0.0f);
+	loadOpt(m_oscBSpecSnap, QStringLiteral("osc_b_spec_snap"), -1.0f);
+	loadOpt(m_oscBSpecFormant, QStringLiteral("osc_b_spec_formant"), 0.0f);
+	loadOpt(m_oscBSpecInharm, QStringLiteral("osc_b_spec_inharm"), 0.0f);
+	loadOpt(m_oscBSpecTilt, QStringLiteral("osc_b_spec_tilt"), 0.0f);
+	loadOpt(m_oscBSpecDropout, QStringLiteral("osc_b_spec_dropout"), -1.0f);
+	loadOpt(m_oscBSpecPartials, QStringLiteral("osc_b_spec_partials"), 0);
+	loadOpt(m_oscBSpecPhase, QStringLiteral("osc_b_spec_phase"), -1);
+	loadOpt(m_oscBSpecStereo, QStringLiteral("osc_b_spec_stereo"), -1);
 
 	loadOpt(m_oscAEngine, QStringLiteral("osc_a_engine"), 0);
 	loadOpt(m_oscBEngine, QStringLiteral("osc_b_engine"), 0);

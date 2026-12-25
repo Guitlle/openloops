@@ -2874,8 +2874,11 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		granModeCombo->addItem(tr("Reverse"), static_cast<int>(WaveForgeGranularMode::Reverse));
 		granModeCombo->addItem(tr("Chaos"), static_cast<int>(WaveForgeGranularMode::Chaos));
 		granModeCombo->addItem(tr("Freeze"), static_cast<int>(WaveForgeGranularMode::Freeze));
-		granModeCombo->setFixedWidth(66);
-		granModeCombo->setToolTip(tr("Granular cloud playback & pitch mode"));
+		granModeCombo->addItem(tr("Spec Cld"), static_cast<int>(WaveForgeGranularMode::SpecCloud));
+		granModeCombo->addItem(tr("Spec Hrm"), static_cast<int>(WaveForgeGranularMode::SpecHarm));
+		granModeCombo->addItem(tr("Spec Blr"), static_cast<int>(WaveForgeGranularMode::SpecBlur));
+		granModeCombo->setFixedWidth(74);
+		granModeCombo->setToolTip(tr("Granular cloud & spectral grain playback mode (open Code tab for deep spectral params)"));
 		connect(granModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, slot, granModeCombo](int idx) {
 			if (!m_inst || idx < 0) { return; }
 			const int modeVal = granModeCombo->itemData(idx).toInt();

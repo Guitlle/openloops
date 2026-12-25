@@ -46,6 +46,7 @@ namespace gui
 class AutomatableButton;
 class EffectRackView;
 class MixerChannelLcdSpinBox;
+class InstrumentCodeView;
 class InstrumentMidiIOView;
 class InstrumentTuningView;
 class InstrumentSoundShapingView;
@@ -177,6 +178,7 @@ private:
 	InstrumentMidiIOView * m_midiView;
 	EffectRackView * m_effectView;
 	InstrumentTuningView *m_tuningView;
+	InstrumentCodeView* m_codeView = nullptr;
 
 	// Bitwig-style collapsible inline modulator bay (visible across all tabs)
 	ModulatorRackView* m_modulatorRackView = nullptr;
