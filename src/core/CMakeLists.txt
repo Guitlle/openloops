@@ -52,8 +52,15 @@ set(LMMS_SRCS
 	core/MicroTimer.cpp
 	core/Microtuner.cpp
 	core/LoopDeck.cpp
+	core/LoopDeckCapture.cpp
+	core/LoopDeckMidiControl.cpp
+	core/LoopDeckPersistence.cpp
+	core/LoopDeckRt.cpp
+	core/LoopDeckStates.cpp
 	core/LoopStateClip.cpp
 	core/MidiFx.cpp
+	core/MidiFxDevices.cpp
+	core/MidiFxPattern.cpp
 	core/MixHelpers.cpp
 	core/MixerChannelLcdModel.cpp
 	core/Model.cpp
