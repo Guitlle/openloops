@@ -13,6 +13,7 @@
 
 #include "DrumRackView.h"
 #include "StudioHelp.h"
+#include "UiAnimationClock.h"
 #include <QToolButton>
 
 #include "ConfigManager.h"
@@ -800,8 +801,10 @@ DrumRackView::DrumRackView(Instrument* instrument, QWidget* parent)
 
 	rootLayout->addLayout(bodyLayout);
 
-	connect(&m_meterTimer, &QTimer::timeout, this, &DrumRackView::updateMeters);
-	m_meterTimer.start(33);
+	if (auto* clock = UiAnimationClock::instance())
+	{
+		clock->subscribe(this, [this](uint64_t) { updateMeters(); }, 1, true);
+	}
 
 	modelChanged();
 }

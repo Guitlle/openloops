@@ -57,6 +57,8 @@
 #include "PolarLayerGridWidget.h"
 #include "SampleTrack.h"
 #include "Song.h"
+#include "StudioTheme.h"
+#include "UiAnimationClock.h"
 
 namespace lmms::gui
 {
@@ -1090,10 +1092,11 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 		connect(ps, &PatternStore::trackRemoved, this, [this]() { refreshRoutingCombos(); });
 	}
 
-	// 30Hz smooth phase ring & telemetry poll timer (runs only while visible)
-	m_pollTimer = new QTimer(this);
-	m_pollTimer->setInterval(33);
-	connect(m_pollTimer, &QTimer::timeout, this, &LoopDeckView::pollTelemetry);
+	// Subscribe to shared 30 Hz visibility-aware UI animation clock
+	if (auto* clock = UiAnimationClock::instance())
+	{
+		clock->subscribe(this, [this](uint64_t) { pollTelemetry(); }, 1, true);
+	}
 
 	setEngine(engine);
 }
@@ -1220,13 +1223,11 @@ void LoopDeckView::showEvent(QShowEvent* event)
 	refreshRoutingCombos();
 	refreshFlowTargets();
 	if (m_engine) { m_engine->setDeckOpen(true); }
-	if (m_pollTimer) { m_pollTimer->start(); }
 	pollTelemetry();
 }
 
 void LoopDeckView::hideEvent(QHideEvent* event)
 {
-	if (m_pollTimer) { m_pollTimer->stop(); }
 	if (m_engine)
 	{
 		if (m_engine->isFlowPreviewPlaying()) { m_engine->stopFlowPreview(); }
@@ -1288,8 +1289,7 @@ void LoopDeckView::rebuildDeck()
 		m_selectedLoopId = 0;
 		auto* emptyCard = new QFrame(m_cardsContainer);
 		emptyCard->setObjectName(QStringLiteral("loopDeckEmptyCard"));
-		emptyCard->setStyleSheet(QStringLiteral(
-			"QFrame#loopDeckEmptyCard { background: #181E2B; border: 1px dashed #334155; border-radius: 8px; }"));
+		emptyCard->setStyleSheet(StudioTheme::emptyStateCardStyle(QLatin1String("loopDeckEmptyCard"), 8));
 		emptyCard->setMinimumWidth(340);
 		emptyCard->setMaximumWidth(480);
 
@@ -1298,7 +1298,7 @@ void LoopDeckView::rebuildDeck()
 		eb->setSpacing(6);
 
 		auto* ttl = new QLabel(tr("OpenLoops Loop Deck"), emptyCard);
-		ttl->setStyleSheet(QStringLiteral("color: #F1F5F9; font-size: 13px; font-weight: 700;"));
+		ttl->setStyleSheet(QStringLiteral("color: %1; font-size: 13px; font-weight: 700;").arg(StudioTheme::kTextPrimary));
 		auto* desc = new QLabel(
 			tr("Click \"+ Add Loop\" to create live Audio or MIDI loops.\n\n"
 			   "• Click a circular Phase Ring to Record → Play → Overdub peelable layers.\n"
@@ -1306,7 +1306,7 @@ void LoopDeckView::rebuildDeck()
 			   "• Toggle \"Print to Song\" or \"Export to Song\" to turn jams into standard editable clips."),
 			emptyCard);
 		desc->setWordWrap(true);
-		desc->setStyleSheet(QStringLiteral("color: #94A3B8; font-size: 11px;"));
+		desc->setStyleSheet(QStringLiteral("color: %1; font-size: 11px;").arg(StudioTheme::kTextMuted));
 		eb->addWidget(ttl);
 		eb->addWidget(desc);
 
@@ -2676,22 +2676,18 @@ void LoopDeckView::pollTelemetry()
 			if (i > 0) { dots += QLatin1Char(' '); }
 			dots += (i == curBeat && m_engine->isRunning()) ? QStringLiteral("●") : QStringLiteral("○");
 		}
-		const QString col = (!m_engine->isRunning())
-			? QStringLiteral("#475569")
+		const QLatin1String col = (!m_engine->isRunning())
+			? StudioTheme::kBorderMuted
 			: (curBeat == 0
-				? (flash > 0.35f ? QStringLiteral("#38BDF8") : QStringLiteral("#0284C7"))
-				: (flash > 0.35f ? QStringLiteral("#34D399") : QStringLiteral("#059669")));
+				? (flash > 0.35f ? StudioTheme::kAccentSky : StudioTheme::kAccentSkyDark)
+				: (flash > 0.35f ? StudioTheme::kAccentEmerald : StudioTheme::kAccentEmeraldDark));
 		if (m_beatPulseLabel->text() != dots)
 		{
 			m_beatPulseLabel->setText(dots);
 		}
-		if (m_beatPulseLabel->property("lastCol").toString() != col)
-		{
-			m_beatPulseLabel->setProperty("lastCol", col);
-			m_beatPulseLabel->setStyleSheet(QStringLiteral(
-				"background: #101622; color: %1; border: 1px solid #223044; border-radius: 4px;"
-				"padding: 2px 6px; font-size: 11px; font-weight: 700;").arg(col));
-		}
+		StudioTheme::setStyleSheetIfChanged(
+			m_beatPulseLabel,
+			StudioTheme::pillBadgeStyle(StudioTheme::kBgPanel, col, StudioTheme::kBorderSubtle, 4, 11, 2, 6, 700));
 	}
 
 	AudioRecorder* rec = (Engine::audioEngine()) ? Engine::audioEngine()->audioRecorder() : nullptr;
@@ -2766,12 +2762,14 @@ void LoopDeckView::pollTelemetry()
 		const int beatInBar = (static_cast<int>(std::floor(mBeat)) % bpb) + 1;
 		if (m_stageBarBeatLbl)
 		{
-			m_stageBarBeatLbl->setText(QStringLiteral("BAR %1 · BEAT %2")
-				.arg(barNum, 2, 10, QLatin1Char('0')).arg(beatInBar));
+			const QString barTxt = QStringLiteral("BAR %1 · BEAT %2")
+				.arg(barNum, 2, 10, QLatin1Char('0')).arg(beatInBar);
+			if (m_stageBarBeatLbl->text() != barTxt) { m_stageBarBeatLbl->setText(barTxt); }
 		}
 		if (m_stageBpmLbl)
 		{
-			m_stageBpmLbl->setText(QStringLiteral("%1 BPM").arg(bpm));
+			const QString bpmTxt = QStringLiteral("%1 BPM").arg(bpm);
+			if (m_stageBpmLbl->text() != bpmTxt) { m_stageBpmLbl->setText(bpmTxt); }
 		}
 		if (m_stageStateLbl)
 		{
@@ -2786,19 +2784,21 @@ void LoopDeckView::pollTelemetry()
 			}
 			if (!qName.isEmpty())
 			{
-				m_stageStateLbl->setText(QStringLiteral("NEXT: %1 >%2b")
-					.arg(qName.toUpper()).arg(m_engine->beatsUntilQueuedState(), 0, 'f', 1));
-				m_stageStateLbl->setStyleSheet(QStringLiteral(
-					"background: #0C3654; color: #7DD3FC; border: 1px solid #38BDF8; border-radius: 6px;"
-					"padding: 4px 12px; font-size: 13px; font-weight: 700;"));
+				const QString nextTxt = QStringLiteral("NEXT: %1 >%2b")
+					.arg(qName.toUpper()).arg(m_engine->beatsUntilQueuedState(), 0, 'f', 1);
+				if (m_stageStateLbl->text() != nextTxt) { m_stageStateLbl->setText(nextTxt); }
+				StudioTheme::setStyleSheetIfChanged(
+					m_stageStateLbl,
+					StudioTheme::pillBadgeStyle(StudioTheme::kAccentSkyBg, StudioTheme::kAccentSkyBright, StudioTheme::kAccentSky));
 				m_stageStateLbl->show();
 			}
 			else if (!actName.isEmpty())
 			{
-				m_stageStateLbl->setText(QStringLiteral("STATE: %1").arg(actName.toUpper()));
-				m_stageStateLbl->setStyleSheet(QStringLiteral(
-					"background: #102A22; color: #34D399; border: 1px solid #1E5A46; border-radius: 6px;"
-					"padding: 4px 12px; font-size: 13px; font-weight: 700;"));
+				const QString actTxt = QStringLiteral("STATE: %1").arg(actName.toUpper());
+				if (m_stageStateLbl->text() != actTxt) { m_stageStateLbl->setText(actTxt); }
+				StudioTheme::setStyleSheetIfChanged(
+					m_stageStateLbl,
+					StudioTheme::pillBadgeStyle(StudioTheme::kAccentEmeraldBg, StudioTheme::kAccentEmerald, StudioTheme::kAccentEmeraldBorder));
 				m_stageStateLbl->show();
 			}
 			else
@@ -2823,11 +2823,13 @@ void LoopDeckView::pollTelemetry()
 						const QString sign = (reading.cents >= 0.0f) ? QStringLiteral("+") : QString();
 						m_stageTunerLbl->setText(QStringLiteral("%1 · %2%3¢")
 							.arg(reading.noteName, sign).arg(static_cast<int>(std::lround(reading.cents))));
-						m_stageTunerLbl->setStyleSheet(QStringLiteral(
-							"background: #111827; color: %1; border: 1px solid %2; border-radius: 6px;"
-							"padding: 4px 10px; font-size: 14px; font-weight: 800; min-width: 138px;")
-							.arg(inTune ? QStringLiteral("#34D399") : QStringLiteral("#FBBF24"),
-								 inTune ? QStringLiteral("#10B981") : QStringLiteral("#D97706")));
+						StudioTheme::setStyleSheetIfChanged(
+							m_stageTunerLbl,
+							StudioTheme::pillBadgeStyle(
+								StudioTheme::kBgInput,
+								inTune ? StudioTheme::kAccentEmerald : StudioTheme::kAccentAmber,
+								inTune ? StudioTheme::kAccentEmeraldMid : StudioTheme::kAccentAmberDark,
+								6, 14, 4, 10, 800, 138));
 					}
 					else
 					{

@@ -45,7 +45,6 @@ private:
 	MiniMeterWidget* m_meter = nullptr;
 	QPushButton* m_openBtn = nullptr;
 	QPushButton* m_monBtn = nullptr;
-	QTimer* m_pollTimer = nullptr;
 	bool m_syncing = false;
 };
 

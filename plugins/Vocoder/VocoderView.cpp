@@ -31,6 +31,7 @@
 #include <QVBoxLayout>
 
 #include "Knob.h"
+#include "UiAnimationClock.h"
 #include "VocoderDsp.h"
 #include "VocoderEffect.h"
 
@@ -616,32 +617,22 @@ VocoderView::VocoderView(VocoderControls* controls)
 	}
 	syncFromModels();
 
-	m_timer.setInterval(33);
-	connect(&m_timer, &QTimer::timeout, this, &VocoderView::updateTelemetry);
-	if (isVisible())
+	if (auto* clock = UiAnimationClock::instance())
 	{
-		m_timer.start();
+		clock->subscribe(this, [this](uint64_t) { updateTelemetry(); }, 1, true);
 	}
 }
 
-VocoderView::~VocoderView()
-{
-	m_timer.stop();
-}
+VocoderView::~VocoderView() = default;
 
 void VocoderView::showEvent(QShowEvent* ev)
 {
 	EffectControlDialog::showEvent(ev);
-	if (!m_timer.isActive())
-	{
-		m_timer.start();
-	}
 	updateTelemetry();
 }
 
 void VocoderView::hideEvent(QHideEvent* ev)
 {
-	m_timer.stop();
 	EffectControlDialog::hideEvent(ev);
 }
 

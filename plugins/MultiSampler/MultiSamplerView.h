@@ -259,7 +259,6 @@ private:
 	QSpinBox* m_bendSpin = nullptr;
 	QLabel* m_sustainLed = nullptr;
 
-	QTimer m_timer;
 	bool m_updatingUi = false;
 	int m_chokeLedHoldTicks = 0;
 	int m_toastHoldTicks = 0;

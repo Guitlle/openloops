@@ -36,6 +36,8 @@
 #include "PatternStore.h"
 #include "ProjectJournal.h"
 #include "Song.h"
+#include "StudioTheme.h"
+#include "UiAnimationClock.h"
 
 namespace lmms::gui
 {
@@ -264,9 +266,15 @@ MidiFxChainView::MidiFxChainView(InstrumentTrack* track, QWidget* parent)
 	m_scrollArea->setWidget(m_cardsContainer);
 	rootLayout->addWidget(m_scrollArea, 1);
 
-	m_liveStatusTimer = new QTimer(this);
-	m_liveStatusTimer->setInterval(80);
-	connect(m_liveStatusTimer, &QTimer::timeout, this, &MidiFxChainView::pollLivePatternStatus);
+	if (auto* clock = UiAnimationClock::instance())
+	{
+		clock->subscribe(this, [this](uint64_t) {
+			if (!m_patternBadges.empty())
+			{
+				pollLivePatternStatus();
+			}
+		}, 2, true);
+	}
 
 	setTrack(track);
 }
@@ -338,7 +346,6 @@ void MidiFxChainView::rebuildCards()
 	if (!m_cardsLayout) { return; }
 
 	m_patternBadges.clear();
-	if (m_liveStatusTimer) { m_liveStatusTimer->stop(); }
 
 	while (QLayoutItem* item = m_cardsLayout->takeAt(0))
 	{
@@ -354,8 +361,7 @@ void MidiFxChainView::rebuildCards()
 	{
 		auto* emptyCard = new QFrame(m_cardsContainer);
 		emptyCard->setObjectName(QStringLiteral("midiFxEmptyCard"));
-		emptyCard->setStyleSheet(QStringLiteral(
-			"QFrame#midiFxEmptyCard { background: #1e232b; border: 1px dashed #343d4c; border-radius: 6px; }"));
+		emptyCard->setStyleSheet(StudioTheme::emptyStateCardStyle(QLatin1String("midiFxEmptyCard"), 6));
 		auto* emptyLayout = new QVBoxLayout(emptyCard);
 		emptyLayout->setContentsMargins(10, 10, 10, 10);
 		emptyLayout->setSpacing(6);
@@ -383,10 +389,6 @@ void MidiFxChainView::rebuildCards()
 		m_cardsLayout->addWidget(createDeviceCard(i, devices[i]));
 	}
 	m_cardsLayout->addStretch();
-	if (m_liveStatusTimer && !m_patternBadges.empty())
-	{
-		m_liveStatusTimer->start();
-	}
 	updateToolbarState();
 }
 

@@ -20,6 +20,7 @@
 #include <QComboBox>
 #include <QToolButton>
 #include "StudioHelp.h"
+#include "UiAnimationClock.h"
 #include <QContextMenuEvent>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
@@ -4016,14 +4017,14 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 	}
 	syncFromModels();
 
-	m_timer.setInterval(33);
-	connect(&m_timer, &QTimer::timeout, this, &WaveForgeView::updateTelemetry);
-	m_timer.start();
+	if (auto* clock = UiAnimationClock::instance())
+	{
+		clock->subscribe(this, [this](uint64_t) { updateTelemetry(); }, 1, true);
+	}
 }
 
 WaveForgeView::~WaveForgeView()
 {
-	m_timer.stop();
 	if (m_inst) { m_inst->stopSamplePreview(); }
 }
 

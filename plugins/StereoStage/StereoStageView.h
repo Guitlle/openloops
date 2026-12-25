@@ -78,7 +78,6 @@ private:
 	Knob* m_x3Knob = nullptr;
 	std::array<Knob*, StereoStageDsp::kNumBands> m_bandPanKnobs{};
 
-	QTimer m_timer;
 	int m_lastModeIdx = -1;
 	bool m_telemetryIdle = false;
 };

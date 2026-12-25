@@ -32,6 +32,7 @@
 #include "Knob.h"
 #include "StereoStageControls.h"
 #include "StereoStageEffect.h"
+#include "UiAnimationClock.h"
 
 namespace lmms::gui
 {
@@ -1100,26 +1101,23 @@ StereoStageView::StereoStageView(StereoStageControls* controls)
 
 	syncControlsToUi();
 
-	m_timer.setInterval(33);
-	connect(&m_timer, &QTimer::timeout, this, &StereoStageView::updateTelemetry);
+	if (auto* clock = UiAnimationClock::instance())
+	{
+		clock->subscribe(this, [this](uint64_t) { updateTelemetry(); }, 1, true);
+	}
 }
 
-StereoStageView::~StereoStageView()
-{
-	m_timer.stop();
-}
+StereoStageView::~StereoStageView() = default;
 
 void StereoStageView::showEvent(QShowEvent* event)
 {
 	EffectControlDialog::showEvent(event);
 	m_telemetryIdle = false;
 	updateTelemetry();
-	if (!m_timer.isActive()) { m_timer.start(); }
 }
 
 void StereoStageView::hideEvent(QHideEvent* event)
 {
-	m_timer.stop();
 	EffectControlDialog::hideEvent(event);
 }
 

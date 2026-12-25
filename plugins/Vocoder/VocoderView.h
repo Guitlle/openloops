@@ -92,7 +92,6 @@ private:
 	QComboBox* m_scaleCombo = nullptr;
 	Knob* m_detuneKnob = nullptr;
 
-	QTimer m_timer;
 	int m_lastPillStyle = -1;
 	int m_lastSibPct = -1;
 	QString m_lastPillText;

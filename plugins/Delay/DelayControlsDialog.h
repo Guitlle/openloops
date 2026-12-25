@@ -88,7 +88,6 @@ private:
 	QLabel* m_rightLbl = nullptr;
 
 	DelayTapVisualizer* m_visualizer = nullptr;
-	QTimer m_timer;
 	float m_lastVizMsL = -1.0f;
 	float m_lastVizMsR = -1.0f;
 	float m_lastVizDuck = -1.0f;

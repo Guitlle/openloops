@@ -28,6 +28,7 @@
 #include "GuiApplication.h"
 #include "MainWindow.h"
 #include "MixerView.h"
+#include "UiAnimationClock.h"
 
 namespace lmms::gui
 {
@@ -150,16 +151,16 @@ InputMonitorPill::InputMonitorPill(QWidget* parent)
 		connect(ae->audioRecorder(), &AudioRecorder::inputSettingsChanged, this, &InputMonitorPill::syncState);
 	}
 
-	m_pollTimer = new QTimer(this);
-	m_pollTimer->setInterval(60);
-	connect(m_pollTimer, &QTimer::timeout, this, [this]() {
-		if (!isVisible() || !m_meter) { return; }
-		if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
-		{
-			m_meter->setLevels(ae->audioRecorder()->livePeakLeft(), ae->audioRecorder()->livePeakRight());
-		}
-	});
-	m_pollTimer->start();
+	if (auto* clock = UiAnimationClock::instance())
+	{
+		clock->subscribe(this, [this](uint64_t) {
+			if (!m_meter) { return; }
+			if (auto* ae = Engine::audioEngine(); ae && ae->audioRecorder())
+			{
+				m_meter->setLevels(ae->audioRecorder()->livePeakLeft(), ae->audioRecorder()->livePeakRight());
+			}
+		}, 2, true);
+	}
 
 	syncState();
 }

@@ -73,7 +73,6 @@ private:
 	QScrollArea* m_scrollArea = nullptr;
 	QWidget* m_cardsContainer = nullptr;
 	QVBoxLayout* m_cardsLayout = nullptr;
-	QTimer* m_liveStatusTimer = nullptr;
 	std::vector<LivePatternBadgeEntry> m_patternBadges;
 };
 

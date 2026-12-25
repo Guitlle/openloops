@@ -35,6 +35,7 @@
 #include "AudioEngine.h"
 #include "Engine.h"
 #include "ParametricEqEffect.h"
+#include "UiAnimationClock.h"
 
 namespace lmms::gui
 {
@@ -205,9 +206,10 @@ ParametricEqCanvas::ParametricEqCanvas(ParametricEqControls* controls, QWidget* 
 
 	connect(m_controls, &ParametricEqControls::parametersChanged, this, QOverload<>::of(&QWidget::update));
 
-	m_timer.setInterval(33); // ~30 FPS smooth GUI-thread FFT spectrum & dynamic gain refresh
-	connect(&m_timer, &QTimer::timeout, this, &ParametricEqCanvas::refreshSpectrum);
-	m_timer.start();
+	if (auto* clock = UiAnimationClock::instance())
+	{
+		clock->subscribe(this, [this](uint64_t) { refreshSpectrum(); }, 1, true);
+	}
 }
 
 void ParametricEqCanvas::setSelectedBand(int idx)

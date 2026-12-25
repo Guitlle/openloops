@@ -193,7 +193,6 @@ private:
 	QPushButton* m_inspExportBtn = nullptr;
 	QPushButton* m_inspExportLanesBtn = nullptr;
 
-	QTimer* m_pollTimer = nullptr;
 	bool m_updatingUi = false;
 };
 

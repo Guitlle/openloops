@@ -33,6 +33,7 @@
 #include "Knob.h"
 #include "Song.h"
 #include "StereoDelay.h"
+#include "UiAnimationClock.h"
 
 namespace lmms::gui
 {
@@ -469,44 +470,41 @@ DelayControlsDialog::DelayControlsDialog(DelayControls* controls)
 	connect(&controls->m_lpFreqModel, &Model::dataChanged, m_visualizer, qOverload<>(&QWidget::update));
 	syncFromModels();
 
-	m_timer.setInterval(50);
-	connect(&m_timer, &QTimer::timeout, this, [this]() {
-		if (!m_controls || !m_visualizer || !isVisible()) { return; }
-		const float msL = m_controls->m_liveMsL.load(std::memory_order_relaxed);
-		const float msR = m_controls->m_liveMsR.load(std::memory_order_relaxed);
-		const float duck = m_controls->m_liveDuckGain.load(std::memory_order_relaxed);
-		const float fb = m_controls->m_feedbackModel.value();
-		const float wet = m_controls->delayEffect() ? m_controls->delayEffect()->wetLevel() : 0.32f;
-		const int routing = m_controls->m_routingModeModel.value();
-		if (std::abs(msL - m_lastVizMsL) > 0.2f || std::abs(msR - m_lastVizMsR) > 0.2f
-			|| std::abs(duck - m_lastVizDuck) > 0.005f || std::abs(fb - m_lastVizFb) > 0.002f
-			|| std::abs(wet - m_lastVizWet) > 0.002f || routing != m_lastVizRouting)
-		{
-			m_lastVizMsL = msL;
-			m_lastVizMsR = msR;
-			m_lastVizDuck = duck;
-			m_lastVizFb = fb;
-			m_lastVizWet = wet;
-			m_lastVizRouting = routing;
-			m_visualizer->update();
-		}
-	});
+	if (auto* clock = UiAnimationClock::instance())
+	{
+		clock->subscribe(this, [this](uint64_t) {
+			if (!m_controls || !m_visualizer) { return; }
+			const float msL = m_controls->m_liveMsL.load(std::memory_order_relaxed);
+			const float msR = m_controls->m_liveMsR.load(std::memory_order_relaxed);
+			const float duck = m_controls->m_liveDuckGain.load(std::memory_order_relaxed);
+			const float fb = m_controls->m_feedbackModel.value();
+			const float wet = m_controls->delayEffect() ? m_controls->delayEffect()->wetLevel() : 0.32f;
+			const int routing = m_controls->m_routingModeModel.value();
+			if (std::abs(msL - m_lastVizMsL) > 0.2f || std::abs(msR - m_lastVizMsR) > 0.2f
+				|| std::abs(duck - m_lastVizDuck) > 0.005f || std::abs(fb - m_lastVizFb) > 0.002f
+				|| std::abs(wet - m_lastVizWet) > 0.002f || routing != m_lastVizRouting)
+			{
+				m_lastVizMsL = msL;
+				m_lastVizMsR = msR;
+				m_lastVizDuck = duck;
+				m_lastVizFb = fb;
+				m_lastVizWet = wet;
+				m_lastVizRouting = routing;
+				m_visualizer->update();
+			}
+		}, 2, true);
+	}
 }
 
-DelayControlsDialog::~DelayControlsDialog()
-{
-	m_timer.stop();
-}
+DelayControlsDialog::~DelayControlsDialog() = default;
 
 void DelayControlsDialog::showEvent(QShowEvent* event)
 {
 	EffectControlDialog::showEvent(event);
-	if (!m_timer.isActive()) { m_timer.start(); }
 }
 
 void DelayControlsDialog::hideEvent(QHideEvent* event)
 {
-	m_timer.stop();
 	EffectControlDialog::hideEvent(event);
 }
 

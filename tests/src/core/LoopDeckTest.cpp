@@ -19,6 +19,7 @@
 #include <QDomDocument>
 #include <QElapsedTimer>
 #include <QFrame>
+#include <QLabel>
 #include <QPixmap>
 #include <QProcess>
 #include <QPushButton>
@@ -53,6 +54,8 @@
 #include "ProjectJournal.h"
 #include "SampleClip.h"
 #include "SampleTrack.h"
+#include "StudioTheme.h"
+#include "UiAnimationClock.h"
 #include "Song.h"
 #include "SongEditor.h"
 
@@ -2809,6 +2812,60 @@ private slots:
 		snap.advanceEpochRT();
 		snap.collect();
 		QCOMPARE(snap.retiredCount(), size_t{0}); // Reclaimed cleanly!
+	}
+
+	void testUiAnimationClockAndStudioTheme()
+	{
+		using namespace lmms::gui;
+		auto* clock = UiAnimationClock::instance();
+		QVERIFY(clock != nullptr);
+
+		// 1. Subscribing hidden widgets keeps activeVisibleSubscriberCount == 0 and clock asleep
+		const size_t baseSubs = clock->subscriberCount();
+		int fastTicks = 0;
+		int halfTicks = 0;
+		{
+			auto wFast = std::make_unique<QWidget>();
+			auto wHalf = std::make_unique<QWidget>();
+			clock->subscribe(wFast.get(), [&](uint64_t) { ++fastTicks; }, 1, true);
+			clock->subscribe(wHalf.get(), [&](uint64_t) { ++halfTicks; }, 2, true);
+			QCOMPARE(clock->subscriberCount(), baseSubs + 2);
+			QCOMPARE(clock->activeVisibleSubscriberCount(), size_t{0});
+			QVERIFY(!clock->isRunning());
+
+			// 2. Showing wFast & wHalf wakes the shared 30 Hz clock automatically via QEvent::Show
+			wFast->show();
+			wHalf->show();
+			QCoreApplication::processEvents();
+			QCOMPARE(clock->activeVisibleSubscriberCount(), size_t{2});
+			QVERIFY(clock->isRunning());
+
+			QTest::qWait(150);
+			QVERIFY2(fastTicks >= 3, "Visible 30 Hz subscriber must receive ticks!");
+			QVERIFY2(halfTicks >= 1 && halfTicks <= fastTicks, "Divided subscriber must receive ~half rate ticks!");
+
+			// 3. Hiding all visible subscribers makes UiAnimationClock auto-sleep on next tick
+			wFast->hide();
+			wHalf->hide();
+			QTest::qWait(60);
+			QCOMPARE(clock->activeVisibleSubscriberCount(), size_t{0});
+			QVERIFY2(!clock->isRunning(), "UiAnimationClock must auto-sleep at 0 Hz when all subscribers hide!");
+
+			// 4. Destroying widgets auto-cleans subscribers
+		}
+		QCoreApplication::processEvents();
+		QCOMPARE(clock->subscriberCount(), baseSubs);
+
+		// 5. StudioTheme::setStyleSheetIfChanged skips redundant QSS re-parsing
+		QLabel badge(QStringLiteral("STATE: VERSE"));
+		const QString qssA = StudioTheme::pillBadgeStyle(
+			StudioTheme::kAccentEmeraldBg, StudioTheme::kAccentEmerald, StudioTheme::kAccentEmeraldBorder);
+		const QString qssB = StudioTheme::pillBadgeStyle(
+			StudioTheme::kAccentSkyBg, StudioTheme::kAccentSkyBright, StudioTheme::kAccentSky);
+		QVERIFY(StudioTheme::setStyleSheetIfChanged(&badge, qssA));
+		QVERIFY(!StudioTheme::setStyleSheetIfChanged(&badge, qssA)); // Cached -> no re-parse!
+		QVERIFY(StudioTheme::setStyleSheetIfChanged(&badge, qssB));
+		QCOMPARE(badge.styleSheet(), qssB);
 	}
 };
 

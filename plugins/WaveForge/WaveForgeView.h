@@ -369,8 +369,6 @@ private:
 	QComboBox* m_tuningCombo = nullptr;
 	QComboBox* m_tuningRootCombo = nullptr;
 	QPushButton* m_loadSclBtn = nullptr;
-
-	QTimer m_timer;
 };
 
 } // namespace gui

@@ -101,7 +101,6 @@ private:
 	bool m_altSoloDrag = false;
 	bool m_showPeakHold = true;
 	bool m_spectrumFrozen = false;
-	QTimer m_timer;
 
 	std::array<float, LockFreeSpectrumTap::kNumBins> m_preSmoothed{};
 	std::array<float, LockFreeSpectrumTap::kNumBins> m_postSmoothed{};

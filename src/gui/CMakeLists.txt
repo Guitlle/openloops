@@ -48,6 +48,7 @@ SET(LMMS_SRCS
 	gui/StudioHelp.cpp
 	gui/SubWindow.cpp
 	gui/ToolPluginView.cpp
+	gui/UiAnimationClock.cpp
 	gui/UndoHistoryView.cpp
 
 	gui/clips/AutomationClipView.cpp

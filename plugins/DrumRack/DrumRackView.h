@@ -194,7 +194,6 @@ private:
 	QSpinBox* m_fxChannelSpin = nullptr;
 	LedCheckBox* m_muteCheck = nullptr;
 
-	QTimer m_meterTimer;
 	int m_currentBank = 0;
 	int m_selectedPad = 0;
 	int m_copiedPad = -1;

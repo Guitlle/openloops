@@ -17,6 +17,7 @@
 #include <array>
 #include <cmath>
 
+#include "UiAnimationClock.h"
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDir>
@@ -1798,9 +1799,10 @@ MultiSamplerView::MultiSamplerView(MultiSamplerInstrument* inst, QWidget* parent
 	syncPieceInspector();
 	syncFromModels();
 
-	m_timer.setInterval(33);
-	connect(&m_timer, &QTimer::timeout, this, &MultiSamplerView::updateTelemetry);
-	m_timer.start();
+	if (auto* clock = UiAnimationClock::instance())
+	{
+		clock->subscribe(this, [this](uint64_t) { updateTelemetry(); }, 1, true);
+	}
 }
 
 void MultiSamplerView::promptAddSamples(int dropKey, int dropVel)

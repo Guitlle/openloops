@@ -40,6 +40,7 @@
 #include "SampleThumbnailRenderer.h"
 #include "SlicerT.h"
 #include "SlicerTView.h"
+#include "UiAnimationClock.h"
 #include "embed.h"
 #include "lmms_math.h"
 
@@ -104,27 +105,27 @@ SlicerTWaveform::SlicerTWaveform(int totalWidth, int totalHeight, SlicerT* instr
 	connect(instrument, &SlicerT::sampleLoaded, this, &SlicerTWaveform::onSampleLoaded);
 	connect(instrument, &SlicerT::dataChanged, this, &SlicerTWaveform::updateUI);
 
-	auto* playheadTimer = new QTimer(this);
-	playheadTimer->setInterval(33);
-	connect(playheadTimer, &QTimer::timeout, this, [this]() {
-		if (!m_slicerTParent || !isVisible()) { return; }
-		float cur = -1.0f;
-		float st = 0.0f;
-		float en = 0.0f;
-		m_slicerTParent->readPlaybackTelemetry(cur, st, en);
-		if (std::abs(cur - m_noteCurrent) > 1e-4f
-			|| std::abs(st - m_noteStart) > 1e-4f
-			|| std::abs(en - m_noteEnd) > 1e-4f)
-		{
-			m_noteCurrent = cur;
-			m_noteStart = st;
-			m_noteEnd = en;
-			drawSeeker();
-			drawEditor();
-			update();
-		}
-	});
-	playheadTimer->start();
+	if (auto* clock = UiAnimationClock::instance())
+	{
+		clock->subscribe(this, [this](uint64_t) {
+			if (!m_slicerTParent) { return; }
+			float cur = -1.0f;
+			float st = 0.0f;
+			float en = 0.0f;
+			m_slicerTParent->readPlaybackTelemetry(cur, st, en);
+			if (std::abs(cur - m_noteCurrent) > 1e-4f
+				|| std::abs(st - m_noteStart) > 1e-4f
+				|| std::abs(en - m_noteEnd) > 1e-4f)
+			{
+				m_noteCurrent = cur;
+				m_noteStart = st;
+				m_noteEnd = en;
+				drawSeeker();
+				drawEditor();
+				update();
+			}
+		}, 1, true);
+	}
 
 	m_emptySampleIcon = m_emptySampleIcon.createMaskFromColor(QColor(255, 255, 255), Qt::MaskMode::MaskOutColor);
 
