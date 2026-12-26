@@ -125,6 +125,20 @@ EnvelopeAndLfoParameters::EnvelopeAndLfoParameters(
 {
 	m_amountModel.setCenterValue( 0 );
 	m_lfoAmountModel.setCenterValue( 0 );
+	m_predelayModel.setParamKey(QStringLiteral("pdel"));
+	m_attackModel.setParamKey(QStringLiteral("att"));
+	m_holdModel.setParamKey(QStringLiteral("hold"));
+	m_decayModel.setParamKey(QStringLiteral("dec"));
+	m_sustainModel.setParamKey(QStringLiteral("sustain"));
+	m_releaseModel.setParamKey(QStringLiteral("rel"));
+	m_amountModel.setParamKey(QStringLiteral("amt"));
+	m_lfoWaveModel.setParamKey(QStringLiteral("lshp"));
+	m_lfoPredelayModel.setParamKey(QStringLiteral("lpdel"));
+	m_lfoAttackModel.setParamKey(QStringLiteral("latt"));
+	m_lfoSpeedModel.setParamKey(QStringLiteral("lspd"));
+	m_lfoAmountModel.setParamKey(QStringLiteral("lamt"));
+	m_x100Model.setParamKey(QStringLiteral("x100"));
+	m_controlEnvAmountModel.setParamKey(QStringLiteral("ctlenvamt"));
 
 	if( s_lfoInstances == nullptr )
 	{

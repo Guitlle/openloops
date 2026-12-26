@@ -57,6 +57,13 @@ InstrumentSoundShaping::InstrumentSoundShaping(
 	m_volumeParameters.setDisplayName(tr("Volume"));
 	m_cutoffParameters.setDisplayName(tr("Cutoff frequency"));
 	m_resonanceParameters.setDisplayName(tr("Resonance"));
+	m_volumeParameters.setObjectName(QStringLiteral("elvol"));
+	m_cutoffParameters.setObjectName(QStringLiteral("elcut"));
+	m_resonanceParameters.setObjectName(QStringLiteral("elres"));
+	m_filterEnabledModel.setParamKey(QStringLiteral("fwet"));
+	m_filterModel.setParamKey(QStringLiteral("ftype"));
+	m_filterCutModel.setParamKey(QStringLiteral("fcut"));
+	m_filterResModel.setParamKey(QStringLiteral("fres"));
 
 	m_filterModel.addItem( tr( "Low-pass" ), std::make_unique<PixmapLoader>( "filter_lp" ) );
 	m_filterModel.addItem( tr( "Hi-pass" ), std::make_unique<PixmapLoader>( "filter_hp" ) );

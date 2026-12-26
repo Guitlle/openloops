@@ -42,6 +42,7 @@
 #include "KeyboardShortcuts.h"
 #include "LocaleHelper.h"
 #include "Note.h"
+#include "ParamPath.h"
 #include "PatternStore.h"
 #include "ProjectJournal.h"
 #include "SampleTrack.h"
@@ -75,6 +76,8 @@ AutomationClip::AutomationClip( AutomationTrack * _auto_track ) :
 AutomationClip::AutomationClip( const AutomationClip & _clip_to_copy ) :
 	Clip(_clip_to_copy),
 	m_autoTrack( _clip_to_copy.m_autoTrack ),
+	m_pendingBindings( _clip_to_copy.m_pendingBindings ),
+	m_liveBindings( _clip_to_copy.m_liveBindings ),
 	m_objects( _clip_to_copy.m_objects ),
 	m_tension( _clip_to_copy.m_tension ),
 	m_progressionType(_clip_to_copy.m_progressionType),
@@ -93,6 +96,16 @@ AutomationClip::AutomationClip( const AutomationClip & _clip_to_copy ) :
 		m_timeMap[POS(it)] = it.value();
 		// Sets the node's clip to this one
 		m_timeMap[POS(it)].setClip(this);
+	}
+
+	for (const auto& obj : m_objects)
+	{
+		if (obj)
+		{
+			connect(obj.data(), SIGNAL(destroyed(lmms::jo_id_t)),
+				this, SLOT(objectDestroyed(lmms::jo_id_t)),
+				Qt::DirectConnection);
+		}
 	}
 }
 
@@ -114,6 +127,36 @@ bool AutomationClip::addObject( AutomatableModel * _obj, bool _search_dup )
 	}
 
 	m_objects.push_back(_obj);
+
+	Track* owner = findOwnerTrackForModel(_obj);
+	if (!owner && m_autoTrack)
+	{
+		owner = m_autoTrack->ownerTrack();
+	}
+	const QString canon = ParamPath::canonicalPath(_obj);
+	const QString rel = owner ? ParamPath::relativeToTrack(owner, _obj) : QString();
+	m_liveBindings[_obj->id()] = PendingParamBinding{ _obj->id(), canon, rel, owner };
+
+	m_pendingBindings.erase(
+		std::remove_if(m_pendingBindings.begin(), m_pendingBindings.end(),
+			[&](const PendingParamBinding& b) {
+				if (b.legacyId != 0 && (b.legacyId == _obj->id()
+					|| ProjectJournal::idFromSave(b.legacyId) == _obj->id()
+					|| ProjectJournal::idToSave(b.legacyId) == _obj->id()))
+				{
+					return true;
+				}
+				if (!canon.isEmpty() && b.canonicalPath == canon)
+				{
+					return true;
+				}
+				if (owner && b.ownerTrack == owner && !rel.isEmpty() && b.relativePath == rel)
+				{
+					return true;
+				}
+				return false;
+			}),
+		m_pendingBindings.end());
 
 	connect( _obj, SIGNAL(destroyed(lmms::jo_id_t)),
 			this, SLOT(objectDestroyed(lmms::jo_id_t)),
@@ -819,12 +862,67 @@ void AutomationClip::saveSettings( QDomDocument & _doc, QDomElement & _this )
 		_this.appendChild( element );
 	}
 
+	bool wroteAnyObject = false;
 	for (const auto& object : m_objects)
 	{
 		if (object)
 		{
 			QDomElement element = _doc.createElement( "object" );
 			element.setAttribute("id", ProjectJournal::idToSave(object->id()));
+
+			QString canon = ParamPath::canonicalPath(object.data());
+			Track* owner = findOwnerTrackForModel(object.data());
+			if (!owner && m_autoTrack)
+			{
+				owner = m_autoTrack->ownerTrack();
+			}
+			QString rel = owner ? ParamPath::relativeToTrack(owner, object.data()) : QString();
+
+			if (auto it = m_liveBindings.find(object->id()); it != m_liveBindings.end())
+			{
+				if (canon.isEmpty()) { canon = it->second.canonicalPath; }
+				if (rel.isEmpty()) { rel = it->second.relativePath; }
+			}
+			if (!canon.isEmpty())
+			{
+				element.setAttribute("path", canon);
+			}
+			if (!rel.isEmpty())
+			{
+				element.setAttribute("rel", rel);
+			}
+			_this.appendChild(element);
+			wroteAnyObject = true;
+		}
+	}
+
+	// Preserve pending ParamPath bindings for temporarily unbound clips (e.g. while a different instrument type is loaded)
+	if (!wroteAnyObject && !m_pendingBindings.empty())
+	{
+		for (const auto& b : m_pendingBindings)
+		{
+			if (b.legacyId == 0 && b.canonicalPath.isEmpty() && b.relativePath.isEmpty())
+			{
+				continue;
+			}
+			QDomElement element = _doc.createElement("object");
+			if (b.legacyId != 0)
+			{
+				element.setAttribute("id", ProjectJournal::idToSave(b.legacyId));
+			}
+			QString canon = b.canonicalPath;
+			if (canon.isEmpty() && b.ownerTrack && !b.ownerTrack->uid().isEmpty() && !b.relativePath.isEmpty())
+			{
+				canon = QStringLiteral("@track:%1/%2").arg(b.ownerTrack->uid(), b.relativePath);
+			}
+			if (!canon.isEmpty())
+			{
+				element.setAttribute("path", canon);
+			}
+			if (!b.relativePath.isEmpty())
+			{
+				element.setAttribute("rel", b.relativePath);
+			}
 			_this.appendChild(element);
 		}
 	}
@@ -843,6 +941,10 @@ void AutomationClip::loadSettings( const QDomElement & _this )
 	bool shouldGenerateTangents = false;
 
 	clear();
+	m_objects.clear();
+	m_liveBindings.clear();
+	m_idsToResolve.clear();
+	m_pendingBindings.clear();
 
 	movePosition( _this.attribute( "pos" ).toInt() );
 	setName( _this.attribute( "name" ) );
@@ -891,7 +993,17 @@ void AutomationClip::loadSettings( const QDomElement & _this )
 		}
 		else if( element.tagName() == "object" )
 		{
-			m_idsToResolve.push_back(element.attribute("id").toInt());
+			const jo_id_t rawId = element.attribute("id").toInt();
+			const QString path = element.attribute("path").trimmed();
+			const QString rel = element.attribute("rel").trimmed();
+			if (rawId != 0)
+			{
+				m_idsToResolve.push_back(rawId);
+			}
+			if (rawId != 0 || !path.isEmpty() || !rel.isEmpty())
+			{
+				m_pendingBindings.push_back(PendingParamBinding{ rawId, path, rel, nullptr });
+			}
 		}
 	}
 	
@@ -1738,52 +1850,181 @@ void AutomationClip::deleteNodes(const std::vector<int>& ticks)
 
 void AutomationClip::resolveAllIDs()
 {
+	// Resolve AutomationTrack owner tracks first so owner-relative ParamPaths have a valid ownerTrack() fallback
+	AutomationTrack::resolveAllOwners();
+
+	auto resolveLegacyId = [](jo_id_t id) -> AutomatableModel* {
+		auto* journal = Engine::projectJournal();
+		if (!journal || id == 0) { return nullptr; }
+		if (auto* m = dynamic_cast<AutomatableModel*>(journal->journallingObject(id)))
+		{
+			return m;
+		}
+		if (auto* m = dynamic_cast<AutomatableModel*>(journal->journallingObject(ProjectJournal::idFromSave(id))))
+		{
+			return m;
+		}
+		return dynamic_cast<AutomatableModel*>(journal->journallingObject(ProjectJournal::idToSave(id)));
+	};
+
 	auto l = combineAllTracks();
 	for (const auto& track : l)
 	{
-		if (track->type() == Track::Type::Automation || track->type() == Track::Type::HiddenAutomation)
+		if (track->type() != Track::Type::Automation && track->type() != Track::Type::HiddenAutomation)
 		{
-			for (const auto& clip : track->getClips())
+			continue;
+		}
+		for (const auto& clip : track->getClips())
+		{
+			auto* a = dynamic_cast<AutomationClip*>(clip);
+			if (!a) { continue; }
+
+			QMutexLocker lock(&a->m_clipMutex);
+
+			// Fold any raw legacy IDs not already represented in m_pendingBindings
+			for (const jo_id_t id : a->m_idsToResolve)
 			{
-				auto a = dynamic_cast<AutomationClip*>(clip);
-				if( a )
+				if (id == 0) { continue; }
+				const bool exists = std::any_of(a->m_pendingBindings.begin(), a->m_pendingBindings.end(),
+					[id](const PendingParamBinding& b) { return b.legacyId == id; });
+				if (!exists)
 				{
-					for (const auto& id : a->m_idsToResolve)
-					{
-						JournallingObject* o = Engine::projectJournal()->journallingObject(id);
-						if( o && dynamic_cast<AutomatableModel *>( o ) )
-						{
-							a->addObject( dynamic_cast<AutomatableModel *>( o ), false );
-						}
-						else
-						{
-							// FIXME: Remove this block once the automation system gets fixed
-							// This is a temporary fix for https://github.com/LMMS/lmms/issues/3781
-							o = Engine::projectJournal()->journallingObject(ProjectJournal::idFromSave(id));
-							if( o && dynamic_cast<AutomatableModel *>( o ) )
-							{
-								a->addObject( dynamic_cast<AutomatableModel *>( o ), false );
-							}
-							else
-							{
-								// FIXME: Remove this block once the automation system gets fixed
-								// This is a temporary fix for https://github.com/LMMS/lmms/issues/4781
-								o = Engine::projectJournal()->journallingObject(ProjectJournal::idToSave(id));
-								if( o && dynamic_cast<AutomatableModel *>( o ) )
-								{
-									a->addObject( dynamic_cast<AutomatableModel *>( o ), false );
-								}
-							}
-						}
-					}
-					a->m_idsToResolve.clear();
-					a->dataChanged();
+					a->m_pendingBindings.push_back(PendingParamBinding{ id, {}, {}, nullptr });
 				}
 			}
+			a->m_idsToResolve.clear();
+
+			if (a->m_pendingBindings.empty()) { continue; }
+
+			std::vector<PendingParamBinding> snapshot = a->m_pendingBindings;
+			std::vector<PendingParamBinding> unresolved;
+			std::vector<AutomatableModel*> resolvedModels;
+
+			for (const auto& b : snapshot)
+			{
+				AutomatableModel* found = resolveLegacyId(b.legacyId);
+				if (!found && !b.canonicalPath.isEmpty())
+				{
+					found = ParamPath::resolve(b.canonicalPath);
+				}
+				if (!found && !b.relativePath.isEmpty())
+				{
+					Track* owner = b.ownerTrack
+						? b.ownerTrack.data()
+						: (a->m_autoTrack ? a->m_autoTrack->ownerTrack() : nullptr);
+					if (owner)
+					{
+						found = ParamPath::resolveRelativeToTrack(owner, b.relativePath, false);
+					}
+				}
+
+				if (found)
+				{
+					resolvedModels.push_back(found);
+				}
+				else if (!b.canonicalPath.isEmpty() || !b.relativePath.isEmpty())
+				{
+					unresolved.push_back(b);
+				}
+			}
+
+			a->m_pendingBindings = std::move(unresolved);
+			for (AutomatableModel* found : resolvedModels)
+			{
+				a->addObject(found, true);
+			}
+			emit a->dataChanged();
 		}
 	}
 
+	// Second pass allows lanes without explicit target_model_id to infer targetModel() from resolved clips
 	AutomationTrack::resolveAllOwners();
+}
+
+
+void AutomationClip::rebindTrackParameters(Track* track)
+{
+	if (!track || !Engine::getSong()) { return; }
+
+	const QString uidPrefix = !track->uid().isEmpty()
+		? QStringLiteral("@track:%1/").arg(track->uid())
+		: QString();
+
+	auto l = combineAllTracks();
+	for (Track* t : l)
+	{
+		if (!t || (t->type() != Track::Type::Automation && t->type() != Track::Type::HiddenAutomation))
+		{
+			continue;
+		}
+		auto* autoTrack = dynamic_cast<AutomationTrack*>(t);
+
+		for (Clip* clip : t->getClips())
+		{
+			auto* a = dynamic_cast<AutomationClip*>(clip);
+			if (!a) { continue; }
+
+			QMutexLocker lock(&a->m_clipMutex);
+			a->cleanObjects();
+			if (a->m_pendingBindings.empty()) { continue; }
+
+			std::vector<PendingParamBinding> snapshot = a->m_pendingBindings;
+			std::vector<PendingParamBinding> remaining;
+			std::vector<AutomatableModel*> resolvedModels;
+
+			for (auto b : snapshot)
+			{
+				const bool matchesOwnerPtr = (b.ownerTrack.data() == track);
+				const bool matchesUidPrefix = (!uidPrefix.isEmpty() && b.canonicalPath.startsWith(uidPrefix));
+				const bool matchesLaneOwner = (autoTrack && autoTrack->ownerTrack() == track && !b.relativePath.isEmpty());
+
+				if (!matchesOwnerPtr && !matchesUidPrefix && !matchesLaneOwner)
+				{
+					remaining.push_back(std::move(b));
+					continue;
+				}
+
+				QString rel = b.relativePath;
+				if (rel.isEmpty() && matchesUidPrefix)
+				{
+					rel = b.canonicalPath.mid(uidPrefix.size());
+				}
+
+				AutomatableModel* found = !rel.isEmpty()
+					? ParamPath::resolveRelativeToTrack(track, rel, false)
+					: ParamPath::resolve(b.canonicalPath);
+
+				if (found)
+				{
+					resolvedModels.push_back(found);
+				}
+				else
+				{
+					if (!b.ownerTrack) { b.ownerTrack = track; }
+					if (b.relativePath.isEmpty() && !rel.isEmpty()) { b.relativePath = rel; }
+					if (!uidPrefix.isEmpty() && !b.relativePath.isEmpty())
+					{
+						b.canonicalPath = uidPrefix + b.relativePath;
+					}
+					remaining.push_back(std::move(b));
+				}
+			}
+
+			a->m_pendingBindings = std::move(remaining);
+			for (AutomatableModel* found : resolvedModels)
+			{
+				a->addObject(found, true);
+			}
+
+			if (!resolvedModels.empty()
+				&& autoTrack
+				&& autoTrack->ownerTrack() == track
+				&& !autoTrack->targetModel())
+			{
+				autoTrack->setTargetModel(resolvedModels.front());
+			}
+		}
+	}
 }
 
 
@@ -1805,11 +2046,23 @@ void AutomationClip::objectDestroyed( jo_id_t _id )
 {
 	QMutexLocker m(&m_clipMutex);
 
-	// TODO: distict between temporary removal (e.g. LADSPA controls
-	// when switching samplerate) and real deletions because in the latter
-	// case we had to remove ourselves if we're the global automation
-	// clip of the destroyed object
+	// Stash precomputed ParamPath binding so preset switches, Undo/Redo, and samplerate reloads can self-heal
 	m_idsToResolve.push_back(_id);
+	if (auto liveIt = m_liveBindings.find(_id); liveIt != m_liveBindings.end())
+	{
+		PendingParamBinding pending = std::move(liveIt->second);
+		m_liveBindings.erase(liveIt);
+		if (pending.ownerTrack && !pending.ownerTrack->uid().isEmpty() && !pending.relativePath.isEmpty())
+		{
+			pending.canonicalPath = QStringLiteral("@track:%1/%2")
+				.arg(pending.ownerTrack->uid(), pending.relativePath);
+		}
+		m_pendingBindings.push_back(std::move(pending));
+	}
+	else
+	{
+		m_pendingBindings.push_back(PendingParamBinding{ _id, {}, {}, nullptr });
+	}
 
 	for (auto objIt = m_objects.begin(); objIt != m_objects.end(); objIt++)
 	{

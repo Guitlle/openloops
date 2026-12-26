@@ -232,6 +232,11 @@ public:
 		return name();
 	}
 
+	//! @brief Persistent 16-char hex UUID surviving track renames, reorders, and save/load cycles
+	const QString& uid() const noexcept { return m_trackUid; }
+	void setUid(const QString& uid);
+	void regenerateUid();
+
 	using Model::dataChanged;
 
 	inline int getHeight()
@@ -329,6 +334,7 @@ private:
 	TrackContainer* m_trackContainer;
 	Type m_type;
 	QString m_name;
+	QString m_trackUid;
 	int m_height;
 
 protected:

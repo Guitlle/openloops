@@ -32,6 +32,7 @@
 #include "AutomationClip.h"
 #include "AutomatableModel.h"
 #include "Engine.h"
+#include "ParamPath.h"
 #include "PatternStore.h"
 #include "ProjectJournal.h"
 #include "Song.h"
@@ -138,6 +139,7 @@ void AutomationTrack::setOwnerTrack(Track* owner)
 	Track* oldOwner = m_ownerTrack.data();
 	m_ownerTrack = owner;
 	m_pendingOwnerTrackId = 0;
+	m_pendingOwnerTrackUid.clear();
 
 	if (oldOwner)
 	{
@@ -159,6 +161,8 @@ void AutomationTrack::setTargetModel(AutomatableModel* model)
 	}
 	m_targetModel = model;
 	m_pendingTargetModelId = 0;
+	m_pendingTargetPath.clear();
+	m_pendingTargetRel.clear();
 	emit targetModelChanged();
 }
 
@@ -171,10 +175,27 @@ void AutomationTrack::saveTrackSpecificSettings(QDomDocument& doc, QDomElement& 
 	if (m_ownerTrack)
 	{
 		_this.setAttribute("owner_track_id", ProjectJournal::idToSave(m_ownerTrack->id()));
+		if (!m_ownerTrack->uid().isEmpty())
+		{
+			_this.setAttribute("owner_track_uid", m_ownerTrack->uid());
+		}
 	}
 	if (m_targetModel)
 	{
 		_this.setAttribute("target_model_id", ProjectJournal::idToSave(m_targetModel->id()));
+		const QString canon = ParamPath::canonicalPath(m_targetModel.data());
+		if (!canon.isEmpty())
+		{
+			_this.setAttribute("target_path", canon);
+		}
+		if (m_ownerTrack)
+		{
+			const QString rel = ParamPath::relativeToTrack(m_ownerTrack.data(), m_targetModel.data());
+			if (!rel.isEmpty())
+			{
+				_this.setAttribute("target_rel", rel);
+			}
+		}
 	}
 }
 
@@ -193,11 +214,14 @@ void AutomationTrack::loadTrackSpecificSettings( const QDomElement & _this )
 	m_pendingOwnerTrackId = _this.hasAttribute("owner_track_id")
 		? _this.attribute("owner_track_id").toInt()
 		: 0;
+	m_pendingOwnerTrackUid = _this.attribute("owner_track_uid").trimmed();
 
 	m_targetModel = nullptr;
 	m_pendingTargetModelId = _this.hasAttribute("target_model_id")
 		? _this.attribute("target_model_id").toInt()
 		: 0;
+	m_pendingTargetPath = _this.attribute("target_path").trimmed();
+	m_pendingTargetRel = _this.attribute("target_rel").trimmed();
 }
 
 
@@ -210,13 +234,47 @@ void AutomationTrack::resolveAllOwners()
 			auto* at = dynamic_cast<AutomationTrack*>(track);
 			if (!at) { continue; }
 
-			if (at->m_pendingTargetModelId != 0)
+			// 1. Resolve owner track first (via journal ID or persistent track UID)
+			const bool hadPendingOwner = (at->m_pendingOwnerTrackId != 0 || !at->m_pendingOwnerTrackUid.isEmpty());
+			Track* resolvedOwner = nullptr;
+			if (at->m_pendingOwnerTrackId != 0)
 			{
-				if (auto* mod = dynamic_cast<AutomatableModel*>(resolveJournalId(at->m_pendingTargetModelId)))
+				resolvedOwner = dynamic_cast<Track*>(resolveJournalId(at->m_pendingOwnerTrackId));
+			}
+			if ((!resolvedOwner || resolvedOwner->trackContainer() != tc) && !at->m_pendingOwnerTrackUid.isEmpty())
+			{
+				resolvedOwner = ParamPath::findTrackByUid(at->m_pendingOwnerTrackUid);
+			}
+			if (resolvedOwner && resolvedOwner->canOwnAutomationLanes() && resolvedOwner->trackContainer() == tc)
+			{
+				at->setOwnerTrack(resolvedOwner);
+			}
+
+			// 2. Resolve target model (via journal ID, canonical ParamPath, or owner-relative ParamPath)
+			if (at->m_pendingTargetModelId != 0
+				|| !at->m_pendingTargetPath.isEmpty()
+				|| !at->m_pendingTargetRel.isEmpty())
+			{
+				AutomatableModel* mod = nullptr;
+				if (at->m_pendingTargetModelId != 0)
+				{
+					mod = dynamic_cast<AutomatableModel*>(resolveJournalId(at->m_pendingTargetModelId));
+				}
+				if (!mod && !at->m_pendingTargetPath.isEmpty())
+				{
+					mod = ParamPath::resolve(at->m_pendingTargetPath);
+				}
+				if (!mod && at->m_ownerTrack && !at->m_pendingTargetRel.isEmpty())
+				{
+					mod = ParamPath::resolveRelativeToTrack(at->m_ownerTrack.data(), at->m_pendingTargetRel, false);
+				}
+				if (mod)
 				{
 					at->setTargetModel(mod);
 				}
 				at->m_pendingTargetModelId = 0;
+				at->m_pendingTargetPath.clear();
+				at->m_pendingTargetRel.clear();
 			}
 
 			// Fallback: infer targetModel from first clip's linked object if not explicitly set
@@ -233,19 +291,16 @@ void AutomationTrack::resolveAllOwners()
 				}
 			}
 
-			if (at->m_pendingOwnerTrackId != 0)
+			if (!at->m_ownerTrack && hadPendingOwner && at->m_targetModel)
 			{
-				Track* resolvedOwner = dynamic_cast<Track*>(resolveJournalId(at->m_pendingOwnerTrackId));
-				if (!resolvedOwner && at->m_targetModel)
+				Track* inferredOwner = AutomationClip::findOwnerTrackForModel(at->m_targetModel.data());
+				if (inferredOwner && inferredOwner->canOwnAutomationLanes() && inferredOwner->trackContainer() == tc)
 				{
-					resolvedOwner = AutomationClip::findOwnerTrackForModel(at->m_targetModel.data());
+					at->setOwnerTrack(inferredOwner);
 				}
-				if (resolvedOwner && resolvedOwner->canOwnAutomationLanes() && resolvedOwner->trackContainer() == tc)
-				{
-					at->setOwnerTrack(resolvedOwner);
-				}
-				at->m_pendingOwnerTrackId = 0;
 			}
+			at->m_pendingOwnerTrackId = 0;
+			at->m_pendingOwnerTrackUid.clear();
 		}
 	};
 

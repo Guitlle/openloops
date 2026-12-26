@@ -163,6 +163,10 @@ Song::Song() :
 	m_oldAutomatedValues(),
 	m_autoRecSession(std::make_unique<AutomationRecordSession>())
 {
+	m_tempoModel.setParamKey(QStringLiteral("bpm"));
+	m_masterVolumeModel.setParamKey(QStringLiteral("mastervol"));
+	m_masterPitchModel.setParamKey(QStringLiteral("masterpitch"));
+
 	connect( &m_tempoModel, SIGNAL(dataChanged()),
 			this, SLOT(setTempo()), Qt::DirectConnection );
 	connect( &m_tempoModel, SIGNAL(dataUnchanged()),

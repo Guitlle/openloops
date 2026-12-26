@@ -228,6 +228,7 @@ void Vst3ControlBase::buildParamModels()
 		binding.model = std::make_unique<FloatModel>(
 			initV, 0.0f, 1.0f, step,
 			m_ownerModel, QString::fromStdString(info.name));
+		binding.model->setParamKey(QStringLiteral("param_%1").arg(info.id));
 		binding.lastSentValue = binding.model->baseValue();
 
 		const size_t idx = m_params.size();

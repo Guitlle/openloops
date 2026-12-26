@@ -65,6 +65,10 @@ DrumRackInstrument::DrumRackInstrument(InstrumentTrack* instrumentTrack)
 	, m_auxBuffer(Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : 256, 2)
 	, m_auxScratch(Engine::audioEngine() ? Engine::audioEngine()->framesPerPeriod() : 256)
 {
+	m_masterGainModel.setParamKey(QStringLiteral("master_gain"));
+	m_baseNoteModel.setParamKey(QStringLiteral("base_note"));
+	m_selectedPadModel.setParamKey(QStringLiteral("selected_pad"));
+
 	const int maxMixCh = Engine::mixer() ? std::max(1, static_cast<int>(Engine::mixer()->numChannels()) - 1) : 64;
 	for (int i = 0; i < kNumPads; ++i)
 	{
@@ -72,21 +76,35 @@ DrumRackInstrument::DrumRackInstrument(InstrumentTrack* instrumentTrack)
 		const int bank = i / kPadsPerBank;
 		const int slot = (i % kPadsPerBank) + 1;
 		const QString prefix = QStringLiteral("%1%2 ").arg(bankName(bank)).arg(slot);
+		const QString keyPfx = QStringLiteral("pad%1_").arg(i);
 		p.volume = std::make_unique<FloatModel>(0.0f, -48.0f, 12.0f, 0.1f, this, prefix + tr("Volume"));
+		p.volume->setParamKey(keyPfx + QStringLiteral("vol"));
 		p.pan = std::make_unique<FloatModel>(0.0f, -1.0f, 1.0f, 0.01f, this, prefix + tr("Pan"));
+		p.pan->setParamKey(keyPfx + QStringLiteral("pan"));
 		p.pitch = std::make_unique<FloatModel>(0.0f, -24.0f, 24.0f, 0.1f, this, prefix + tr("Pitch"));
+		p.pitch->setParamKey(keyPfx + QStringLiteral("pitch"));
 		p.attack = std::make_unique<FloatModel>(0.0f, 0.0f, 500.0f, 0.5f, this, prefix + tr("Attack"));
 		p.attack->setScaleLogarithmic(true);
+		p.attack->setParamKey(keyPfx + QStringLiteral("attack"));
 		p.decay = std::make_unique<FloatModel>(5000.0f, 20.0f, 5000.0f, 1.0f, this, prefix + tr("Decay"));
 		p.decay->setScaleLogarithmic(true);
+		p.decay->setParamKey(keyPfx + QStringLiteral("decay"));
 		p.filter = std::make_unique<FloatModel>(0.0f, -1.0f, 1.0f, 0.01f, this, prefix + tr("Filter"));
+		p.filter->setParamKey(keyPfx + QStringLiteral("filter"));
 		p.startPos = std::make_unique<FloatModel>(0.0f, 0.0f, 0.99f, 0.001f, this, prefix + tr("Start"));
+		p.startPos->setParamKey(keyPfx + QStringLiteral("start"));
 		p.endPos = std::make_unique<FloatModel>(1.0f, 0.01f, 1.0f, 0.001f, this, prefix + tr("End"));
+		p.endPos->setParamKey(keyPfx + QStringLiteral("end"));
 		p.chokeGroup = std::make_unique<IntModel>(0, 0, DrumRackDsp::kMaxChokeGroups, this, prefix + tr("Choke"));
+		p.chokeGroup->setParamKey(keyPfx + QStringLiteral("choke"));
 		p.mixerChannel = std::make_unique<IntModel>(0, 0, maxMixCh, this, prefix + tr("FX Channel"));
+		p.mixerChannel->setParamKey(keyPfx + QStringLiteral("mixch"));
 		p.reverse = std::make_unique<BoolModel>(false, this, prefix + tr("Reverse"));
+		p.reverse->setParamKey(keyPfx + QStringLiteral("rev"));
 		p.gateMode = std::make_unique<BoolModel>(false, this, prefix + tr("Gate"));
+		p.gateMode->setParamKey(keyPfx + QStringLiteral("gate"));
 		p.mute = std::make_unique<BoolModel>(false, this, prefix + tr("Mute"));
+		p.mute->setParamKey(keyPfx + QStringLiteral("mute"));
 		p.label = defaultPadName(i);
 		p.mnemonic = defaultPadMnemonic(i);
 	}

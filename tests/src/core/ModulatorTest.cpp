@@ -22,6 +22,7 @@
 #include <QMouseEvent>
 #include <QPixmap>
 #include <QProcess>
+#include <QTemporaryDir>
 #include <QWheelEvent>
 #include <QtTest>
 
@@ -29,23 +30,33 @@
 #include <cmath>
 #include <memory>
 
+#include "AudioBusHandle.h"
 #include "AudioEngine.h"
 #include "AutomatableModel.h"
+#include "AutomationClip.h"
+#include "AutomationTrack.h"
 #include "ClapControlBase.h"
 #include "ClapManager.h"
 #include "ConfigManager.h"
+#include "DataFile.h"
+#include "Effect.h"
+#include "EffectChain.h"
 #include "Engine.h"
 #include "Fader.h"
 #include "Instrument.h"
+#include "InstrumentCodeView.h"
+#include "InstrumentSoundShaping.h"
 #include "InstrumentTrack.h"
 #include "InteractionModeManager.h"
 #include "Knob.h"
 #include "LoopDeck.h"
 #include "MidiClip.h"
+#include "Mixer.h"
 #include "ModulatorRack.h"
 #include "ModulatorRackView.h"
 #include "NotePlayHandle.h"
 #include "OpenLoopsRpcServer.h"
+#include "ParamPath.h"
 #include "PluginFactory.h"
 #include "ProjectJournal.h"
 #include "Song.h"
@@ -870,6 +881,190 @@ private slots:
 		song->clearProject();
 		QVERIFY2(!deck->isMidiLearning(), "Song::clearProject() must cancel LoopDeckMidiLearn!");
 		QCOMPARE(imm->activeMode(), InteractionMode::None);
+	}
+
+	void testParamPathAddressingDuplicateFxAndPresetAutomationSurvival()
+	{
+		auto* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+		song->clearProject();
+
+		// 1. Song & Mixer global canonical ParamPath addressing
+		AutomatableModel* bpmModel = ParamPath::resolve(QStringLiteral("@song/bpm"));
+		QVERIFY2(bpmModel != nullptr, "Failed to resolve @song/bpm");
+		QCOMPARE(ParamPath::canonicalPath(bpmModel), QStringLiteral("@song/bpm"));
+
+		AutomatableModel* masterMixerVol = ParamPath::resolve(QStringLiteral("@mixer:0/volume"));
+		QVERIFY2(masterMixerVol != nullptr, "Failed to resolve @mixer:0/volume");
+		QCOMPARE(ParamPath::canonicalPath(masterMixerVol), QStringLiteral("@mixer:0/volume"));
+
+		// 2. Track persistent 16-char hex UID + WaveForge hierarchical ParamPath + SoundShaping
+		auto* track = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track != nullptr);
+		track->setName(QStringLiteral("AcidLead"));
+		const QString uid = track->uid();
+		QCOMPARE(uid.size(), 16);
+		QCOMPARE(ParamPath::findTrackByUid(uid), track);
+
+		Instrument* wf1 = track->loadInstrument(QStringLiteral("waveforge"));
+		QVERIFY2(wf1 != nullptr, "WaveForge instrument plugin failed to load");
+		track->setName(QStringLiteral("AcidLead"));
+
+		AutomatableModel* cutoff1 = ParamPath::resolveRelativeToTrack(
+			track, QStringLiteral("inst.waveforge.filter_cutoff"), false);
+		QVERIFY2(cutoff1 != nullptr, "Failed to resolve inst.waveforge.filter_cutoff");
+		QCOMPARE(ParamPath::relativeToTrack(track, cutoff1), QStringLiteral("inst.waveforge.filter_cutoff"));
+		QCOMPARE(ParamPath::canonicalPath(cutoff1),
+			QStringLiteral("@track:%1/inst.waveforge.filter_cutoff").arg(uid));
+
+		// Track & SoundShaping paths
+		QCOMPARE(ParamPath::resolveRelativeToTrack(track, QStringLiteral("track.vol"), false), track->volumeModel());
+		QCOMPARE(ParamPath::canonicalPath(track->volumeModel()),
+			QStringLiteral("@track:%1/track.vol").arg(uid));
+		AutomatableModel* shapingCut = ParamPath::resolveRelativeToTrack(track, QStringLiteral("shaping.fcut"), false);
+		QVERIFY(shapingCut != nullptr);
+		AutomatableModel* shapingEnvAtt = ParamPath::resolveRelativeToTrack(track, QStringLiteral("shaping.elcut.att"), false);
+		QVERIFY(shapingEnvAtt != nullptr);
+		QCOMPARE(ParamPath::relativeToTrack(track, shapingEnvAtt), QStringLiteral("shaping.elcut.att"));
+
+		// Human track-name alias + track-rename resilience on canonical @track:<uid>/...
+		QCOMPARE(ParamPath::resolve(QStringLiteral("AcidLead/filter_cutoff")), cutoff1);
+		track->setName(QStringLiteral("RenamedLead"));
+		QCOMPARE(ParamPath::resolve(QStringLiteral("@track:%1/inst.waveforge.filter_cutoff").arg(uid)), cutoff1);
+		QCOMPARE(ParamPath::resolve(QStringLiteral("RenamedLead/inst.waveforge.filter_cutoff")), cutoff1);
+
+		// 3. Duplicate FX slot disambiguation (two Delay instances on the same track)
+		EffectChain* fxChain = track->audioBusHandle()->effects();
+		QVERIFY(fxChain != nullptr);
+		Effect* delay0 = Effect::instantiate(QStringLiteral("delay"), fxChain, nullptr);
+		Effect* delay1 = Effect::instantiate(QStringLiteral("delay"), fxChain, nullptr);
+		QVERIFY2(delay0 != nullptr && delay1 != nullptr, "Delay effect plugin failed to instantiate");
+		fxChain->appendEffect(delay0);
+		fxChain->appendEffect(delay1);
+
+		ParamPath::ensurePluginKeysDiscovered(delay0);
+		ParamPath::ensurePluginKeysDiscovered(delay1);
+
+		AutomatableModel* d0Wet = ParamPath::resolveRelativeToTrack(track, QStringLiteral("fx.0.delay.wet"), false);
+		AutomatableModel* d1Wet = ParamPath::resolveRelativeToTrack(track, QStringLiteral("fx.1.delay.wet"), false);
+		QVERIFY(d0Wet != nullptr && d1Wet != nullptr);
+		QVERIFY2(d0Wet != d1Wet, "fx.0.delay.wet and fx.1.delay.wet must resolve to distinct Effect slots!");
+		QCOMPARE(ParamPath::relativeToTrack(track, d0Wet), QStringLiteral("fx.0.delay.wet"));
+		QCOMPARE(ParamPath::relativeToTrack(track, d1Wet), QStringLiteral("fx.1.delay.wet"));
+
+		// Route a ModulatorRack LFO specifically to slot 1 (fx.1.delay.wet), clone the track,
+		// and verify BOTH UID uniqueness AND that the cloned ModulatorRack binds to the CLONED track's slot 1!
+		auto* rack = track->modulatorRack();
+		const uint32_t lfoId = rack->addModulator(ModulatorType::Lfo);
+		QVERIFY(rack->setRoute(lfoId, d1Wet, 0.45f, false));
+		QCOMPARE(rack->routes().front().savedTargetParam, QStringLiteral("fx.1.delay.wet"));
+
+		auto* clonedTrack = dynamic_cast<InstrumentTrack*>(track->clone());
+		QVERIFY(clonedTrack != nullptr);
+		QVERIFY2(clonedTrack->uid() != track->uid(), "Cloned track must receive a unique persistent UID!");
+		AutomatableModel* clonedD0Wet = ParamPath::resolveRelativeToTrack(clonedTrack, QStringLiteral("fx.0.delay.wet"), false);
+		AutomatableModel* clonedD1Wet = ParamPath::resolveRelativeToTrack(clonedTrack, QStringLiteral("fx.1.delay.wet"), false);
+		QVERIFY(clonedD0Wet != nullptr && clonedD1Wet != nullptr);
+		QVERIFY(clonedD1Wet != d1Wet);
+		QCOMPARE(static_cast<int>(clonedTrack->modulatorRack()->routeCount()), 1);
+		QCOMPARE(clonedTrack->modulatorRack()->routes().front().target.data(), clonedD1Wet);
+		song->removeTrack(clonedTrack);
+		delete clonedTrack;
+
+		// 4. Preset switching on same instrument type (WaveForge -> WaveForge .xpf):
+		//    - Sub-lane AutomationTrack + AutomationClip targeting inst.waveforge.filter_cutoff MUST survive & rebind!
+		//    - Track volume AutomationClip (track.vol) MUST remain bound!
+		//    - Track ModulatorRack MUST clear when loading a preset without <modulators> (user requirement #2)!
+		AutomationTrack* cutoffLane = AutomationClip::ensureAutomationLaneForModel(
+			cutoff1, track, true, TimePos(0), TimePos(2, 0));
+		QVERIFY(cutoffLane != nullptr);
+		QCOMPARE(cutoffLane->ownerTrack(), static_cast<Track*>(track));
+		QCOMPARE(cutoffLane->targetModel(), cutoff1);
+		QVERIFY(!cutoffLane->getClips().empty());
+		auto* cutoffClip = dynamic_cast<AutomationClip*>(cutoffLane->getClips().front());
+		QVERIFY(cutoffClip != nullptr);
+		QCOMPARE(cutoffClip->firstObject(), cutoff1);
+
+		AutomationTrack* volLane = AutomationClip::ensureAutomationLaneForModel(
+			track->volumeModel(), track, true, TimePos(0), TimePos(2, 0));
+		QVERIFY(volLane != nullptr);
+		auto* volClip = dynamic_cast<AutomationClip*>(volLane->getClips().front());
+		QVERIFY(volClip != nullptr);
+		QCOMPARE(volClip->firstObject(), track->volumeModel());
+
+		// Author a clean WaveForge .xpf preset file (no <modulators>) in a temporary directory
+		QTemporaryDir tmpDir;
+		QVERIFY(tmpDir.isValid());
+		const QString presetPath = tmpDir.filePath(QStringLiteral("TestWaveForgePatch.xpf"));
+		{
+			auto* presetHelperTrack = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+			QVERIFY(presetHelperTrack != nullptr);
+			presetHelperTrack->loadInstrument(QStringLiteral("waveforge"));
+			AutomatableModel* helperCutoff = ParamPath::resolveRelativeToTrack(
+				presetHelperTrack, QStringLiteral("inst.waveforge.filter_cutoff"), false);
+			QVERIFY(helperCutoff != nullptr);
+			helperCutoff->setValue(2400.0f);
+
+			DataFile presetData(DataFile::Type::InstrumentTrackSettings);
+			presetHelperTrack->savePreset(presetData, presetData.content());
+			QVERIFY(presetData.writeFile(presetPath));
+
+			song->removeTrack(presetHelperTrack);
+			delete presetHelperTrack;
+		}
+
+		QPointer<AutomatableModel> oldCutoffGuard(cutoff1);
+		QVERIFY( static_cast<int>(rack->modulatorCount()) > 0 );
+
+		// Load the WaveForge .xpf preset onto `track`
+		QVERIFY2(track->loadPresetFile(presetPath, true), "InstrumentTrack::loadPresetFile failed");
+		QVERIFY2(oldCutoffGuard.isNull(), "Old WaveForge filter_cutoff model should have been destroyed on preset load");
+
+		AutomatableModel* cutoff2 = ParamPath::resolveRelativeToTrack(
+			track, QStringLiteral("inst.waveforge.filter_cutoff"), false);
+		QVERIFY(cutoff2 != nullptr);
+		QVERIFY(std::abs(cutoff2->value<float>() - 2400.0f) < 1.0f);
+
+		// Requirement #1: AutomationClip & AutomationTrack sub-lane automatically rebound to the new WaveForge model!
+		QCOMPARE(cutoffClip->firstObject(), cutoff2);
+		QCOMPARE(cutoffLane->targetModel(), cutoff2);
+		QCOMPARE(volClip->firstObject(), track->volumeModel());
+
+		// Requirement #2: Loading a preset without <modulators> cleared the track's ModulatorRack!
+		QCOMPARE(static_cast<int>(rack->modulatorCount()), 0);
+		QCOMPARE(static_cast<int>(rack->routeCount()), 0);
+
+		// 5. Switch to a DIFFERENT instrument type (TripleOscillator):
+		//    - Track automation (track.vol) stays bound
+		//    - WaveForge automation (inst.waveforge.filter_cutoff) safely unbinds without crashing
+		//    - Legacy synth parameters auto-discover in ParamPath AND InstrumentCodeView
+		//    - Switching BACK to WaveForge automatically re-attaches cutoffClip!
+		Instrument* tri = track->loadInstrument(QStringLiteral("tripleoscillator"));
+		QVERIFY(tri != nullptr);
+		QCOMPARE(volClip->firstObject(), track->volumeModel());
+		QVERIFY2(cutoffClip->objects().empty(),
+			"WaveForge-specific automation clip must unbind cleanly while TripleOscillator is loaded");
+
+		AutomatableModel* triVol0 = ParamPath::resolveRelativeToTrack(
+			track, QStringLiteral("inst.tripleoscillator.vol0"), false);
+		QVERIFY2(triVol0 != nullptr, "Auto-discovered legacy TripleOscillator param inst.tripleoscillator.vol0 missing");
+
+		gui::InstrumentCodeView codeView(track);
+		const QString exportedTriCode = codeView.exportConfigText(0, QString());
+		QVERIFY2(exportedTriCode.contains(QStringLiteral("vol0")),
+			qPrintable(QStringLiteral("InstrumentCodeView failed to list auto-discovered TripleOscillator params:\n%1")
+				.arg(exportedTriCode)));
+
+		// Switch back to WaveForge -> cutoffClip automatically heals and re-attaches!
+		Instrument* wf3 = track->loadInstrument(QStringLiteral("waveforge"));
+		QVERIFY(wf3 != nullptr);
+		AutomatableModel* cutoff3 = ParamPath::resolveRelativeToTrack(
+			track, QStringLiteral("inst.waveforge.filter_cutoff"), false);
+		QVERIFY(cutoff3 != nullptr);
+		QCOMPARE(cutoffClip->firstObject(), cutoff3);
+		QCOMPARE(cutoffLane->targetModel(), cutoff3);
+
+		song->clearProject();
 	}
 };
 

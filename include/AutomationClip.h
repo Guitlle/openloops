@@ -27,6 +27,8 @@
 #ifndef LMMS_AUTOMATION_CLIP_H
 #define LMMS_AUTOMATION_CLIP_H
 
+#include <unordered_map>
+
 #include <QMap>
 #include <QPointer>
 
@@ -224,6 +226,8 @@ public:
 
 	static AutomationClip * globalAutomationClip( AutomatableModel * _m );
 	static void resolveAllIDs();
+	//! @brief Rebinds any unbound AutomationClips targeting parameters on @p track after preset or instrument reloads
+	static void rebindTrackParameters(Track* track);
 
 	bool isRecording() const { return m_isRecording; }
 	void setRecording( const bool b ) { m_isRecording = b; }
@@ -236,7 +240,11 @@ public:
 		return new AutomationClip(*this);
 	}
 
-	void clearObjects() { m_objects.clear(); }
+	void clearObjects()
+	{
+		m_objects.clear();
+		m_liveBindings.clear();
+	}
 
 	enum class ShapeType
 	{
@@ -330,8 +338,18 @@ private:
 	// Mutable so we can lock it from const objects
 	mutable QRecursiveMutex m_clipMutex;
 
+	struct PendingParamBinding
+	{
+		jo_id_t legacyId = 0;
+		QString canonicalPath;
+		QString relativePath;
+		QPointer<Track> ownerTrack;
+	};
+
 	AutomationTrack * m_autoTrack;
 	std::vector<jo_id_t> m_idsToResolve;
+	std::vector<PendingParamBinding> m_pendingBindings;
+	std::unordered_map<jo_id_t, PendingParamBinding> m_liveBindings;
 	objectVector m_objects;
 	timeMap m_timeMap;	// actual values
 	timeMap m_oldTimeMap;	// old values for storing the values before setDragValue() is called.

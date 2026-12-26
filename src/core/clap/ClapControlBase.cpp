@@ -226,6 +226,7 @@ void ClapControlBase::buildParamModels()
 		binding.model = std::make_unique<FloatModel>(
 			initV, minV, maxV, step,
 			m_ownerModel, QString::fromStdString(info.name));
+		binding.model->setParamKey(QStringLiteral("param_%1").arg(info.id));
 		binding.lastSentValue = binding.model->baseValue();
 
 		const size_t idx = m_params.size();

@@ -50,21 +50,70 @@
 #include "SampleTrack.h"
 #include "Song.h"
 
+#include <QUuid>
+
 
 namespace lmms
 {
+
+namespace
+{
+QString makeFreshTrackUid()
+{
+	return QUuid::createUuid().toString(QUuid::Id128).left(16);
+}
+
+bool isTrackUidInUseElsewhere(const QString& candidate, const Track* self)
+{
+	if (candidate.isEmpty()) { return false; }
+	auto checkContainer = [&](TrackContainer* tc) -> bool {
+		if (!tc) { return false; }
+		for (Track* t : tc->tracks())
+		{
+			if (t && t != self && t->uid() == candidate)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+	return checkContainer(Engine::getSong()) || checkContainer(Engine::patternStore());
+}
+} // namespace
 
 Track::Track(Type type, TrackContainer* tc)
 	: Model(tc)
 	, m_trackContainer(tc)
 	, m_type(type)
 	, m_name()
+	, m_trackUid(makeFreshTrackUid())
 	, m_mutedModel(false, this, tr("Mute"))
 	, m_soloModel(false, this, tr("Solo"))
 	, m_clips()
-{	
+{
+	m_mutedModel.setParamKey(QStringLiteral("muted"));
+	m_soloModel.setParamKey(QStringLiteral("solo"));
 	m_trackContainer->addTrack( this );
 	m_height = -1;
+}
+
+void Track::setUid(const QString& uid)
+{
+	const QString trimmed = uid.trimmed();
+	if (!trimmed.isEmpty())
+	{
+		m_trackUid = trimmed;
+	}
+}
+
+void Track::regenerateUid()
+{
+	QString candidate;
+	do
+	{
+		candidate = makeFreshTrackUid();
+	} while (isTrackUidInUseElsewhere(candidate, this));
+	m_trackUid = candidate;
 }
 
 
@@ -190,6 +239,7 @@ Track* Track::clone()
 	QDomElement parent = doc.createElement("clonedtrack");
 	cloneState(doc, parent);
 	Track* t = create(parent.firstChild().toElement(), m_trackContainer);
+	if (t) { t->regenerateUid(); }
 
 	AutomationClip::resolveAllIDs();
 	return t;
@@ -201,6 +251,10 @@ void Track::saveTrack(QDomDocument& doc, QDomElement& element, bool presetMode)
 	if (!presetMode)
 	{
 		element.setTagName( "track" );
+		if (!m_trackUid.isEmpty())
+		{
+			element.setAttribute("uid", m_trackUid);
+		}
 	}
 	element.setAttribute( "type", static_cast<int>(type()) );
 	element.setAttribute( "name", name() );
@@ -275,6 +329,21 @@ void Track::loadTrack(const QDomElement& element, bool presetMode)
 
 	if (!presetMode)
 	{
+		if (element.hasAttribute("uid"))
+		{
+			const QString loadedUid = element.attribute("uid").trimmed();
+			if (!loadedUid.isEmpty())
+			{
+				if (isTrackUidInUseElsewhere(loadedUid, this))
+				{
+					regenerateUid();
+				}
+				else
+				{
+					m_trackUid = loadedUid;
+				}
+			}
+		}
 		if (element.hasAttribute("track_id"))
 		{
 			const jo_id_t rawId = element.attribute("track_id").toInt();

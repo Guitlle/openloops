@@ -43,6 +43,7 @@
 #include "MidiFx.h"
 #include "Mixer.h"
 #include "Note.h"
+#include "ParamPath.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
 #include "Plugin.h"
@@ -878,6 +879,15 @@ QJsonObject OpenLoopsRpcServer::handleListParams(const QJsonObject& params)
 		QJsonObject p;
 		p["index"] = i;
 		p["name"] = m->displayName();
+		if (!m->paramKey().isEmpty())
+		{
+			p["key"] = m->paramKey();
+		}
+		const QString rel = ParamPath::relativeToTrack(track, m);
+		if (!rel.isEmpty())
+		{
+			p["path"] = rel;
+		}
 		p["value"] = static_cast<double>(m->value<float>());
 		p["min"] = static_cast<double>(m->minValue<float>());
 		p["max"] = static_cast<double>(m->maxValue<float>());
@@ -886,19 +896,53 @@ QJsonObject OpenLoopsRpcServer::handleListParams(const QJsonObject& params)
 
 	QJsonObject res;
 	res["track"] = track->name();
+	if (!track->uid().isEmpty())
+	{
+		res["track_uid"] = track->uid();
+	}
 	res["params"] = arr;
 	return res;
 }
 
 QJsonObject OpenLoopsRpcServer::handleSetParam(const QJsonObject& params)
 {
+	if (params.contains("path") && params.value("path").isString())
+	{
+		const QString pathStr = params.value("path").toString().trimmed();
+		AutomatableModel* target = ParamPath::resolve(pathStr);
+		if (!target)
+		{
+			return QJsonObject{ {"_error", QStringLiteral("Parameter path not found: %1").arg(pathStr)} };
+		}
+		const double rawVal = params.value("value").toDouble(0.0);
+		const bool normalized = params.value("normalized").toBool(false);
+		const float minV = target->minValue<float>();
+		const float maxV = target->maxValue<float>();
+		const float applied = normalized
+			? minV + static_cast<float>(std::clamp(rawVal, 0.0, 1.0)) * (maxV - minV)
+			: std::clamp(static_cast<float>(rawVal), minV, maxV);
+		target->setValue(applied);
+
+		QJsonObject res;
+		res["path"] = ParamPath::canonicalPath(target);
+		res["param"] = !target->displayName().isEmpty() ? target->displayName() : target->paramKey();
+		res["value"] = static_cast<double>(target->value<float>());
+		return res;
+	}
+
 	const bool preferPattern = params.contains("pattern") && !params.value("pattern").isNull();
 	InstrumentTrack* track = findInstrumentTrack(params.value("track"), preferPattern);
 	if (!track) { return QJsonObject{ {"_error", "Track not found"} }; }
 
-	const auto models = collectTrackParams(track);
 	const QJsonValue paramRef = params.value("param");
-	AutomatableModel* target = matchParam(models, paramRef);
+	AutomatableModel* target = paramRef.isString()
+		? ParamPath::resolveRelativeToTrack(track, paramRef.toString(), false)
+		: nullptr;
+	if (!target)
+	{
+		const auto models = collectTrackParams(track);
+		target = matchParam(models, paramRef);
+	}
 
 	if (!target)
 	{
@@ -2319,7 +2363,13 @@ QJsonObject OpenLoopsRpcServer::handleSetAutomation(const QJsonObject& params)
 	QString targetLabel;
 	const QJsonValue paramRef = params.value("param");
 
-	if (params.contains("effect") && !params.value("effect").isNull())
+	if (params.contains("path") && params.value("path").isString())
+	{
+		const QString pathStr = params.value("path").toString().trimmed();
+		targetModel = ParamPath::resolve(pathStr);
+		targetLabel = pathStr;
+	}
+	else if (params.contains("effect") && !params.value("effect").isNull())
 	{
 		QString chainLabel;
 		EffectChain* chain = resolveEffectChain(params, &chainLabel);
@@ -2334,7 +2384,14 @@ QJsonObject OpenLoopsRpcServer::handleSetAutomation(const QJsonObject& params)
 		const bool preferPattern = params.contains("pattern") && !params.value("pattern").isNull();
 		InstrumentTrack* track = findInstrumentTrack(params.value("track"), preferPattern);
 		if (!track) { return QJsonObject{ {"_error", "Track not found"} }; }
-		targetModel = matchParam(collectTrackParams(track), paramRef);
+		if (paramRef.isString())
+		{
+			targetModel = ParamPath::resolveRelativeToTrack(track, paramRef.toString(), false);
+		}
+		if (!targetModel)
+		{
+			targetModel = matchParam(collectTrackParams(track), paramRef);
+		}
 		targetLabel = track->name();
 	}
 	else if (params.contains("channel") && !params.value("channel").isNull())
@@ -2346,7 +2403,7 @@ QJsonObject OpenLoopsRpcServer::handleSetAutomation(const QJsonObject& params)
 	}
 	else
 	{
-		return QJsonObject{ {"_error", "Specify target via 'track', 'channel', or ('track'/'channel' + 'effect')"} };
+		return QJsonObject{ {"_error", "Specify target via 'path', 'track', 'channel', or ('track'/'channel' + 'effect')"} };
 	}
 
 	if (!targetModel)
@@ -2682,10 +2739,11 @@ QList<AutomatableModel*> OpenLoopsRpcServer::collectTrackParams(InstrumentTrack*
 
 	if (Instrument* inst = track->instrument())
 	{
+		ParamPath::ensurePluginKeysDiscovered(inst);
 		const auto children = inst->findChildren<AutomatableModel*>();
 		for (AutomatableModel* m : children)
 		{
-			if (!m->displayName().isEmpty())
+			if (m && (!m->displayName().isEmpty() || !m->paramKey().isEmpty()))
 			{
 				result.append(m);
 			}
@@ -2703,10 +2761,11 @@ QList<AutomatableModel*> OpenLoopsRpcServer::collectEffectParams(Effect* effect)
 	QList<AutomatableModel*> result;
 	if (!effect) { return result; }
 
+	ParamPath::ensurePluginKeysDiscovered(effect);
 	const auto children = effect->findChildren<AutomatableModel*>();
 	for (AutomatableModel* m : children)
 	{
-		if (!m->displayName().isEmpty())
+		if (m && (!m->displayName().isEmpty() || !m->paramKey().isEmpty()))
 		{
 			result.append(m);
 		}
@@ -2739,21 +2798,46 @@ AutomatableModel* OpenLoopsRpcServer::matchParam(const QList<AutomatableModel*>&
 	}
 	if (paramRef.isString())
 	{
-		const QString needle = normalizeParamName(paramRef.toString());
+		const QString raw = paramRef.toString().trimmed();
+		const QString rawLower = raw.toLower();
+		const QString needle = normalizeParamName(raw);
 		if (needle.isEmpty()) { return nullptr; }
 
-		// Exact normalized match first
+		// 1. Exact stable paramKey match (case-insensitive)
 		for (AutomatableModel* m : models)
 		{
-			if (normalizeParamName(m->displayName()) == needle)
+			if (m && !m->paramKey().isEmpty() && m->paramKey().toLower() == rawLower)
 			{
 				return m;
 			}
 		}
-		// Substring normalized match fallback
+		// 2. Normalized stable paramKey match
 		for (AutomatableModel* m : models)
 		{
-			if (normalizeParamName(m->displayName()).contains(needle))
+			if (m && !m->paramKey().isEmpty() && normalizeParamName(m->paramKey()) == needle)
+			{
+				return m;
+			}
+		}
+		// 3. Exact normalized displayName match
+		for (AutomatableModel* m : models)
+		{
+			if (m && normalizeParamName(m->displayName()) == needle)
+			{
+				return m;
+			}
+		}
+		// 4. Substring normalized match fallback (paramKey or displayName)
+		for (AutomatableModel* m : models)
+		{
+			if (m && (!m->paramKey().isEmpty() && normalizeParamName(m->paramKey()).contains(needle)))
+			{
+				return m;
+			}
+		}
+		for (AutomatableModel* m : models)
+		{
+			if (m && normalizeParamName(m->displayName()).contains(needle))
 			{
 				return m;
 			}
@@ -3925,11 +4009,23 @@ QJsonObject OpenLoopsRpcServer::handleMapModulator(const QJsonObject& params)
 		: track;
 	if (!targetTrack) { return QJsonObject{{"_error", QStringLiteral("Target track not found")}}; }
 
-	const auto models = collectTrackParams(targetTrack);
-	AutomatableModel* target = matchParam(models, params.value("param"));
+	const QJsonValue paramVal = params.value("param");
+	AutomatableModel* target = nullptr;
+	if (params.contains("path") && params.value("path").isString())
+	{
+		target = ParamPath::resolve(params.value("path").toString());
+	}
+	if (!target && paramVal.isString())
+	{
+		target = ParamPath::resolveRelativeToTrack(targetTrack, paramVal.toString(), false);
+	}
 	if (!target)
 	{
-		return QJsonObject{{"_error", QStringLiteral("Parameter not found: %1").arg(params.value("param").toVariant().toString())}};
+		target = matchParam(collectTrackParams(targetTrack), paramVal);
+	}
+	if (!target)
+	{
+		return QJsonObject{{"_error", QStringLiteral("Parameter not found: %1").arg(paramVal.toVariant().toString())}};
 	}
 
 	const float depth = static_cast<float>(std::clamp(params.value("depth").toDouble(0.35), -1.0, 1.0));
@@ -3956,11 +4052,23 @@ QJsonObject OpenLoopsRpcServer::handleUnmapModulator(const QJsonObject& params)
 		: track;
 	if (!targetTrack) { return QJsonObject{{"_error", QStringLiteral("Target track not found")}}; }
 
-	const auto models = collectTrackParams(targetTrack);
-	AutomatableModel* target = matchParam(models, params.value("param"));
+	const QJsonValue paramVal = params.value("param");
+	AutomatableModel* target = nullptr;
+	if (params.contains("path") && params.value("path").isString())
+	{
+		target = ParamPath::resolve(params.value("path").toString());
+	}
+	if (!target && paramVal.isString())
+	{
+		target = ParamPath::resolveRelativeToTrack(targetTrack, paramVal.toString(), false);
+	}
 	if (!target)
 	{
-		return QJsonObject{{"_error", QStringLiteral("Parameter not found: %1").arg(params.value("param").toVariant().toString())}};
+		target = matchParam(collectTrackParams(targetTrack), paramVal);
+	}
+	if (!target)
+	{
+		return QJsonObject{{"_error", QStringLiteral("Parameter not found: %1").arg(paramVal.toVariant().toString())}};
 	}
 
 	const uint32_t modId = rack->modulators()[static_cast<size_t>(idx)].id;

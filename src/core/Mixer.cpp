@@ -85,6 +85,13 @@ MixerChannel::MixerChannel( int idx, Model * _parent ) :
 {
 	m_panModel.setCenterValue(0.f);
 	m_stereoWidthModel.setCenterValue(0.f);
+	m_volumeModel.setParamKey(QStringLiteral("volume"));
+	m_panModel.setParamKey(QStringLiteral("pan"));
+	m_stereoWidthModel.setParamKey(QStringLiteral("stereo_sep"));
+	m_invertPhaseModel.setParamKey(QStringLiteral("invert_phase"));
+	m_swapStereoModel.setParamKey(QStringLiteral("swap_stereo"));
+	m_muteModel.setParamKey(QStringLiteral("muted"));
+	m_soloModel.setParamKey(QStringLiteral("soloed"));
 	// Group 1 (channels 2-3): stereo sidechain / aux input bus
 	m_buffer.addGroup(2);
 	m_buffer.allocateInterleavedBuffer();

@@ -89,6 +89,16 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	m_firstKeyModel.setInitValue(0);
 	m_lastKeyModel.setInitValue(NumKeys - 1);
 
+	m_volumeModel.setParamKey(QStringLiteral("vol"));
+	m_panningModel.setParamKey(QStringLiteral("pan"));
+	m_pitchModel.setParamKey(QStringLiteral("pitch"));
+	m_pitchRangeModel.setParamKey(QStringLiteral("pitchrange"));
+	m_mixerChannelModel.setParamKey(QStringLiteral("mixch"));
+	m_baseNoteModel.setParamKey(QStringLiteral("basenote"));
+	m_firstKeyModel.setParamKey(QStringLiteral("firstkey"));
+	m_lastKeyModel.setParamKey(QStringLiteral("lastkey"));
+	m_useMasterPitchModel.setParamKey(QStringLiteral("usemasterpitch"));
+
 	for( int i = 0; i < NumKeys; ++i )
 	{
 		m_notes[i] = nullptr;
@@ -99,6 +109,7 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	// Initialize the m_midiCCEnabled variable, but it's actually going to be connected
 	// to a LedButton
 	m_midiCCEnable = std::make_unique<BoolModel>(false, nullptr, tr("Enable/Disable MIDI CC"));
+	m_midiCCEnable->setParamKey(QStringLiteral("enablecc"));
 
 	// Initialize the MIDI CC controller models and connect them to the method that processes
 	// the midi cc events
@@ -106,6 +117,7 @@ InstrumentTrack::InstrumentTrack(TrackContainer* tc) :
 	{
 		m_midiCCModel[i] = std::make_unique<FloatModel>(0.0f, 0.0f, 127.0f, 1.0f,
 			nullptr, tr("CC Controller %1").arg(i));
+		m_midiCCModel[i]->setParamKey(QStringLiteral("cc%1").arg(i));
 
 		connect(m_midiCCModel[i].get(), &FloatModel::dataChanged,
 			this, [this, i]{ processCCEvent(i); }, Qt::DirectConnection);
@@ -1409,6 +1421,11 @@ void InstrumentTrack::loadTrackSpecificSettings( const QDomElement & thisElement
 	m_modulatorRack.resolveTargetIds();
 	updatePitchRange();
 	unlock();
+
+	if (!m_previewMode && (!Engine::getSong() || !Engine::getSong()->isLoadingProject()))
+	{
+		AutomationClip::rebindTrackParameters(this);
+	}
 }
 
 
@@ -1586,6 +1603,11 @@ Instrument * InstrumentTrack::loadInstrument(const QString & _plugin_name,
 	}
 
 	if (journal) { journal->setJournalling(wasJournalling); }
+
+	if (!m_previewMode && (!Engine::getSong() || !Engine::getSong()->isLoadingProject()))
+	{
+		AutomationClip::rebindTrackParameters(this);
+	}
 
 	emit instrumentChanged();
 

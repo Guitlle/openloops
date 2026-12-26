@@ -25,6 +25,7 @@
 #include "AutomatableModel.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
+#include "ParamPath.h"
 
 namespace lmms::gui
 {
@@ -137,11 +138,12 @@ QMap<QString, AutomatableModel*> InstrumentCodeView::collectInstrumentModels() c
 	if (!m_track || !m_track->instrument()) { return out; }
 
 	Instrument* inst = m_track->instrument();
+	ParamPath::ensurePluginKeysDiscovered(inst);
 	const auto children = inst->findChildren<AutomatableModel*>();
 	for (AutomatableModel* m : children)
 	{
 		if (!m) { continue; }
-		const QString key = m->objectName().trimmed();
+		const QString key = m->paramKey();
 		if (key.isEmpty()) { continue; }
 		if (!out.contains(key))
 		{

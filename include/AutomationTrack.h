@@ -81,8 +81,11 @@ signals:
 private:
 	QPointer<Track> m_ownerTrack;
 	jo_id_t m_pendingOwnerTrackId = 0;
+	QString m_pendingOwnerTrackUid;
 	QPointer<AutomatableModel> m_targetModel;
 	jo_id_t m_pendingTargetModelId = 0;
+	QString m_pendingTargetPath;
+	QString m_pendingTargetRel;
 
 	friend class Track;
 	friend class gui::AutomationTrackView;

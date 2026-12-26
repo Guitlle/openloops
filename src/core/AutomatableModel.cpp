@@ -171,6 +171,24 @@ bool AutomatableModel::isModulated() const
 
 
 
+QString AutomatableModel::paramKey() const
+{
+	if (!m_paramKey.isEmpty())
+	{
+		return m_paramKey;
+	}
+	return objectName().trimmed();
+}
+
+void AutomatableModel::setParamKey(const QString& key)
+{
+	m_paramKey = key.trimmed();
+	if (!m_paramKey.isEmpty() && objectName().isEmpty())
+	{
+		setObjectName(m_paramKey);
+	}
+}
+
 bool AutomatableModel::mustQuoteName(const QString& name)
 {
 	QRegularExpression reg("^[A-Za-z0-9._-]+$");
@@ -179,6 +197,11 @@ bool AutomatableModel::mustQuoteName(const QString& name)
 
 void AutomatableModel::saveSettings( QDomDocument& doc, QDomElement& element, const QString& name )
 {
+	if (m_paramKey.isEmpty() && objectName().isEmpty() && !name.isEmpty() && name != QLatin1String("value"))
+	{
+		m_paramKey = name.trimmed();
+	}
+
 	bool mustQuote = mustQuoteName(name);
 
 	if( isAutomated() || isModulated() || m_scaleType != ScaleType::Linear )
@@ -217,7 +240,7 @@ void AutomatableModel::saveSettings( QDomDocument& doc, QDomElement& element, co
 	auto controllerType = m_controllerConnection
 			? m_controllerConnection->getController()->type()
 			: Controller::ControllerType::Dummy;
-	bool skipMidiController = Engine::getSong()->isSavingProject()
+	bool skipMidiController = Engine::getSong() && Engine::getSong()->isSavingProject()
 							  && Engine::getSong()->getSaveOptions().discardMIDIConnections.value();
 	if (m_controllerConnection && controllerType != Controller::ControllerType::Dummy
 		&& !(skipMidiController && controllerType == Controller::ControllerType::Midi))
@@ -254,6 +277,11 @@ void AutomatableModel::saveSettings( QDomDocument& doc, QDomElement& element, co
 
 void AutomatableModel::loadSettings( const QDomElement& element, const QString& name )
 {
+	if (m_paramKey.isEmpty() && objectName().isEmpty() && !name.isEmpty() && name != QLatin1String("value"))
+	{
+		m_paramKey = name.trimmed();
+	}
+
 	// compat code
 	QDomNode node = element.namedItem( AutomationClip::classNodeName() );
 	if( node.isElement() )

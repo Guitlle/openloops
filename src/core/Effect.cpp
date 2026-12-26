@@ -52,6 +52,9 @@ Effect::Effect( const Plugin::Descriptor * _desc,
 	m_autoQuitEnabled(ConfigManager::inst()->value("ui", "disableautoquit", "1").toInt() == 0)
 {
 	m_wetDryModel.setCenterValue(0);
+	m_enabledModel.setParamKey(QStringLiteral("on"));
+	m_wetDryModel.setParamKey(QStringLiteral("wet"));
+	m_autoQuitModel.setParamKey(QStringLiteral("autoquit"));
 
 	// Call the virtual method onEnabledChanged so that effects can react to changes,
 	// e.g. by resetting state.

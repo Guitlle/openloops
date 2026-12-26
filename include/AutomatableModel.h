@@ -377,6 +377,10 @@ public:
 		return m_useControllerValue;
 	}
 
+	//! @brief Stable canonical parameter identifier (e.g. "filter_cutoff", "vol", "pad0_pitch", "param_42")
+	QString paramKey() const;
+	void setParamKey(const QString& key);
+
 public slots:
 	virtual void reset();
 	void unlink();
@@ -487,6 +491,7 @@ private:
 	QMutex m_valueBufferMutex;
 
 	bool m_useControllerValue;
+	QString m_paramKey;
 
 	// Lock-free additive modulation state updated on audio thread by ModulationRouter
 	std::atomic<float> m_modOffsetNorm{0.0f};

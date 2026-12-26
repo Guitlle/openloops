@@ -29,6 +29,7 @@
 #include "InstrumentTrack.h"
 #include "InteractionModeManager.h"
 #include "Mixer.h"
+#include "ParamPath.h"
 #include "ProjectJournal.h"
 #include "Song.h"
 
@@ -529,9 +530,14 @@ bool ModulatorRack::setRoute(uint32_t modId, AutomatableModel* target, float dep
 		return removeRoute(modId, target, recordUndoStep);
 	}
 
-	const QString paramKey = !target->objectName().trimmed().isEmpty()
-		? target->objectName().trimmed()
-		: target->displayName().trimmed();
+	auto* track = qobject_cast<InstrumentTrack*>(parent());
+	const QString relPath = track ? ParamPath::relativeToTrack(track, target) : QString();
+	const QString canonPath = relPath.isEmpty() ? ParamPath::canonicalPath(target) : QString();
+	const QString paramKey = !relPath.isEmpty()
+		? relPath
+		: (!canonPath.isEmpty()
+			? canonPath
+			: (!target->paramKey().isEmpty() ? target->paramKey() : target->displayName().trimmed()));
 
 	UndoSnapshot before = recordUndoStep ? captureSnapshot() : UndoSnapshot{};
 	bool updated = false;
@@ -1039,6 +1045,7 @@ void ModulatorRack::saveSettings(QDomDocument& doc, QDomElement& parent) const
 		}
 		el.setAttribute(QStringLiteral("step_vals"), stepStrs.join(QLatin1Char(',')));
 
+		const auto* ownerTrack = qobject_cast<const InstrumentTrack*>(QObject::parent());
 		for (const auto& r : m_routes)
 		{
 			if (r.modId != m.id) { continue; }
@@ -1046,8 +1053,13 @@ void ModulatorRack::saveSettings(QDomDocument& doc, QDomElement& parent) const
 			QString targetParam = r.savedTargetParam;
 			if (r.target)
 			{
-				const QString obj = r.target->objectName().trimmed();
-				targetParam = !obj.isEmpty() ? obj : r.target->displayName().trimmed();
+				const QString relPath = ownerTrack ? ParamPath::relativeToTrack(ownerTrack, r.target.data()) : QString();
+				const QString canonPath = relPath.isEmpty() ? ParamPath::canonicalPath(r.target.data()) : QString();
+				targetParam = !relPath.isEmpty()
+					? relPath
+					: (!canonPath.isEmpty()
+						? canonPath
+						: (!r.target->paramKey().isEmpty() ? r.target->paramKey() : r.target->displayName().trimmed()));
 			}
 			if (rawId == 0 && targetParam.isEmpty()) { continue; }
 			QDomElement rel = doc.createElement(QStringLiteral("route"));
@@ -1159,7 +1171,21 @@ void ModulatorRack::resolveTargetIds()
 	auto* journal = Engine::projectJournal();
 	auto* track = qobject_cast<InstrumentTrack*>(parent());
 	auto findModelByKey = [&](const QString& key) -> AutomatableModel* {
-		if (key.isEmpty() || !track) { return nullptr; }
+		if (key.isEmpty()) { return nullptr; }
+		if (key.startsWith(QLatin1Char('@')))
+		{
+			if (auto* m = ParamPath::resolve(key)) { return m; }
+		}
+		if (!track) { return nullptr; }
+		if (auto* m = ParamPath::resolveRelativeToTrack(track, key, false))
+		{
+			return m;
+		}
+		if (auto* inst = track->instrument()) { ParamPath::ensurePluginKeysDiscovered(inst); }
+		if (auto* fxChain = track->audioBusHandle()->effects())
+		{
+			for (Effect* fx : fxChain->effects()) { ParamPath::ensurePluginKeysDiscovered(fx); }
+		}
 		const QString lower = key.toLower();
 		auto searchSubtree = [&](QObject* rootObj) -> AutomatableModel* {
 			if (!rootObj) { return nullptr; }
@@ -1167,7 +1193,7 @@ void ModulatorRack::resolveTargetIds()
 			for (AutomatableModel* m : models)
 			{
 				if (!m) { continue; }
-				if (!m->objectName().isEmpty() && m->objectName().toLower() == lower)
+				if (!m->paramKey().isEmpty() && m->paramKey().toLower() == lower)
 				{
 					return m;
 				}
@@ -1197,6 +1223,26 @@ void ModulatorRack::resolveTargetIds()
 	bool anyResolved = false;
 	for (auto& r : m_routes)
 	{
+		// Prefer track-relative ParamPath when savedTargetParam is an explicit hierarchical relative path
+		// (e.g. inst.*, fx.<slot>.*, track.*, shaping.*) so Track::clone(), preset loads, and duplicate FX slots
+		// always bind deterministically to this track's own parameter rather than a stale/source journal ID.
+		const bool isExplicitRelPath = track && !r.savedTargetParam.isEmpty()
+			&& (r.savedTargetParam.startsWith(QLatin1String("inst."), Qt::CaseInsensitive)
+				|| r.savedTargetParam.startsWith(QLatin1String("fx."), Qt::CaseInsensitive)
+				|| r.savedTargetParam.startsWith(QLatin1String("track."), Qt::CaseInsensitive)
+				|| r.savedTargetParam.startsWith(QLatin1String("shaping."), Qt::CaseInsensitive));
+
+		if (isExplicitRelPath && (!r.target || ParamPath::relativeToTrack(track, r.target.data()).isEmpty()))
+		{
+			if (auto* byRel = ParamPath::resolveRelativeToTrack(track, r.savedTargetParam, false))
+			{
+				r.target = byRel;
+				r.savedTargetId = byRel->id();
+				if (r.targetLabel.isEmpty()) { r.targetLabel = buildTargetLabel(byRel); }
+				anyResolved = true;
+			}
+		}
+
 		if (!r.target && r.savedTargetId != 0 && journal)
 		{
 			// Mirror AutomationClip::resolveAllIDs(): freshly loaded XML models have raw saved IDs
@@ -1212,9 +1258,12 @@ void ModulatorRack::resolveTargetIds()
 			}
 			if (auto* m = dynamic_cast<AutomatableModel*>(jo))
 			{
-				r.target = m;
-				if (r.targetLabel.isEmpty()) { r.targetLabel = buildTargetLabel(m); }
-				anyResolved = true;
+				if (!isExplicitRelPath || !ParamPath::relativeToTrack(track, m).isEmpty())
+				{
+					r.target = m;
+					if (r.targetLabel.isEmpty()) { r.targetLabel = buildTargetLabel(m); }
+					anyResolved = true;
+				}
 			}
 		}
 		if (!r.target)

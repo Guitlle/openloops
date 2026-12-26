@@ -65,6 +65,12 @@ SampleTrack::SampleTrack(TrackContainer* tc) :
 {
 	setName(tr("Sample track"));
 	m_panningModel.setCenterValue(DefaultPanning);
+	m_volumeModel.setParamKey(QStringLiteral("vol"));
+	m_panningModel.setParamKey(QStringLiteral("pan"));
+	m_recordArmedModel.setParamKey(QStringLiteral("record_armed"));
+	m_monitorInputModel.setParamKey(QStringLiteral("monitor_input"));
+	m_autoCrossfadeModel.setParamKey(QStringLiteral("auto_crossfade"));
+	m_mixerChannelModel.setParamKey(QStringLiteral("mixch"));
 
 	connect(&m_mixerChannelModel, SIGNAL(dataChanged()), this, SLOT(updateMixerChannel()));
 	connect(&m_recordArmedModel, &BoolModel::dataChanged, this, &SampleTrack::updateLiveInputMonitoring);
