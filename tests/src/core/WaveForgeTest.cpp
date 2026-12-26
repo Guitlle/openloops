@@ -18,15 +18,21 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QDomDocument>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFile>
+#include <QWindow>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QUrl>
 
 #include <sndfile.h>
 
@@ -46,6 +52,7 @@
 #include "Instrument.h"
 #include "InstrumentCodeView.h"
 #include "InstrumentTrack.h"
+#include "Knob.h"
 #include "MidiEvent.h"
 #include "MidiFx.h"
 #include "ModulatorRack.h"
@@ -3875,6 +3882,114 @@ private slots:
 		codeView.hide();
 		song->removeTrack(track);
 		delete track;
+	}
+
+	void modelChangedRebindingAndErrorToast()
+	{
+		auto* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+
+		auto* track1 = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		auto* track2 = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track1 && track2);
+
+		Instrument* inst1 = track1->loadInstrument(QStringLiteral("waveforge"));
+		Instrument* inst2 = track2->loadInstrument(QStringLiteral("waveforge"));
+		QVERIFY(inst1 && inst2);
+
+		auto* cut2 = inst2->findChild<FloatModel*>(QStringLiteral("filter_cutoff"));
+		auto* mac2 = inst2->findChild<FloatModel*>(QStringLiteral("macro_1"));
+		QVERIFY(cut2 && mac2);
+		cut2->setValue(1420.0f);
+		mac2->setValue(0.73f);
+
+		std::unique_ptr<gui::PluginView> view(inst1->createView(nullptr));
+		QVERIFY(view != nullptr);
+		view->show();
+		QApplication::processEvents();
+
+		const auto knobs = view->findChildren<gui::Knob*>();
+		int taggedCount = 0;
+		for (auto* k : knobs)
+		{
+			if (!k->property("_ol_param_key").toString().isEmpty())
+			{
+				++taggedCount;
+				QVERIFY(k->model() != nullptr);
+				QCOMPARE(k->model()->parent(), static_cast<QObject*>(inst1));
+			}
+		}
+		QVERIFY2(taggedCount >= 35, qPrintable(QStringLiteral("Expected >=35 tagged WaveForge knobs, got %1").arg(taggedCount)));
+
+		// Rebind WaveForgeView onto inst2 via setModel -> modelChanged()
+		view->setModel(inst2);
+		QApplication::processEvents();
+
+		gui::Knob* cutoffKnob = nullptr;
+		gui::Knob* macro1Knob = nullptr;
+		for (auto* k : knobs)
+		{
+			const QString key = k->property("_ol_param_key").toString();
+			if (!key.isEmpty())
+			{
+				QVERIFY(k->model() != nullptr);
+				QCOMPARE(k->model()->parent(), static_cast<QObject*>(inst2));
+				if (key == QLatin1String("filter_cutoff")) { cutoffKnob = k; }
+				if (key == QLatin1String("macro_1")) { macro1Knob = k; }
+			}
+		}
+		QVERIFY(cutoffKnob && macro1Knob);
+		QCOMPARE(cutoffKnob->model(), cut2);
+		QCOMPARE(macro1Knob->model(), mac2);
+
+		// Dropping an unreadable/corrupt .wav file onto Waterfall A surfaces crimson error toast pill
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString badWav = tmp.path() + QStringLiteral("/not_a_real_wave.wav");
+		{
+			QFile f(badWav);
+			QVERIFY(f.open(QIODevice::WriteOnly));
+			f.write("NOT_RIFF_GARBAGE_DATA");
+		}
+
+		QWidget* waterfallA = nullptr;
+		for (auto* w : view->findChildren<QWidget*>())
+		{
+			if (w->metaObject()->className() == QByteArray("lmms::gui::WaveForgeWaterfallWidget"))
+			{
+				waterfallA = w;
+				break;
+			}
+		}
+		QVERIFY(waterfallA != nullptr);
+
+		QMimeData mime;
+		mime.setUrls({QUrl::fromLocalFile(badWav)});
+		QVERIFY(view->windowHandle() != nullptr);
+		const QPoint winPt = waterfallA->mapTo(view.get(), QPoint(waterfallA->width() / 2, waterfallA->height() / 2));
+		QDragEnterEvent enterEv(winPt, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+		QCoreApplication::sendEvent(view->windowHandle(), &enterEv);
+		QDropEvent dropEv(QPointF(winPt), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+		QCoreApplication::sendEvent(view->windowHandle(), &dropEv);
+		QApplication::processEvents();
+
+		bool sawErrorToast = false;
+		for (auto* lbl : view->findChildren<QLabel*>())
+		{
+			if (lbl->text().contains(QStringLiteral("Failed"), Qt::CaseInsensitive)
+				&& lbl->styleSheet().contains(QStringLiteral("#450a0a")))
+			{
+				sawErrorToast = true;
+				break;
+			}
+		}
+		QVERIFY2(sawErrorToast, "Expected WaveForgeView status pill to display crimson error toast on failed WAV drop");
+
+		view.reset();
+		song->removeTrack(track2);
+		song->removeTrack(track1);
+		delete track2;
+		delete track1;
 	}
 };
 

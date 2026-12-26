@@ -1415,14 +1415,17 @@ class Studio:
         return self.call("bake_pattern_code", payload)
 
     def hush(self, *, unmute: bool = False) -> list[dict]:
-        """FoxDot/Tidal-style hush(): mute (or unmute) all Pattern Editor instrument tracks."""
+        """FoxDot/Tidal-style hush(): mute (or unmute) all Pattern Editor instrument tracks atomically."""
         st = self.state()
+        tracks = [t for t in st.get("pattern_tracks", []) if t.get("name")]
+        if not tracks:
+            return []
         results = []
-        for trk in st.get("pattern_tracks", []):
-            name = trk.get("name")
-            if name:
+        label = "Unmute All Tracks" if unmute else "Hush All Tracks"
+        with self.undo_macro(label):
+            for trk in tracks:
                 results.append(self.call("set_track_mix", {
-                    "track": name,
+                    "track": trk["name"],
                     "pattern": st.get("current_pattern", 0),
                     "muted": not bool(unmute),
                 }))

@@ -55,6 +55,7 @@ ScriptClipView::ScriptClipView(ScriptClip* clip, TrackView* tv)
 	if (m_scriptClip)
 	{
 		connect(m_scriptClip, &ScriptClip::triggerStateChanged, this, [this]() {
+			refreshToolTip();
 			const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
 			if (m_scriptClip && (nowMs - m_scriptClip->lastFiredMs()) < 450)
 			{
@@ -66,7 +67,31 @@ ScriptClipView::ScriptClipView(ScriptClip* clip, TrackView* tv)
 			update();
 		});
 	}
+	refreshToolTip();
 	update();
+}
+
+void ScriptClipView::refreshToolTip()
+{
+	if (!m_scriptClip) { return; }
+	QString tip = QStringLiteral("Python Trigger: %1").arg(m_scriptClip->displayLabel());
+	if (m_scriptClip->repeatEveryBars() > 0)
+	{
+		tip += tr("\nRepeats every %1 bar(s) while inside clip").arg(m_scriptClip->repeatEveryBars());
+	}
+	if (m_scriptClip->lookaheadBeat())
+	{
+		tip += tr("\n1-beat lookahead enabled (bar-accurate queue=True swaps)");
+	}
+	if (m_scriptClip->lastRunErrored())
+	{
+		tip += tr("\nLast error: %1").arg(m_scriptClip->lastErrorText());
+	}
+	tip += tr("\nClick ▶ to Run Now · Double-click to Edit");
+	if (toolTip() != tip)
+	{
+		setToolTip(tip);
+	}
 }
 
 QRect ScriptClipView::runButtonRect() const
@@ -90,6 +115,14 @@ void ScriptClipView::openEditDialog()
 	QPointer<ScriptClipView> selfGuard(this);
 	if (!clipGuard) { return; }
 
+	const QString origName = clipGuard->name();
+	const QString origSid = clipGuard->scriptId();
+	const QString origSname = clipGuard->scriptName();
+	const QString origCode = clipGuard->inlineCode();
+	const int origRepeat = clipGuard->repeatEveryBars();
+	const bool origLookahead = clipGuard->lookaheadBeat();
+	bool mutatedPreview = false;
+
 	// Parent to top-level window (not `this`) so deleting the clip/view during nested
 	// dlg.exec() (e.g. via Undo, RPC, or "Run Now") cannot double-free this stack QDialog.
 	QDialog dlg(window());
@@ -112,7 +145,7 @@ void ScriptClipView::openEditDialog()
 	auto* form = new QFormLayout();
 	form->setSpacing(6);
 
-	auto* labelEdit = new QLineEdit(m_scriptClip->name(), &dlg);
+	auto* labelEdit = new QLineEdit(origName, &dlg);
 	labelEdit->setPlaceholderText(tr("Auto (uses script name or code snippet)"));
 	form->addRow(tr("Label:"), labelEdit);
 
@@ -120,8 +153,8 @@ void ScriptClipView::openEditDialog()
 	auto* modeRow = new QHBoxLayout();
 	auto* radioScript = new QRadioButton(tr("Project Script"), &dlg);
 	auto* radioInline = new QRadioButton(tr("Inline Python Code"), &dlg);
-	const bool startWithInline = m_scriptClip->scriptId().isEmpty() && m_scriptClip->scriptName().isEmpty()
-		&& !m_scriptClip->inlineCode().trimmed().isEmpty();
+	const bool startWithInline = origSid.isEmpty() && origSname.isEmpty()
+		&& !origCode.trimmed().isEmpty();
 	radioScript->setChecked(!startWithInline);
 	radioInline->setChecked(startWithInline);
 	modeRow->addWidget(radioScript);
@@ -138,8 +171,8 @@ void ScriptClipView::openEditDialog()
 		{
 			const auto& s = scripts[static_cast<size_t>(i)];
 			scriptCombo->addItem(s.name, s.id);
-			if ((!m_scriptClip->scriptId().isEmpty() && s.id == m_scriptClip->scriptId())
-				|| (!m_scriptClip->scriptName().isEmpty() && s.name == m_scriptClip->scriptName()))
+			if ((!origSid.isEmpty() && s.id == origSid)
+				|| (!origSname.isEmpty() && s.name == origSname))
 			{
 				selectedIdx = i;
 			}
@@ -148,7 +181,7 @@ void ScriptClipView::openEditDialog()
 	if (scriptCombo->count() == 0)
 	{
 		scriptCombo->addItem(tr("(No Project Scripts saved yet)"), QString());
-		if (!startWithInline && !m_scriptClip->inlineCode().trimmed().isEmpty())
+		if (!startWithInline && !origCode.trimmed().isEmpty())
 		{
 			radioInline->setChecked(true);
 		}
@@ -165,7 +198,7 @@ void ScriptClipView::openEditDialog()
 		"from openloops import Studio\n"
 		"with Studio() as ol:\n"
 		"    ol.set_pattern_code('Drums', 'bd ~ sd ~ | hh*8?0.85', queue=True)\n"));
-	codeEdit->setPlainText(m_scriptClip->inlineCode());
+	codeEdit->setPlainText(origCode);
 	form->addRow(tr("Python:"), codeEdit);
 
 	auto* repeatSpin = new QSpinBox(&dlg);
@@ -173,12 +206,12 @@ void ScriptClipView::openEditDialog()
 	repeatSpin->setSpecialValueText(tr("Once (on clip entry)"));
 	repeatSpin->setPrefix(tr("Every "));
 	repeatSpin->setSuffix(tr(" bar(s) while inside clip"));
-	repeatSpin->setValue(m_scriptClip->repeatEveryBars());
+	repeatSpin->setValue(origRepeat);
 	form->addRow(tr("Repeat:"), repeatSpin);
 
 	auto* lookaheadCheck = new QCheckBox(
 		tr("1-beat lookahead (fires 1 beat early so queue=True swaps land sample-accurately on bar 1)"), &dlg);
-	lookaheadCheck->setChecked(m_scriptClip->lookaheadBeat());
+	lookaheadCheck->setChecked(origLookahead);
 	form->addRow(QString(), lookaheadCheck);
 
 	vbox->addLayout(form);
@@ -204,7 +237,19 @@ void ScriptClipView::openEditDialog()
 	btnRow->addWidget(box);
 	vbox->addLayout(btnRow);
 
-	auto applyToClip = [&]() {
+	auto restoreOriginalWithoutUndo = [&]() {
+		if (!clipGuard) { return; }
+		clipGuard->configure(
+			origName,
+			origSid,
+			origSname,
+			origCode,
+			origRepeat,
+			origLookahead,
+			false);
+	};
+
+	QObject::connect(runNowBtn, &QPushButton::clicked, &dlg, [&]() {
 		if (!clipGuard) { return; }
 		const bool useScript = radioScript->isChecked();
 		const QString sid = useScript ? scriptCombo->currentData().toString() : QString();
@@ -217,13 +262,8 @@ void ScriptClipView::openEditDialog()
 			code,
 			repeatSpin->value(),
 			lookaheadCheck->isChecked(),
-			true);
-		if (auto* song = Engine::getSong()) { song->setModified(); }
-	};
-
-	QObject::connect(runNowBtn, &QPushButton::clicked, &dlg, [&]() {
-		if (!clipGuard) { return; }
-		applyToClip();
+			false);
+		mutatedPreview = true;
 		if (clipGuard) { clipGuard->executeNow(); }
 	});
 	QObject::connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
@@ -231,8 +271,61 @@ void ScriptClipView::openEditDialog()
 
 	if (dlg.exec() == QDialog::Accepted)
 	{
-		applyToClip();
-		if (selfGuard) { selfGuard->update(); }
+		if (clipGuard)
+		{
+			const bool useScript = radioScript->isChecked();
+			const QString finalName = labelEdit->text().trimmed();
+			const QString finalSid = useScript ? scriptCombo->currentData().toString() : QString();
+			const QString finalSname = (useScript && !finalSid.isEmpty()) ? scriptCombo->currentText() : QString();
+			const QString finalCode = useScript ? QString() : codeEdit->toPlainText();
+			const int finalRepeat = repeatSpin->value();
+			const bool finalLookahead = lookaheadCheck->isChecked();
+
+			const bool changed = (finalName != origName)
+				|| (finalSid != origSid)
+				|| (finalSname != origSname)
+				|| (finalCode != origCode)
+				|| (finalRepeat != origRepeat)
+				|| (finalLookahead != origLookahead);
+
+			if (changed)
+			{
+				if (mutatedPreview)
+				{
+					restoreOriginalWithoutUndo();
+				}
+				clipGuard->configure(
+					finalName,
+					finalSid,
+					finalSname,
+					finalCode,
+					finalRepeat,
+					finalLookahead,
+					true);
+				if (auto* song = Engine::getSong()) { song->setModified(); }
+			}
+			else if (mutatedPreview)
+			{
+				restoreOriginalWithoutUndo();
+			}
+		}
+		if (selfGuard)
+		{
+			selfGuard->refreshToolTip();
+			selfGuard->update();
+		}
+	}
+	else
+	{
+		if (mutatedPreview)
+		{
+			restoreOriginalWithoutUndo();
+		}
+		if (selfGuard)
+		{
+			selfGuard->refreshToolTip();
+			selfGuard->update();
+		}
 	}
 }
 
@@ -379,26 +472,6 @@ void ScriptClipView::paintEvent(QPaintEvent* /*pe*/)
 	const QRect textR(runR.right() + 5, 2, std::max(10, rightLimit - (runR.right() + 5)), height() - 4);
 	const QString elided = p.fontMetrics().elidedText(label, Qt::ElideRight, textR.width());
 	p.drawText(textR, Qt::AlignVCenter | Qt::AlignLeft, elided);
-
-	// Tooltip
-	if (m_scriptClip)
-	{
-		QString tip = QStringLiteral("Python Trigger: %1").arg(label);
-		if (m_scriptClip->repeatEveryBars() > 0)
-		{
-			tip += tr("\nRepeats every %1 bar(s) while inside clip").arg(m_scriptClip->repeatEveryBars());
-		}
-		if (m_scriptClip->lookaheadBeat())
-		{
-			tip += tr("\n1-beat lookahead enabled (bar-accurate queue=True swaps)");
-		}
-		if (errored)
-		{
-			tip += tr("\nLast error: %1").arg(m_scriptClip->lastErrorText());
-		}
-		tip += tr("\nClick ▶ to Run Now · Double-click to Edit");
-		if (toolTip() != tip) { setToolTip(tip); }
-	}
 }
 
 // ============================================================================

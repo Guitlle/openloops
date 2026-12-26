@@ -14,12 +14,19 @@
 #include <QApplication>
 #include <QDir>
 #include <QDomDocument>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFile>
+#include <QWindow>
 #include <QFileInfo>
+#include <QLabel>
 #include <QMetaObject>
+#include <QMimeData>
 #include <QPixmap>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QtTest>
 
 #include <cmath>
@@ -33,6 +40,7 @@
 #include "Engine.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
+#include "Knob.h"
 #include "MidiEvent.h"
 #include "Note.h"
 #include "NotePlayHandle.h"
@@ -947,6 +955,118 @@ private slots:
 			view.reset();
 			song->clearProject();
 		}
+	}
+
+	void testModelChangedRebindingAndErrorToast()
+	{
+		auto* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+		song->clearProject();
+
+		auto* track1 = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		auto* track2 = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(track1 && track2);
+
+		auto* inst1 = track1->loadInstrument(QStringLiteral("multisampler"));
+		auto* inst2 = track2->loadInstrument(QStringLiteral("multisampler"));
+		QVERIFY(inst1 && inst2);
+
+		IntModel* bend2 = nullptr;
+		for (auto* im : inst2->findChildren<IntModel*>())
+		{
+			if (im && im->displayName().contains(QStringLiteral("Pitch Bend"), Qt::CaseInsensitive))
+			{
+				bend2 = im;
+				break;
+			}
+		}
+		QVERIFY(bend2 != nullptr);
+		bend2->setValue(12);
+
+		std::unique_ptr<gui::PluginView> view(inst1->createView(nullptr));
+		QVERIFY(view != nullptr);
+		view->show();
+		QApplication::processEvents();
+
+		const auto knobs = view->findChildren<gui::Knob*>();
+		QCOMPARE(knobs.size(), 12); // 3 piece knobs + 4 feel knobs + 5 global shaper knobs
+		for (auto* k : knobs)
+		{
+			QVERIFY(k->model() != nullptr);
+			QCOMPARE(k->model()->parent(), static_cast<QObject*>(inst1));
+		}
+
+		// Rebind MultiSamplerView onto inst2 -> all 12 knobs and pitch bend spinbox must bind to inst2
+		view->setModel(inst2);
+		QApplication::processEvents();
+
+		for (auto* k : knobs)
+		{
+			QVERIFY(k->model() != nullptr);
+			QCOMPARE(k->model()->parent(), static_cast<QObject*>(inst2));
+		}
+
+		QSpinBox* bendSpin = nullptr;
+		for (auto* sp : view->findChildren<QSpinBox*>())
+		{
+			if (sp && sp->suffix().contains(QStringLiteral("st")))
+			{
+				bendSpin = sp;
+				break;
+			}
+		}
+		QVERIFY(bendSpin != nullptr);
+		QCOMPARE(bendSpin->value(), 12);
+
+		// Programmatic IntModel change on inst2 updates bendSpin via pitchBendRangeModel::dataChanged
+		bend2->setValue(7);
+		QApplication::processEvents();
+		QCOMPARE(bendSpin->value(), 7);
+
+		// Dropping an invalid/empty .sfz onto DrumKitStageWidget surfaces visible error toast in header badge
+		QTemporaryDir tmp;
+		QVERIFY(tmp.isValid());
+		const QString brokenSfz = tmp.path() + QStringLiteral("/broken_empty.sfz");
+		{
+			QFile f(brokenSfz);
+			QVERIFY(f.open(QIODevice::WriteOnly));
+			f.write("<region> sample=nonexistent_missing_audio_file.wav\n");
+		}
+
+		QWidget* drumStage = nullptr;
+		for (auto* w : view->findChildren<QWidget*>())
+		{
+			if (w->metaObject()->className() == QByteArray("lmms::gui::DrumKitStageWidget"))
+			{
+				drumStage = w;
+				break;
+			}
+		}
+		QVERIFY(drumStage != nullptr);
+
+		QMimeData mime;
+		mime.setUrls({QUrl::fromLocalFile(brokenSfz)});
+		QVERIFY(view->windowHandle() != nullptr);
+		const QPoint winPt = drumStage->mapTo(view.get(), QPoint(drumStage->width() / 2, drumStage->height() / 2));
+		QDragEnterEvent enterEv(winPt, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+		QCoreApplication::sendEvent(view->windowHandle(), &enterEv);
+		QDropEvent dropEv(QPointF(winPt), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+		QCoreApplication::sendEvent(view->windowHandle(), &dropEv);
+		QApplication::processEvents();
+
+		bool sawCrimsonBadge = false;
+		for (auto* lbl : view->findChildren<QLabel*>())
+		{
+			if (lbl->styleSheet().contains(QStringLiteral("#450a0a")) && !lbl->text().isEmpty())
+			{
+				sawCrimsonBadge = true;
+				break;
+			}
+		}
+		QVERIFY2(sawCrimsonBadge, "Expected MultiSamplerView header status badge to display crimson error toast on failed SFZ drop");
+
+		view.reset();
+		song->clearProject();
 	}
 
 	void smokeTestRealSfzFile()

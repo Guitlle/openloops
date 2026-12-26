@@ -431,8 +431,14 @@ void WaveForgeSampleEditorWidget::dropEvent(QDropEvent* event)
 	}
 	if (m_inst && accepted)
 	{
-		m_inst->loadGranularFile(m_targetOsc, path);
-		resetZoom();
+		if (m_inst->loadGranularFile(m_targetOsc, path))
+		{
+			resetZoom();
+		}
+		else
+		{
+			emit fileLoadFailed(tr("Failed to load %1").arg(QFileInfo(path).fileName()));
+		}
 		event->acceptProposedAction();
 		return;
 	}

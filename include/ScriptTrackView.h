@@ -57,6 +57,8 @@ protected:
 	void constructContextMenu(QMenu* cm) override;
 
 private:
+	void refreshToolTip();
+
 	QPointer<ScriptClip> m_scriptClip;
 	bool m_hoverRunBtn = false;
 };

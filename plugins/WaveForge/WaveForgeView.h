@@ -49,10 +49,12 @@ class WaveForgeWaterfallWidget : public QWidget
 public:
 	WaveForgeWaterfallWidget(WaveForgeInstrument* inst, int oscSlot, const QColor& accent, QWidget* parent = nullptr);
 
+	void setInstrument(WaveForgeInstrument* inst);
 	void refreshTooltip();
 
 signals:
 	void requestOpenSampleEditor(int oscSlot);
+	void fileLoadFailed(const QString& message);
 
 protected:
 	void paintEvent(QPaintEvent* event) override;
@@ -85,6 +87,8 @@ class WaveForgeMorphPadWidget : public QWidget
 public:
 	explicit WaveForgeMorphPadWidget(WaveForgeInstrument* inst, QWidget* parent = nullptr);
 
+	void setInstrument(WaveForgeInstrument* inst);
+
 protected:
 	void paintEvent(QPaintEvent* event) override;
 	void mousePressEvent(QMouseEvent* event) override;
@@ -104,6 +108,7 @@ class WaveForgeWaveSeqWidget : public QWidget
 public:
 	explicit WaveForgeWaveSeqWidget(WaveForgeInstrument* inst, QWidget* parent = nullptr);
 
+	void setInstrument(WaveForgeInstrument* inst);
 	void refreshTooltip();
 
 protected:
@@ -148,6 +153,7 @@ class WaveForgeHarmonicEditorWidget : public QWidget
 public:
 	explicit WaveForgeHarmonicEditorWidget(WaveForgeInstrument* inst, QWidget* parent = nullptr);
 
+	void setInstrument(WaveForgeInstrument* inst);
 	void setTargetOsc(int oscSlot);
 	int targetOsc() const { return m_targetOsc; }
 	void applyPreset(int presetIdx);
@@ -191,6 +197,7 @@ public:
 signals:
 	void zoomChanged(double zoom);
 	void requestBrowseSample(int oscSlot);
+	void fileLoadFailed(const QString& message);
 
 protected:
 	void paintEvent(QPaintEvent* event) override;
@@ -238,6 +245,7 @@ public:
 
 	QSize sizeHint() const override { return QSize(840, 478); }
 	QSize minimumSizeHint() const override { return QSize(840, 478); }
+	void showStatusToast(const QString& message, bool isError = true);
 
 public slots:
 	void openSampleEditorTab(int oscSlot);
@@ -261,6 +269,7 @@ private:
 
 	// Header widgets
 	QLabel* m_statusPill = nullptr;
+	int m_toastHoldTicks = 0;
 	int m_lastPillStyle = -1;
 	int m_lastVoices = -1;
 	int m_lastPeakTenths = -9999;

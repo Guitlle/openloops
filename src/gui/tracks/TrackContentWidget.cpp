@@ -666,20 +666,6 @@ void TrackContentWidget::paintEvent( QPaintEvent * pe )
 		p.drawTiledPixmap(rect(), m_background, QPoint(
 				tcv->currentPosition().getTicks() * ppb / TimePos::ticksPerBar(), 0));
 
-		if (auto* st = dynamic_cast<SampleTrack*>(getTrack());
-			st && st->takeLanesExpanded() && st->numTakeLanes() > 0)
-		{
-			constexpr int kLaneHeight = 32;
-			const int takeCount = st->numTakeLanes();
-			p.fillRect(0, kLaneHeight, width(), height() - kLaneHeight, QColor(0, 0, 0, 36));
-			p.setPen(QColor(255, 255, 255, 34));
-			for (int lane = 1; lane <= takeCount; ++lane)
-			{
-				const int y = lane * kLaneHeight;
-				p.drawLine(0, y, width(), y);
-			}
-		}
-
 		// FolderTrack timeline overview: show combined child clip regions (especially helpful when collapsed)
 		if (auto* ft = dynamic_cast<FolderTrack*>(getTrack()))
 		{

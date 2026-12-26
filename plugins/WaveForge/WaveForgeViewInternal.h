@@ -78,6 +78,10 @@ inline Knob* makeKnob(QWidget* parent, QHBoxLayout* row, FloatModel& model, cons
 {
 	auto* k = new Knob(KnobType::Bright26, label, parent);
 	k->setModel(&model);
+	if (!model.paramKey().isEmpty())
+	{
+		k->setProperty("_ol_param_key", model.paramKey());
+	}
 	k->setHintText(label + QStringLiteral(":"), unit);
 	row->addWidget(k);
 	return k;

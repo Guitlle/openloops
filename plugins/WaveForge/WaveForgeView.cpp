@@ -347,6 +347,9 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 
 		waterfall = new WaveForgeWaterfallWidget(inst, slot, accent, card);
 		connect(waterfall, &WaveForgeWaterfallWidget::requestOpenSampleEditor, this, &WaveForgeView::openSampleEditorTab);
+		connect(waterfall, &WaveForgeWaterfallWidget::fileLoadFailed, this, [this](const QString& msg) {
+			showStatusToast(msg, true);
+		});
 		lay->addWidget(waterfall);
 
 		auto* knobRow = new QHBoxLayout();
@@ -1194,6 +1197,9 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 			}
 		});
 		connect(m_sampleEditor, &WaveForgeSampleEditorWidget::requestBrowseSample, this, &WaveForgeView::openGranularFileDialog);
+		connect(m_sampleEditor, &WaveForgeSampleEditorWidget::fileLoadFailed, this, [this](const QString& msg) {
+			showStatusToast(msg, true);
+		});
 		body->addWidget(m_sampleEditor, 1);
 
 		auto* rightCols = new QHBoxLayout();
@@ -1280,6 +1286,10 @@ WaveForgeView::WaveForgeView(WaveForgeInstrument* inst, QWidget* parent)
 		knobRow->addStretch(1);
 		auto* mk = new Knob(KnobType::Bright26, QString(), perfCard);
 		mk->setModel(&inst->macroModel(k));
+		if (!inst->macroModel(k).paramKey().isEmpty())
+		{
+			mk->setProperty("_ol_param_key", inst->macroModel(k).paramKey());
+		}
 		mk->setHintText(inst->macroName(k) + QStringLiteral(":"), QString());
 		knobRow->addWidget(mk);
 		knobRow->addStretch(1);
@@ -1450,10 +1460,46 @@ WaveForgeView::~WaveForgeView()
 
 void WaveForgeView::modelChanged()
 {
-	m_inst = castModel<WaveForgeInstrument>();
+	auto* nextInst = castModel<WaveForgeInstrument>();
+	if (m_inst && m_inst != nextInst)
+	{
+		disconnect(m_inst, nullptr, this, nullptr);
+	}
+	m_inst = nextInst;
+
+	if (m_waterfallA) { m_waterfallA->setInstrument(m_inst); }
+	if (m_waterfallB) { m_waterfallB->setInstrument(m_inst); }
+	if (m_morphPad) { m_morphPad->setInstrument(m_inst); }
+	if (m_seqWidget) { m_seqWidget->setInstrument(m_inst); }
+	if (m_harmonicEditor) { m_harmonicEditor->setInstrument(m_inst); }
 	if (m_sampleEditor) { m_sampleEditor->setInstrument(m_inst); }
+
 	if (m_inst)
 	{
+		QHash<QString, FloatModel*> modelsByKey;
+		const auto childModels = m_inst->findChildren<FloatModel*>();
+		modelsByKey.reserve(childModels.size());
+		for (FloatModel* fm : childModels)
+		{
+			if (fm && !fm->paramKey().isEmpty())
+			{
+				modelsByKey.insert(fm->paramKey(), fm);
+			}
+		}
+		const auto knobs = findChildren<Knob*>();
+		for (Knob* k : knobs)
+		{
+			if (!k) { continue; }
+			const QString key = k->property("_ol_param_key").toString();
+			if (!key.isEmpty())
+			{
+				if (FloatModel* target = modelsByKey.value(key, nullptr))
+				{
+					k->setModel(target);
+				}
+			}
+		}
+
 		connect(m_inst, &WaveForgeInstrument::wavetableChanged, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
 		connect(m_inst, &WaveForgeInstrument::patchMutated, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
 		connect(m_inst, &WaveForgeInstrument::macroNamesChanged, this, &WaveForgeView::syncFromModels, Qt::UniqueConnection);
@@ -1462,6 +1508,21 @@ void WaveForgeView::modelChanged()
 	}
 	selectSampleEditorOsc(m_sampleEditor ? m_sampleEditor->targetOsc() : 0);
 	syncFromModels();
+}
+
+void WaveForgeView::showStatusToast(const QString& message, bool isError)
+{
+	if (!m_statusPill || message.trimmed().isEmpty()) { return; }
+	m_toastHoldTicks = 75; // ~2.5s at 30 Hz
+	m_lastPillStyle = isError ? 99 : 98;
+	m_statusPill->setStyleSheet(isError
+		? QStringLiteral(
+			"background: #450a0a; color: #fecaca; border: 1px solid #ef4444; border-radius: 9px; "
+			"padding: 1px 8px; font-size: 10px; font-family: monospace; font-weight: bold;")
+		: QStringLiteral(
+			"background: #0c4a6e; color: #bae6fd; border: 1px solid #38bdf8; border-radius: 9px; "
+			"padding: 1px 8px; font-size: 10px; font-family: monospace;"));
+	m_statusPill->setText(message.trimmed());
 }
 
 void WaveForgeView::selectSampleEditorOsc(int oscSlot)
@@ -1528,7 +1589,10 @@ void WaveForgeView::openWavFileDialog(int oscSlot)
 		tr("Audio Files (*.wav *.flac *.ogg);;All Files (*)"));
 	if (!file.isEmpty())
 	{
-		m_inst->loadWavetableFile(oscSlot, file);
+		if (!m_inst->loadWavetableFile(oscSlot, file))
+		{
+			showStatusToast(tr("Failed to forge wavetable: %1").arg(QFileInfo(file).fileName()), true);
+		}
 		syncFromModels();
 	}
 }
@@ -1543,10 +1607,16 @@ void WaveForgeView::openGranularFileDialog(int oscSlot)
 		tr("Audio Files (*.wav *.flac *.ogg *.mp3);;All Files (*)"));
 	if (!file.isEmpty())
 	{
-		m_inst->loadGranularFile(oscSlot, file);
-		if (m_sampleEditor && m_sampleEditor->targetOsc() == oscSlot)
+		if (m_inst->loadGranularFile(oscSlot, file))
 		{
-			m_sampleEditor->resetZoom();
+			if (m_sampleEditor && m_sampleEditor->targetOsc() == oscSlot)
+			{
+				m_sampleEditor->resetZoom();
+			}
+		}
+		else
+		{
+			showStatusToast(tr("Failed to load sample: %1").arg(QFileInfo(file).fileName()), true);
 		}
 		syncFromModels();
 	}
@@ -1562,7 +1632,10 @@ void WaveForgeView::openTransientFileDialog()
 		tr("Audio Files (*.wav *.flac *.ogg);;All Files (*)"));
 	if (!file.isEmpty())
 	{
-		m_inst->loadTransientFile(file);
+		if (!m_inst->loadTransientFile(file))
+		{
+			showStatusToast(tr("Failed to load transient: %1").arg(QFileInfo(file).fileName()), true);
+		}
 		syncFromModels();
 	}
 }
@@ -1577,7 +1650,10 @@ void WaveForgeView::openScalaFileDialog()
 		tr("Scala Tuning Files (*.scl);;All Files (*)"));
 	if (!file.isEmpty())
 	{
-		m_inst->loadScalaFile(file);
+		if (!m_inst->loadScalaFile(file))
+		{
+			showStatusToast(tr("Invalid Scala (.scl) file: %1").arg(QFileInfo(file).fileName()), true);
+		}
 		syncFromModels();
 	}
 }
@@ -1622,7 +1698,10 @@ void WaveForgeView::openBundledShapesMenu(int oscSlot, QWidget* anchor)
 			connect(act, &QAction::triggered, this, [this, oscSlot, p]() {
 				if (m_inst)
 				{
-					m_inst->loadWavetableFile(oscSlot, p);
+					if (!m_inst->loadWavetableFile(oscSlot, p))
+					{
+						showStatusToast(tr("Failed to load shape: %1").arg(QFileInfo(p).fileName()), true);
+					}
 					syncFromModels();
 				}
 			});
@@ -1694,9 +1773,10 @@ void WaveForgeView::openGranularSampleMenu(int oscSlot, QWidget* anchor)
 				QAction* act = sub->addAction(fi.completeBaseName());
 				connect(act, &QAction::triggered, this, [this, oscSlot, portable, absPath]() {
 					if (!m_inst) { return; }
-					if (!m_inst->loadGranularFile(oscSlot, portable))
+					if (!m_inst->loadGranularFile(oscSlot, portable)
+						&& !m_inst->loadGranularFile(oscSlot, absPath))
 					{
-						m_inst->loadGranularFile(oscSlot, absPath);
+						showStatusToast(tr("Failed to load sample: %1").arg(QFileInfo(absPath).fileName()), true);
 					}
 					if (m_sampleEditor && m_sampleEditor->targetOsc() == oscSlot) { m_sampleEditor->resetZoom(); }
 					syncFromModels();
@@ -2060,6 +2140,17 @@ void WaveForgeView::updateTelemetry()
 
 	if (m_statusPill)
 	{
+		if (m_toastHoldTicks > 0)
+		{
+			--m_toastHoldTicks;
+			if (m_toastHoldTicks > 0)
+			{
+				return;
+			}
+			m_lastPillStyle = -1;
+			m_lastVoices = -1;
+			m_lastPeakTenths = -9999;
+		}
 		if (styleId != m_lastPillStyle)
 		{
 			m_lastPillStyle = styleId;

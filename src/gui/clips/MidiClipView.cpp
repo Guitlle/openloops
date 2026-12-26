@@ -62,6 +62,7 @@
 #include "PatternEditor.h"
 #include "PatternStore.h"
 #include "PianoRoll.h"
+#include "ProjectJournal.h"
 #include "RenameDialog.h"
 #include "SongEditor.h"
 #include "TrackContainerView.h"
@@ -448,23 +449,34 @@ bool MidiClipView::eventFilter(QObject* watched, QEvent* event)
 			{
 				if (mods & Qt::ShiftModifier)
 				{
-					// Hush / unmute all instrument tracks in PatternStore
+					// Hush / unmute all instrument tracks in PatternStore as a single atomic undo step
 					if (auto* ps = Engine::patternStore())
 					{
+						bool anyInstrument = false;
 						bool anyUnmuted = false;
-						for (auto* trk : ps->tracks())
-						{
-							if (trk && trk->type() == Track::Type::Instrument && !trk->isMuted())
-							{
-								anyUnmuted = true;
-								break;
-							}
-						}
 						for (auto* trk : ps->tracks())
 						{
 							if (trk && trk->type() == Track::Type::Instrument)
 							{
-								trk->getMutedModel()->setValue(anyUnmuted);
+								anyInstrument = true;
+								if (!trk->isMuted())
+								{
+									anyUnmuted = true;
+									break;
+								}
+							}
+						}
+						if (anyInstrument)
+						{
+							ProjectJournal::ScopedMacro macro(
+								Engine::projectJournal(),
+								anyUnmuted ? tr("Hush All Tracks") : tr("Unmute All Tracks"));
+							for (auto* trk : ps->tracks())
+							{
+								if (trk && trk->type() == Track::Type::Instrument)
+								{
+									trk->getMutedModel()->setValue(anyUnmuted);
+								}
 							}
 						}
 					}

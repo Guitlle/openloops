@@ -59,6 +59,11 @@ class DrumKitStageWidget : public QWidget
 public:
 	explicit DrumKitStageWidget(MultiSamplerInstrument* inst, QWidget* parent = nullptr);
 
+	void setInstrument(MultiSamplerInstrument* inst);
+
+signals:
+	void fileLoadFailed(const QString& message);
+
 protected:
 	void paintEvent(QPaintEvent* event) override;
 	void mousePressEvent(QMouseEvent* event) override;
@@ -82,6 +87,7 @@ public:
 	explicit ZoneMapWidget(MultiSamplerInstrument* inst, QWidget* parent = nullptr);
 	~ZoneMapWidget() override;
 
+	void setInstrument(MultiSamplerInstrument* inst);
 	int selectedRegionIndex() const { return m_selectedRegion; }
 	void setSelectedRegionIndex(int idx);
 
@@ -92,6 +98,7 @@ signals:
 	void duplicateRegionRequested(int regionIndex);
 	void deleteRegionRequested(int regionIndex);
 	void autoSpreadRequested();
+	void fileLoadFailed(const QString& message);
 
 protected:
 	void paintEvent(QPaintEvent* event) override;
@@ -143,6 +150,7 @@ class ZoneWaveformWidget : public QWidget
 public:
 	explicit ZoneWaveformWidget(MultiSamplerInstrument* inst, QWidget* parent = nullptr);
 
+	void setInstrument(MultiSamplerInstrument* inst);
 	void setRegionIndex(int regionIndex);
 
 protected:
@@ -179,6 +187,7 @@ public:
 
 	void setActiveTab(int tabIndex);
 	int activeTab() const;
+	void showStatusToast(const QString& msg, bool isError = false);
 
 protected:
 	void modelChanged() override;
@@ -196,7 +205,6 @@ private:
 	void promptAddSamples(int dropKey = -1, int dropVel = -1);
 	void promptReplaceSample(int regionIdx);
 	void applyZoneInspectorEdits();
-	void showStatusToast(const QString& msg);
 
 	QPointer<MultiSamplerInstrument> m_inst;
 
@@ -262,6 +270,7 @@ private:
 	bool m_updatingUi = false;
 	int m_chokeLedHoldTicks = 0;
 	int m_toastHoldTicks = 0;
+	bool m_toastIsError = false;
 	int m_lastZones = -1;
 	int m_lastVoices = -1;
 	int m_lastCc4 = -1;

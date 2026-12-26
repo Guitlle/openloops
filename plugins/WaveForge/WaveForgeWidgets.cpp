@@ -35,6 +35,15 @@ WaveForgeWaterfallWidget::WaveForgeWaterfallWidget(
 	refreshTooltip();
 }
 
+void WaveForgeWaterfallWidget::setInstrument(WaveForgeInstrument* inst)
+{
+	m_inst = inst;
+	m_dragKind = DragKind::None;
+	m_dragHover = false;
+	refreshTooltip();
+	update();
+}
+
 void WaveForgeWaterfallWidget::refreshTooltip()
 {
 	const auto eng = engineMode();
@@ -232,8 +241,13 @@ void WaveForgeWaterfallWidget::dropEvent(QDropEvent* event)
 	}
 	if (m_inst && accepted)
 	{
-		if (isSampleEngine()) { m_inst->loadGranularFile(m_oscSlot, path); }
-		else { m_inst->loadWavetableFile(m_oscSlot, path); }
+		const bool ok = isSampleEngine()
+			? m_inst->loadGranularFile(m_oscSlot, path)
+			: m_inst->loadWavetableFile(m_oscSlot, path);
+		if (!ok)
+		{
+			emit fileLoadFailed(tr("Failed to load %1").arg(QFileInfo(path).fileName()));
+		}
 		event->acceptProposedAction();
 		update();
 		return;
@@ -614,6 +628,13 @@ WaveForgeMorphPadWidget::WaveForgeMorphPadWidget(WaveForgeInstrument* inst, QWid
 	setToolTip(tr("Drag 2D Morph Pad (use MORPH X / MORPH Y knobs below for MOD LFO mapping & automation)"));
 }
 
+void WaveForgeMorphPadWidget::setInstrument(WaveForgeInstrument* inst)
+{
+	m_inst = inst;
+	m_dragging = false;
+	update();
+}
+
 void WaveForgeMorphPadWidget::setFromPoint(const QPointF& pt)
 {
 	if (!m_inst) { return; }
@@ -749,6 +770,16 @@ WaveForgeWaveSeqWidget::WaveForgeWaveSeqWidget(WaveForgeInstrument* inst, QWidge
 	setFixedHeight(96);
 	setMouseTracking(true);
 	refreshTooltip();
+}
+
+void WaveForgeWaveSeqWidget::setInstrument(WaveForgeInstrument* inst)
+{
+	m_inst = inst;
+	m_dragging = false;
+	m_curveDrag = CurveDragMode::None;
+	m_dragIndex = -1;
+	refreshTooltip();
+	update();
 }
 
 void WaveForgeWaveSeqWidget::refreshTooltip()
@@ -1445,6 +1476,16 @@ WaveForgeHarmonicEditorWidget::WaveForgeHarmonicEditorWidget(WaveForgeInstrument
 	m_applyTimer.setSingleShot(true);
 	m_applyTimer.setInterval(35);
 	connect(&m_applyTimer, &QTimer::timeout, this, &WaveForgeHarmonicEditorWidget::flushPendingHarmonics);
+	syncFromInstrument();
+}
+
+void WaveForgeHarmonicEditorWidget::setInstrument(WaveForgeInstrument* inst)
+{
+	m_applyTimer.stop();
+	m_dirty = false;
+	m_dragging = false;
+	m_erasing = false;
+	m_inst = inst;
 	syncFromInstrument();
 }
 

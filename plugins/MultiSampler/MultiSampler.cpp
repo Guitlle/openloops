@@ -402,16 +402,8 @@ int MultiSamplerInstrument::addSampleFilesToPatch(const QStringList& filePaths, 
 			r.loopMode = SfzLoopMode::NoLoop;
 		}
 
-		if (filePaths.size() == 1 && dropVel >= 1 && dropVel <= 127)
-		{
-			r.lovel = 1;
-			r.hivel = 127;
-		}
-		else
-		{
-			r.lovel = 1;
-			r.hivel = 127;
-		}
+		r.lovel = 1;
+		r.hivel = 127;
 		r.drumPiece = static_cast<uint8_t>(classifyDrumPiece(rootKey));
 		nextPatch->regions.push_back(r);
 		++addedCount;

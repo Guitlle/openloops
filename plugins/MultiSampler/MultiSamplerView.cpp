@@ -180,6 +180,14 @@ DrumKitStageWidget::DrumKitStageWidget(MultiSamplerInstrument* inst, QWidget* pa
 	setToolTip(tr("Left-click piece to select & audition · Right-click to MIDI Learn from your drum pad · Drop .sfz or samples"));
 }
 
+void DrumKitStageWidget::setInstrument(MultiSamplerInstrument* inst)
+{
+	m_inst = inst;
+	m_hoverPiece = -1;
+	m_dragHover = false;
+	update();
+}
+
 int DrumKitStageWidget::hitTestPiece(const QPointF& pos) const
 {
 	const auto& layout = stagePieceLayout();
@@ -294,13 +302,21 @@ void DrumKitStageWidget::dropEvent(QDropEvent* event)
 	if (!m_inst) { return; }
 	const QStringList files = extractDroppedPaths(event->mimeData());
 	if (files.isEmpty()) { return; }
+	QString err;
+	bool ok = false;
 	if (files.size() == 1 && QFileInfo(files.first()).suffix().compare(QStringLiteral("sfz"), Qt::CaseInsensitive) == 0)
 	{
-		m_inst->loadSfzFile(files.first());
+		ok = m_inst->loadSfzFile(files.first(), &err);
 	}
 	else
 	{
-		m_inst->loadSampleFiles(files);
+		ok = m_inst->loadSampleFiles(files, &err);
+	}
+	if (!ok)
+	{
+		emit fileLoadFailed(err.isEmpty()
+			? tr("Failed to load %1").arg(QFileInfo(files.first()).fileName())
+			: err);
 	}
 	event->acceptProposedAction();
 }
@@ -435,6 +451,17 @@ ZoneMapWidget::ZoneMapWidget(MultiSamplerInstrument* inst, QWidget* parent)
 ZoneMapWidget::~ZoneMapWidget()
 {
 	releaseActiveAudition();
+}
+
+void ZoneMapWidget::setInstrument(MultiSamplerInstrument* inst)
+{
+	if (m_inst == inst) { return; }
+	releaseActiveAudition();
+	m_inst = inst;
+	m_dragMode = DragMode::None;
+	m_dragHover = false;
+	m_selectedRegion = 0;
+	update();
 }
 
 void ZoneMapWidget::releaseActiveAudition()
@@ -784,7 +811,13 @@ void ZoneMapWidget::dropEvent(QDropEvent* event)
 	if (files.isEmpty()) { return; }
 	if (files.size() == 1 && QFileInfo(files.first()).suffix().compare(QStringLiteral("sfz"), Qt::CaseInsensitive) == 0)
 	{
-		m_inst->loadSfzFile(files.first());
+		QString err;
+		if (!m_inst->loadSfzFile(files.first(), &err))
+		{
+			emit fileLoadFailed(err.isEmpty()
+				? tr("Failed to load %1").arg(QFileInfo(files.first()).fileName())
+				: err);
+		}
 	}
 	else
 	{
@@ -792,7 +825,14 @@ void ZoneMapWidget::dropEvent(QDropEvent* event)
 		const int dropKey = keyAtX(event->position().x(), grid);
 		const int dropVel = velAtY(event->position().y(), grid);
 		const int addedIdx = m_inst->addSampleFilesToPatch(files, dropKey, dropVel);
-		if (addedIdx >= 0) { setSelectedRegionIndex(addedIdx); }
+		if (addedIdx >= 0)
+		{
+			setSelectedRegionIndex(addedIdx);
+		}
+		else
+		{
+			emit fileLoadFailed(tr("Failed to load %1").arg(QFileInfo(files.first()).fileName()));
+		}
 	}
 	event->acceptProposedAction();
 }
@@ -939,6 +979,14 @@ ZoneWaveformWidget::ZoneWaveformWidget(MultiSamplerInstrument* inst, QWidget* pa
 	setMouseTracking(true);
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 	setToolTip(tr("Drag green L / R handles to adjust sample loop points"));
+}
+
+void ZoneWaveformWidget::setInstrument(MultiSamplerInstrument* inst)
+{
+	m_inst = inst;
+	m_dragHandle = LoopHandle::None;
+	m_hoverHandle = LoopHandle::None;
+	update();
 }
 
 void ZoneWaveformWidget::setRegionIndex(int regionIndex)
@@ -1209,7 +1257,12 @@ MultiSamplerView::MultiSamplerView(MultiSamplerInstrument* inst, QWidget* parent
 		}
 		else
 		{
-			m_inst->loadSfzFile(path);
+			QString err;
+			if (!m_inst->loadSfzFile(path, &err))
+			{
+				showStatusToast(err.isEmpty() ? tr("Failed to load %1").arg(QFileInfo(path).fileName()) : err, true);
+				rebuildLibraryCombo();
+			}
 		}
 	});
 	hdrRow->addWidget(m_libraryCombo);
@@ -1225,7 +1278,15 @@ MultiSamplerView::MultiSamplerView(MultiSamplerInstrument* inst, QWidget* parent
 			tr("SFZ Files (*.sfz);;Audio Files (*.wav *.flac *.ogg *.aiff);;All Files (*)"));
 		if (!path.isEmpty())
 		{
-			m_inst->loadFile(path);
+			QString err;
+			const QFileInfo fi(path);
+			const bool ok = (fi.suffix().compare(QStringLiteral("sfz"), Qt::CaseInsensitive) == 0)
+				? m_inst->loadSfzFile(path, &err)
+				: m_inst->loadSampleFiles({path}, &err);
+			if (!ok)
+			{
+				showStatusToast(err.isEmpty() ? tr("Failed to load %1").arg(fi.fileName()) : err, true);
+			}
 			rebuildLibraryCombo();
 		}
 	});
@@ -1787,6 +1848,12 @@ MultiSamplerView::MultiSamplerView(MultiSamplerInstrument* inst, QWidget* parent
 	connect(m_zoneMap, &ZoneMapWidget::autoSpreadRequested, this, [this]() {
 		if (m_inst && m_inst->autoSpreadRegionKeys()) { showStatusToast(tr("Spread zones across keyboard")); }
 	});
+	connect(m_zoneMap, &ZoneMapWidget::fileLoadFailed, this, [this](const QString& msg) {
+		showStatusToast(msg, true);
+	});
+	connect(m_drumStage, &DrumKitStageWidget::fileLoadFailed, this, [this](const QString& msg) {
+		showStatusToast(msg, true);
+	});
 
 	connect(inst, &MultiSamplerInstrument::patchChanged, this, &MultiSamplerView::onPatchChanged);
 	connect(inst, &MultiSamplerInstrument::patchEdited, this, &MultiSamplerView::onPatchEdited);
@@ -1794,6 +1861,7 @@ MultiSamplerView::MultiSamplerView(MultiSamplerInstrument* inst, QWidget* parent
 	connect(&inst->selectedPieceModel(), &Model::dataChanged, this, &MultiSamplerView::syncPieceInspector);
 	connect(&inst->velCurveModel(), &Model::dataChanged, this, &MultiSamplerView::syncFromModels);
 	connect(&inst->midiMapModel(), &Model::dataChanged, this, &MultiSamplerView::syncFromModels);
+	connect(&inst->pitchBendRangeModel(), &Model::dataChanged, this, &MultiSamplerView::syncFromModels);
 
 	onPatchChanged();
 	syncPieceInspector();
@@ -1820,6 +1888,10 @@ void MultiSamplerView::promptAddSamples(int dropKey, int dropVel)
 		m_zoneMap->setSelectedRegionIndex(addedIdx);
 		showStatusToast(tr("Added %1 sample(s)").arg(files.size()));
 	}
+	else if (addedIdx < 0)
+	{
+		showStatusToast(tr("Failed to load %1").arg(QFileInfo(files.first()).fileName()), true);
+	}
 }
 
 void MultiSamplerView::promptReplaceSample(int regionIdx)
@@ -1834,6 +1906,10 @@ void MultiSamplerView::promptReplaceSample(int regionIdx)
 	if (m_inst->replaceRegionSample(regionIdx, file))
 	{
 		showStatusToast(tr("Swapped sample to %1").arg(QFileInfo(file).fileName()));
+	}
+	else
+	{
+		showStatusToast(tr("Failed to load %1").arg(QFileInfo(file).fileName()), true);
 	}
 }
 
@@ -1873,11 +1949,26 @@ void MultiSamplerView::applyZoneInspectorEdits()
 	m_inst->updateRegion(idx, r);
 }
 
-void MultiSamplerView::showStatusToast(const QString& msg)
+void MultiSamplerView::showStatusToast(const QString& msg, bool isError)
 {
-	if (!m_zoneMetaLabel) { return; }
-	m_zoneMetaLabel->setText(msg);
-	m_toastHoldTicks = 60; // ~2 seconds
+	const QString clean = msg.trimmed();
+	if (clean.isEmpty()) { return; }
+	m_toastHoldTicks = isError ? 75 : 60;
+	m_toastIsError = isError;
+	if (m_zoneMetaLabel)
+	{
+		m_zoneMetaLabel->setStyleSheet(isError
+			? QStringLiteral("color: #fca5a5; font-size: 9px; font-family: monospace; font-weight: bold;")
+			: QStringLiteral("color: #cbd5e1; font-size: 9px; font-family: monospace;"));
+		m_zoneMetaLabel->setText(clean);
+	}
+	if (isError && m_statusBadge)
+	{
+		m_statusBadge->setStyleSheet(QStringLiteral(
+			"background: #450a0a; color: #fecaca; border: 1px solid #ef4444; border-radius: 4px; "
+			"padding: 1px 5px; font-family: monospace; font-size: 9px; font-weight: bold;"));
+		m_statusBadge->setText(clean.size() > 30 ? (clean.left(29) + QStringLiteral("…")) : clean);
+	}
 }
 
 void MultiSamplerView::setActiveTab(int tabIndex)
@@ -1897,12 +1988,40 @@ int MultiSamplerView::activeTab() const
 
 void MultiSamplerView::modelChanged()
 {
-	if (auto* inst = castModel<MultiSamplerInstrument>())
+	auto* nextInst = castModel<MultiSamplerInstrument>();
+	if (m_inst && m_inst != nextInst)
 	{
-		m_inst = inst;
-		connect(inst, &MultiSamplerInstrument::patchChanged, this, &MultiSamplerView::onPatchChanged, Qt::UniqueConnection);
-		connect(inst, &MultiSamplerInstrument::patchEdited, this, &MultiSamplerView::onPatchEdited, Qt::UniqueConnection);
-		connect(inst, &MultiSamplerInstrument::midiMapChanged, this, &MultiSamplerView::syncPieceInspector, Qt::UniqueConnection);
+		disconnect(m_inst, nullptr, this, nullptr);
+		disconnect(&m_inst->selectedPieceModel(), nullptr, this, nullptr);
+		disconnect(&m_inst->velCurveModel(), nullptr, this, nullptr);
+		disconnect(&m_inst->midiMapModel(), nullptr, this, nullptr);
+		disconnect(&m_inst->pitchBendRangeModel(), nullptr, this, nullptr);
+	}
+	m_inst = nextInst;
+
+	if (m_drumStage) { m_drumStage->setInstrument(m_inst); }
+	if (m_zoneMap) { m_zoneMap->setInstrument(m_inst); }
+	if (m_waveform) { m_waveform->setInstrument(m_inst); }
+
+	if (m_inst)
+	{
+		if (m_humanizeKnob) { m_humanizeKnob->setModel(&m_inst->humanizeModel()); }
+		if (m_punchKnob) { m_punchKnob->setModel(&m_inst->punchModel()); }
+		if (m_roomKnob) { m_roomKnob->setModel(&m_inst->roomModel()); }
+		if (m_outputGainKnob) { m_outputGainKnob->setModel(&m_inst->outputGainModel()); }
+		if (m_attackKnob) { m_attackKnob->setModel(&m_inst->attackScaleModel()); }
+		if (m_releaseKnob) { m_releaseKnob->setModel(&m_inst->releaseScaleModel()); }
+		if (m_cutoffKnob) { m_cutoffKnob->setModel(&m_inst->filterCutoffModel()); }
+		if (m_resoKnob) { m_resoKnob->setModel(&m_inst->filterResoModel()); }
+		if (m_widthKnob) { m_widthKnob->setModel(&m_inst->widthModel()); }
+
+		connect(m_inst, &MultiSamplerInstrument::patchChanged, this, &MultiSamplerView::onPatchChanged, Qt::UniqueConnection);
+		connect(m_inst, &MultiSamplerInstrument::patchEdited, this, &MultiSamplerView::onPatchEdited, Qt::UniqueConnection);
+		connect(m_inst, &MultiSamplerInstrument::midiMapChanged, this, &MultiSamplerView::syncPieceInspector, Qt::UniqueConnection);
+		connect(&m_inst->selectedPieceModel(), &Model::dataChanged, this, &MultiSamplerView::syncPieceInspector, Qt::UniqueConnection);
+		connect(&m_inst->velCurveModel(), &Model::dataChanged, this, &MultiSamplerView::syncFromModels, Qt::UniqueConnection);
+		connect(&m_inst->midiMapModel(), &Model::dataChanged, this, &MultiSamplerView::syncFromModels, Qt::UniqueConnection);
+		connect(&m_inst->pitchBendRangeModel(), &Model::dataChanged, this, &MultiSamplerView::syncFromModels, Qt::UniqueConnection);
 	}
 	onPatchChanged();
 }
@@ -1971,7 +2090,7 @@ void MultiSamplerView::onPatchChanged()
 	if (m_drumStage) { m_drumStage->update(); }
 	m_lastZones = m_inst->activeRegionCount();
 	m_lastVoices = m_inst->dsp().activeVoiceCount();
-	if (m_statusBadge)
+	if (m_statusBadge && !(m_toastIsError && m_toastHoldTicks > 0))
 	{
 		m_statusBadge->setText(QStringLiteral("%1z · %2/%3v").arg(m_lastZones).arg(m_lastVoices).arg(MultiSamplerDsp::kMaxVoices));
 	}
@@ -2000,7 +2119,7 @@ void MultiSamplerView::onPatchEdited()
 	if (m_drumStage) { m_drumStage->update(); }
 	m_lastZones = m_inst->activeRegionCount();
 	m_lastVoices = m_inst->dsp().activeVoiceCount();
-	if (m_statusBadge)
+	if (m_statusBadge && !(m_toastIsError && m_toastHoldTicks > 0))
 	{
 		m_statusBadge->setText(QStringLiteral("%1z · %2/%3v").arg(m_lastZones).arg(m_lastVoices).arg(MultiSamplerDsp::kMaxVoices));
 	}
@@ -2066,6 +2185,7 @@ void MultiSamplerView::syncZoneInspector()
 
 		if (m_toastHoldTicks <= 0 && m_zoneMetaLabel)
 		{
+			m_zoneMetaLabel->setStyleSheet(QStringLiteral("color: #cbd5e1; font-size: 9px; font-family: monospace;"));
 			m_zoneMetaLabel->setText(QStringLiteral("#%1  %2%3")
 				.arg(rIdx + 1)
 				.arg(sampName)
@@ -2109,6 +2229,7 @@ void MultiSamplerView::syncZoneInspector()
 	{
 		if (m_toastHoldTicks <= 0 && m_zoneMetaLabel)
 		{
+			m_zoneMetaLabel->setStyleSheet(QStringLiteral("color: #cbd5e1; font-size: 9px; font-family: monospace;"));
 			m_zoneMetaLabel->setText(tr("No zones — click '+ Add' or drop audio files"));
 		}
 		m_loopInfoLabel->setText(tr("No loop"));
@@ -2156,7 +2277,18 @@ void MultiSamplerView::updateTelemetry()
 	if (m_toastHoldTicks > 0)
 	{
 		--m_toastHoldTicks;
-		if (m_toastHoldTicks == 0) { syncZoneInspector(); }
+		if (m_toastHoldTicks == 0)
+		{
+			if (m_toastIsError && m_statusBadge)
+			{
+				m_statusBadge->setStyleSheet(QStringLiteral(
+					"background: #0f141e; color: #94a3b8; border: 1px solid #334155; border-radius: 4px; "
+					"padding: 1px 5px; font-family: monospace; font-size: 9px;"));
+				m_lastZones = -1;
+			}
+			m_toastIsError = false;
+			syncZoneInspector();
+		}
 	}
 
 	DrumPiece learnedPiece = DrumPiece::Kick;
@@ -2173,7 +2305,7 @@ void MultiSamplerView::updateTelemetry()
 
 	const int zones = m_inst->activeRegionCount();
 	const int voices = m_inst->dsp().activeVoiceCount();
-	if (zones != m_lastZones || voices != m_lastVoices)
+	if (!(m_toastIsError && m_toastHoldTicks > 0) && (zones != m_lastZones || voices != m_lastVoices))
 	{
 		m_lastZones = zones;
 		m_lastVoices = voices;

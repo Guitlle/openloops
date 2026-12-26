@@ -48,6 +48,7 @@
 #include "MidiClipView.h"
 #include "PatternClip.h"
 #include "PatternStore.h"
+#include "SampleTrack.h"
 #include "Song.h"
 #include "SongEditor.h"
 #include "StringPairDrag.h"
@@ -104,7 +105,9 @@ ClipView::ClipView( Clip * clip,
 	show();
 
 	const int tcH = tv->getTrackContentWidget()->height();
-	setFixedHeight(tcH > 40 ? 30 : std::max(1, tcH - 1));
+	const auto* st = dynamic_cast<const SampleTrack*>(tv->getTrack());
+	const bool inTakeLanes = (st != nullptr && st->numTakeLanes() > 0);
+	setFixedHeight(inTakeLanes ? 30 : std::max(1, tcH - 1));
 	setAcceptDrops( true );
 	setMouseTracking( true );
 
@@ -795,8 +798,11 @@ void ClipView::mouseMoveEvent( QMouseEvent * me )
 		for( QVector<Clip *>::iterator it = clips.begin();
 							it != clips.end(); ++it )
 		{
-			int index = std::distance( clips.begin(), it );
-			( *it )->movePosition( newPos + m_initialOffsets[index] );
+			const int index = std::distance( clips.begin(), it );
+			if (index >= 0 && index < m_initialOffsets.size())
+			{
+				( *it )->movePosition( newPos + m_initialOffsets[index] );
+			}
 		}
 	}
 	else if( m_action == Action::Resize || m_action == Action::ResizeLeft )
