@@ -1,6 +1,8 @@
 INCLUDE(BuildPlugin)
 BUILD_PLUGIN(waveforge
 	WaveForge.cpp
+	WaveForgeWidgets.cpp
+	WaveForgeSampleEditor.cpp
 	WaveForgeView.cpp
 	MOCFILES
 	WaveForge.h

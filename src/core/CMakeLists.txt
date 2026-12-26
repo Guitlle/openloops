@@ -144,6 +144,11 @@ set(LMMS_SRCS
 	3rdparty/vst3/pluginterfaces/base/funknown.cpp
 
 	core/rpc/OpenLoopsRpcServer.cpp
+	core/rpc/RpcLoopDeckAndScripts.cpp
+	core/rpc/RpcModulators.cpp
+	core/rpc/RpcPatternsAndMidiFx.cpp
+	core/rpc/RpcRecordingAndFx.cpp
+	core/rpc/RpcTracksAndMixer.cpp
 
 	core/lv2/Lv2Basics.cpp
 	core/lv2/Lv2ControlBase.cpp
