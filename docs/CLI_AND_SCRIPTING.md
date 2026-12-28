@@ -216,6 +216,20 @@ openloops-cli script-track clear "Live Arrangement"
 * **`python/examples/acid_jam.py`** — Compact multi-track acid jam starter (`python3 python/examples/acid_jam.py`).
 * **`python/examples/psytrance.py`** — Full 32-bar, 142 BPM Full-On Psytrance arrangement demonstrating Pattern Editor grooves, multi-channel mixing, FX chains, automation clips, and `.olp` project saving (`python3 python/examples/psytrance.py`).
 
+### Bundled Three.js Auto-VJ & Live-Coding Toy (`openloops-cli vj`)
+OpenLoops bundles a zero-dependency, offline-capable Three.js visual companion in `python/vj_toy/` driven by `get_telemetry`:
+
+```bash
+openloops-cli vj                       # Starts local SSE server on http://127.0.0.1:8787 and opens browser
+openloops-cli vj --port 9000 --fps 60  # Custom port / 60 Hz telemetry polling
+openloops-cli vj --demo                # Force built-in Demo Mode (synthesized chords & peaks)
+openloops-cli vj --no-browser          # Headless / OBS browser source mode
+```
+
+* **Zero setup & offline:** Uses pure Python stdlib (`http.server` + Server-Sent Events `/events`) and a bundled Three.js r170 ES module (`python/vj_toy/vendor/three.module.min.js`). Automatically reconnects when OpenLoops starts and falls back to Demo Mode when OpenLoops is closed.
+* **4 Built-In Auto-VJ Presets (`1`–`4` or `A` Auto-Cycle):** `Tonnetz Lattice`, `Neon Tunnel`, `Chord Constellation` (live 3D circle-of-fifths chord polygons), and `Spectral Monoliths`.
+* **Live-Coding Overlay (`Ctrl+E`):** Edit any scene's `init(ctx)` / `update(ctx, state, dt, t)` JavaScript live and hot-swap with **`Ctrl+Enter`** (errors are caught without interrupting playback). Press **`H`** to hide the HUD for clean projector/OBS output or **`F`** for fullscreen.
+
 ---
 
 ## 4. Raw JSON-RPC 2.0 Wire Protocol

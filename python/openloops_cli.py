@@ -648,6 +648,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_tel = sub.add_parser("telemetry", help="Read live beat phase, active MIDI notes, detected chords, and mixer peaks")
     p_tel.add_argument("--active-only", action="store_true", help="Only include tracks with currently sounding notes")
 
+    # vj (bundled Three.js Auto-VJ & Live-Coding Toy)
+    p_vj = sub.add_parser("vj", help="Launch the bundled Three.js Auto-VJ & Live-Coding web toy")
+    p_vj.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    p_vj.add_argument("--port", type=int, default=8787, help="Bind port (default: 8787)")
+    p_vj.add_argument("--fps", type=float, default=30.0, help="Telemetry poll rate in Hz (default: 30)")
+    p_vj.add_argument("--demo", action="store_true", help="Force built-in Demo Mode telemetry")
+    p_vj.add_argument("--no-browser", action="store_true", help="Do not automatically open the browser")
+
     # rpc (raw escape hatch)
     p_rpc = sub.add_parser("rpc", help="Send a raw JSON-RPC method call")
     p_rpc.add_argument("method", help="JSON-RPC method name")
@@ -659,6 +667,20 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.cmd == "vj":
+        vj_dir = os.path.join(_SCRIPT_DIR, "vj_toy")
+        if vj_dir not in sys.path:
+            sys.path.insert(0, vj_dir)
+        from server import run_server  # noqa: E402
+        return run_server(
+            host=args.host,
+            port=args.port,
+            fps=args.fps,
+            socket_path=args.socket,
+            force_demo=args.demo,
+            open_browser=not args.no_browser,
+        )
 
     try:
         with Studio(socket_name=args.socket, timeout=args.timeout) as studio:

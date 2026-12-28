@@ -51,6 +51,7 @@ SOFTWARE.
 * **ReverbSC / Soundpipe FDN Reverb** — Algorithm by Sean Costello, C implementation by Paul Batchelor (`plugins/ReverbSC/`).
 * **CLAP Audio Plugin API** — Copyright (c) 2021-present Alexandre Bique & CLAP contributors (<https://github.com/free-audio/clap>), MIT License.
 * **HIIR Oversampling Library** — Copyright (c) Laurent de Soras, WTFPL.
+* **Three.js** (`python/vj_toy/vendor/three.module.min.js`, r170) — Copyright (c) 2010-2024 three.js authors (<https://threejs.org/>), MIT License.
 
 ---
 

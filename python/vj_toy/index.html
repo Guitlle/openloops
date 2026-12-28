@@ -1,0 +1,1077 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23080a0f'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%2338bdf8' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%2322c55e'/%3E%3C/svg%3E" />
+  <title>OpenLoops VJ Toy — Three.js Auto-VJ &amp; Live-Coding</title>
+  <style>
+    :root {
+      --bg: #080a0f;
+      --panel: rgba(14, 18, 26, 0.82);
+      --panel-solid: #0f131c;
+      --border: rgba(255, 255, 255, 0.11);
+      --text: #e6edf5;
+      --muted: #8b98ab;
+      --accent: #38bdf8;
+      --live: #22c55e;
+      --demo: #f59e0b;
+      --err: #f43f5e;
+      --mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --sans: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      user-select: none;
+    }
+
+    #stage {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* Top Stage HUD */
+    #hud {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      right: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      pointer-events: none;
+      z-index: 20;
+      transition: opacity 0.22s ease, transform 0.22s ease;
+    }
+    body.hud-hidden #hud {
+      opacity: 0;
+      transform: translateY(-10px);
+      pointer-events: none;
+    }
+
+    .hud-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      background: var(--panel);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      pointer-events: auto;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    .brand {
+      font-weight: 700;
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #f8fafc;
+      padding-right: 4px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--demo);
+      box-shadow: 0 0 8px var(--demo);
+    }
+    .pill.live .dot {
+      background: var(--live);
+      box-shadow: 0 0 8px var(--live);
+    }
+
+    .stat {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .stat strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .chord-badge {
+      font-family: var(--mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: #fff;
+      background: rgba(56, 189, 248, 0.18);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      padding: 2px 9px;
+      border-radius: 6px;
+      min-width: 56px;
+      text-align: center;
+    }
+
+    .vu-wrap {
+      width: 56px;
+      height: 8px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    .vu-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 4px;
+      background: linear-gradient(90deg, #22c55e, #38bdf8 65%, #f43f5e);
+      transition: width 0.04s linear;
+    }
+
+    button.btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+    button.btn:hover {
+      background: rgba(255, 255, 255, 0.12);
+    }
+    button.btn.active {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: rgba(56, 189, 248, 0.6);
+      color: #e0f2fe;
+    }
+    button.btn.primary {
+      background: #0ea5e9;
+      border-color: #38bdf8;
+      color: #04131d;
+      font-weight: 700;
+    }
+    button.btn.primary:hover {
+      background: #38bdf8;
+    }
+
+    /* Live-Coding Drawer */
+    #editor-panel {
+      position: fixed;
+      top: 66px;
+      right: 14px;
+      bottom: 14px;
+      width: min(560px, calc(100vw - 28px));
+      display: flex;
+      flex-direction: column;
+      background: var(--panel);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+      z-index: 30;
+      transform: translateX(calc(100% + 28px));
+      opacity: 0;
+      transition: transform 0.22s ease, opacity 0.22s ease;
+      overflow: hidden;
+    }
+    #editor-panel.open {
+      transform: translateX(0);
+      opacity: 1;
+    }
+
+    .editor-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(8, 10, 15, 0.55);
+      gap: 8px;
+    }
+    .editor-title {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: #e2e8f0;
+    }
+    .editor-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    #code-area {
+      flex: 1;
+      width: 100%;
+      border: 0;
+      outline: 0;
+      resize: none;
+      padding: 12px 14px;
+      background: rgba(7, 10, 16, 0.72);
+      color: #e2e8f0;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.5;
+      tab-size: 2;
+      user-select: text;
+    }
+
+    #editor-error {
+      display: none;
+      padding: 8px 12px;
+      background: rgba(244, 63, 94, 0.18);
+      border-top: 1px solid rgba(244, 63, 94, 0.5);
+      color: #fecdd3;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      white-space: pre-wrap;
+      max-height: 96px;
+      overflow-y: auto;
+    }
+    #editor-error.visible {
+      display: block;
+    }
+
+    .editor-foot {
+      padding: 8px 12px;
+      border-top: 1px solid var(--border);
+      background: rgba(8, 10, 15, 0.65);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .editor-foot code {
+      color: #7dd3fc;
+    }
+
+    /* Subtle HUD hint when hidden */
+    #hud-restore-hint {
+      position: fixed;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(14, 18, 26, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.55);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.4s ease;
+      z-index: 15;
+    }
+    body.hud-hidden #hud-restore-hint.flash {
+      opacity: 1;
+    }
+
+    @media (max-width: 960px) {
+      #hud { flex-wrap: wrap; }
+      .stat.hide-sm { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+
+  <header id="hud">
+    <div class="hud-group">
+      <span class="brand">OpenLoops VJ</span>
+      <span id="status-pill" class="pill"><span class="dot"></span><span id="status-text">DEMO</span></span>
+      <span class="stat"><strong id="bpm-val">124</strong> BPM</span>
+      <span class="stat hide-sm">BAR <strong id="bar-val">1.1</strong></span>
+      <span id="chord-badge" class="chord-badge">—</span>
+      <div class="vu-wrap" title="Master Peak"><div id="vu-fill" class="vu-fill"></div></div>
+    </div>
+
+    <div class="hud-group">
+      <button class="btn preset-btn active" data-preset="0" title="Preset 1">1 Lattice</button>
+      <button class="btn preset-btn" data-preset="1" title="Preset 2">2 Tunnel</button>
+      <button class="btn preset-btn" data-preset="2" title="Preset 3">3 Chords</button>
+      <button class="btn preset-btn" data-preset="3" title="Preset 4">4 Monoliths</button>
+      <button id="btn-auto" class="btn" title="Auto-cycle presets every 8 bars (A)">Auto</button>
+      <button id="btn-code" class="btn" title="Toggle Live-Coding Editor (Ctrl+E)">Code</button>
+      <button id="btn-hud" class="btn" title="Hide HUD for stage/projector (H)">HUD</button>
+    </div>
+  </header>
+
+  <aside id="editor-panel" aria-label="Live-Coding Editor">
+    <div class="editor-head">
+      <span class="editor-title">LIVE-CODE SCENE (Three.js)</span>
+      <div class="editor-actions">
+        <button id="btn-reset" class="btn" title="Restore active preset code">Reset</button>
+        <button id="btn-run" class="btn primary" title="Hot-swap scene (Ctrl+Enter)">Run (Ctrl+Enter)</button>
+      </div>
+    </div>
+    <textarea id="code-area" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+    <div id="editor-error"></div>
+    <div class="editor-foot">
+      API: <code>state.beatPulse</code> <code>state.beatPhase</code> <code>state.barPhase</code>
+      <code>state.chord</code> <code>state.chordRoot</code> <code>state.chordHue</code>
+      <code>state.notes</code> <code>state.master</code> <code>state.bus("Drums").peak</code>
+      <code>state.track("Lead").activeNotes</code>
+    </div>
+  </aside>
+
+  <div id="hud-restore-hint">Press H to show HUD</div>
+
+  <script type="module">
+    import * as THREE from "./vendor/three.module.min.js";
+
+    // =========================================================================
+    // Helpers exposed to presets & live-coded scenes
+    // =========================================================================
+    const helpers = {
+      lerp: (a, b, k) => a + (b - a) * k,
+      clamp: (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
+      hsl: (h, s = 0.85, l = 0.55) => new THREE.Color().setHSL(((h % 1) + 1) % 1, s, l),
+      noteToFreq: (midi) => 440 * Math.pow(2, (midi - 69) / 12),
+      pitchClassHue: (pc) => (((pc * 7) % 12) / 12), // Circle-of-fifths color wheel
+    };
+
+    // =========================================================================
+    // 4 Built-in Auto-VJ Presets (editable live in the Code drawer!)
+    // =========================================================================
+    const PRESETS = [
+      {
+        name: "Tonnetz Lattice",
+        code: `// Preset 1: Tonnetz Lattice
+// Morphs hue with detected chord (circle-of-fifths) and spawns harmonic rings per active MIDI note.
+function init(ctx) {
+  const { group, scene } = ctx;
+  scene.fog = new THREE.FogExp2(0x060810, 0.045);
+
+  const knotGeo = new THREE.TorusKnotGeometry(1.55, 0.42, 180, 28, 2, 3);
+  const coreMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 0.45,
+    metalness: 0.65,
+    roughness: 0.22,
+  });
+  const core = new THREE.Mesh(knotGeo, coreMat);
+  group.add(core);
+
+  const wireMat = new THREE.MeshBasicMaterial({
+    color: 0xe0f2fe,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.22,
+  });
+  const wire = new THREE.Mesh(new THREE.IcosahedronGeometry(3.2, 2), wireMat);
+  group.add(wire);
+
+  // 12 pitch-class orbital rings
+  const rings = [];
+  for (let i = 0; i < 12; i++) {
+    const geo = new THREE.TorusGeometry(2.6 + (i % 4) * 0.45, 0.025, 10, 64);
+    const mat = new THREE.MeshBasicMaterial({
+      color: helpers.hsl(helpers.pitchClassHue(i), 0.9, 0.6),
+      transparent: true,
+      opacity: 0.14,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.rotation.set(i * 0.42, i * 0.67, 0);
+    group.add(mesh);
+    rings.push(mesh);
+  }
+
+  // Ambient starfield
+  const starCount = 450;
+  const pos = new Float32Array(starCount * 3);
+  for (let i = 0; i < starCount; i++) {
+    const r = 8 + Math.random() * 18;
+    const th = Math.random() * Math.PI * 2;
+    const ph = Math.acos(2 * Math.random() - 1);
+    pos[i * 3] = r * Math.sin(ph) * Math.cos(th);
+    pos[i * 3 + 1] = r * Math.sin(ph) * Math.sin(th);
+    pos[i * 3 + 2] = r * Math.cos(ph);
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0x94a3b8, size: 0.07 }));
+  group.add(stars);
+
+  const keyLight = new THREE.PointLight(0x38bdf8, 6, 30);
+  keyLight.position.set(5, 4, 6);
+  const rimLight = new THREE.PointLight(0xf43f5e, 4, 30);
+  rimLight.position.set(-5, -3, 4);
+  group.add(keyLight, rimLight, new THREE.AmbientLight(0x1e293b, 1.4));
+
+  return { core, coreMat, wire, wireMat, rings, stars, keyLight, rimLight };
+}
+
+function update(ctx, state, dt, t) {
+  const { core, coreMat, wire, wireMat, rings, stars, keyLight, rimLight } = ctx.state;
+  const hue = state.chordHue;
+  const beat = state.beatPulse;
+  const bass = state.bus("Bass").peak || state.master;
+
+  coreMat.color.setHSL(hue, 0.82, 0.52);
+  coreMat.emissive.setHSL((hue + 0.08) % 1, 0.9, 0.35 + beat * 0.25);
+  coreMat.emissiveIntensity = 0.35 + state.master * 1.1 + beat * 0.6;
+
+  const s = 0.92 + beat * 0.22 + bass * 0.28;
+  core.scale.setScalar(s);
+  core.rotation.x += dt * (0.45 + state.master * 0.9);
+  core.rotation.y += dt * (0.65 + state.noteEnergy * 0.7);
+
+  wire.rotation.y -= dt * 0.25;
+  wire.rotation.z += dt * 0.15;
+  wire.scale.setScalar(1.0 + beat * 0.14);
+  wireMat.opacity = 0.12 + state.master * 0.3;
+
+  const activePcs = new Set(state.notes.map((n) => n % 12));
+  rings.forEach((ring, pc) => {
+    const lit = activePcs.has(pc);
+    const targetOp = lit ? 0.92 : 0.08;
+    const targetScale = lit ? 1.15 + beat * 0.22 : 0.96;
+    ring.material.opacity = helpers.lerp(ring.material.opacity, targetOp, Math.min(1, dt * 12));
+    const curS = helpers.lerp(ring.scale.x, targetScale, Math.min(1, dt * 10));
+    ring.scale.setScalar(curS);
+    ring.rotation.z += dt * (lit ? 1.4 : 0.18);
+  });
+
+  stars.rotation.y = t * 0.05;
+  keyLight.color.setHSL(hue, 0.9, 0.6);
+  rimLight.color.setHSL((hue + 0.45) % 1, 0.9, 0.55);
+
+  const camAngle = state.barPhase * Math.PI * 2 * 0.25 + t * 0.12;
+  ctx.camera.position.set(Math.sin(camAngle) * 7.2, Math.sin(t * 0.35) * 1.4, Math.cos(camAngle) * 7.2);
+  ctx.camera.lookAt(0, 0, 0);
+}`
+      },
+      {
+        name: "Neon Tunnel",
+        code: `// Preset 2: Neon Tunnel
+// Beat-synced geometric tunnel accelerating with master peaks and twisting with chord root.
+function init(ctx) {
+  const { group, scene } = ctx;
+  scene.fog = new THREE.FogExp2(0x05070d, 0.055);
+
+  const ringCount = 28;
+  const rings = [];
+  for (let i = 0; i < ringCount; i++) {
+    const sides = 6;
+    const geo = new THREE.RingGeometry(2.3, 2.44, sides);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.z = -i * 1.45;
+    group.add(mesh);
+    rings.push(mesh);
+  }
+
+  // Particle streaks
+  const pCount = 800;
+  const pPos = new Float32Array(pCount * 3);
+  for (let i = 0; i < pCount; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const rad = 1.6 + Math.random() * 5.5;
+    pPos[i * 3] = Math.cos(ang) * rad;
+    pPos[i * 3 + 1] = Math.sin(ang) * rad;
+    pPos[i * 3 + 2] = -Math.random() * 42;
+  }
+  const pGeo = new THREE.BufferGeometry();
+  pGeo.setAttribute("position", new THREE.BufferAttribute(pPos, 3));
+  const pMat = new THREE.PointsMaterial({ color: 0xe2e8f0, size: 0.09, transparent: true, opacity: 0.75 });
+  const particles = new THREE.Points(pGeo, pMat);
+  group.add(particles);
+
+  return { rings, pGeo, pMat, speedZ: 0 };
+}
+
+function update(ctx, state, dt, t) {
+  const { rings, pGeo, pMat } = ctx.state;
+  const drums = state.bus("Drums").peak || state.beatPulse;
+  const speed = 7.5 + state.master * 14.0 + drums * 8.0;
+  const twist = (state.chordRoot >= 0 ? state.chordRoot - 5.5 : 0) * 0.05;
+  const depth = rings.length * 1.45;
+
+  rings.forEach((ring, i) => {
+    ring.position.z += dt * speed;
+    if (ring.position.z > 2.2) ring.position.z -= depth;
+    const normZ = helpers.clamp(1 + ring.position.z / depth, 0, 1);
+    const hue = (state.chordHue + i * 0.025 + t * 0.03) % 1;
+    ring.material.color.setHSL(hue, 0.9, 0.45 + state.beatPulse * 0.25);
+    ring.material.opacity = 0.15 + normZ * 0.85;
+    ring.rotation.z = t * 0.35 + i * (0.14 + twist);
+    const pulse = 1.0 + state.beatPulse * 0.18 * normZ;
+    ring.scale.setScalar(pulse);
+  });
+
+  const pos = pGeo.attributes.position.array;
+  for (let i = 0; i < pos.length; i += 3) {
+    pos[i + 2] += dt * speed * 1.4;
+    if (pos[i + 2] > 2.5) pos[i + 2] -= 42;
+  }
+  pGeo.attributes.position.needsUpdate = true;
+  pMat.color.setHSL((state.chordHue + 0.5) % 1, 0.8, 0.75);
+
+  ctx.camera.position.set(
+    Math.sin(t * 0.7) * (0.35 + state.master * 0.4),
+    Math.cos(t * 0.5) * (0.35 + state.master * 0.4),
+    3.6
+  );
+  ctx.camera.lookAt(0, 0, -14);
+}`
+      },
+      {
+        name: "Chord Constellation",
+        code: `// Preset 3: Chord Constellation
+// 12 pitch-class nodes on a 3D circle of fifths connected by live laser edges for active chords.
+function init(ctx) {
+  const { group, scene } = ctx;
+  scene.fog = new THREE.FogExp2(0x060810, 0.035);
+
+  const nodes = [];
+  const radius = 3.8;
+  for (let pc = 0; pc < 12; pc++) {
+    // Circle-of-fifths ordering around the ring
+    const fifthIdx = (pc * 7) % 12;
+    const angle = (fifthIdx / 12) * Math.PI * 2 - Math.PI / 2;
+    const mat = new THREE.MeshStandardMaterial({
+      color: helpers.hsl(fifthIdx / 12, 0.85, 0.55),
+      emissive: helpers.hsl(fifthIdx / 12, 0.95, 0.45),
+      emissiveIntensity: 0.2,
+      roughness: 0.25,
+      metalness: 0.5,
+    });
+    const mesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 1), mat);
+    mesh.position.set(Math.cos(angle) * radius, Math.sin(angle) * radius, 0);
+    group.add(mesh);
+    nodes.push(mesh);
+  }
+
+  // Outer harmonic halo
+  const halo = new THREE.Mesh(
+    new THREE.TorusGeometry(radius, 0.02, 8, 96),
+    new THREE.MeshBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.55 })
+  );
+  group.add(halo);
+
+  // Central pulsing chord core
+  const coreMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 0.6,
+    wireframe: true,
+  });
+  const core = new THREE.Mesh(new THREE.DodecahedronGeometry(1.05, 0), coreMat);
+  group.add(core);
+
+  // Dynamic chord polygon line segments (max 66 pairs among 12 pitch classes)
+  const linePos = new Float32Array(66 * 2 * 3);
+  const lineGeo = new THREE.BufferGeometry();
+  lineGeo.setAttribute("position", new THREE.BufferAttribute(linePos, 3));
+  lineGeo.setDrawRange(0, 0);
+  const lineMat = new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.9 });
+  const lines = new THREE.LineSegments(lineGeo, lineMat);
+  group.add(lines);
+
+  const light = new THREE.PointLight(0xffffff, 8, 25);
+  light.position.set(0, 0, 6);
+  group.add(light, new THREE.AmbientLight(0x334155, 1.5));
+
+  return { nodes, core, coreMat, lineGeo, lineMat, halo };
+}
+
+function update(ctx, state, dt, t) {
+  const { nodes, core, coreMat, lineGeo, lineMat, halo } = ctx.state;
+  const activePcs = [...new Set(state.notes.map((n) => n % 12))];
+  const activeSet = new Set(activePcs);
+
+  nodes.forEach((node, pc) => {
+    const lit = activeSet.has(pc);
+    const isRoot = pc === state.chordRoot;
+    const targetScale = isRoot ? 1.85 + state.beatPulse * 0.45 : lit ? 1.4 + state.beatPulse * 0.25 : 0.72;
+    const s = helpers.lerp(node.scale.x, targetScale, Math.min(1, dt * 14));
+    node.scale.setScalar(s);
+    node.position.z = helpers.lerp(node.position.z, lit ? 0.85 : 0, Math.min(1, dt * 10));
+    node.material.emissiveIntensity = helpers.lerp(node.material.emissiveIntensity, lit ? 1.6 : 0.12, Math.min(1, dt * 12));
+    node.rotation.y += dt * (lit ? 2.4 : 0.4);
+    node.rotation.x += dt * 0.35;
+  });
+
+  // Connect all active pitch classes into a live 3D chord polygon
+  const arr = lineGeo.attributes.position.array;
+  let ptr = 0;
+  for (let i = 0; i < activePcs.length; i++) {
+    for (let j = i + 1; j < activePcs.length; j++) {
+      const a = nodes[activePcs[i]].position;
+      const b = nodes[activePcs[j]].position;
+      arr[ptr++] = a.x; arr[ptr++] = a.y; arr[ptr++] = a.z;
+      arr[ptr++] = b.x; arr[ptr++] = b.y; arr[ptr++] = b.z;
+    }
+  }
+  lineGeo.attributes.position.needsUpdate = true;
+  lineGeo.setDrawRange(0, ptr / 3);
+  lineMat.color.setHSL(state.chordHue, 0.95, 0.72);
+
+  coreMat.emissive.setHSL(state.chordHue, 0.9, 0.5);
+  core.scale.setScalar(0.85 + state.master * 0.55 + state.beatPulse * 0.25);
+  core.rotation.x = t * 0.5;
+  core.rotation.y = t * 0.7;
+
+  ctx.group.rotation.y = Math.sin(t * 0.28) * 0.45;
+  ctx.group.rotation.x = Math.cos(t * 0.22) * 0.22;
+  halo.scale.setScalar(1.0 + state.beatPulse * 0.04);
+
+  ctx.camera.position.set(0, 0, 9.2);
+  ctx.camera.lookAt(0, 0, 0);
+}`
+      },
+      {
+        name: "Spectral Monoliths",
+        code: `// Preset 4: Spectral Monoliths
+// 16 brutalist neon towers driven by mixer channels + active MIDI pitch classes over a horizon grid.
+function init(ctx) {
+  const { group, scene } = ctx;
+  scene.fog = new THREE.FogExp2(0x06080f, 0.048);
+
+  const grid = new THREE.GridHelper(44, 44, 0x38bdf8, 0x1e293b);
+  grid.position.y = -2.2;
+  group.add(grid);
+
+  const towers = [];
+  const count = 16;
+  const spacing = 0.92;
+  for (let i = 0; i < count; i++) {
+    const geo = new THREE.BoxGeometry(0.62, 1.0, 0.62);
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      emissive: helpers.hsl(i / count, 0.85, 0.45),
+      emissiveIntensity: 0.35,
+      metalness: 0.8,
+      roughness: 0.2,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set((i - (count - 1) / 2) * spacing, -1.7, Math.sin(i * 0.6) * 1.4);
+    group.add(mesh);
+    towers.push(mesh);
+  }
+
+  const sun = new THREE.Mesh(
+    new THREE.SphereGeometry(2.2, 32, 32),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: true, transparent: true, opacity: 0.3 })
+  );
+  sun.position.set(0, 2.2, -9);
+  group.add(sun);
+
+  const lightA = new THREE.PointLight(0x38bdf8, 10, 35);
+  lightA.position.set(4, 5, 6);
+  const lightB = new THREE.PointLight(0xf43f5e, 8, 35);
+  lightB.position.set(-4, 3, 4);
+  group.add(lightA, lightB, new THREE.AmbientLight(0x1e293b, 1.3));
+
+  return { towers, sun, lightA, lightB };
+}
+
+function update(ctx, state, dt, t) {
+  const { towers, sun, lightA, lightB } = ctx.state;
+  const activePcs = new Set(state.notes.map((n) => n % 12));
+  const peaks = state.raw.mixer_peaks || [];
+
+  towers.forEach((tower, i) => {
+    const bus = peaks[i % Math.max(1, peaks.length)];
+    const busPeak = bus ? Math.max(bus.peak_l || 0, bus.peak_r || 0) : state.master;
+    const noteBoost = activePcs.has(i % 12) ? 2.4 : 0.0;
+    const wave = 0.5 + 0.5 * Math.sin(t * 2.2 + i * 0.55);
+    const targetH = 0.7 + busPeak * 4.5 + noteBoost + wave * state.beatPulse * 1.2;
+
+    const h = helpers.lerp(tower.scale.y, targetH, Math.min(1, dt * 14));
+    tower.scale.y = h;
+    tower.position.y = -2.2 + h * 0.5;
+
+    const hue = (state.chordHue + i * 0.025) % 1;
+    tower.material.emissive.setHSL(hue, 0.9, 0.48);
+    tower.material.emissiveIntensity = 0.25 + busPeak * 1.1 + (noteBoost > 0 ? 0.8 : 0);
+  });
+
+  sun.material.color.setHSL(state.chordHue, 0.9, 0.6);
+  sun.rotation.y = t * 0.18;
+  sun.scale.setScalar(1.0 + state.beatPulse * 0.16);
+
+  lightA.color.setHSL(state.chordHue, 0.9, 0.6);
+  lightB.color.setHSL((state.chordHue + 0.35) % 1, 0.9, 0.55);
+
+  const sweep = Math.sin(t * 0.24) * 4.5;
+  ctx.camera.position.set(sweep, 2.4 + state.beatPulse * 0.25, 10.5);
+  ctx.camera.lookAt(0, 0.4, -1.5);
+}`
+      }
+    ];
+
+    // =========================================================================
+    // Three.js Renderer Setup
+    // =========================================================================
+    const canvas = document.getElementById("stage");
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x060810);
+
+    const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.1, 120);
+    camera.position.set(0, 0, 8);
+
+    let activeGroup = new THREE.Group();
+    scene.add(activeGroup);
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    function disposeGroup(group) {
+      group.traverse((obj) => {
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) {
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
+        }
+      });
+    }
+
+    // =========================================================================
+    // Telemetry State & SSE Bridge
+    // =========================================================================
+    let latestRaw = {
+      connected: false,
+      demo: true,
+      bpm: 124,
+      is_playing: true,
+      tick: 0,
+      bar: 1,
+      beat: 1,
+      beat_phase: 0,
+      bar_phase: 0,
+      global_active_notes: [],
+      global_chord: "",
+      global_chord_root: -1,
+      global_chord_quality: "",
+      tracks: [],
+      mixer_peaks: [],
+    };
+
+    const smooth = {
+      master: 0,
+      noteEnergy: 0,
+      chordHue: 0.56,
+    };
+
+    function buildState(raw, dt) {
+      const peaks = raw.mixer_peaks || [];
+      const masterCh = peaks.find((p) => p.index === 0) || peaks[0] || { peak_l: 0, peak_r: 0 };
+      const masterRaw = Math.max(masterCh.peak_l || 0, masterCh.peak_r || 0);
+      smooth.master = helpers.lerp(smooth.master, masterRaw, Math.min(1, dt * 16));
+
+      const notes = raw.global_active_notes || [];
+      const targetNoteEnergy = Math.min(1, notes.length / 6);
+      smooth.noteEnergy = helpers.lerp(smooth.noteEnergy, targetNoteEnergy, Math.min(1, dt * 12));
+
+      const root = typeof raw.global_chord_root === "number" ? raw.global_chord_root : -1;
+      if (root >= 0) {
+        const qualOffset = (raw.global_chord_quality || "").includes("min") ? 0.05 : 0.0;
+        const targetHue = (helpers.pitchClassHue(root) + qualOffset) % 1;
+        // Shortest-arc hue interpolation
+        let diff = targetHue - smooth.chordHue;
+        if (diff > 0.5) diff -= 1;
+        if (diff < -0.5) diff += 1;
+        smooth.chordHue = (smooth.chordHue + diff * Math.min(1, dt * 6) + 1) % 1;
+      }
+
+      const beatPhase = raw.beat_phase || 0;
+      const beatPulse = raw.is_playing ? Math.exp(-beatPhase * 6.5) : 0;
+
+      return {
+        connected: !!raw.connected,
+        demo: !!raw.demo,
+        bpm: raw.bpm || 120,
+        isPlaying: !!raw.is_playing,
+        tick: raw.tick || 0,
+        bar: raw.bar || 1,
+        beat: raw.beat || 1,
+        beatPhase,
+        barPhase: raw.bar_phase || 0,
+        beatPulse,
+        chord: raw.global_chord || "",
+        chordRoot: root,
+        chordQuality: raw.global_chord_quality || "",
+        chordHue: smooth.chordHue,
+        notes,
+        noteEnergy: smooth.noteEnergy,
+        master: smooth.master,
+        masterRaw,
+        bus(nameOrIdx) {
+          let ch = null;
+          if (typeof nameOrIdx === "number") {
+            ch = peaks.find((p) => p.index === nameOrIdx);
+          } else if (typeof nameOrIdx === "string") {
+            const q = nameOrIdx.toLowerCase();
+            ch = peaks.find((p) => (p.name || "").toLowerCase().includes(q));
+          }
+          if (!ch) return { peak: 0, peakL: 0, peakR: 0, muted: false };
+          const pl = ch.peak_l || 0;
+          const pr = ch.peak_r || 0;
+          return { peak: Math.max(pl, pr), peakL: pl, peakR: pr, muted: !!ch.muted };
+        },
+        track(name) {
+          const q = String(name || "").toLowerCase();
+          const tr = (raw.tracks || []).find((t) => (t.name || "").toLowerCase().includes(q));
+          if (!tr) {
+            return { activeNotes: [], chord: "", chordRoot: -1, chordQuality: "", lastRootKey: -1 };
+          }
+          return {
+            activeNotes: tr.active_notes || [],
+            chord: tr.chord || "",
+            chordRoot: typeof tr.chord_root === "number" ? tr.chord_root : -1,
+            chordQuality: tr.chord_quality || "",
+            lastRootKey: typeof tr.last_root_key === "number" ? tr.last_root_key : -1,
+          };
+        },
+        raw,
+      };
+    }
+
+    const evtSource = new EventSource("/events");
+    evtSource.onmessage = (ev) => {
+      try {
+        latestRaw = JSON.parse(ev.data);
+      } catch (_) {}
+    };
+
+    // =========================================================================
+    // Scene Compiler & Hot-Swap Runner
+    // =========================================================================
+    let currentPresetIdx = 0;
+    let autoCycle = false;
+    let lastAutoCycleBlock = -1;
+    let activeSceneRunner = null;
+    let activeCtx = null;
+
+    const codeArea = document.getElementById("code-area");
+    const errBanner = document.getElementById("editor-error");
+    const editorPanel = document.getElementById("editor-panel");
+
+    function showError(msg) {
+      if (!msg) {
+        errBanner.textContent = "";
+        errBanner.classList.remove("visible");
+      } else {
+        errBanner.textContent = msg;
+        errBanner.classList.add("visible");
+      }
+    }
+
+    function compileAndRun(sourceCode) {
+      try {
+        const factory = new Function(
+          "THREE",
+          "helpers",
+          `"use strict";\n${sourceCode}\nreturn { init: typeof init === "function" ? init : () => ({}), update: typeof update === "function" ? update : () => {} };`
+        );
+        const mod = factory(THREE, helpers);
+
+        const nextGroup = new THREE.Group();
+        const nextCtx = { THREE, scene, camera, group: nextGroup, state: {} };
+        const initState = mod.init(nextCtx);
+        nextCtx.state = initState || {};
+
+        // Swap only after init succeeds so broken code never blanks the stage
+        scene.remove(activeGroup);
+        disposeGroup(activeGroup);
+        activeGroup = nextGroup;
+        scene.add(activeGroup);
+        activeCtx = nextCtx;
+        activeSceneRunner = mod;
+        showError("");
+        return true;
+      } catch (err) {
+        showError(`Scene error: ${err && err.message ? err.message : String(err)}`);
+        return false;
+      }
+    }
+
+    function loadPreset(idx, updateEditor = true) {
+      currentPresetIdx = ((idx % PRESETS.length) + PRESETS.length) % PRESETS.length;
+      const preset = PRESETS[currentPresetIdx];
+      if (updateEditor) {
+        codeArea.value = preset.code;
+      }
+      document.querySelectorAll(".preset-btn").forEach((btn) => {
+        btn.classList.toggle("active", Number(btn.dataset.preset) === currentPresetIdx);
+      });
+      compileAndRun(preset.code);
+    }
+
+    // =========================================================================
+    // UI Controls & Shortcuts
+    // =========================================================================
+    const statusPill = document.getElementById("status-pill");
+    const statusText = document.getElementById("status-text");
+    const bpmVal = document.getElementById("bpm-val");
+    const barVal = document.getElementById("bar-val");
+    const chordBadge = document.getElementById("chord-badge");
+    const vuFill = document.getElementById("vu-fill");
+    const btnAuto = document.getElementById("btn-auto");
+    const btnCode = document.getElementById("btn-code");
+    const btnHud = document.getElementById("btn-hud");
+    const hudHint = document.getElementById("hud-restore-hint");
+
+    document.querySelectorAll(".preset-btn").forEach((btn) => {
+      btn.addEventListener("click", () => loadPreset(Number(btn.dataset.preset)));
+    });
+
+    btnAuto.addEventListener("click", () => {
+      autoCycle = !autoCycle;
+      btnAuto.classList.toggle("active", autoCycle);
+    });
+
+    function toggleEditor() {
+      const open = editorPanel.classList.toggle("open");
+      btnCode.classList.toggle("active", open);
+      if (open) codeArea.focus();
+    }
+    btnCode.addEventListener("click", toggleEditor);
+
+    function toggleHud() {
+      const hidden = document.body.classList.toggle("hud-hidden");
+      if (hidden) {
+        hudHint.classList.add("flash");
+        setTimeout(() => hudHint.classList.remove("flash"), 1800);
+      }
+    }
+    btnHud.addEventListener("click", toggleHud);
+
+    document.getElementById("btn-run").addEventListener("click", () => compileAndRun(codeArea.value));
+    document.getElementById("btn-reset").addEventListener("click", () => loadPreset(currentPresetIdx, true));
+
+    // Tab indentation inside live-code editor
+    codeArea.addEventListener("keydown", (e) => {
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const start = codeArea.selectionStart;
+        const end = codeArea.selectionEnd;
+        codeArea.value = codeArea.value.slice(0, start) + "  " + codeArea.value.slice(end);
+        codeArea.selectionStart = codeArea.selectionEnd = start + 2;
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        compileAndRun(codeArea.value);
+      }
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        toggleEditor();
+        return;
+      }
+      if (document.activeElement === codeArea) {
+        if (e.key === "Escape") {
+          toggleEditor();
+        }
+        return;
+      }
+      if (e.key >= "1" && e.key <= String(PRESETS.length)) {
+        loadPreset(Number(e.key) - 1);
+      } else if (e.key.toLowerCase() === "a") {
+        autoCycle = !autoCycle;
+        btnAuto.classList.toggle("active", autoCycle);
+      } else if (e.key.toLowerCase() === "h") {
+        toggleHud();
+      } else if (e.key.toLowerCase() === "f") {
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+        else document.exitFullscreen?.();
+      }
+    });
+
+    // =========================================================================
+    // Main Animation Loop
+    // =========================================================================
+    loadPreset(0);
+
+    let lastTime = performance.now();
+    let hudTimer = 0;
+
+    function animate(now) {
+      requestAnimationFrame(animate);
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+      const t = now / 1000;
+
+      const state = buildState(latestRaw, dt);
+
+      if (autoCycle && state.isPlaying) {
+        const block = Math.floor((state.bar - 1) / 8);
+        if (lastAutoCycleBlock >= 0 && block !== lastAutoCycleBlock) {
+          loadPreset((currentPresetIdx + 1) % PRESETS.length, !editorPanel.classList.contains("open"));
+        }
+        lastAutoCycleBlock = block;
+      }
+
+      if (activeSceneRunner && activeCtx) {
+        try {
+          activeSceneRunner.update(activeCtx, state, dt, t);
+        } catch (err) {
+          showError(`Runtime error: ${err && err.message ? err.message : String(err)}`);
+        }
+      }
+
+      renderer.render(scene, camera);
+
+      // Update HUD DOM at ~15 Hz to keep rendering silky smooth
+      hudTimer += dt;
+      if (hudTimer >= 0.065) {
+        hudTimer = 0;
+        statusPill.classList.toggle("live", state.connected);
+        statusText.textContent = state.connected ? "LIVE" : "DEMO";
+        bpmVal.textContent = Math.round(state.bpm);
+        barVal.textContent = `${state.bar}.${state.beat}`;
+        chordBadge.textContent = state.chord || "—";
+        vuFill.style.width = `${Math.min(100, Math.round(state.master * 100))}%`;
+      }
+    }
+
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>

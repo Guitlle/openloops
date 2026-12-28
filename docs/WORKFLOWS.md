@@ -406,4 +406,10 @@ Schedule executable Python scripts directly on the Song Editor timeline as first
 * Open the **`SAMPLE`** tab to zoom deeply into long audio files, drag start/end trim handles, audition the slice, boost quiet material with **`+24 dB` slice gain** or **Auto-Normalize**, and drive playback position dynamically via envelopes, LFOs, or the **Wave Sequencer** (toggleable between discrete bars and **Breakpoint Spline MSEG Curve** mode).
 * Map up to **4 Named Macros** in the Mod Matrix for expressive live performance, and load custom **Scala `.scl`** tuning files directly from the tuning bar.
 
+---
 
+## Bundled Three.js Auto-VJ & Live-Coding Toy (`openloops-cli vj`)
+Run **`openloops-cli vj`** to launch an offline, zero-dependency Three.js visual stage that streams OpenLoops' live `get_telemetry` RPC (beat/bar phase, active MIDI notes from Piano Roll / Tonnetz / `</> Live-Code` / MIDI keyboards, detected chords, and per-bus mixer peaks) over Server-Sent Events:
+* **4 Reactive Presets (`1`–`4`):** *Tonnetz Lattice*, *Neon Tunnel*, *Chord Constellation* (real-time 3D chord polygons on a circle of fifths), and *Spectral Monoliths*, plus **`A`** to auto-cycle every 8 bars.
+* **Live-Code Visuals (`Ctrl+E`):** Slide open the translucent Three.js code drawer, tweak `init(ctx)` / `update(ctx, state, dt, t)`, and press **`Ctrl+Enter`** to hot-swap safely without blanking the stage.
+* **Stage / OBS Ready:** Press **`H`** to hide the HUD or **`F`** for fullscreen; automatically falls back to synthesized **Demo Mode** when OpenLoops isn't running so you can prototype visuals anytime.
