@@ -30,6 +30,8 @@ class AutomatableModel;
 class Effect;
 class EffectChain;
 class InstrumentTrack;
+class MidiClient;
+class MidiPort;
 class MixerChannel;
 class SampleClip;
 class SampleTrack;
@@ -154,6 +156,8 @@ private:
 	QJsonObject handleListAudioIo(const QJsonObject& params);
 	QJsonObject handleApplyRoutingPreset(const QJsonObject& params);
 	QJsonObject handleGetTelemetry(const QJsonObject& params);
+	QJsonObject handleListMidiOutputs(const QJsonObject& params);
+	QJsonObject handleSendMidiOut(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef,
 		bool preferPatternStore = false,
@@ -174,6 +178,9 @@ private:
 	QHash<QLocalSocket*, QByteArray> m_buffers;
 	QHash<QLocalSocket*, int> m_clientMacroDepth;
 	QLocalSocket* m_activeClient = nullptr;
+	MidiPort* m_rpcMidiOutPort = nullptr;
+	MidiClient* m_rpcMidiOutClient = nullptr;
+	QString m_rpcMidiOutSubscribedPort;
 };
 
 } // namespace lmms

@@ -191,6 +191,7 @@ with Studio() as s:
 * `s.sample_tracks(track=None)` / `s.add_sample_track(name, *, mixer_channel, color, volume, pan, muted)` / `s.add_sample_clip(track, file_path, *, bar, bars, gain_db, pitch_semitones)` — read and populate `SampleTrack` audio clips with resolved OS file paths (ideal for external AI stem splitters and sample companions)
 * `s.clips(track=None, clip_type="all", scope="song")` / `s.get_notes(track, *, pattern, clip_index, bar)` / `track.notes()` / `s.automation(track=None)` / `s.selection()` — full read introspection of Song/Pattern clips, MIDI notes, automation curves, and currently selected GUI clips
 * `s.audio_io()` / `s.apply_routing_preset(preset)` / `s.send(from_ch, to_ch, amount, *, tap, pre_fader, sidechain, muted, pan, mono)` / `s.set_mixer_channel(ch, *, external_output_pair, export_jack_port)` — programmatic bus I/O, 3-stage send tap points (`pre_fx`/`pre_fader`/`post_fader`), per-send mute/pan/mono, multi-output pairs, and named JACK ports
+* `s.midi_outputs()` / `s.send_midi_out(port=..., events=[...])` / `s.set_pad_led(pad_note, color, port=...)` — send single or batched MIDI Note/CC events to writable hardware MIDI ports (works directly inside **Project Scripts**, **Song Editor Python Trigger Tracks**, or `openloops-cli midi-out` for custom pad LED & transport feedback)
 * `chord(root, quality="min7")` — `maj`, `min`, `dim`, `aug`, `sus2`, `sus4`, `maj7`, `min7`, `dom7`, `min9`, `maj9`
 * `euclid(pulses, steps, rotation=0)` — Bjorklund Euclidean step string (uppercase `X`, `!`, `*` in step strings apply 1.25× velocity accents)
 
@@ -241,7 +242,7 @@ Newline-delimited JSON-RPC 2.0 over a Unix domain stream socket (`AF_UNIX`, `SOC
 ```
 
 ### Supported RPC Methods (`OpenLoopsRpcServer`)
-* **Session, State, Telemetry & Undo:** `ping`, `get_state`, `get_selection`, `get_telemetry`, `set_bpm`, `play`, `stop`, `list_plugins`, `get_pdc`, `save_project`, `undo`, `redo`, `undo_history`, `begin_undo_macro`, `end_undo_macro`
+* **Session, State, Telemetry & Undo:** `ping`, `get_state`, `get_selection`, `get_telemetry`, `list_midi_outputs`, `send_midi_out`, `set_bpm`, `play`, `stop`, `list_plugins`, `get_pdc`, `save_project`, `undo`, `redo`, `undo_history`, `begin_undo_macro`, `end_undo_macro`
 * **Tracks, Clips, Notes, Patterns & Live-Code:** `add_track`, `list_clips`, `get_notes`, `set_pattern`, `set_pattern_code`, `get_pattern_code`, `bake_pattern_code`, `pattern_steps`, `list_patterns`, `ensure_pattern`, `queue_pattern`, `cancel_queued_pattern`, `list_params`, `set_param`, `set_track_mix`, `set_automation`, `list_automation`, `list_groove_styles`, `generate_groove`, `freeze_track`, `unfreeze_track`
 * **Audio / SampleTracks:** `list_sample_tracks`, `add_sample_track`, `add_sample_clip`
 * **Python Trigger Tracks:** `add_script_track`, `list_script_tracks`, `add_script_trigger`, `remove_script_trigger`, `run_script_trigger`

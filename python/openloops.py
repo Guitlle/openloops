@@ -2172,6 +2172,52 @@ class Studio:
         """Read live RT telemetry: musical clock/phase, active MIDI notes & detected chords per track, and mixer channel peaks."""
         return self.call("get_telemetry", {"active_only": bool(active_only)})
 
+    def midi_outputs(self) -> dict:
+        """List available writable MIDI output ports (useful for hardware pad LED feedback scripts)."""
+        return self.call("list_midi_outputs", {})
+
+    def send_midi_out(
+        self,
+        *,
+        port: str | None = None,
+        events: list[dict] | None = None,
+        type: str | None = None,
+        channel: int = 1,
+        note: int | None = None,
+        velocity: int | None = None,
+        color: int | None = None,
+        cc: int | None = None,
+        value: int | None = None,
+        program: int | None = None,
+    ) -> dict:
+        """Send one or a batch of MIDI events to a hardware MIDI output port (e.g. pad LEDs, transport lights)."""
+        payload: dict = {}
+        if port is not None:
+            payload["port"] = port
+        if events is not None:
+            payload["events"] = list(events)
+        else:
+            payload["channel"] = int(channel)
+            if type is not None:
+                payload["type"] = type
+            if note is not None:
+                payload["note"] = int(note)
+            if velocity is not None:
+                payload["velocity"] = int(velocity)
+            if color is not None:
+                payload["color"] = int(color)
+            if cc is not None:
+                payload["cc"] = int(cc)
+            if value is not None:
+                payload["value"] = int(value)
+            if program is not None:
+                payload["program"] = int(program)
+        return self.call("send_midi_out", payload)
+
+    def set_pad_led(self, pad_note: int, color: int, *, port: str | None = None, channel: int = 1) -> dict:
+        """Convenience helper for lighting a single hardware pad LED via NoteOn velocity/color index."""
+        return self.send_midi_out(port=port, type="note_on", channel=channel, note=pad_note, color=color)
+
     @property
     def loopdeck(self) -> "LoopDeckHandle":
         """Live Phase-Ring Loop Deck controller (Audio & MIDI loops, peelable layers, Retro Commit, Print to Song)."""

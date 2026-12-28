@@ -670,6 +670,49 @@ print("READ_CAPABILITIES_OK")
 		QCOMPARE(cleared["global_chord"].toString(), QString());
 		QCOMPARE(cleared["tracks"].toArray().size(), 0);
 	}
+
+	void midiOutputAndPadLedRpc()
+	{
+		OpenLoopsRpcServer server;
+		auto callRpc = [&](const QString& method, const QJsonObject& params = {}) -> QJsonObject {
+			return server.dispatchRequest(QJsonObject{
+				{"jsonrpc", "2.0"},
+				{"id", 1},
+				{"method", method},
+				{"params", params}
+			});
+		};
+
+		const QJsonObject listResp = callRpc("list_midi_outputs");
+		QVERIFY2(!listResp.contains("error"), qPrintable(QJsonDocument(listResp).toJson()));
+		const QJsonObject listRes = listResp["result"].toObject();
+		QVERIFY(listRes.contains("available"));
+		QVERIFY(listRes.contains("is_raw"));
+		QVERIFY(listRes.contains("outputs"));
+
+		// In headless test environment AudioEngine uses MidiDummy (raw=true) or ALSA;
+		// when raw or writable ports exist, verify single and batch send_midi_out succeed cleanly.
+		if (listRes["is_raw"].toBool() || !listRes["outputs"].toArray().isEmpty())
+		{
+			const QJsonObject singleResp = callRpc("send_midi_out", {
+				{"type", "note_on"},
+				{"channel", 1},
+				{"note", 36},
+				{"color", 21}
+			});
+			QVERIFY2(!singleResp.contains("error"), qPrintable(QJsonDocument(singleResp).toJson()));
+			QCOMPARE(singleResp["result"].toObject()["sent"].toInt(), 1);
+
+			const QJsonArray batch = {
+				QJsonObject{{"type", "note_on"}, {"channel", 1}, {"note", 0}, {"color", 5}},
+				QJsonObject{{"type", "cc"}, {"channel", 1}, {"cc", 117}, {"value", 127}},
+				QJsonObject{{"type", "note_off"}, {"channel", 1}, {"note", 0}, {"velocity", 0}},
+			};
+			const QJsonObject batchResp = callRpc("send_midi_out", {{"events", batch}});
+			QVERIFY2(!batchResp.contains("error"), qPrintable(QJsonDocument(batchResp).toJson()));
+			QCOMPARE(batchResp["result"].toObject()["sent"].toInt(), 3);
+		}
+	}
 };
 
 QTEST_MAIN(RpcServerTest)

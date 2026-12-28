@@ -96,6 +96,14 @@ void OpenLoopsRpcServer::stop()
 		QLocalServer::removeServer(m_socketName);
 		m_socketName.clear();
 	}
+
+	if (m_rpcMidiOutPort)
+	{
+		delete m_rpcMidiOutPort;
+		m_rpcMidiOutPort = nullptr;
+	}
+	m_rpcMidiOutClient = nullptr;
+	m_rpcMidiOutSubscribedPort.clear();
 }
 
 void OpenLoopsRpcServer::onNewConnection()
@@ -470,6 +478,8 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "list_audio_io") { return dispatchMod(&OpenLoopsRpcServer::handleListAudioIo); }
 	if (method == "apply_routing_preset") { return dispatchMod(&OpenLoopsRpcServer::handleApplyRoutingPreset); }
 	if (method == "get_telemetry") { return dispatchMod(&OpenLoopsRpcServer::handleGetTelemetry); }
+	if (method == "list_midi_outputs") { return dispatchMod(&OpenLoopsRpcServer::handleListMidiOutputs); }
+	if (method == "send_midi_out") { return dispatchMod(&OpenLoopsRpcServer::handleSendMidiOut); }
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }
@@ -843,6 +853,211 @@ QJsonObject OpenLoopsRpcServer::handleGetTelemetry(const QJsonObject& params)
 		}
 	}
 	res["mixer_peaks"] = peaksArr;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleListMidiOutputs(const QJsonObject&)
+{
+	QJsonObject res;
+	QJsonArray outputs;
+	MidiClient* client = Engine::audioEngine() ? Engine::audioEngine()->midiClient() : nullptr;
+	res["available"] = (client != nullptr);
+	res["is_raw"] = client ? client->isRaw() : false;
+
+	if (client)
+	{
+		const QStringList ports = client->writablePorts();
+		for (const QString& rawPort : ports)
+		{
+			QJsonObject po;
+			po["port"] = rawPort;
+			po["display_name"] = MidiPort::friendlyDeviceName(rawPort);
+			po["key"] = MidiPort::canonicalDeviceKey(rawPort);
+			po["is_internal"] = MidiPort::isInternalOrThroughPort(rawPort);
+			outputs.append(po);
+		}
+	}
+	res["outputs"] = outputs;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleSendMidiOut(const QJsonObject& params)
+{
+	MidiClient* client = Engine::audioEngine() ? Engine::audioEngine()->midiClient() : nullptr;
+	if (!client)
+	{
+		throw std::runtime_error("No MIDI client available");
+	}
+
+	QString targetPort;
+	const QString requestedPort = params["port"].toString().trimmed();
+	if (!client->isRaw())
+	{
+		const QStringList ports = client->writablePorts();
+		if (requestedPort.isEmpty())
+		{
+			// Pick first non-internal writable port if none specified
+			for (const QString& p : ports)
+			{
+				if (!MidiPort::isInternalOrThroughPort(p))
+				{
+					targetPort = p;
+					break;
+				}
+			}
+			if (targetPort.isEmpty() && !ports.isEmpty())
+			{
+				targetPort = ports.first();
+			}
+		}
+		else
+		{
+			// Exact match first, then case-insensitive substring match
+			for (const QString& p : ports)
+			{
+				if (p == requestedPort)
+				{
+					targetPort = p;
+					break;
+				}
+			}
+			if (targetPort.isEmpty())
+			{
+				for (const QString& p : ports)
+				{
+					if (p.contains(requestedPort, Qt::CaseInsensitive)
+						|| MidiPort::friendlyDeviceName(p).contains(requestedPort, Qt::CaseInsensitive))
+					{
+						targetPort = p;
+						break;
+					}
+				}
+			}
+		}
+		if (targetPort.isEmpty())
+		{
+			throw std::runtime_error(
+				QStringLiteral("Writable MIDI output port not found: %1").arg(requestedPort).toStdString());
+		}
+	}
+
+	if (!m_rpcMidiOutPort || m_rpcMidiOutClient != client)
+	{
+		delete m_rpcMidiOutPort;
+		m_rpcMidiOutPort = new MidiPort(
+			QStringLiteral("OpenLoopsRpcMidiOut"),
+			client,
+			nullptr,
+			nullptr,
+			MidiPort::Mode::Output,
+			true);
+		m_rpcMidiOutClient = client;
+		m_rpcMidiOutSubscribedPort.clear();
+	}
+
+	if (!client->isRaw() && m_rpcMidiOutSubscribedPort != targetPort)
+	{
+		if (!m_rpcMidiOutSubscribedPort.isEmpty())
+		{
+			m_rpcMidiOutPort->subscribeWritablePort(m_rpcMidiOutSubscribedPort, false);
+		}
+		m_rpcMidiOutPort->subscribeWritablePort(targetPort, true);
+		m_rpcMidiOutSubscribedPort = targetPort;
+	}
+
+	QJsonArray events;
+	if (params.contains("events") && params["events"].isArray())
+	{
+		events = params["events"].toArray();
+	}
+	else
+	{
+		events.append(params);
+	}
+
+	int sent = 0;
+	for (const QJsonValue& evVal : events)
+	{
+		if (!evVal.isObject())
+		{
+			continue;
+		}
+		const QJsonObject evObj = evVal.toObject();
+		const int ch1 = std::clamp(evObj["channel"].toInt(1), 1, 16);
+		const int8_t ch = static_cast<int8_t>(ch1 - 1);
+
+		QString typeStr = evObj["type"].toString().trimmed().toLower();
+		if (typeStr.isEmpty())
+		{
+			if (evObj.contains("cc") || evObj.contains("controller"))
+			{
+				typeStr = QStringLiteral("cc");
+			}
+			else if (evObj.contains("program"))
+			{
+				typeStr = QStringLiteral("program_change");
+			}
+			else
+			{
+				typeStr = QStringLiteral("note_on");
+			}
+		}
+
+		MidiEvent me;
+		if (typeStr == "note_on" || typeStr == "noteon" || typeStr == "led")
+		{
+			const int key = std::clamp(evObj.contains("note") ? evObj["note"].toInt(0) : evObj["key"].toInt(0), 0, 127);
+			const int vel = std::clamp(
+				evObj.contains("color") ? evObj["color"].toInt(127)
+				: (evObj.contains("velocity") ? evObj["velocity"].toInt(127) : evObj["value"].toInt(127)),
+				0, 127);
+			me = MidiEvent(MidiNoteOn, ch, static_cast<int16_t>(key), static_cast<int16_t>(vel));
+		}
+		else if (typeStr == "note_off" || typeStr == "noteoff")
+		{
+			const int key = std::clamp(evObj.contains("note") ? evObj["note"].toInt(0) : evObj["key"].toInt(0), 0, 127);
+			const int vel = std::clamp(evObj["velocity"].toInt(0), 0, 127);
+			me = MidiEvent(MidiNoteOff, ch, static_cast<int16_t>(key), static_cast<int16_t>(vel));
+		}
+		else if (typeStr == "cc" || typeStr == "control_change")
+		{
+			const int cc = std::clamp(evObj.contains("cc") ? evObj["cc"].toInt(0) : evObj["controller"].toInt(0), 0, 127);
+			const int val = std::clamp(evObj["value"].toInt(0), 0, 127);
+			me = MidiEvent(MidiControlChange, ch, static_cast<int16_t>(cc), static_cast<int16_t>(val));
+		}
+		else if (typeStr == "program_change" || typeStr == "program")
+		{
+			const int prog = std::clamp(evObj.contains("program") ? evObj["program"].toInt(0) : evObj["value"].toInt(0), 0, 127);
+			me = MidiEvent(MidiProgramChange, ch, static_cast<int16_t>(prog), 0);
+		}
+		else if (typeStr == "pitch_bend" || typeStr == "pitchbend")
+		{
+			const int pb = std::clamp(evObj["value"].toInt(8192), 0, 16383);
+			me = MidiEvent(MidiPitchBend, ch, static_cast<int16_t>(pb), 0);
+		}
+		else if (typeStr == "channel_pressure")
+		{
+			const int val = std::clamp(evObj["value"].toInt(0), 0, 127);
+			me = MidiEvent(MidiChannelPressure, ch, static_cast<int16_t>(val), 0);
+		}
+		else if (typeStr == "key_pressure")
+		{
+			const int key = std::clamp(evObj.contains("note") ? evObj["note"].toInt(0) : evObj["key"].toInt(0), 0, 127);
+			const int val = std::clamp(evObj["value"].toInt(0), 0, 127);
+			me = MidiEvent(MidiKeyPressure, ch, static_cast<int16_t>(key), static_cast<int16_t>(val));
+		}
+		else
+		{
+			continue;
+		}
+
+		m_rpcMidiOutPort->processOutEvent(me, TimePos());
+		++sent;
+	}
+
+	QJsonObject res;
+	res["port"] = client->isRaw() ? QStringLiteral("(raw)") : targetPort;
+	res["sent"] = sent;
 	return res;
 }
 

@@ -648,6 +648,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_tel = sub.add_parser("telemetry", help="Read live beat phase, active MIDI notes, detected chords, and mixer peaks")
     p_tel.add_argument("--active-only", action="store_true", help="Only include tracks with currently sounding notes")
 
+    # midi-out (hardware pad LEDs & MIDI output)
+    p_mo = sub.add_parser("midi-out", help="List writable MIDI output ports or send MIDI/LED feedback events")
+    mo_sub = p_mo.add_subparsers(dest="mo_cmd", required=True)
+    mo_sub.add_parser("list", help="List writable MIDI output ports")
+    p_mos = mo_sub.add_parser("send", help="Send a Note/LED or CC event to a MIDI output port")
+    p_mos.add_argument("--port", default=None, help="Target writable MIDI port name or substring")
+    p_mos.add_argument("--type", default=None, choices=["note_on", "note_off", "cc", "program_change", "pitch_bend"], help="MIDI message type")
+    p_mos.add_argument("--channel", type=int, default=1, help="MIDI channel 1..16 (default: 1)")
+    p_mos.add_argument("--note", type=int, default=None, help="MIDI note/pad number 0..127")
+    p_mos.add_argument("--color", type=int, default=None, help="Pad LED color/velocity 0..127")
+    p_mos.add_argument("--cc", type=int, default=None, help="MIDI CC number 0..127")
+    p_mos.add_argument("--value", type=int, default=None, help="CC/velocity/program/pitch-bend value")
+
     # vj (bundled Three.js Auto-VJ & Live-Coding Toy)
     p_vj = sub.add_parser("vj", help="Launch the bundled Three.js Auto-VJ & Live-Coding web toy")
     p_vj.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
@@ -1582,6 +1595,32 @@ def main(argv: list[str] | None = None) -> int:
                         if t.get("active_notes"):
                             print(f"  [{t['scope']}] {t['name']}: chord={t.get('chord') or '—'} notes={t['active_notes']}")
                 _emit(res, as_json=as_json, human_fn=_show_tel)
+
+            elif args.cmd == "midi-out":
+                if args.mo_cmd == "list":
+                    res = studio.midi_outputs()
+                    def _show_mo(d: dict) -> None:
+                        outs = d.get("outputs", [])
+                        if not outs:
+                            print("(no writable MIDI output ports)" if not d.get("is_raw") else "(raw MIDI output mode)")
+                            return
+                        for o in outs:
+                            tag = " [internal]" if o.get("is_internal") else ""
+                            print(f"  {o['display_name']}  ({o['port']}){tag}")
+                    _emit(res, as_json=as_json, human_fn=_show_mo)
+                elif args.mo_cmd == "send":
+                    res = studio.send_midi_out(
+                        port=args.port,
+                        type=args.type,
+                        channel=args.channel,
+                        note=args.note,
+                        color=args.color,
+                        cc=args.cc,
+                        value=args.value,
+                    )
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Sent {d['sent']} MIDI event(s) -> {d['port']}"
+                    ))
 
             elif args.cmd == "rpc":
                 payload = json.loads(args.params_json)
