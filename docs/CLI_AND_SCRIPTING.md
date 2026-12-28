@@ -75,15 +75,22 @@ Pass `--json` before any subcommand for machine-readable output.
 | `params <track> [--filter SUBSTR] [--pattern N]` | List automatable parameters on `<track>` (native or CLAP; Song or Pattern Editor) |
 | `set <track> key=value [...] [--raw] [--pattern N]` | Fuzzy-match (hyphen/underscore-tolerant) and set parameters (normalized `0..1` by default, or native units with `--raw`) |
 
-### Mixer, FX Chains, Automation & Sidechain Routing
+### Mixer, Bus I/O, FX Chains, Automation & Sidechain Routing
 | Command | Description |
 | :--- | :--- |
-| `mixer list` | List all mixer channels, pan, stereo separation, polarity/swap flags, sends, sidechains, and PDC latencies |
-| `mixer add [name]` | Create a new mixer channel |
-| `mixer set <ch> [--volume 0..2] [--pan -100..100] [--sep -100..100] [--invert-phase\|--no-invert-phase] [--swap-lr\|--no-swap-lr] [--mute\|--unmute]` | Configure mixer channel strip controls |
-| `mixer send <from> <to> [--amount 1.0] [--sidechain]` | Create or update a normal or sidechain mixer send |
+| `mixer list` | List all mixer channels, pan, stereo separation, external output pairs, JACK port flags, sends (`Post`/`PF`/`FX-`/`SC`), and PDC latencies |
+| `mixer add [name]` | Create a new mixer channel / bus |
+| `mixer set <ch> [--name NAME] [--color #HEX] [--volume 0..2] [--pan -100..100] [--sep -100..100] [--invert-phase\|--no-invert-phase] [--swap-lr\|--no-swap-lr] [--mute\|--unmute] [--ext-out-pair -1..7] [--jack-port\|--no-jack-port]` | Configure mixer channel strip controls, hardware output pair (`-1`=internal, `0`=`Out 1-2`, `1`=`Out 3-4`…), or named PipeWire/JACK bus port export |
+| `mixer send <from> <to> [--amount 1.0] [--tap post_fader\|pre_fader\|pre_fx] [--pre-fader] [--sidechain] [--muted\|--unmuted] [--pan -100..100] [--mono\|--stereo]` | Create or update a mixer send with tap point, per-send mute, pan, mono sum, or Aux 3/4 sidechain |
 | `mixer sidechain <from> <to> [--amount 1.0]` | Shorthand to route `<from>` into `<to>`'s Aux 3/4 sidechain bus |
 | `mixer unsend <from> <to>` | Remove a mixer send |
+| `mixer io` | Inspect active audio backend, sample rate, available hardware output pairs, and registered named JACK bus ports |
+| `mixer preset (studio_stereo\|dj_main_cue\|live_click_iem\|stems_bus)` | Apply a 1-click bus routing preset |
+| `sample-track list [--track REF]` / `add <name> [--channel CH] [--color #HEX]` / `add-clip <track> <file_path> [--bar B] [--bars L] [--gain-db dB]` | List `SampleTrack`s (with resolved absolute clip paths), create/reuse audio tracks, and place WAV/FLAC/OGG/MP3 clips |
+| `clips [--track NAME] [--type all\|midi\|sample\|pattern\|automation] [--scope song\|pattern]` | List timeline clips across Song or PatternStore tracks |
+| `notes <track> [--pattern N] [--clip-index I] [--bar B]` | Read raw MIDI notes (`key`, `pos_tick`, `length_tick`, `volume`, `panning`, `slide`) from a `MidiClip` |
+| `automation-list [--track NAME] [--no-nodes]` | List `AutomationTrack`s, canonical target `ParamPath`s, progression curves, and node points |
+| `selection` | Return currently selected Song Editor clips (including resolved `file_path` for `SampleClip`s) |
 | `fx list (--channel CH \| --track NAME) [--no-params]` | List effects, enabled state, PDC latency, and parameters on a mixer channel or track FX chain |
 | `fx add (--channel CH \| --track NAME) <effect> [--no-reuse]` | Insert (or reuse) a built-in (`compressor`, `reverbsc`, `delay`, `limiter`, …) or CLAP effect |
 | `fx set (--channel CH \| --track NAME) <effect> [key=val ...] [--normalized] [--enable\|--disable]` | Set parameters (native units by default) or toggle bypass on an effect slot |
@@ -181,6 +188,9 @@ with Studio() as s:
 * `track.midifx` — fluent live MIDI FX rack proxy (`.pattern()`, `.scale()`, `.chord()`, `.arp()`, `.humanize()`, `.echo()`, `.stutter()`, `.follow()`, `.every(N, fx_type, ...)`, `.bake()`)
 * `track.mod` — fluent Bitwig-style inline modulator rack proxy (`.lfo()`, `.macro()`, `.env_follower()`, `.step()`, `.random()`, `.map(param, depth)`, `.unmap()`, `.set()`, `.remove()`, `.clear()`)
 * `s.loopdeck()` — live Loop Deck controller (`.status()`, `.add()`, `.remove()`, `.primary()`, `.mute()`, `.stop()`, `.undo_layer()`, `.commit_retro()`, `.set_layer()`, `.export_song()`, `.capture_state()`, `.recall_state()`, `.momentary()`, `.bind_midi()`)
+* `s.sample_tracks(track=None)` / `s.add_sample_track(name, *, mixer_channel, color, volume, pan, muted)` / `s.add_sample_clip(track, file_path, *, bar, bars, gain_db, pitch_semitones)` — read and populate `SampleTrack` audio clips with resolved OS file paths (ideal for external AI stem splitters and sample companions)
+* `s.clips(track=None, clip_type="all", scope="song")` / `s.get_notes(track, *, pattern, clip_index, bar)` / `track.notes()` / `s.automation(track=None)` / `s.selection()` — full read introspection of Song/Pattern clips, MIDI notes, automation curves, and currently selected GUI clips
+* `s.audio_io()` / `s.apply_routing_preset(preset)` / `s.send(from_ch, to_ch, amount, *, tap, pre_fader, sidechain, muted, pan, mono)` / `s.set_mixer_channel(ch, *, external_output_pair, export_jack_port)` — programmatic bus I/O, 3-stage send tap points (`pre_fx`/`pre_fader`/`post_fader`), per-send mute/pan/mono, multi-output pairs, and named JACK ports
 * `chord(root, quality="min7")` — `maj`, `min`, `dim`, `aug`, `sus2`, `sus4`, `maj7`, `min7`, `dom7`, `min9`, `maj9`
 * `euclid(pulses, steps, rotation=0)` — Bjorklund Euclidean step string (uppercase `X`, `!`, `*` in step strings apply 1.25× velocity accents)
 

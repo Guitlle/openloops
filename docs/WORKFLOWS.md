@@ -188,8 +188,24 @@ OpenLoops routes sidechain sends into each destination mixer channel's **Group 1
    * **`GrooveShaper`** → toggle **`Sidechain Trigger`**
    * **`ClapEffect`** → any CLAP plugin declaring an auxiliary sidechain audio port automatically receives Aux 3/4.
 
+### Audio Routing Matrix, Pre-FX / Pre-Fader Sends & External Bus I/O
+Click the compact **`I/O`** button next to `+` in the Mixer to open the opt-in **Audio Routing Matrix** (`RoutingMatrixDialog`) for full-graph bus routing, headphone cueing, IEM monitor mixes, and PipeWire/JACK bus ports:
+
+![Audio Routing Matrix](images/routing_matrix.png)
+
+* **3-Stage Per-Send Tap Points:** Left-click any send cell to cycle **`POST`** (Post-Fader) → **`PF`** (Pre-Fader / PFL Cue — taps *after* FX but *before* channel volume & mute) → **`FX-`** (Pre-FX — taps *before* the channel's FX chain with automatic Pre-FX PDC alignment) → **`SC`** (Sidechain Aux 3/4) → Off.
+* **Connection Inspector Popover:** Right-click any send cell to adjust **Tap Point**, smooth **Level** (`0–100%`), **Per-Send Mute** (silences the send without losing its dialed-in level), **Independent Send Pan** (`L100..C..R100`), **Mono Sum**, **Sidechain**, or **Remove**.
+* **Multi-Channel Hardware Outputs (`Out 1–2`..`Out 15–16`):** Click any `Out` column cell to bind a bus directly to a stereo hardware output pair (e.g., `Master → Out 1–2` for Main PA and `Cue → Out 3–4` for headphones or drummer click track—even when `Cue` is disconnected from `Master`).
+* **Named PipeWire / JACK Bus Ports (`JACK ON`):** On Linux with JACK or PipeWire-JACK, toggling **`JACK`** on any bus dynamically registers a named stereo output port pair (`bus_<idx>_<name>_L/R`) visible in `qpwgraph` / `Helvum` alongside OpenLoops' standard stereo OS input.
+  * *Linux Pro Audio tip:* For a 4+ output USB audio interface on PipeWire, switch the interface's profile to **Pro Audio** in `pavucontrol` so `Out 3–4` and low-latency 64–128 sample buffers are exposed directly.
+* **1-Click Routing Presets:** Use the **Routing Presets** dropdown (or `openloops-cli mixer preset <name>`) to configure common pro setups instantly:
+  * `dj_main_cue` — `Deck A` & `Deck B` routed post-fader to `Master (Out 1–2)` and pre-fader to an isolated `Cue (Out 3–4 / JACK)` bus.
+  * `live_click_iem` — Isolated `IEM / Click` bus bound to `Out 3–4` and exported as a named JACK port.
+  * `stems_bus` — Color-coded `Vocals`, `Drums`, `Bass`, `Other` buses summed into a `Stems` sub-bus.
+  * `studio_stereo` — Standard stereo `Master (Out 1–2)` setup.
+
 ### Full-Graph DAG PDC
-OpenLoops automatically traverses the entire audio graph — Instruments, Track FX, Mixer Channel FX, parallel buses, and Aux 3/4 sidechain sends — inserting exact sample-accurate delay compensation buffers wherever paths have unequal latency (such as `Limiter` lookahead or oversampled CLAP plugins). Inspect live latency paths anytime via `./openloops-cli pdc`.
+OpenLoops automatically traverses the entire audio graph — Instruments, Track FX, Mixer Channel FX, Pre-FX / Pre-Fader / Post-Fader parallel buses, and Aux 3/4 sidechain sends — inserting exact sample-accurate delay compensation buffers wherever paths have unequal latency (such as `Limiter` lookahead or oversampled CLAP plugins). Inspect live latency paths anytime via `./openloops-cli pdc`.
 
 ---
 
