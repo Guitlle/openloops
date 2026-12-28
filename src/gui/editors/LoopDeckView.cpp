@@ -540,6 +540,8 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	});
 	flowVBox->addWidget(m_flowRibbon);
 
+	// The Flow Ribbon is now hosted globally in the collapsible bottom FlowRibbonPanel (F8).
+	m_flowBarFrame->setVisible(false);
 	root->addWidget(m_flowBarFrame);
 
 	// 1b. Stage Mode Giant Header (hidden in Studio Split mode)

@@ -54,6 +54,7 @@
 #include "FileBrowser.h"
 #include "FileDialog.h"
 #include "Metronome.h"
+#include "FlowRibbonPanel.h"
 #include "MidiRouter.h"
 #include "MixerView.h"
 #include "GuiApplication.h"
@@ -223,8 +224,11 @@ MainWindow::MainWindow() :
 	m_toolBarLayout->setContentsMargins(0, 0, 0, 0);
 	m_toolBarLayout->setSpacing( 0 );
 
+	m_flowRibbonPanel = new FlowRibbonPanel( main_widget );
+
 	vbox->addWidget( m_toolBar );
-	vbox->addWidget( w );
+	vbox->addWidget( w, 1 );
+	vbox->addWidget( m_flowRibbonPanel );
 	setCentralWidget( main_widget );
 
 	m_updateTimer.start( 1000 / 60, this );  // 60 fps
@@ -571,6 +575,30 @@ void MainWindow::finalize()
 	auto* mixerF9Shortcut = new QShortcut(QKeySequence(Qt::Key_F9), this);
 	connect(mixerF9Shortcut, &QShortcut::activated, this, &MainWindow::toggleMixerWin);
 
+	// Global collapsible bottom Audio + MIDI Flow Ribbon pane toggle (F8)
+	m_flowRibbonBtn = new QPushButton(tr("Flow"), m_toolBar);
+	m_flowRibbonBtn->setCheckable(true);
+	m_flowRibbonBtn->setToolTip(tr("Toggle global bottom Audio + MIDI Flow Ribbon (20+ min retro capture, F8)\nCollapsing stops retrospective capture unless pinned."));
+	m_flowRibbonBtn->setStyleSheet(quickBtnStyle);
+	m_flowRibbonBtn->setFixedHeight(26);
+	connect(m_flowRibbonBtn, &QPushButton::clicked, this, [this](bool on) {
+		if (m_flowRibbonPanel) { m_flowRibbonPanel->setExpanded(on); }
+	});
+	if (m_flowRibbonPanel)
+	{
+		connect(m_flowRibbonPanel, &FlowRibbonPanel::expandedChanged, this, [this](bool on) {
+			if (m_flowRibbonBtn)
+			{
+				const QSignalBlocker b(m_flowRibbonBtn);
+				m_flowRibbonBtn->setChecked(on);
+			}
+		});
+	}
+	auto* flowF8Shortcut = new QShortcut(QKeySequence(Qt::Key_F8), this);
+	connect(flowF8Shortcut, &QShortcut::activated, this, [this]() {
+		if (m_flowRibbonPanel) { m_flowRibbonPanel->toggleExpanded(); }
+	});
+
 	// KDE-style Floating Windows Overview (Exposé — F10 or top-right hot-corner) + Hide All (F12)
 	m_windowOverviewBtn = new QPushButton(QStringLiteral("⊞"), m_toolBar);
 	m_windowOverviewBtn->setToolTip(tr("Floating Windows Overview / Exposé (F10 or top-right workspace corner)\nPress F12 to hide/show all floating plugin windows"));
@@ -800,6 +828,7 @@ void MainWindow::finalize()
 	topRowHbox->addWidget(cmdBtn);
 	topRowHbox->addWidget(toolsQuickBtn);
 	topRowHbox->addWidget(m_mixerDrawerBtn);
+	topRowHbox->addWidget(m_flowRibbonBtn);
 	topRowHbox->addWidget(m_windowOverviewBtn);
 	topRowHbox->addWidget(docsBtn);
 	topRowHbox->addSpacing(3);

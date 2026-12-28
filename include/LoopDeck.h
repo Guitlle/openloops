@@ -268,6 +268,7 @@ struct FlowSnapshot
 	int64_t retroStartWritePos = 0;
 	int64_t retroEndWritePos = 0;
 	std::vector<SampleFrame> audioFrames;
+	std::vector<float> overviewPeaks;
 	std::vector<FlowMidiNote> midiNotes;
 	std::vector<FlowTagSpan> tagSpans;
 
@@ -314,7 +315,7 @@ public:
 	static constexpr size_t kMaxLoops = 16;
 	static constexpr size_t kMaxLayersPerLoop = 16;
 	static constexpr double kMaxRecordSeconds = 180.0; // 3 min -> 64+ bars even at slow tempos
-	static constexpr size_t kRetroMidiCapacity = 16384;
+	static constexpr size_t kRetroMidiCapacity = 65536; // ~32,768 full notes (20+ min)
 	static constexpr size_t kRetroMidiMask = kRetroMidiCapacity - 1;
 	static constexpr f_cnt_t kSeamCrossfadeFrames = 64;
 
@@ -405,9 +406,11 @@ public:
 	uint32_t addMidiLayerDirect(uint32_t loopId, std::vector<MidiLoopNote> notes, const QString& layerName = QString());
 
 	// ---- Retrospective Commit (-2b / -4b / -8b) & Live Flow Ribbon Extraction + Preview ----
+	void setFlowCaptureActive(bool active);
+	bool isFlowCaptureActive() const noexcept { return m_flowCaptureActive.load(std::memory_order_relaxed); }
 	bool commitRetrospective(uint32_t loopId, double bars = 4.0);
 	std::vector<FlowMidiNote> recentFlowMidiNotes(double windowBeats, double* outWindowEndBeat = nullptr) const;
-	FlowSnapshot captureFlowSnapshot(double windowBars = 8.0) const;
+	FlowSnapshot captureFlowSnapshot(double windowBars = 8.0, bool includeAudioFrames = true) const;
 	//! Extract [selStartBeat, selEndBeat) from a FlowSnapshot into a new playing Loop Card.
 	//! kindMode: -1 = Auto (Audio if live audio signal present, else MIDI if notes present), 0 = Audio, 1 = MIDI.
 	uint32_t extractFlowToNewLoop(
@@ -435,6 +438,12 @@ public:
 		int kindMode = -1,
 		Track* targetTrack = nullptr,
 		bool alignAsPlayed = true);
+	//! Extract [selStartBeat, selEndBeat) MIDI notes from a FlowSnapshot into the current Pattern Editor clip.
+	LoopExportResult extractFlowToPattern(
+		const FlowSnapshot& snap,
+		double selStartBeat,
+		double selEndBeat,
+		InstrumentTrack* targetTrack = nullptr);
 	//! Enable a specific (loopId, layerId) inside an existing Loop Deck State.
 	bool enableLayerInState(uint32_t stateId, uint32_t loopId, uint32_t layerId);
 
@@ -763,6 +772,7 @@ private:
 
 	std::atomic<bool> m_active{false};
 	std::atomic<bool> m_deckOpen{false};
+	std::atomic<bool> m_flowCaptureActive{false};
 	std::atomic<bool> m_running{true};
 	std::atomic<int> m_quantizeMode{static_cast<int>(LoopQuantizeMode::Bar)};
 	std::atomic<int> m_captureMode{static_cast<int>(LoopCaptureMode::Live)};

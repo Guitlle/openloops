@@ -71,6 +71,12 @@ public:
 	void setSelectionBeats(double startBeat, double endBeat);
 	void clearSelection();
 
+	// Navigation & Zoom (auto-freezes if currently live)
+	void zoomBy(double factor, double anchorNorm = 0.5);
+	void zoomFitAll();
+	void panByFraction(double fraction);
+	bool jumpToActivity(int direction);
+
 	static std::vector<float> computePeaksFromFrames(const std::vector<SampleFrame>& frames, size_t numBins);
 
 signals:
@@ -81,6 +87,7 @@ signals:
 	void previewToggleRequested();
 
 protected:
+	bool event(QEvent* ev) override;
 	void paintEvent(QPaintEvent* event) override;
 	void mousePressEvent(QMouseEvent* event) override;
 	void mouseMoveEvent(QMouseEvent* event) override;
@@ -90,6 +97,8 @@ protected:
 	void keyPressEvent(QKeyEvent* event) override;
 
 private:
+	static constexpr double kMinimapHeight = 14.0;
+
 	struct PackedTag
 	{
 		FlowTagSpan span;
@@ -105,7 +114,8 @@ private:
 		ResizeLeft,
 		ResizeRight,
 		MoveSelection,
-		PanView
+		PanView,
+		ScrubMinimap
 	};
 
 	double viewStartBeat() const noexcept;

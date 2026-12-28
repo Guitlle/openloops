@@ -92,7 +92,7 @@ class LMMS_EXPORT AudioRecorder : public QObject
 public:
 	static constexpr size_t kDiskRingCapacity = 262144; // 2^18 frames (~5.46s @ 48 kHz)
 	static constexpr size_t kDiskRingMask = kDiskRingCapacity - 1;
-	static constexpr size_t kRetroRingCapacity = 16777216; // 2^24 frames (~349.5s / 5.8 min @ 48 kHz -> 64+ bars even @ 50 BPM)
+	static constexpr size_t kRetroRingCapacity = 67108864; // 2^26 frames (~1398s / 23.3 min @ 48 kHz -> 20+ min default retro)
 	static constexpr size_t kRetroRingMask = kRetroRingCapacity - 1;
 	static constexpr size_t kRetroPeakBucketFrames = 512;
 	static constexpr size_t kRetroPeakCapacity = kRetroRingCapacity / kRetroPeakBucketFrames;
@@ -222,6 +222,13 @@ public:
 		f_cnt_t windowFrames,
 		sample_rate_t* outSampleRate = nullptr,
 		uint64_t* outEndWritePos = nullptr) const;
+	//! Lock-free peak envelope bins over an arbitrary [startFrame, endFrame) slice of the retrospective ring
+	//! (enables <0.1 ms zooming and panning across 20+ minutes without copying raw PCM).
+	bool computeRetrospectivePeaksRange(
+		std::vector<float>& outPeaks,
+		size_t numBins,
+		int64_t startFrame,
+		int64_t endFrame) const;
 
 	// ---- Recording lifecycle (call from main/control thread) ----
 	bool startRecording(

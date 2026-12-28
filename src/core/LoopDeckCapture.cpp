@@ -411,10 +411,81 @@ std::vector<FlowMidiNote> LoopDeckEngine::recentFlowMidiNotes(double windowBeats
 	return notes;
 }
 
-FlowSnapshot LoopDeckEngine::captureFlowSnapshot(double windowBars) const
+namespace
+{
+bool sliceFlowSnapshotAudio(
+	const FlowSnapshot& snap,
+	double s0,
+	double s1,
+	std::vector<SampleFrame>& outSlice,
+	float& outPeak)
+{
+	outSlice.clear();
+	outPeak = 0.0f;
+	const double winBeats = snap.windowBeats();
+	const double selBeats = s1 - s0;
+	if (winBeats <= 1e-6 || selBeats <= 0.0) { return false; }
+
+	const double normStart = std::clamp((s0 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
+	const double normEnd = std::clamp((s1 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
+	const double selSec = (selBeats / std::max(20.0, snap.bpm)) * 60.0;
+	const sample_rate_t effSr = std::max<sample_rate_t>(8000, snap.sampleRate);
+	const size_t targetFrames = std::max<size_t>(
+		256, static_cast<size_t>(std::llround(selSec * static_cast<double>(effSr))));
+
+	if (!snap.audioFrames.empty())
+	{
+		const size_t total = snap.audioFrames.size();
+		const size_t f0 = std::min(total, static_cast<size_t>(std::llround(normStart * static_cast<double>(total))));
+		const size_t f1 = std::min(total, static_cast<size_t>(std::llround(normEnd * static_cast<double>(total))));
+		outSlice.assign(targetFrames, SampleFrame{0.0f, 0.0f});
+		if (f1 > f0)
+		{
+			const size_t copyCount = std::min(targetFrames, f1 - f0);
+			for (size_t i = 0; i < copyCount; ++i)
+			{
+				const SampleFrame sf = snap.audioFrames[f0 + i];
+				outSlice[i] = sf;
+				outPeak = std::max(outPeak, std::max(std::abs(sf[0]), std::abs(sf[1])));
+			}
+		}
+		return true;
+	}
+
+	// Lightweight snapshot path: copy ONLY the selected range directly from AudioRecorder's ring
+	if (snap.retroEndWritePos > snap.retroStartWritePos)
+	{
+		if (AudioRecorder* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr)
+		{
+			const double winFrames = static_cast<double>(snap.retroEndWritePos - snap.retroStartWritePos);
+			const int64_t f0 = snap.retroStartWritePos + static_cast<int64_t>(std::llround(normStart * winFrames));
+			const int64_t f1 = snap.retroStartWritePos + static_cast<int64_t>(std::llround(normEnd * winFrames));
+			if (f1 > f0)
+			{
+				std::vector<SampleFrame> raw;
+				if (rec->copyRetrospectiveRange(raw, static_cast<uint64_t>(std::max<int64_t>(0, f0)), static_cast<uint64_t>(f1)))
+				{
+					outSlice.assign(targetFrames, SampleFrame{0.0f, 0.0f});
+					const size_t copyCount = std::min(targetFrames, raw.size());
+					for (size_t i = 0; i < copyCount; ++i)
+					{
+						const SampleFrame sf = raw[i];
+						outSlice[i] = sf;
+						outPeak = std::max(outPeak, std::max(std::abs(sf[0]), std::abs(sf[1])));
+					}
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+} // namespace
+
+FlowSnapshot LoopDeckEngine::captureFlowSnapshot(double windowBars, bool includeAudioFrames) const
 {
 	FlowSnapshot snap;
-	const double clampedBars = std::clamp(windowBars, 1.0, 64.0);
+	const double clampedBars = std::clamp(windowBars, 1.0, 800.0);
 	snap.beatsPerBar = beatsPerBar();
 	snap.bpm = std::max(20.0, tempoBpm());
 	const double winBeats = clampedBars * static_cast<double>(snap.beatsPerBar);
@@ -432,12 +503,18 @@ FlowSnapshot LoopDeckEngine::captureFlowSnapshot(double windowBars) const
 			sr = Engine::audioEngine()->inputSampleRate();
 		}
 		const double winSec = (winBeats / snap.bpm) * 60.0;
-		const f_cnt_t reqFrames = std::max<f_cnt_t>(
-			256, static_cast<f_cnt_t>(std::llround(winSec * static_cast<double>(sr))));
-		uint64_t endW = 0;
-		rec->copyRetrospectiveFrames(snap.audioFrames, reqFrames, &sr, &endW);
+		const int64_t reqFrames64 = std::max<int64_t>(
+			256, static_cast<int64_t>(std::llround(winSec * static_cast<double>(sr > 0 ? sr : 48000))));
+		const int64_t maxSafe = static_cast<int64_t>(AudioRecorder::kRetroRingCapacity - 16384);
+		const int64_t clampedReq = std::min(reqFrames64, maxSafe);
+		uint64_t endW = rec->retroWritePos();
+		if (includeAudioFrames && clampedBars <= 64.0)
+		{
+			rec->copyRetrospectiveFrames(snap.audioFrames, static_cast<f_cnt_t>(clampedReq), &sr, &endW);
+		}
 		snap.retroEndWritePos = static_cast<int64_t>(endW);
-		snap.retroStartWritePos = snap.retroEndWritePos - static_cast<int64_t>(reqFrames);
+		snap.retroStartWritePos = snap.retroEndWritePos - clampedReq;
+		rec->computeRetrospectivePeaksRange(snap.overviewPeaks, 1024, snap.retroStartWritePos, snap.retroEndWritePos);
 		if (endW > 0)
 		{
 			const uint64_t spanQueryStart = static_cast<uint64_t>(std::max<int64_t>(0, snap.retroStartWritePos));
@@ -502,31 +579,10 @@ uint32_t LoopDeckEngine::extractFlowToNewLoop(
 		}
 	}
 
-	// Gather audio frames inside selection
+	// Gather audio frames inside selection (zero-stall range copy for lightweight snapshots)
 	std::vector<SampleFrame> audioSlice;
 	float audioPeak = 0.0f;
-	if (!snap.audioFrames.empty())
-	{
-		const double normStart = std::clamp((s0 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
-		const double normEnd = std::clamp((s1 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
-		const size_t total = snap.audioFrames.size();
-		const size_t f0 = std::min(total, static_cast<size_t>(std::llround(normStart * static_cast<double>(total))));
-		const size_t f1 = std::min(total, static_cast<size_t>(std::llround(normEnd * static_cast<double>(total))));
-		const double selSec = (selBeats / std::max(20.0, snap.bpm)) * 60.0;
-		const size_t targetFrames = std::max<size_t>(
-			256, static_cast<size_t>(std::llround(selSec * static_cast<double>(std::max<sample_rate_t>(8000, snap.sampleRate)))));
-		audioSlice.assign(targetFrames, SampleFrame{0.0f, 0.0f});
-		if (f1 > f0)
-		{
-			const size_t copyCount = std::min(targetFrames, f1 - f0);
-			for (size_t i = 0; i < copyCount; ++i)
-			{
-				const SampleFrame sf = snap.audioFrames[f0 + i];
-				audioSlice[i] = sf;
-				audioPeak = std::max(audioPeak, std::max(std::abs(sf[0]), std::abs(sf[1])));
-			}
-		}
-	}
+	sliceFlowSnapshotAudio(snap, s0, s1, audioSlice, audioPeak);
 
 	// Decide loop kind (Auto prefers audio if live audio signal exists, otherwise MIDI if notes exist)
 	LoopKind chosenKind = LoopKind::Audio;
@@ -674,32 +730,15 @@ bool LoopDeckEngine::extractFlowToLoopLayer(
 
 	if (cfg.kind == LoopKind::Audio)
 	{
-		if (snap.audioFrames.empty())
+		const sample_rate_t effSr = std::max<sample_rate_t>(8000, snap.sampleRate);
+		std::vector<SampleFrame> audioSlice;
+		float audioPeak = 0.0f;
+		if (!sliceFlowSnapshotAudio(snap, s0, s1, audioSlice, audioPeak))
 		{
 			emit statusMessage(tr("Flow snapshot has no audio to extract"));
 			return false;
 		}
-		const double normStart = std::clamp((s0 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
-		const double normEnd = std::clamp((s1 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
-		const size_t total = snap.audioFrames.size();
-		const size_t f0 = std::min(total, static_cast<size_t>(std::llround(normStart * static_cast<double>(total))));
-		const size_t f1 = std::min(total, static_cast<size_t>(std::llround(normEnd * static_cast<double>(total))));
-		const double selSec = (selBeats / std::max(20.0, snap.bpm)) * 60.0;
-		const sample_rate_t effSr = std::max<sample_rate_t>(8000, snap.sampleRate);
-		const size_t targetFrames = std::max<size_t>(
-			256, static_cast<size_t>(std::llround(selSec * static_cast<double>(effSr))));
-		std::vector<SampleFrame> audioSlice(targetFrames, SampleFrame{0.0f, 0.0f});
-		float audioPeak = 0.0f;
-		if (f1 > f0)
-		{
-			const size_t copyCount = std::min(targetFrames, f1 - f0);
-			for (size_t i = 0; i < copyCount; ++i)
-			{
-				const SampleFrame sf = snap.audioFrames[f0 + i];
-				audioSlice[i] = sf;
-				audioPeak = std::max(audioPeak, std::max(std::abs(sf[0]), std::abs(sf[1])));
-			}
-		}
+		const size_t targetFrames = audioSlice.size();
 		if (audioPeak < 1e-6f)
 		{
 			emit statusMessage(tr("Selected Flow range has no audio signal yet"));
@@ -909,29 +948,7 @@ LoopExportResult LoopDeckEngine::extractFlowToSongTrack(
 
 	std::vector<SampleFrame> audioSlice;
 	float audioPeak = 0.0f;
-	if (!snap.audioFrames.empty())
-	{
-		const double normStart = std::clamp((s0 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
-		const double normEnd = std::clamp((s1 - snap.windowStartBeat) / winBeats, 0.0, 1.0);
-		const size_t total = snap.audioFrames.size();
-		const size_t f0 = std::min(total, static_cast<size_t>(std::llround(normStart * static_cast<double>(total))));
-		const size_t f1 = std::min(total, static_cast<size_t>(std::llround(normEnd * static_cast<double>(total))));
-		const double selSec = (selBeats / std::max(20.0, snap.bpm)) * 60.0;
-		const sample_rate_t effSr = std::max<sample_rate_t>(8000, snap.sampleRate);
-		const size_t targetFrames = std::max<size_t>(
-			256, static_cast<size_t>(std::llround(selSec * static_cast<double>(effSr))));
-		audioSlice.assign(targetFrames, SampleFrame{0.0f, 0.0f});
-		if (f1 > f0)
-		{
-			const size_t copyCount = std::min(targetFrames, f1 - f0);
-			for (size_t i = 0; i < copyCount; ++i)
-			{
-				const SampleFrame sf = snap.audioFrames[f0 + i];
-				audioSlice[i] = sf;
-				audioPeak = std::max(audioPeak, std::max(std::abs(sf[0]), std::abs(sf[1])));
-			}
-		}
-	}
+	sliceFlowSnapshotAudio(snap, s0, s1, audioSlice, audioPeak);
 
 	LoopKind chosenKind = LoopKind::Audio;
 	if (dynamic_cast<InstrumentTrack*>(targetTrack))
@@ -1100,6 +1117,126 @@ bool LoopDeckEngine::enableLayerInState(uint32_t stateId, uint32_t loopId, uint3
 	return changed;
 }
 
+LoopExportResult LoopDeckEngine::extractFlowToPattern(
+	const FlowSnapshot& snap,
+	double selStartBeat,
+	double selEndBeat,
+	InstrumentTrack* targetTrack)
+{
+	LoopExportResult res;
+	if (!snap.valid() || selEndBeat <= selStartBeat + 0.24)
+	{
+		res.message = QStringLiteral("Invalid Flow selection");
+		return res;
+	}
+	PatternStore* ps = Engine::patternStore();
+	if (!ps)
+	{
+		res.message = QStringLiteral("Pattern store unavailable");
+		return res;
+	}
+
+	const double s0 = std::clamp(selStartBeat, snap.windowStartBeat, snap.windowEndBeat);
+	const double s1 = std::clamp(selEndBeat, snap.windowStartBeat, snap.windowEndBeat);
+	const double selBeats = s1 - s0;
+	if (selBeats < 0.24)
+	{
+		res.message = QStringLiteral("Selection too short");
+		return res;
+	}
+
+	std::vector<MidiLoopNote> midiSlice;
+	std::unordered_map<InstrumentTrack*, int> trackVotes;
+	for (const auto& fn : snap.midiNotes)
+	{
+		if (fn.endBeat <= s0 || fn.startBeat >= s1) { continue; }
+		if (fn.startBeat < s0 - 0.08) { continue; }
+		MidiLoopNote n;
+		n.key = fn.key;
+		n.velocity = fn.velocity;
+		n.startBeat = std::clamp(fn.startBeat - s0, 0.0, std::max(0.0, selBeats - 0.0625));
+		const double relEnd = std::clamp(fn.endBeat - s0, n.startBeat + 0.0625, selBeats);
+		n.lengthBeats = std::max(0.0625, relEnd - n.startBeat);
+		midiSlice.push_back(n);
+		if (fn.track) { trackVotes[fn.track.data()]++; }
+	}
+	if (midiSlice.empty())
+	{
+		res.message = QStringLiteral("Selected Flow range has no MIDI notes for Pattern");
+		emit statusMessage(res.message);
+		return res;
+	}
+
+	// Pick target InstrumentTrack inside PatternStore (prefer voted track if in PatternStore, else first PatternStore track)
+	InstrumentTrack* dstTrack = targetTrack;
+	if (!dstTrack)
+	{
+		InstrumentTrack* voted = nullptr;
+		int bestVotes = 0;
+		for (const auto& [trPtr, cnt] : trackVotes)
+		{
+			if (trPtr && trPtr->trackContainer() == ps && cnt > bestVotes)
+			{
+				voted = trPtr;
+				bestVotes = cnt;
+			}
+		}
+		dstTrack = voted;
+	}
+	if (!dstTrack)
+	{
+		for (Track* t : ps->tracks())
+		{
+			if (auto* it = dynamic_cast<InstrumentTrack*>(t))
+			{
+				dstTrack = it;
+				break;
+			}
+		}
+	}
+	if (!dstTrack)
+	{
+		res.message = QStringLiteral("No Instrument Track found in Pattern Editor");
+		emit statusMessage(res.message);
+		return res;
+	}
+
+	const int curPat = std::max(0, ps->currentPattern());
+	auto* clip = dynamic_cast<MidiClip*>(dstTrack->getClip(curPat));
+	if (!clip)
+	{
+		clip = dynamic_cast<MidiClip*>(dstTrack->createClip(TimePos(curPat, 0)));
+	}
+	if (!clip)
+	{
+		res.message = QStringLiteral("Could not access target Pattern clip");
+		return res;
+	}
+
+	const int bpb = std::max(1, snap.beatsPerBar);
+	const double ticksPerBeat = static_cast<double>(DefaultTicksPerBar) / static_cast<double>(bpb);
+	clip->clearNotes();
+	for (const auto& n : midiSlice)
+	{
+		const tick_t posTick = std::max<tick_t>(0, static_cast<tick_t>(std::llround(n.startBeat * ticksPerBeat)));
+		const tick_t lenTick = std::max<tick_t>(6, static_cast<tick_t>(std::llround(n.lengthBeats * ticksPerBeat)));
+		const int vol = std::clamp(static_cast<int>(std::lround(static_cast<double>(n.velocity) * 100.0 / 127.0)), 1, 200);
+		clip->addNote(Note(TimePos(lenTick), TimePos(posTick), n.key, vol), false);
+	}
+	clip->rearrangeAllNotes();
+	clip->updateLength();
+
+	if (Song* song = Engine::getSong()) { song->setModified(); }
+
+	res.ok = true;
+	res.clipsCreated = 1;
+	const double bars = selBeats / static_cast<double>(bpb);
+	res.message = tr("Extracted %1 MIDI notes (%2 bars) -> Pattern %3 (%4)")
+		.arg(midiSlice.size()).arg(bars, 0, 'g', 3).arg(curPat).arg(dstTrack->name());
+	emit statusMessage(res.message);
+	return res;
+}
+
 void LoopDeckEngine::silenceFlowPreviewMidiRT() noexcept
 {
 	if (m_flowPreviewPlayingNotes.empty()) { return; }
@@ -1147,28 +1284,10 @@ bool LoopDeckEngine::updateFlowPreviewBounds(double selStartBeat, double selEndB
 
 	std::shared_ptr<const std::vector<SampleFrame>> audioBuf;
 	float audioPeak = 0.0f;
-	if (kindMode != 1 && !snapCopy.audioFrames.empty())
+	if (kindMode != 1)
 	{
-		const double normStart = std::clamp((s0 - snapCopy.windowStartBeat) / winBeats, 0.0, 1.0);
-		const double normEnd = std::clamp((s1 - snapCopy.windowStartBeat) / winBeats, 0.0, 1.0);
-		const size_t total = snapCopy.audioFrames.size();
-		const size_t f0 = std::min(total, static_cast<size_t>(std::llround(normStart * static_cast<double>(total))));
-		const size_t f1 = std::min(total, static_cast<size_t>(std::llround(normEnd * static_cast<double>(total))));
-		const double selSec = (selBeats / std::max(20.0, snapCopy.bpm)) * 60.0;
-		const size_t targetFrames = std::max<size_t>(
-			256, static_cast<size_t>(std::llround(selSec * static_cast<double>(std::max<sample_rate_t>(8000, snapCopy.sampleRate)))));
-		std::vector<SampleFrame> slice(targetFrames, SampleFrame{0.0f, 0.0f});
-		if (f1 > f0)
-		{
-			const size_t copyCount = std::min(targetFrames, f1 - f0);
-			for (size_t i = 0; i < copyCount; ++i)
-			{
-				const SampleFrame sf = snapCopy.audioFrames[f0 + i];
-				slice[i] = sf;
-				audioPeak = std::max(audioPeak, std::max(std::abs(sf[0]), std::abs(sf[1])));
-			}
-		}
-		if (audioPeak >= 1e-6f)
+		std::vector<SampleFrame> slice;
+		if (sliceFlowSnapshotAudio(snapCopy, s0, s1, slice, audioPeak) && audioPeak >= 1e-6f)
 		{
 			applySeamCrossfade(slice, kSeamCrossfadeFrames);
 			audioBuf = std::make_shared<const std::vector<SampleFrame>>(std::move(slice));

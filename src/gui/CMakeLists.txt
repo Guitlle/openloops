@@ -65,6 +65,7 @@ SET(LMMS_SRCS
 	gui/editors/PatternEditor.cpp
 	gui/editors/PianoRoll.cpp
 	gui/editors/PositionLine.cpp
+	gui/widgets/FlowRibbonPanel.cpp
 	gui/widgets/FlowRibbonWidget.cpp
 	gui/widgets/InputMonitorPill.cpp
 	gui/widgets/PhaseRingWidget.cpp

@@ -986,10 +986,13 @@ void LoopDeckEngine::captureLiveMidiRT(InstrumentTrack* track, const MidiEvent& 
 	const bool isNoteOn = (ev.type() == MidiNoteOn && ev.velocity() > 0);
 	const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
 
-	// 1. Always push into lock-free MIDI retrospective ring (per-slot seqlock prevents torn reads)
-	m_retroMidiRing.push(RetroMidiEvent{
-		nowBeat, track, ev.key(), ev.velocity(), isNoteOn
-	});
+	// 1. Push into lock-free MIDI retrospective ring only when Flow capture or Loop Deck is active
+	if (m_flowCaptureActive.load(std::memory_order_relaxed) || m_deckOpen.load(std::memory_order_relaxed))
+	{
+		m_retroMidiRing.push(RetroMidiEvent{
+			nowBeat, track, ev.key(), ev.velocity(), isNoteOn
+		});
+	}
 
 	// 2. Capture into any actively Recording / Overdubbing MIDI loop targeting this track
 	std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);

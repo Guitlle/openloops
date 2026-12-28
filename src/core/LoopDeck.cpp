@@ -337,9 +337,23 @@ int LoopDeckEngine::beatsPerBar() const noexcept
 	return 4;
 }
 
+void LoopDeckEngine::setFlowCaptureActive(bool active)
+{
+	m_flowCaptureActive.store(active, std::memory_order_release);
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		refreshActiveFlagLocked();
+	}
+	if (AudioRecorder* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr)
+	{
+		rec->setRetroCaptureEnabled(active);
+	}
+}
+
 void LoopDeckEngine::refreshActiveFlagLocked() noexcept
 {
 	bool any = m_deckOpen.load(std::memory_order_relaxed)
+		|| m_flowCaptureActive.load(std::memory_order_relaxed)
 		|| m_metronomeEnabled.load(std::memory_order_relaxed)
 		|| m_flowPreviewActive.load(std::memory_order_relaxed)
 		|| !m_slots.empty();

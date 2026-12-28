@@ -16,12 +16,17 @@
 
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
+
+#include "AudioEngine.h"
+#include "AudioRecorder.h"
+#include "Engine.h"
 
 namespace lmms::gui
 {
@@ -30,16 +35,16 @@ FlowRibbonWidget::FlowRibbonWidget(QWidget* parent)
 	: QWidget(parent)
 {
 	setMinimumHeight(76);
-	setMaximumHeight(92);
+	setMaximumHeight(104);
 	setMouseTracking(true);
 	setFocusPolicy(Qt::ClickFocus);
 	setCursor(Qt::IBeamCursor);
-	setToolTip(tr("Live Audio + MIDI Flow — drag to select, Space to preview loop, wheel to zoom when frozen, Alt/Middle-drag to pan"));
+	setToolTip(tr("Live Audio + MIDI Flow — drag to select, Space to preview, wheel/pinch to zoom, Shift+wheel or minimap to scrub"));
 }
 
 void FlowRibbonWidget::setWindowBars(double bars)
 {
-	m_windowBars = std::clamp(bars, 2.0, 64.0);
+	m_windowBars = std::clamp(bars, 2.0, 800.0);
 	if (m_frozen && m_frozenSnapshot.valid())
 	{
 		const double bpb = static_cast<double>(std::max(1, m_beatsPerBar));
@@ -175,7 +180,7 @@ std::vector<float> FlowRibbonWidget::computePeaksFromFrames(const std::vector<Sa
 
 void FlowRibbonWidget::recomputeFrozenViewPeaks()
 {
-	if (!m_frozen || !m_frozenSnapshot.valid() || m_frozenSnapshot.audioFrames.empty())
+	if (!m_frozen || !m_frozenSnapshot.valid())
 	{
 		m_audioPeaks.clear();
 		return;
@@ -188,42 +193,90 @@ void FlowRibbonWidget::recomputeFrozenViewPeaks()
 	}
 	const double n0 = std::clamp((m_viewStartBeat - m_frozenSnapshot.windowStartBeat) / fullSpan, 0.0, 1.0);
 	const double n1 = std::clamp((m_viewEndBeat - m_frozenSnapshot.windowStartBeat) / fullSpan, 0.0, 1.0);
-	const size_t total = m_frozenSnapshot.audioFrames.size();
-	const size_t f0 = std::min(total, static_cast<size_t>(std::llround(n0 * static_cast<double>(total))));
-	const size_t f1 = std::min(total, static_cast<size_t>(std::llround(n1 * static_cast<double>(total))));
 
-	constexpr size_t kBins = 280;
-	m_audioPeaks.assign(kBins, 0.0f);
-	if (f1 <= f0) { return; }
-
-	const size_t sliceLen = f1 - f0;
-	const double perBin = static_cast<double>(sliceLen) / static_cast<double>(kBins);
-	const size_t stride = std::max<size_t>(1, static_cast<size_t>(perBin / 64.0));
-	const auto& frames = m_frozenSnapshot.audioFrames;
-	for (size_t b = 0; b < kBins; ++b)
+	constexpr size_t kBins = 320;
+	if (!m_frozenSnapshot.audioFrames.empty())
 	{
-		const size_t s0 = f0 + static_cast<size_t>(static_cast<double>(b) * perBin);
-		const size_t s1 = std::min(f1, f0 + static_cast<size_t>(static_cast<double>(b + 1) * perBin));
-		float pk = 0.0f;
-		for (size_t i = s0; i < s1; i += stride)
+		const size_t total = m_frozenSnapshot.audioFrames.size();
+		const size_t f0 = std::min(total, static_cast<size_t>(std::llround(n0 * static_cast<double>(total))));
+		const size_t f1 = std::min(total, static_cast<size_t>(std::llround(n1 * static_cast<double>(total))));
+		m_audioPeaks.assign(kBins, 0.0f);
+		if (f1 <= f0) { return; }
+
+		const size_t sliceLen = f1 - f0;
+		const double perBin = static_cast<double>(sliceLen) / static_cast<double>(kBins);
+		const size_t stride = std::max<size_t>(1, static_cast<size_t>(perBin / 64.0));
+		const auto& frames = m_frozenSnapshot.audioFrames;
+		for (size_t b = 0; b < kBins; ++b)
 		{
-			pk = std::max(pk, std::max(std::abs(frames[i][0]), std::abs(frames[i][1])));
+			const size_t s0 = f0 + static_cast<size_t>(static_cast<double>(b) * perBin);
+			const size_t s1 = std::min(f1, f0 + static_cast<size_t>(static_cast<double>(b + 1) * perBin));
+			float pk = 0.0f;
+			for (size_t i = s0; i < s1; i += stride)
+			{
+				pk = std::max(pk, std::max(std::abs(frames[i][0]), std::abs(frames[i][1])));
+			}
+			m_audioPeaks[b] = std::min(1.0f, pk);
 		}
-		m_audioPeaks[b] = std::min(1.0f, pk);
+		return;
 	}
+
+	// Lightweight snapshot path: lock-free O(kBins) peak lookup straight from AudioRecorder's peak cache
+	if (m_frozenSnapshot.retroEndWritePos > m_frozenSnapshot.retroStartWritePos)
+	{
+		if (AudioRecorder* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr)
+		{
+			const double winFrames = static_cast<double>(
+				m_frozenSnapshot.retroEndWritePos - m_frozenSnapshot.retroStartWritePos);
+			const int64_t f0 = m_frozenSnapshot.retroStartWritePos
+				+ static_cast<int64_t>(std::llround(n0 * winFrames));
+			const int64_t f1 = m_frozenSnapshot.retroStartWritePos
+				+ static_cast<int64_t>(std::llround(n1 * winFrames));
+			if (rec->computeRetrospectivePeaksRange(m_audioPeaks, kBins, f0, f1))
+			{
+				return;
+			}
+		}
+	}
+
+	// Fallback: slice cached overviewPeaks
+	if (!m_frozenSnapshot.overviewPeaks.empty())
+	{
+		const auto& ov = m_frozenSnapshot.overviewPeaks;
+		const size_t total = ov.size();
+		const size_t b0 = std::min(total, static_cast<size_t>(std::llround(n0 * static_cast<double>(total))));
+		const size_t b1 = std::min(total, static_cast<size_t>(std::llround(n1 * static_cast<double>(total))));
+		m_audioPeaks.assign(kBins, 0.0f);
+		if (b1 > b0)
+		{
+			const double step = static_cast<double>(b1 - b0) / static_cast<double>(kBins);
+			for (size_t i = 0; i < kBins; ++i)
+			{
+				const size_t idx = std::min(total - 1, b0 + static_cast<size_t>(static_cast<double>(i) * step));
+				m_audioPeaks[i] = ov[idx];
+			}
+		}
+		return;
+	}
+
+	m_audioPeaks.clear();
 }
 
 void FlowRibbonWidget::setFrozenSnapshot(const FlowSnapshot& snap)
 {
+	const double prevLiveBars = std::clamp(m_windowBars, 4.0, 64.0);
 	m_frozen = true;
 	m_frozenSnapshot = snap;
 	m_beatsPerBar = std::max(1, snap.beatsPerBar);
 	m_windowEndBeat = snap.windowEndBeat;
 	if (snap.valid())
 	{
-		m_windowBars = std::clamp(snap.windowBeats() / static_cast<double>(m_beatsPerBar), 1.0, 64.0);
-		m_viewStartBeat = snap.windowStartBeat;
+		const double snapBars = snap.windowBeats() / static_cast<double>(m_beatsPerBar);
+		m_windowBars = std::clamp(snapBars, 1.0, 800.0);
+		// Start zoomed comfortably to the recent live window (e.g. 16-32 bars) while minimap spans full 20+ min
+		const double initViewBeats = std::min(snap.windowBeats(), prevLiveBars * static_cast<double>(m_beatsPerBar));
 		m_viewEndBeat = snap.windowEndBeat;
+		m_viewStartBeat = std::max(snap.windowStartBeat, snap.windowEndBeat - initViewBeats);
 	}
 	else
 	{
@@ -375,7 +428,7 @@ void FlowRibbonWidget::paintEvent(QPaintEvent*)
 		r.left() + 1.0,
 		r.top() + headerH + tagBandH,
 		r.width() - 2.0,
-		std::max(28.0, r.height() - headerH - tagBandH - 1.0));
+		std::max(28.0, r.height() - headerH - tagBandH - kMinimapHeight - 3.0));
 	const double midY = waveRect.center().y();
 
 	// 1. Dark studio lane container
@@ -600,20 +653,73 @@ void FlowRibbonWidget::paintEvent(QPaintEvent*)
 		p.drawText(pillRect, Qt::AlignCenter, selText);
 	}
 
-	// 7. Subtle frozen zoom/pan mini-scrollbar along bottom edge when zoomed in
-	if (m_frozen && m_frozenSnapshot.valid())
+	// 7. Interactive 14px Activity Minimap / Scrubber bar along bottom edge
 	{
-		const double fullSpan = m_frozenSnapshot.windowBeats();
-		if (fullSpan > 1e-6 && (m_viewEndBeat - m_viewStartBeat) < fullSpan - 0.1)
+		const QRectF mmRect(r.left() + 2.0, r.bottom() - kMinimapHeight - 1.0, r.width() - 4.0, kMinimapHeight);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(8, 12, 20, 215));
+		p.drawRoundedRect(mmRect, 3.0, 3.0);
+		p.setPen(QPen(QColor(51, 65, 85, 130), 1.0));
+		p.drawLine(QPointF(mmRect.left(), mmRect.top()), QPointF(mmRect.right(), mmRect.top()));
+
+		const auto& ovPeaks = (m_frozen && !m_frozenSnapshot.overviewPeaks.empty())
+			? m_frozenSnapshot.overviewPeaks
+			: m_audioPeaks;
+		if (!ovPeaks.empty() && mmRect.width() > 8.0)
 		{
-			const double f0 = (m_viewStartBeat - m_frozenSnapshot.windowStartBeat) / fullSpan;
-			const double f1 = (m_viewEndBeat - m_frozenSnapshot.windowStartBeat) / fullSpan;
-			const double trackW = r.width() - 8.0;
-			const QRectF barRect(r.left() + 4.0 + f0 * trackW, r.bottom() - 3.5, std::max(14.0, (f1 - f0) * trackW), 2.5);
+			const int cols = std::min<int>(static_cast<int>(mmRect.width()), 320);
+			const double colW = mmRect.width() / static_cast<double>(std::max(1, cols));
 			p.setPen(Qt::NoPen);
-			p.setBrush(QColor(56, 189, 248, 175));
-			p.drawRoundedRect(barRect, 1.2, 1.2);
+			p.setBrush(QColor(52, 211, 153, 120));
+			for (int c = 0; c < cols; ++c)
+			{
+				const size_t idx = std::min(ovPeaks.size() - 1,
+					static_cast<size_t>((static_cast<double>(c) / static_cast<double>(cols)) * static_cast<double>(ovPeaks.size())));
+				const float pk = ovPeaks[idx];
+				if (pk > 0.015f)
+				{
+					const double h = std::max(1.5, static_cast<double>(pk) * (mmRect.height() - 3.0));
+					p.drawRect(QRectF(mmRect.left() + c * colW, mmRect.bottom() - 1.5 - h, std::max(1.0, colW), h));
+				}
+			}
 		}
+
+		// MIDI activity ticks on minimap
+		const double fStart = fullStartBeat();
+		const double fEnd = fullEndBeat();
+		const double fullSpan = std::max(1e-6, fEnd - fStart);
+		const auto& notes = m_frozen ? m_frozenSnapshot.midiNotes : m_midiNotes;
+		if (!notes.empty())
+		{
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(167, 139, 250, 175));
+			for (const auto& n : notes)
+			{
+				const double u = std::clamp((n.startBeat - fStart) / fullSpan, 0.0, 1.0);
+				p.drawRect(QRectF(mmRect.left() + u * mmRect.width(), mmRect.top() + 2.0, 1.8, 4.0));
+			}
+		}
+
+		// Selection indicator on minimap
+		if (hasSelection())
+		{
+			const double s0 = std::clamp((m_selStartBeat - fStart) / fullSpan, 0.0, 1.0);
+			const double s1 = std::clamp((m_selEndBeat - fStart) / fullSpan, 0.0, 1.0);
+			p.setBrush(QColor(251, 191, 36, 175));
+			p.drawRect(QRectF(mmRect.left() + s0 * mmRect.width(), mmRect.top() + 1.0,
+				std::max(3.0, (s1 - s0) * mmRect.width()), mmRect.height() - 2.0));
+		}
+
+		// Viewport thumb on minimap
+		const double v0 = std::clamp((viewStartBeat() - fStart) / fullSpan, 0.0, 1.0);
+		const double v1 = std::clamp((viewEndBeat() - fStart) / fullSpan, 0.0, 1.0);
+		const double thumbW = std::max(14.0, (v1 - v0) * mmRect.width());
+		const double thumbX = std::clamp(mmRect.left() + v0 * mmRect.width(),
+			mmRect.left(), std::max(mmRect.left(), mmRect.right() - thumbW));
+		const QRectF thumbRect(thumbX, mmRect.top() + 1.0, thumbW, mmRect.height() - 2.0);
+		p.setBrush(m_frozen ? QColor(56, 189, 248, 70) : QColor(52, 211, 153, 55));
+		p.setPen(QPen(m_frozen ? QColor(56, 189, 248, 210) : QColor(52, 211, 153, 180), 1.2));
+		p.drawRoundedRect(thumbRect, 2.5, 2.5);
 	}
 
 	// 8. Right-edge NOW / FROZEN indicator
@@ -659,6 +765,33 @@ void FlowRibbonWidget::mousePressEvent(QMouseEvent* event)
 	const bool shiftMod = (event->modifiers() & Qt::ShiftModifier) != 0;
 	const double mx = event->position().x();
 	const double my = event->position().y();
+
+	// Single-click / touch drag inside the bottom Activity Minimap scrubs across the full 20+ min buffer
+	if (my >= static_cast<double>(height()) - kMinimapHeight - 3.0)
+	{
+		if (!m_frozen)
+		{
+			emit freezeRequested();
+		}
+		if (m_frozen && m_frozenSnapshot.valid())
+		{
+			const double fullS = m_frozenSnapshot.windowStartBeat;
+			const double fullE = m_frozenSnapshot.windowEndBeat;
+			const double fullSpan = std::max(1e-6, fullE - fullS);
+			const double curSpan = std::max(1.0, m_viewEndBeat - m_viewStartBeat);
+			const double u = std::clamp((mx - 3.0) / std::max(1.0, static_cast<double>(width() - 6)), 0.0, 1.0);
+			const double centerBeat = fullS + u * fullSpan;
+			const double s0 = std::clamp(centerBeat - curSpan * 0.5, fullS, std::max(fullS, fullE - curSpan));
+			m_viewStartBeat = s0;
+			m_viewEndBeat = std::min(fullE, s0 + curSpan);
+			m_dragMode = DragMode::ScrubMinimap;
+			setCursor(Qt::ClosedHandCursor);
+			recomputeFrozenViewPeaks();
+			update();
+			event->accept();
+			return;
+		}
+	}
 
 	// 1-click intact section tag selection (checked before freeze & waveform drag)
 	constexpr double kHeaderH = 16.0;
@@ -746,6 +879,24 @@ void FlowRibbonWidget::mouseMoveEvent(QMouseEvent* event)
 			const double s0 = std::clamp(m_panOrigViewStart + deltaBeats, fullS, std::max(fullS, fullE - visSpan));
 			m_viewStartBeat = s0;
 			m_viewEndBeat = std::min(fullE, s0 + visSpan);
+			recomputeFrozenViewPeaks();
+			update();
+		}
+		return;
+	}
+	if (m_dragMode == DragMode::ScrubMinimap)
+	{
+		if (m_frozen && m_frozenSnapshot.valid())
+		{
+			const double fullS = m_frozenSnapshot.windowStartBeat;
+			const double fullE = m_frozenSnapshot.windowEndBeat;
+			const double fullSpan = std::max(1e-6, fullE - fullS);
+			const double curSpan = std::max(1.0, m_viewEndBeat - m_viewStartBeat);
+			const double u = std::clamp((mx - 3.0) / std::max(1.0, static_cast<double>(width() - 6)), 0.0, 1.0);
+			const double centerBeat = fullS + u * fullSpan;
+			const double s0 = std::clamp(centerBeat - curSpan * 0.5, fullS, std::max(fullS, fullE - curSpan));
+			m_viewStartBeat = s0;
+			m_viewEndBeat = std::min(fullE, s0 + curSpan);
 			recomputeFrozenViewPeaks();
 			update();
 		}
@@ -862,44 +1013,189 @@ void FlowRibbonWidget::mouseDoubleClickEvent(QMouseEvent* event)
 	setSelectionBeats(startBeat, endBarBeat);
 }
 
+void FlowRibbonWidget::zoomBy(double factor, double anchorNorm)
+{
+	if (!m_frozen)
+	{
+		emit freezeRequested();
+	}
+	if (!m_frozen || !m_frozenSnapshot.valid()) { return; }
+
+	const double fullS = m_frozenSnapshot.windowStartBeat;
+	const double fullE = m_frozenSnapshot.windowEndBeat;
+	const double fullSpan = std::max(1e-6, fullE - fullS);
+	const double curSpan = std::max(1e-6, m_viewEndBeat - m_viewStartBeat);
+	const double bpb = static_cast<double>(std::max(1, m_beatsPerBar));
+	const double anchorFrac = std::clamp(anchorNorm, 0.0, 1.0);
+	const double anchorBeat = m_viewStartBeat + anchorFrac * curSpan;
+	const double minSpan = std::min(fullSpan, 2.0 * bpb);
+	const double nextSpan = std::clamp(curSpan * factor, minSpan, fullSpan);
+	const double s0 = std::clamp(anchorBeat - anchorFrac * nextSpan, fullS, std::max(fullS, fullE - nextSpan));
+	m_viewStartBeat = s0;
+	m_viewEndBeat = std::min(fullE, s0 + nextSpan);
+	recomputeFrozenViewPeaks();
+	update();
+}
+
+void FlowRibbonWidget::zoomFitAll()
+{
+	if (!m_frozen)
+	{
+		emit freezeRequested();
+	}
+	if (!m_frozen || !m_frozenSnapshot.valid()) { return; }
+	m_viewStartBeat = m_frozenSnapshot.windowStartBeat;
+	m_viewEndBeat = m_frozenSnapshot.windowEndBeat;
+	recomputeFrozenViewPeaks();
+	update();
+}
+
+void FlowRibbonWidget::panByFraction(double fraction)
+{
+	if (!m_frozen)
+	{
+		emit freezeRequested();
+	}
+	if (!m_frozen || !m_frozenSnapshot.valid()) { return; }
+	const double fullS = m_frozenSnapshot.windowStartBeat;
+	const double fullE = m_frozenSnapshot.windowEndBeat;
+	const double curSpan = std::max(1e-6, m_viewEndBeat - m_viewStartBeat);
+	const double s0 = std::clamp(m_viewStartBeat + fraction * curSpan, fullS, std::max(fullS, fullE - curSpan));
+	m_viewStartBeat = s0;
+	m_viewEndBeat = std::min(fullE, s0 + curSpan);
+	recomputeFrozenViewPeaks();
+	update();
+}
+
+bool FlowRibbonWidget::jumpToActivity(int direction)
+{
+	if (!m_frozen)
+	{
+		emit freezeRequested();
+	}
+	if (!m_frozen || !m_frozenSnapshot.valid()) { return false; }
+
+	const double fullS = m_frozenSnapshot.windowStartBeat;
+	const double fullE = m_frozenSnapshot.windowEndBeat;
+	const double fullSpan = std::max(1e-6, fullE - fullS);
+	const double curSpan = std::max(1e-6, m_viewEndBeat - m_viewStartBeat);
+	const double curCenter = 0.5 * (m_viewStartBeat + m_viewEndBeat);
+	const double minGap = std::max(2.0, curSpan * 0.25);
+
+	// Collect candidate activity centers from audio overview peaks and MIDI notes
+	std::vector<double> candidates;
+	const auto& ov = m_frozenSnapshot.overviewPeaks;
+	if (!ov.empty())
+	{
+		bool inBurst = false;
+		size_t burstStart = 0;
+		for (size_t i = 0; i < ov.size(); ++i)
+		{
+			const bool active = ov[i] > 0.03f;
+			if (active && !inBurst)
+			{
+				inBurst = true;
+				burstStart = i;
+			}
+			else if (!active && inBurst)
+			{
+				inBurst = false;
+				const double mid = (static_cast<double>(burstStart + i) * 0.5) / static_cast<double>(ov.size());
+				candidates.push_back(fullS + mid * fullSpan);
+			}
+		}
+		if (inBurst)
+		{
+			const double mid = (static_cast<double>(burstStart + ov.size()) * 0.5) / static_cast<double>(ov.size());
+			candidates.push_back(fullS + mid * fullSpan);
+		}
+	}
+	for (const auto& n : m_frozenSnapshot.midiNotes)
+	{
+		candidates.push_back(n.startBeat);
+	}
+	if (candidates.empty()) { return false; }
+	std::sort(candidates.begin(), candidates.end());
+
+	double best = -1e18;
+	bool found = false;
+	if (direction < 0)
+	{
+		for (auto it = candidates.rbegin(); it != candidates.rend(); ++it)
+		{
+			if (*it < curCenter - minGap)
+			{
+				best = *it;
+				found = true;
+				break;
+			}
+		}
+	}
+	else
+	{
+		for (double c : candidates)
+		{
+			if (c > curCenter + minGap)
+			{
+				best = c;
+				found = true;
+				break;
+			}
+		}
+	}
+	if (!found) { return false; }
+
+	const double s0 = std::clamp(best - curSpan * 0.5, fullS, std::max(fullS, fullE - curSpan));
+	m_viewStartBeat = s0;
+	m_viewEndBeat = std::min(fullE, s0 + curSpan);
+	recomputeFrozenViewPeaks();
+	update();
+	return true;
+}
+
+bool FlowRibbonWidget::event(QEvent* ev)
+{
+	if (ev->type() == QEvent::NativeGesture)
+	{
+		auto* nge = static_cast<QNativeGestureEvent*>(ev);
+		if (nge->gestureType() == Qt::ZoomNativeGesture)
+		{
+			const double anchorNorm = std::clamp(
+				nge->position().x() / std::max(1.0, static_cast<double>(width())), 0.0, 1.0);
+			const double factor = std::clamp(1.0 - nge->value(), 0.5, 2.0);
+			zoomBy(factor, anchorNorm);
+			ev->accept();
+			return true;
+		}
+	}
+	return QWidget::event(ev);
+}
+
 void FlowRibbonWidget::wheelEvent(QWheelEvent* event)
 {
+	if (!m_frozen)
+	{
+		emit freezeRequested();
+	}
 	if (!m_frozen || !m_frozenSnapshot.valid())
 	{
 		QWidget::wheelEvent(event);
 		return;
 	}
-	const double fullS = m_frozenSnapshot.windowStartBeat;
-	const double fullE = m_frozenSnapshot.windowEndBeat;
-	const double fullSpan = fullE - fullS;
-	const double curSpan = m_viewEndBeat - m_viewStartBeat;
-	const double bpb = static_cast<double>(std::max(1, m_beatsPerBar));
 
 	const int dy = event->angleDelta().y();
 	const int dx = event->angleDelta().x();
 	if ((event->modifiers() & Qt::ShiftModifier) || (dx != 0 && dy == 0))
 	{
-		// Pan horizontally
 		const double deltaSign = (dx != 0) ? -static_cast<double>(dx) : -static_cast<double>(dy);
-		const double shift = (deltaSign / 120.0) * (curSpan * 0.22);
-		const double s0 = std::clamp(m_viewStartBeat + shift, fullS, std::max(fullS, fullE - curSpan));
-		m_viewStartBeat = s0;
-		m_viewEndBeat = std::min(fullE, s0 + curSpan);
+		panByFraction((deltaSign / 120.0) * 0.22);
 	}
 	else if (dy != 0)
 	{
-		// Zoom around cursor beat (from 2 bars up to full captured span)
-		const double anchorBeat = xToBeat(event->position().x());
-		const double anchorFrac = std::clamp((anchorBeat - m_viewStartBeat) / std::max(1e-6, curSpan), 0.0, 1.0);
-		const double factor = (dy > 0) ? 0.72 : 1.38;
-		const double minSpan = std::min(fullSpan, 2.0 * bpb);
-		const double nextSpan = std::clamp(curSpan * factor, minSpan, fullSpan);
-		const double s0 = std::clamp(anchorBeat - anchorFrac * nextSpan, fullS, std::max(fullS, fullE - nextSpan));
-		m_viewStartBeat = s0;
-		m_viewEndBeat = std::min(fullE, s0 + nextSpan);
+		const double anchorNorm = std::clamp(
+			event->position().x() / std::max(1.0, static_cast<double>(width())), 0.0, 1.0);
+		zoomBy((dy > 0) ? 0.72 : 1.38, anchorNorm);
 	}
-	recomputeFrozenViewPeaks();
-	update();
 	event->accept();
 }
 

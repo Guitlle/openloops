@@ -35,6 +35,7 @@
 #include "AudioToolsDialog.h"
 #include "ConfigManager.h"
 #include "Engine.h"
+#include "FlowRibbonPanel.h"
 #include "FlowRibbonWidget.h"
 #include "Instrument.h"
 #include "InstrumentTrack.h"
@@ -2866,6 +2867,79 @@ private slots:
 		QVERIFY(!StudioTheme::setStyleSheetIfChanged(&badge, qssA)); // Cached -> no re-parse!
 		QVERIFY(StudioTheme::setStyleSheetIfChanged(&badge, qssB));
 		QCOMPARE(badge.styleSheet(), qssB);
+	}
+
+	void testGlobalFlowRibbon20MinRetroAndPatternExtract()
+	{
+		// 1. Verify 20+ min default capacities (23.3 min @ 48 kHz audio + 65k MIDI events)
+		QVERIFY(AudioRecorder::kRetroRingCapacity >= 67108864u);
+		QCOMPARE(LoopDeckEngine::kRetroMidiCapacity, size_t{65536});
+
+		AudioEngine* ae = Engine::audioEngine();
+		Song* song = Engine::getSong();
+		PatternStore* ps = Engine::patternStore();
+		LoopDeckEngine* deck = ae ? ae->loopDeck() : nullptr;
+		AudioRecorder* rec = ae ? ae->audioRecorder() : nullptr;
+		QVERIFY(ae && song && ps && deck && rec);
+
+		// 2. FlowRibbonPanel expand -> enables capture, collapse -> stops capture (unless pinned)
+		gui::FlowRibbonPanel panel;
+		QVERIFY(!panel.isExpanded());
+		panel.setExpanded(true);
+		QVERIFY(panel.isExpanded());
+		QVERIFY(deck->isFlowCaptureActive());
+		QVERIFY(rec->isRetroCaptureEnabled());
+
+		panel.setExpanded(false);
+		QVERIFY(!panel.isExpanded());
+		QVERIFY(!deck->isFlowCaptureActive());
+		QVERIFY(!rec->isRetroCaptureEnabled());
+
+		panel.setPinnedListening(true);
+		QVERIFY(deck->isFlowCaptureActive());
+		QVERIFY(rec->isRetroCaptureEnabled());
+		panel.setPinnedListening(false);
+		QVERIFY(!deck->isFlowCaptureActive());
+
+		// 3. Zero-stall lightweight 20-min snapshot (no 512 MiB audioFrames copy)
+		panel.setExpanded(true);
+		QElapsedTimer timer;
+		timer.start();
+		const FlowSnapshot snap = deck->captureFlowSnapshot(400.0, false);
+		QVERIFY2(timer.elapsed() < 250, "Lightweight 400-bar FlowSnapshot must complete without stalling UI");
+		QVERIFY(snap.valid());
+		QVERIFY(snap.audioFrames.empty()); // Zero full-ring PCM copy!
+
+		// 4. FlowRibbonWidget navigation & zoom on 400-bar snapshot
+		auto* ribbon = panel.ribbon();
+		QVERIFY(ribbon != nullptr);
+		ribbon->setFrozenSnapshot(snap);
+		ribbon->zoomFitAll();
+		ribbon->zoomBy(0.5, 0.5);
+		ribbon->panByFraction(-0.25);
+
+		// 5. extractFlowToPattern drops MIDI notes directly into active Pattern Editor clip
+		auto* patInst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		QVERIFY(patInst != nullptr);
+		FlowSnapshot midiSnap;
+		midiSnap.windowStartBeat = 0.0;
+		midiSnap.windowEndBeat = 16.0;
+		midiSnap.bpm = 120.0;
+		midiSnap.beatsPerBar = 4;
+		FlowMidiNote n1; n1.startBeat = 0.0; n1.endBeat = 1.0; n1.key = 60; n1.velocity = 110; n1.track = patInst;
+		FlowMidiNote n2; n2.startBeat = 2.0; n2.endBeat = 3.0; n2.key = 64; n2.velocity = 100; n2.track = patInst;
+		midiSnap.midiNotes = {n1, n2};
+
+		const LoopExportResult patRes = deck->extractFlowToPattern(midiSnap, 0.0, 4.0, patInst);
+		QVERIFY2(patRes.ok, qPrintable(patRes.message));
+		QCOMPARE(patRes.clipsCreated, 1);
+		auto* patClip = dynamic_cast<MidiClip*>(patInst->getClip(std::max(0, ps->currentPattern())));
+		QVERIFY(patClip != nullptr);
+		QCOMPARE(patClip->notes().size(), size_t{2});
+
+		panel.setExpanded(false);
+		ps->removeTrack(patInst);
+		delete patInst;
 	}
 };
 
