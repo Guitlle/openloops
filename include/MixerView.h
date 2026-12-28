@@ -109,6 +109,7 @@ public:
 
 public slots:
 	int addNewChannel();
+	void openRoutingMatrix();
 
 private slots:
 	void updateFaders();
@@ -130,6 +131,7 @@ private:
 	MixerChannelView* m_currentMixerChannel;
 	MixerInputStrip* m_inputStrip = nullptr;
 	bool m_inputStripSelected = false;
+	class RoutingMatrixDialog* m_routingDialog = nullptr;
 
 	QScrollArea* channelArea;
 	QHBoxLayout* chLayout;

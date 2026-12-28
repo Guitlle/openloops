@@ -224,5 +224,5 @@ Newline-delimited JSON-RPC 2.0 over a Unix domain stream socket (`AF_UNIX`, `SOC
 * **MIDI FX Rack:** `list_midifx`, `add_midifx`, `set_midifx`, `remove_midifx`, `move_midifx`, `clear_midifx`, `bake_midifx`
 * **Inline Modulators:** `list_modulators`, `add_modulator`, `set_modulator`, `remove_modulator`, `map_modulator`, `unmap_modulator`, `clear_modulators`
 * **Live Loop Deck:** `loopdeck_status`, `loopdeck_add`, `loopdeck_remove`, `loopdeck_action`, `loopdeck_commit_retro`, `loopdeck_set_layer`, `loopdeck_export_song`, `loopdeck_state`, `loopdeck_momentary`, `loopdeck_bind_midi`
-* **Mixer & FX Chains:** `create_mixer_channel`, `list_mixer`, `set_mixer_channel`, `add_send`, `remove_send`, `add_effect`, `list_effects`, `set_effect_param`, `remove_effect`
+* **Mixer, Bus I/O & FX Chains:** `create_mixer_channel`, `list_mixer`, `set_mixer_channel`, `add_send`, `remove_send`, `list_audio_io`, `apply_routing_preset`, `add_effect`, `list_effects`, `set_effect_param`, `remove_effect`
 * **Recording, Comping & Audio:** `record_status`, `record_start`, `record_stop`, `record_split_take`, `record_dump_retro`, `track_arm`, `track_take_lanes`, `track_comp_take`, `clip_audio_tools`, `consolidate`

@@ -311,6 +311,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_msend.add_argument("to_ch", type=int, help="Destination channel index")
     p_msend.add_argument("--amount", type=float, default=1.0, help="Send amount (0.0..1.0)")
     p_msend.add_argument("--sidechain", action="store_true", help="Route as sidechain-only (Aux 3/4)")
+    p_msend.add_argument("--pre-fader", action="store_true", help="Tap signal pre-fader (ignores channel fader & mute, e.g. PFL Cue)")
+    p_msend.add_argument("--tap", choices=["post_fader", "pre_fader", "pre_fx"], default=None, help="Explicit signal tap point")
+    p_msend.add_argument("--muted", action="store_true", default=None, help="Mute this individual send (preserves level)")
+    p_msend.add_argument("--unmuted", dest="muted", action="store_false", help="Unmute this individual send")
+    p_msend.add_argument("--pan", type=float, default=None, help="Independent send pan (-100 L .. 0 C .. +100 R)")
+    p_msend.add_argument("--mono", action="store_true", default=None, help="Mono-sum L+R on this send")
+    p_msend.add_argument("--stereo", dest="mono", action="store_false", help="Stereo signal on this send")
 
     p_msc = mix_sub.add_parser("sidechain", help="Route a channel into another channel's Aux 3/4 sidechain")
     p_msc.add_argument("from_ch", type=int, help="Trigger/source channel index")
@@ -321,8 +328,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_munsend.add_argument("from_ch", type=int)
     p_munsend.add_argument("to_ch", type=int)
 
-    p_mset = mix_sub.add_parser("set", help="Set mixer channel volume, pan, stereo separation, polarity, or L/R swap")
+    p_mset = mix_sub.add_parser("set", help="Set mixer channel properties, external output pair, or JACK port export")
     p_mset.add_argument("channel", type=int, help="Mixer channel index (0=Master)")
+    p_mset.add_argument("--name", default=None, help="Rename bus/channel")
+    p_mset.add_argument("--color", default=None, help="Bus color hex (e.g. #4f8cff)")
     p_mset.add_argument("--volume", type=float, default=None, help="Channel fader gain (0.0..2.0)")
     p_mset.add_argument("--pan", type=float, default=None, help="Pan (-100 L .. 0 C .. +100 R)")
     p_mset.add_argument("--sep", type=float, default=None, help="Stereo separation (-100 mono .. 0 normal .. +100 wide)")
@@ -332,6 +341,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_mset.add_argument("--no-swap-lr", dest="swap_lr", action="store_false", help="Restore normal L/R channels")
     p_mset.add_argument("--mute", action="store_true", default=None, help="Mute channel")
     p_mset.add_argument("--unmute", dest="mute", action="store_false", help="Unmute channel")
+    p_mset.add_argument("--ext-out-pair", type=int, default=None, help="External hardware output pair (-1=internal, 0=Out 1-2, 1=Out 3-4...)")
+    p_mset.add_argument("--jack-port", action="store_true", default=None, help="Export named stereo JACK/PipeWire output port pair")
+    p_mset.add_argument("--no-jack-port", dest="jack_port", action="store_false", help="Disable JACK output port export")
+
+    mix_sub.add_parser("io", help="List audio device output pairs and registered JACK bus ports")
+    p_mpreset = mix_sub.add_parser("preset", help="Apply a 1-click bus routing preset")
+    p_mpreset.add_argument("preset", choices=["studio_stereo", "dj_main_cue", "live_click_iem", "stems_bus"], help="Routing preset name")
 
     # pdc
     sub.add_parser("pdc", help="Show full-graph Plugin Delay Compensation latencies")
@@ -929,8 +945,14 @@ def main(argv: list[str] | None = None) -> int:
                     chans = studio.mixer()
                     def _show_mixer(items: list[dict]) -> None:
                         for c in items:
+                            def _send_tag(s: dict) -> str:
+                                if s.get("sidechain"):
+                                    return "SC"
+                                if s.get("pre_fader"):
+                                    return "PF"
+                                return "Post"
                             sends_str = ", ".join(
-                                f"->{s['to']}({'SC' if s['sidechain'] else 'Main'} {s['amount']:.2f} pdc={s['pdc_delay_samples']})"
+                                f"->{s['to']}({_send_tag(s)} {s['amount']:.2f} pdc={s['pdc_delay_samples']})"
                                 for s in c.get("sends", [])
                             ) or "(none)"
                             flags = []
@@ -940,6 +962,11 @@ def main(argv: list[str] | None = None) -> int:
                                 flags.append("⇄")
                             if c.get("muted"):
                                 flags.append("MUTE")
+                            ext_pair = c.get("external_output_pair", -1)
+                            if ext_pair >= 0:
+                                flags.append(f"Out {ext_pair * 2 + 1}-{ext_pair * 2 + 2}")
+                            if c.get("export_jack_port"):
+                                flags.append("JACK")
                             flag_str = f" [{' '.join(flags)}]" if flags else ""
                             pan = c.get("pan", 0.0)
                             sep = c.get("stereo_separation", 0.0)
@@ -955,24 +982,47 @@ def main(argv: list[str] | None = None) -> int:
                 elif args.mixer_cmd == "set":
                     res = studio.set_mixer_channel(
                         args.channel,
+                        name=args.name,
+                        color=args.color,
                         volume=args.volume,
                         pan=args.pan,
                         stereo_separation=args.sep,
                         invert_phase=args.invert_phase,
                         swap_stereo=args.swap_lr,
                         muted=args.mute,
+                        external_output_pair=args.ext_out_pair,
+                        export_jack_port=args.jack_port,
                     )
                     _emit(res, as_json=as_json, human_fn=lambda d: print(
                         f"ch {d['index']} '{d['name']}': vol={d['volume']:.2f} "
                         f"pan={d['pan']:+.0f}% sep={d['stereo_separation']:+.0f}% "
-                        f"invert={d['invert_phase']} swap={d['swap_stereo']} muted={d['muted']}"
+                        f"ext_out={d.get('external_output_pair', -1)} jack={d.get('export_jack_port', False)} "
+                        f"muted={d['muted']}"
                     ))
                 elif args.mixer_cmd == "send":
-                    res = studio.send(args.from_ch, args.to_ch, amount=args.amount, sidechain=args.sidechain)
-                    _emit(res, as_json=as_json, human_fn=lambda d: print(
-                        f"Send ch {d['from']} -> ch {d['to']} ({'Sidechain Aux 3/4' if d['sidechain'] else 'Main'}) "
-                        f"amount={d['amount']:.2f} pdc_delay={d['pdc_delay_samples']}smp"
-                    ))
+                    res = studio.send(
+                        args.from_ch,
+                        args.to_ch,
+                        amount=args.amount,
+                        sidechain=args.sidechain,
+                        pre_fader=args.pre_fader,
+                        tap=args.tap,
+                        muted=args.muted,
+                        pan=args.pan,
+                        mono=args.mono,
+                    )
+                    def _show_send(d: dict) -> None:
+                        mode = "Sidechain Aux 3/4" if d["sidechain"] else d.get("tap", "post_fader")
+                        extras = []
+                        if d.get("muted"):
+                            extras.append("MUTED")
+                        if abs(float(d.get("pan", 0.0))) > 0.5:
+                            extras.append(f"pan={d['pan']:+.0f}%")
+                        if d.get("mono"):
+                            extras.append("MONO")
+                        extra_str = f" [{' '.join(extras)}]" if extras else ""
+                        print(f"Send ch {d['from']} -> ch {d['to']} ({mode}) amount={d['amount']:.2f}{extra_str} pdc_delay={d['pdc_delay_samples']}smp")
+                    _emit(res, as_json=as_json, human_fn=_show_send)
                 elif args.mixer_cmd == "sidechain":
                     res = studio.sidechain(args.from_ch, args.to_ch, amount=args.amount)
                     _emit(res, as_json=as_json, human_fn=lambda d: print(
@@ -983,6 +1033,19 @@ def main(argv: list[str] | None = None) -> int:
                     res = studio.remove_send(args.from_ch, args.to_ch)
                     _emit(res, as_json=as_json, human_fn=lambda d: print(
                         f"Removed send ch {d['from']} -> ch {d['to']}"
+                    ))
+                elif args.mixer_cmd == "io":
+                    res = studio.audio_io()
+                    def _show_io(d: dict) -> None:
+                        print(f"Audio Device: {d.get('audio_device')} ({d.get('sample_rate')} Hz, {d.get('output_channels')} ch out)")
+                        print(f"  Capture: {d.get('supports_capture')} | Named JACK Bus Ports: {d.get('supports_named_bus_ports')}")
+                        if d.get("registered_bus_ports"):
+                            print(f"  Registered Bus Ports: {', '.join(d['registered_bus_ports'])}")
+                    _emit(res, as_json=as_json, human_fn=_show_io)
+                elif args.mixer_cmd == "preset":
+                    res = studio.apply_routing_preset(args.preset)
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Applied routing preset '{d.get('preset')}' (buses={d.get('buses')})"
                     ))
 
             elif args.cmd == "pdc":

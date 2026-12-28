@@ -570,6 +570,25 @@ with Studio(socket_name=sock_name) as s:
     sel = s.selection()
     assert sel["gui_available"] is False and sel["selected_clips"] == [], sel
 
+    # 6. Audio I/O discovery, routing presets, pre-fader sends & external output pairs
+    io_info = s.audio_io()
+    assert io_info["output_channels"] >= 2 and len(io_info["output_pairs"]) >= 4, io_info
+
+    dj = s.apply_routing_preset("dj_main_cue")
+    assert dj["preset"] == "dj_main_cue", dj
+    deck_a = dj["buses"]["deck_a"]
+    cue_ch = dj["buses"]["cue"]
+    pf_send = s.send(deck_a, cue_ch, amount=0.8, pre_fader=True)
+    assert pf_send["pre_fader"] is True and abs(pf_send["amount"] - 0.8) < 1e-4, pf_send
+    prefx_send = s.send(deck_a, cue_ch, amount=0.6, tap="pre_fx", muted=True, pan=-50.0, mono=True)
+    assert prefx_send["tap"] == "pre_fx" and prefx_send["pre_fx"] is True, prefx_send
+    assert prefx_send["muted"] is True and prefx_send["mono"] is True and abs(prefx_send["pan"] - (-50.0)) < 1e-3, prefx_send
+    mix_chans = s.mixer()
+    cue_entry = next(c for c in mix_chans if c["index"] == cue_ch)
+    assert cue_entry["external_output_pair"] == 1 and cue_entry["export_jack_port"] is True, cue_entry
+    deck_entry = next(c for c in mix_chans if c["index"] == deck_a)
+    assert any(r["to"] == cue_ch and r["tap"] == "pre_fx" and r["muted"] and r["mono"] for r in deck_entry["sends"]), deck_entry
+
 print("READ_CAPABILITIES_OK")
 )PY";
 

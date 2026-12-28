@@ -27,6 +27,7 @@
 #include <QDomElement>
 
 #include "AudioBusHandle.h"
+#include "AudioDevice.h"
 #include "AudioEngine.h"
 #include "AudioEngineWorkerThread.h"
 #include "Mixer.h"
@@ -44,12 +45,14 @@ namespace lmms
 {
 
 
-MixerRoute::MixerRoute( MixerChannel * from, MixerChannel * to, float amount, bool isSidechain ) :
+MixerRoute::MixerRoute( MixerChannel * from, MixerChannel * to, float amount,
+	bool isSidechain, bool isPreFader ) :
 	m_from( from ),
 	m_to( to ),
 	m_amount(amount, 0, 1, 0.001f, nullptr,
 			tr("Amount to send from channel %1 to channel %2").arg(m_from->index()).arg(m_to->index())),
-	m_isSidechain( isSidechain )
+	m_isSidechain( isSidechain ),
+	m_tapPoint( isPreFader ? TapPoint::PreFader : TapPoint::PostFader )
 {
 	//qDebug( "created: %d to %d", m_from->m_channelIndex, m_to->m_channelIndex );
 	// create send amount model
@@ -81,6 +84,10 @@ MixerChannel::MixerChannel( int idx, Model * _parent ) :
 	m_queued( false ),
 	m_dependenciesMet(0),
 	m_channelIndex(idx),
+	m_externalOutputPair(idx == 0 ? 0 : -1),
+	m_exportedBusWrite(static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()), SampleFrame{0.0f, 0.0f}),
+	m_exportedBusRead(static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()), SampleFrame{0.0f, 0.0f}),
+	m_preFxBuffer(static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()), SampleFrame{0.0f, 0.0f}),
 	m_compensatedDirectBuf(static_cast<size_t>(Engine::audioEngine()->framesPerPeriod()), SampleFrame{0.0f, 0.0f})
 {
 	m_panModel.setCenterValue(0.f);
@@ -104,14 +111,60 @@ MixerChannel::~MixerChannel()
 {
 }
 
+void MixerChannel::setExternalOutputPair(int pair)
+{
+	const int clamped = std::clamp(pair, -1, kMaxExternalOutputPairs - 1);
+	m_externalOutputPair.store(clamped, std::memory_order_relaxed);
+}
+
+void MixerChannel::setExportJackPort(bool enabled)
+{
+	const bool prev = m_exportJackPort.exchange(enabled, std::memory_order_relaxed);
+	if (prev != enabled)
+	{
+		if (auto* mixer = Engine::mixer())
+		{
+			mixer->syncExternalBusPorts();
+		}
+	}
+}
+
+bool MixerChannel::hasPreFaderSend() const
+{
+	for (const MixerRoute* r : m_sends)
+	{
+		if (r && !r->isMuted() && r->isPreFader()) { return true; }
+	}
+	return false;
+}
+
+bool MixerChannel::hasPreFxSend() const
+{
+	for (const MixerRoute* r : m_sends)
+	{
+		if (r && !r->isMuted() && r->isPreFx()) { return true; }
+	}
+	return false;
+}
+
+bool MixerChannel::hasBypassMuteSend() const
+{
+	for (const MixerRoute* r : m_sends)
+	{
+		if (r && !r->isMuted() && r->bypassesSenderMuteAndFader()) { return true; }
+	}
+	return false;
+}
+
 
 inline void MixerChannel::processed()
 {
 	for( const MixerRoute * receiverRoute : m_sends )
 	{
-		if( receiverRoute->receiver()->m_muted == false )
+		MixerChannel* recv = receiverRoute->receiver();
+		if (!recv->m_muted || recv->hasBypassMuteSend())
 		{
-			receiverRoute->receiver()->incrementDeps();
+			recv->incrementDeps();
 		}
 	}
 }
@@ -185,7 +238,7 @@ void MixerChannel::doProcessing()
 {
 	const f_cnt_t fpp = Engine::audioEngine()->framesPerPeriod();
 
-	if( m_muted == false )
+	if (!m_muted || hasBypassMuteSend())
 	{
 		// 1. Compensate uncompensated direct-to-channel audio (raw mixToChannel(..., false))
 		//    so it aligns with delayed incoming mixer sends and AudioBusHandles.
@@ -211,24 +264,33 @@ void MixerChannel::doProcessing()
 
 		for( MixerRoute * senderRoute : m_receives )
 		{
+			if (senderRoute->isMuted()) { continue; }
 			MixerChannel * sender = senderRoute->sender();
+			const bool bypassFader = senderRoute->bypassesSenderMuteAndFader();
+			if (!bypassFader && sender->m_muted) { continue; }
+
 			FloatModel * sendModel = senderRoute->amount();
 			if( ! sendModel ) qFatal( "Error: no send model found from %d to %d", senderRoute->senderIndex(), m_channelIndex );
 
+			const bool isPreFx = senderRoute->isPreFx();
 			const bool routeHasDelay = senderRoute->pdcDelaySamples() > 0;
-			const bool hasSignal = sender->m_buffer.hasSignal(0b11)
-				|| sender->m_stillRunning
-				|| senderRoute->pdcDelayLine().hasBufferedSignal();
+			const bool senderHasSignal = isPreFx
+				? sender->m_hasPreFxSignal
+				: (sender->m_buffer.hasSignal(0b11) || sender->m_stillRunning);
+			const bool hasSignal = senderHasSignal || senderRoute->pdcDelayLine().hasBufferedSignal();
 
 			if (hasSignal)
 			{
 				// figure out if we're getting sample-exact input
 				ValueBuffer * sendBuf = sendModel->valueBuffer();
-				ValueBuffer * volBuf = sender->m_volumeModel.valueBuffer();
+				ValueBuffer * volBuf = bypassFader ? nullptr : sender->m_volumeModel.valueBuffer();
+				const float senderVol = bypassFader ? 1.0f : sender->m_volumeModel.value();
 
 				// mix its (PDC-compensated) output with this channel's buffer
-				auto ch_buf = sender->m_buffer.interleavedBuffer().asSampleFrames();
-				const SampleFrame* srcFrames = ch_buf.data();
+				const SampleFrame* rawSrc = isPreFx
+					? sender->m_preFxBuffer.data()
+					: sender->m_buffer.interleavedBuffer().asSampleFrames().data();
+				const SampleFrame* srcFrames = rawSrc;
 				if (routeHasDelay)
 				{
 					auto& scratch = senderRoute->pdcScratchBuffer();
@@ -236,9 +298,16 @@ void MixerChannel::doProcessing()
 					{
 						scratch.resize(static_cast<size_t>(fpp));
 					}
-					senderRoute->pdcDelayLine().process(ch_buf.data(), scratch.data(), fpp);
+					senderRoute->pdcDelayLine().process(rawSrc, scratch.data(), fpp);
 					srcFrames = scratch.data();
 				}
+
+				const bool sendMono = senderRoute->isMono();
+				const float sendPan = senderRoute->pan();
+				const bool needsSendShape = sendMono || std::abs(sendPan) > 1e-3f;
+				const float panNorm = std::clamp(sendPan * 0.01f, -1.0f, 1.0f);
+				const float panL = std::min(1.0f, 1.0f - panNorm);
+				const float panR = std::min(1.0f, 1.0f + panNorm);
 
 				if (senderRoute->isSidechain())
 				{
@@ -246,43 +315,16 @@ void MixerChannel::doProcessing()
 					auto scGroup = m_buffer.groupBuffers(1);
 					float* scL = scGroup.buffer(0).data();
 					float* scR = scGroup.buffer(1).data();
-					if (!volBuf && !sendBuf)
+					const float staticSend = sendModel->value();
+					for (f_cnt_t f = 0; f < fpp; ++f)
 					{
-						const float v = sender->m_volumeModel.value() * sendModel->value();
-						for (f_cnt_t f = 0; f < fpp; ++f)
-						{
-							scL[f] += srcFrames[f][0] * v;
-							scR[f] += srcFrames[f][1] * v;
-						}
-					}
-					else if (volBuf && sendBuf)
-					{
-						for (f_cnt_t f = 0; f < fpp; ++f)
-						{
-							const float v = volBuf->values()[f] * sendBuf->values()[f];
-							scL[f] += srcFrames[f][0] * v;
-							scR[f] += srcFrames[f][1] * v;
-						}
-					}
-					else if (volBuf)
-					{
-						const float s = sendModel->value();
-						for (f_cnt_t f = 0; f < fpp; ++f)
-						{
-							const float v = volBuf->values()[f] * s;
-							scL[f] += srcFrames[f][0] * v;
-							scR[f] += srcFrames[f][1] * v;
-						}
-					}
-					else
-					{
-						const float vol = sender->m_volumeModel.value();
-						for (f_cnt_t f = 0; f < fpp; ++f)
-						{
-							const float v = vol * sendBuf->values()[f];
-							scL[f] += srcFrames[f][0] * v;
-							scR[f] += srcFrames[f][1] * v;
-						}
+						const float v = (volBuf ? volBuf->values()[f] : senderVol)
+							* (sendBuf ? sendBuf->values()[f] : staticSend);
+						float l = srcFrames[f][0];
+						float r = srcFrames[f][1];
+						if (sendMono) { const float m = 0.5f * (l + r); l = m; r = m; }
+						scL[f] += l * (v * panL);
+						scR[f] += r * (v * panR);
 					}
 					m_buffer.updateSilenceFlags(0b1100);
 				}
@@ -290,10 +332,23 @@ void MixerChannel::doProcessing()
 				{
 					auto buffer = m_buffer.interleavedBuffer().asSampleFrames();
 
-					// use sample-exact mixing if sample-exact values are available
-					if( ! volBuf && ! sendBuf ) // neither volume nor send has sample-exact data...
+					if (needsSendShape)
 					{
-						const float v = sender->m_volumeModel.value() * sendModel->value();
+						const float staticSend = sendModel->value();
+						for (f_cnt_t f = 0; f < fpp; ++f)
+						{
+							const float v = (volBuf ? volBuf->values()[f] : senderVol)
+								* (sendBuf ? sendBuf->values()[f] : staticSend);
+							float l = srcFrames[f][0];
+							float r = srcFrames[f][1];
+							if (sendMono) { const float m = 0.5f * (l + r); l = m; r = m; }
+							buffer[f][0] += l * (v * panL);
+							buffer[f][1] += r * (v * panR);
+						}
+					}
+					else if( ! volBuf && ! sendBuf ) // neither volume nor send has sample-exact data...
+					{
+						const float v = senderVol * sendModel->value();
 						MixHelpers::addMultiplied(buffer.data(), srcFrames, v, fpp);
 					}
 					else if( volBuf && sendBuf ) // both volume and send have sample-exact data
@@ -307,11 +362,10 @@ void MixerChannel::doProcessing()
 					}
 					else // vice versa
 					{
-						const float v = sender->m_volumeModel.value();
-						MixHelpers::addMultipliedByBuffer(buffer.data(), srcFrames, v, sendBuf, fpp);
+						MixHelpers::addMultipliedByBuffer(buffer.data(), srcFrames, senderVol, sendBuf, fpp);
 					}
 					toPlanar(m_buffer.interleavedBuffer(), m_buffer.groupBuffers(0));
-					if (routeHasDelay)
+					if (routeHasDelay || isPreFx || needsSendShape)
 					{
 						m_buffer.updateSilenceFlags(0b11);
 					}
@@ -323,6 +377,17 @@ void MixerChannel::doProcessing()
 			}
 		}
 
+		// Capture Pre-FX tap snapshot before running this channel's FX chain
+		if (hasPreFxSend() && static_cast<f_cnt_t>(m_preFxBuffer.size()) >= fpp)
+		{
+			const auto preBuf = m_buffer.interleavedBuffer().asSampleFrames();
+			std::copy_n(preBuf.data(), static_cast<size_t>(fpp), m_preFxBuffer.data());
+			m_hasPreFxSignal = m_buffer.hasSignal(0b11);
+		}
+		else
+		{
+			m_hasPreFxSignal = false;
+		}
 
 		const float v = m_volumeModel.value();
 
@@ -589,7 +654,7 @@ void Mixer::moveChannelRight( int index )
 
 
 MixerRoute * Mixer::createChannelSend( mix_ch_t fromChannel, mix_ch_t toChannel,
-								float amount, bool isSidechain )
+								float amount, bool isSidechain, bool isPreFader )
 {
 //	qDebug( "requested: %d to %d", fromChannel, toChannel );
 	// find the existing connection
@@ -600,26 +665,28 @@ MixerRoute * Mixer::createChannelSend( mix_ch_t fromChannel, mix_ch_t toChannel,
 	{
 		if (send->receiver() == to)
 		{
-			// simply adjust the amount and sidechain flag
+			// simply adjust the amount and route flags
 			send->amount()->setValue(amount);
 			send->setSidechain(isSidechain);
+			send->setPreFader(isPreFader);
 			return send;
 		}
 	}
 
 	// connection does not exist. create a new one
-	return createRoute( from, to, amount, isSidechain );
+	return createRoute( from, to, amount, isSidechain, isPreFader );
 }
 
 
-MixerRoute * Mixer::createRoute( MixerChannel * from, MixerChannel * to, float amount, bool isSidechain )
+MixerRoute * Mixer::createRoute( MixerChannel * from, MixerChannel * to, float amount,
+	bool isSidechain, bool isPreFader )
 {
 	if( from == to )
 	{
 		return nullptr;
 	}
 	Engine::audioEngine()->requestChangeInModel();
-	auto route = new MixerRoute(from, to, amount, isSidechain);
+	auto route = new MixerRoute(from, to, amount, isSidechain, isPreFader);
 
 	// add us to from's sends
 	from->m_sends.push_back(route);
@@ -761,7 +828,7 @@ MixerRoute * Mixer::channelSendRoute( mix_ch_t fromChannel, mix_ch_t toChannel )
 void Mixer::mixToChannel(const AudioBuffer& buffer, mix_ch_t dest, bool alreadyCompensated)
 {
 	const auto channel = m_mixerChannels[dest];
-	if (!channel->m_muteModel.value())
+	if (!channel->m_muteModel.value() || channel->hasBypassMuteSend())
 	{
 		channel->m_lock.lock();
 		if (alreadyCompensated)
@@ -829,33 +896,42 @@ void Mixer::recalculateLatencyCompensation()
 	{
 		const size_t idx = m_pdcTopoOrder[head++];
 		MixerChannel* ch = m_mixerChannels[idx];
-		const bool chMuted = ch->m_muteModel.value();
+		const bool chActive = !ch->m_muteModel.value() || ch->hasBypassMuteSend();
 
-		// Highest arrival latency among direct AudioBusHandles AND all unmuted incoming routes
+		// Highest arrival latency among direct AudioBusHandles AND all active incoming routes
 		f_cnt_t inputArrival = m_pdcBusArrival[idx];
 		for (const MixerRoute* route : ch->m_receives)
 		{
+			if (route->isMuted()) { continue; }
 			const MixerChannel* sender = route->sender();
-			if (!sender->m_muteModel.value())
+			if (!sender->m_muteModel.value() || route->bypassesSenderMuteAndFader())
 			{
-				inputArrival = std::max(inputArrival, sender->outputLatencySamples());
+				const f_cnt_t tapLat = route->isPreFx()
+					? sender->inputArrivalLatencySamples()
+					: sender->outputLatencySamples();
+				inputArrival = std::max(inputArrival, tapLat);
 			}
 		}
 
-		const f_cnt_t ownLatency = chMuted ? 0 : ch->m_fxChain.latencySamples();
-		const f_cnt_t effectiveArrival = chMuted ? 0 : inputArrival;
-		const f_cnt_t outputLatency = chMuted ? 0 : (effectiveArrival + ownLatency);
+		const f_cnt_t ownLatency = chActive ? ch->m_fxChain.latencySamples() : 0;
+		const f_cnt_t effectiveArrival = chActive ? inputArrival : 0;
+		const f_cnt_t outputLatency = chActive ? (effectiveArrival + ownLatency) : 0;
 
 		// Raw uncompensated mixToChannel(..., false) tracks arrive at t=0, so delay them by effectiveArrival
 		ch->setLatencyInfo(effectiveArrival, outputLatency);
 
-		// Compensate every incoming route (both main sends and sidechain sends) so all arrive at effectiveArrival
+		// Compensate every incoming route (main, pre-fader, pre-FX, and sidechain sends) so all arrive at effectiveArrival
 		for (MixerRoute* route : ch->m_receives)
 		{
 			const MixerChannel* sender = route->sender();
-			const f_cnt_t routeDelay = (chMuted || sender->m_muteModel.value())
+			const bool senderActive = !route->isMuted()
+				&& (!sender->m_muteModel.value() || route->bypassesSenderMuteAndFader());
+			const f_cnt_t tapLat = route->isPreFx()
+				? sender->inputArrivalLatencySamples()
+				: sender->outputLatencySamples();
+			const f_cnt_t routeDelay = (!chActive || !senderActive)
 				? 0
-				: std::max<f_cnt_t>(0, effectiveArrival - sender->outputLatencySamples());
+				: std::max<f_cnt_t>(0, effectiveArrival - tapLat);
 			route->setPdcDelay(routeDelay, fpp);
 		}
 
@@ -909,20 +985,20 @@ void Mixer::prepareMasterMix()
 
 void Mixer::masterMix( SampleFrame* _buf )
 {
-	const int fpp = Engine::audioEngine()->framesPerPeriod();
+	auto* ae = Engine::audioEngine();
+	const int fpp = ae->framesPerPeriod();
 
 	// add the channels that have no dependencies (no incoming senders, ie.
 	// no receives) to the jobqueue. The channels that have receives get
 	// added when their senders get processed, which is detected by
 	// dependency counting.
-	// also instantly add all muted channels as they don't need to care
-	// about their senders, and can just increment the deps of their
-	// recipients right away.
+	// Muted channels without any pre-fader send are skipped immediately.
 	AudioEngineWorkerThread::resetJobQueue( AudioEngineWorkerThread::JobQueue::OperationMode::Dynamic );
 	for( MixerChannel * ch : m_mixerChannels )
 	{
 		ch->m_muted = ch->m_muteModel.value();
-		if( ch->m_muted ) // instantly "process" muted channels
+		const bool mustProcess = !ch->m_muted || ch->hasBypassMuteSend();
+		if (!mustProcess)
 		{
 			ch->processed();
 			ch->done();
@@ -933,7 +1009,8 @@ void Mixer::masterMix( SampleFrame* _buf )
 			AudioEngineWorkerThread::addJob( ch );
 		}
 	}
-	while (m_mixerChannels[0]->state() != ThreadableJob::ProcessingState::Done)
+	// Wait for ALL queued/in-progress channels (including standalone Cue/Output buses not routed to Master)
+	while (true)
 	{
 		bool found = false;
 		for( MixerChannel * ch : m_mixerChannels )
@@ -953,24 +1030,77 @@ void Mixer::masterMix( SampleFrame* _buf )
 		AudioEngineWorkerThread::startAndWaitForJobs();
 	}
 
-	auto buffer = m_mixerChannels[0]->m_buffer.interleavedBuffer().asSampleFrames();
-
-	// handle sample-exact data in master volume fader
-	ValueBuffer * volBuf = m_mixerChannels[0]->m_volumeModel.valueBuffer();
-
-	if( volBuf )
-	{
-		for( int f = 0; f < fpp; f++ )
+	// Render Master (channel 0) into Main Out 1-2 (_buf) if its external output is Pair 0
+	auto renderChannelToTarget = [fpp](MixerChannel* ch, SampleFrame* dst, bool accumulate) {
+		if (!dst) { return; }
+		if (ch->m_muted)
 		{
-			buffer[f][0] *= volBuf->values()[f];
-			buffer[f][1] *= volBuf->values()[f];
+			if (!accumulate)
+			{
+				std::fill_n(dst, static_cast<size_t>(fpp), SampleFrame{0.0f, 0.0f});
+			}
+			return;
+		}
+		auto chBuf = ch->m_buffer.interleavedBuffer().asSampleFrames();
+		ValueBuffer* volBuf = ch->m_volumeModel.valueBuffer();
+		if (volBuf)
+		{
+			const float* vals = volBuf->values();
+			if (accumulate)
+			{
+				for (int f = 0; f < fpp; ++f)
+				{
+					dst[f][0] += chBuf[f][0] * vals[f];
+					dst[f][1] += chBuf[f][1] * vals[f];
+				}
+			}
+			else
+			{
+				for (int f = 0; f < fpp; ++f)
+				{
+					dst[f][0] = chBuf[f][0] * vals[f];
+					dst[f][1] = chBuf[f][1] * vals[f];
+				}
+			}
+		}
+		else
+		{
+			const float vol = ch->m_volumeModel.value();
+			if (accumulate)
+			{
+				MixHelpers::addMultiplied(dst, chBuf.data(), vol, fpp);
+			}
+			else
+			{
+				for (int f = 0; f < fpp; ++f)
+				{
+					dst[f][0] = chBuf[f][0] * vol;
+					dst[f][1] = chBuf[f][1] * vol;
+				}
+			}
+		}
+	};
+
+	for (MixerChannel* ch : m_mixerChannels)
+	{
+		const int extPair = ch->externalOutputPair();
+		if (extPair == 0)
+		{
+			renderChannelToTarget(ch, _buf, /*accumulate=*/true);
+		}
+		else if (extPair >= 1)
+		{
+			if (SampleFrame* auxDst = ae->auxOutputWriteBuffer(extPair))
+			{
+				renderChannelToTarget(ch, auxDst, /*accumulate=*/true);
+			}
+		}
+
+		if (ch->exportJackPort() && static_cast<int>(ch->m_exportedBusWrite.size()) >= fpp)
+		{
+			renderChannelToTarget(ch, ch->m_exportedBusWrite.data(), /*accumulate=*/false);
 		}
 	}
-
-	const float v = volBuf
-		? 1.0f
-		: m_mixerChannels[0]->m_volumeModel.value();
-	MixHelpers::addMultiplied(_buf, buffer.data(), v, fpp);
 
 	// clear all channel buffers and
 	// reset channel process state
@@ -986,6 +1116,29 @@ void Mixer::masterMix( SampleFrame* _buf )
 		m_mixerChannels[i]->reset();
 		m_mixerChannels[i]->m_queued = false;
 		m_mixerChannels[i]->m_dependenciesMet = 0;
+	}
+}
+
+void Mixer::swapBusOutputBuffers()
+{
+	for (MixerChannel* ch : m_mixerChannels)
+	{
+		if (ch->exportJackPort())
+		{
+			std::swap(ch->m_exportedBusRead, ch->m_exportedBusWrite);
+			std::fill(ch->m_exportedBusWrite.begin(), ch->m_exportedBusWrite.end(), SampleFrame{0.0f, 0.0f});
+		}
+	}
+}
+
+void Mixer::syncExternalBusPorts()
+{
+	if (auto* ae = Engine::audioEngine())
+	{
+		if (auto* dev = ae->audioDev())
+		{
+			dev->syncMixerBusPorts();
+		}
 	}
 }
 
@@ -1023,6 +1176,8 @@ void Mixer::clearChannel(mix_ch_t index)
 	ch->m_muteModel.setDisplayName( ch->m_name + ">" + tr( "Mute" ) );
 	ch->m_soloModel.setDisplayName( ch->m_name + ">" + tr( "Solo" ) );
 	ch->setColor(std::nullopt);
+	ch->setExternalOutputPair(index == 0 ? 0 : -1);
+	ch->setExportJackPort(false);
 	ch->setLatencyInfo(0, 0);
 
 	// send only to master
@@ -1067,6 +1222,15 @@ void Mixer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 		mixch.setAttribute("num", static_cast<qulonglong>(i));
 		mixch.setAttribute( "name", ch->m_name );
 		if (const auto& color = ch->color()) { mixch.setAttribute("color", color->name()); }
+		const int defaultPair = (i == 0) ? 0 : -1;
+		if (ch->externalOutputPair() != defaultPair)
+		{
+			mixch.setAttribute("ext_out_pair", ch->externalOutputPair());
+		}
+		if (ch->exportJackPort())
+		{
+			mixch.setAttribute("jack_port", 1);
+		}
 
 		// add the channel sends
 		for (const auto& send : ch->m_sends)
@@ -1078,6 +1242,26 @@ void Mixer::saveSettings( QDomDocument & _doc, QDomElement & _this )
 			if (send->isSidechain())
 			{
 				sendsDom.setAttribute("sidechain", 1);
+			}
+			if (send->isPreFader())
+			{
+				sendsDom.setAttribute("pre_fader", 1);
+			}
+			else if (send->isPreFx())
+			{
+				sendsDom.setAttribute("tap", QStringLiteral("pre_fx"));
+			}
+			if (send->isMuted())
+			{
+				sendsDom.setAttribute("muted", 1);
+			}
+			if (std::abs(send->pan()) > 1e-3f)
+			{
+				sendsDom.setAttribute("pan", static_cast<double>(send->pan()));
+			}
+			if (send->isMono())
+			{
+				sendsDom.setAttribute("mono", 1);
 			}
 			send->amount()->saveSettings(_doc, sendsDom, "amount");
 		}
@@ -1128,6 +1312,14 @@ void Mixer::loadSettings( const QDomElement & _this )
 		{
 			m_mixerChannels[num]->setColor(QColor{mixch.attribute("color")});
 		}
+		if (mixch.hasAttribute("ext_out_pair"))
+		{
+			m_mixerChannels[num]->setExternalOutputPair(mixch.attribute("ext_out_pair").toInt());
+		}
+		if (mixch.hasAttribute("jack_port"))
+		{
+			m_mixerChannels[num]->setExportJackPort(mixch.attribute("jack_port").toInt() != 0);
+		}
 
 		m_mixerChannels[num]->m_fxChain.restoreState( mixch.firstChildElement(
 			m_mixerChannels[num]->m_fxChain.nodeName() ) );
@@ -1141,17 +1333,26 @@ void Mixer::loadSettings( const QDomElement & _this )
 			{
 				int sendTo = chDataItem.attribute( "channel" ).toInt();
 				const bool isSidechain = chDataItem.attribute("sidechain", "0").toInt() != 0;
+				const bool isPreFader = chDataItem.attribute("pre_fader", "0").toInt() != 0;
+				const QString tapStr = chDataItem.attribute("tap").trimmed().toLower();
 				allocateChannelsTo( sendTo ) ;
-				MixerRoute * mxr = createChannelSend( num, sendTo, 1.0f, isSidechain );
-				if( mxr ) mxr->amount()->loadSettings( chDataItem, "amount" );
+				MixerRoute * mxr = createChannelSend( num, sendTo, 1.0f, isSidechain, isPreFader );
+				if (mxr)
+				{
+					if (tapStr == QLatin1String("pre_fx")) { mxr->setTapPoint(MixerRoute::TapPoint::PreFx); }
+					else if (tapStr == QLatin1String("pre_fader")) { mxr->setTapPoint(MixerRoute::TapPoint::PreFader); }
+					if (chDataItem.attribute("muted", "0").toInt() != 0) { mxr->setMuted(true); }
+					if (chDataItem.hasAttribute("pan")) { mxr->setPan(chDataItem.attribute("pan").toFloat()); }
+					if (chDataItem.attribute("mono", "0").toInt() != 0) { mxr->setMono(true); }
+					mxr->amount()->loadSettings( chDataItem, "amount" );
+				}
 			}
 		}
-
-
 
 		node = node.nextSibling();
 	}
 
+	syncExternalBusPorts();
 	emit dataChanged();
 }
 

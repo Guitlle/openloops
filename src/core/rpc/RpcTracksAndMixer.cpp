@@ -312,12 +312,21 @@ QJsonObject OpenLoopsRpcServer::handleListMixer(const QJsonObject&)
 				s["to"] = r->receiverIndex();
 				s["amount"] = static_cast<double>(r->amount()->value());
 				s["sidechain"] = r->isSidechain();
+				s["pre_fader"] = r->isPreFader();
+				s["pre_fx"] = r->isPreFx();
+				s["tap"] = r->isPreFx()
+					? QStringLiteral("pre_fx")
+					: (r->isPreFader() ? QStringLiteral("pre_fader") : QStringLiteral("post_fader"));
+				s["muted"] = r->isMuted();
+				s["pan"] = static_cast<double>(r->pan());
+				s["mono"] = r->isMono();
 				s["pdc_delay_samples"] = static_cast<int>(r->pdcDelaySamples());
 				sends.append(s);
 			}
 			QJsonObject obj;
 			obj["index"] = i;
 			obj["name"] = ch->m_name;
+			obj["color"] = ch->color().has_value() ? ch->color()->name() : QString();
 			obj["volume"] = static_cast<double>(ch->m_volumeModel.value());
 			obj["pan"] = static_cast<double>(ch->m_panModel.value());
 			obj["stereo_separation"] = static_cast<double>(ch->m_stereoWidthModel.value());
@@ -325,6 +334,8 @@ QJsonObject OpenLoopsRpcServer::handleListMixer(const QJsonObject&)
 			obj["swap_stereo"] = ch->m_swapStereoModel.value();
 			obj["correlation"] = static_cast<double>(ch->stereoCorrelation());
 			obj["muted"] = ch->m_muteModel.value();
+			obj["external_output_pair"] = ch->externalOutputPair();
+			obj["export_jack_port"] = ch->exportJackPort();
 			obj["fx_latency_samples"] = static_cast<int>(ch->m_fxChain.latencySamples());
 			obj["input_arrival_samples"] = static_cast<int>(ch->inputArrivalLatencySamples());
 			obj["output_latency_samples"] = static_cast<int>(ch->outputLatencySamples());
@@ -345,22 +356,41 @@ QJsonObject OpenLoopsRpcServer::handleSetMixerChannel(const QJsonObject& params)
 	}
 
 	MixerChannel* ch = mixer->mixerChannel(chIdx);
+	if (params.contains("name"))
+	{
+		const QString newName = params.value("name").toString().trimmed();
+		if (!newName.isEmpty())
+		{
+			ch->m_name = newName;
+			if (ch->exportJackPort()) { mixer->syncExternalBusPorts(); }
+		}
+	}
+	if (params.contains("color"))
+	{
+		const QColor col(params.value("color").toString().trimmed());
+		if (col.isValid()) { ch->setColor(col); }
+	}
 	if (params.contains("volume")) { ch->m_volumeModel.setValue(static_cast<float>(params.value("volume").toDouble())); }
 	if (params.contains("pan")) { ch->m_panModel.setValue(static_cast<float>(params.value("pan").toDouble())); }
 	if (params.contains("stereo_separation")) { ch->m_stereoWidthModel.setValue(static_cast<float>(params.value("stereo_separation").toDouble())); }
 	if (params.contains("invert_phase")) { ch->m_invertPhaseModel.setValue(params.value("invert_phase").toBool()); }
 	if (params.contains("swap_stereo")) { ch->m_swapStereoModel.setValue(params.value("swap_stereo").toBool()); }
 	if (params.contains("muted")) { ch->m_muteModel.setValue(params.value("muted").toBool()); }
+	if (params.contains("external_output_pair")) { ch->setExternalOutputPair(params.value("external_output_pair").toInt(-1)); }
+	if (params.contains("export_jack_port")) { ch->setExportJackPort(params.value("export_jack_port").toBool(false)); }
 
 	QJsonObject res;
 	res["index"] = chIdx;
 	res["name"] = ch->m_name;
+	res["color"] = ch->color().has_value() ? ch->color()->name() : QString();
 	res["volume"] = static_cast<double>(ch->m_volumeModel.value());
 	res["pan"] = static_cast<double>(ch->m_panModel.value());
 	res["stereo_separation"] = static_cast<double>(ch->m_stereoWidthModel.value());
 	res["invert_phase"] = ch->m_invertPhaseModel.value();
 	res["swap_stereo"] = ch->m_swapStereoModel.value();
 	res["muted"] = ch->m_muteModel.value();
+	res["external_output_pair"] = ch->externalOutputPair();
+	res["export_jack_port"] = ch->exportJackPort();
 	return res;
 }
 
@@ -373,6 +403,9 @@ QJsonObject OpenLoopsRpcServer::handleAddSend(const QJsonObject& params)
 	const int to = params.value("to").toInt(-1);
 	const float amount = std::clamp(static_cast<float>(params.value("amount").toDouble(1.0)), 0.0f, 1.0f);
 	const bool sidechain = params.value("sidechain").toBool(false);
+	const bool preFader = params.value("pre_fader").toBool(false);
+	const bool preFx = params.value("pre_fx").toBool(false);
+	const QString tapStr = params.value("tap").toString().trimmed().toLower();
 
 	if (from < 0 || from >= mixer->numChannels() || to < 0 || to >= mixer->numChannels())
 	{
@@ -383,8 +416,16 @@ QJsonObject OpenLoopsRpcServer::handleAddSend(const QJsonObject& params)
 		return QJsonObject{ {"_error", "Send would create an infinite feedback loop"} };
 	}
 
-	MixerRoute* route = mixer->createChannelSend(from, to, amount, sidechain);
+	MixerRoute* route = mixer->createChannelSend(from, to, amount, sidechain, preFader);
 	if (!route) { return QJsonObject{ {"_error", "Failed to create send route"} }; }
+
+	if (tapStr == QLatin1String("pre_fx") || preFx) { route->setTapPoint(MixerRoute::TapPoint::PreFx); }
+	else if (tapStr == QLatin1String("pre_fader") || preFader) { route->setTapPoint(MixerRoute::TapPoint::PreFader); }
+	else if (tapStr == QLatin1String("post_fader")) { route->setTapPoint(MixerRoute::TapPoint::PostFader); }
+
+	if (params.contains("muted")) { route->setMuted(params.value("muted").toBool()); }
+	if (params.contains("pan")) { route->setPan(static_cast<float>(params.value("pan").toDouble())); }
+	if (params.contains("mono")) { route->setMono(params.value("mono").toBool()); }
 
 	mixer->recalculateLatencyCompensation();
 
@@ -393,8 +434,150 @@ QJsonObject OpenLoopsRpcServer::handleAddSend(const QJsonObject& params)
 	res["to"] = to;
 	res["amount"] = static_cast<double>(route->amount()->value());
 	res["sidechain"] = route->isSidechain();
+	res["pre_fader"] = route->isPreFader();
+	res["pre_fx"] = route->isPreFx();
+	res["tap"] = route->isPreFx()
+		? QStringLiteral("pre_fx")
+		: (route->isPreFader() ? QStringLiteral("pre_fader") : QStringLiteral("post_fader"));
+	res["muted"] = route->isMuted();
+	res["pan"] = static_cast<double>(route->pan());
+	res["mono"] = route->isMono();
 	res["pdc_delay_samples"] = static_cast<int>(route->pdcDelaySamples());
 	res["total_latency_samples"] = static_cast<int>(mixer->totalLatencySamples());
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleListAudioIo(const QJsonObject&)
+{
+	auto* ae = Engine::audioEngine();
+	auto* dev = ae ? ae->audioDev() : nullptr;
+
+	const int outChannels = dev ? static_cast<int>(dev->outputChannels()) : 2;
+	const int availPairs = std::max(1, outChannels / 2);
+
+	QJsonArray pairs;
+	for (int p = 0; p < MixerChannel::kMaxExternalOutputPairs; ++p)
+	{
+		QJsonObject po;
+		po["pair"] = p;
+		po["label"] = QStringLiteral("Out %1-%2").arg(p * 2 + 1).arg(p * 2 + 2);
+		po["available"] = (p < availPairs);
+		pairs.append(po);
+	}
+
+	QJsonArray regPorts;
+	if (dev)
+	{
+		for (const QString& pn : dev->registeredBusPortNames())
+		{
+			regPorts.append(pn);
+		}
+	}
+
+	QJsonObject res;
+	res["audio_device"] = ae ? ae->audioDevName() : QString();
+	res["sample_rate"] = dev ? static_cast<int>(dev->sampleRate()) : (ae ? static_cast<int>(ae->outputSampleRate()) : 44100);
+	res["output_channels"] = outChannels;
+	res["available_output_pairs"] = availPairs;
+	res["max_output_pairs"] = MixerChannel::kMaxExternalOutputPairs;
+	res["supports_capture"] = dev && dev->supportsCapture();
+	res["supports_named_bus_ports"] = dev && dev->supportsNamedBusPorts();
+	res["registered_bus_ports"] = regPorts;
+	res["output_pairs"] = pairs;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleApplyRoutingPreset(const QJsonObject& params)
+{
+	auto* mixer = Engine::mixer();
+	if (!mixer) { return QJsonObject{ {"_error", QStringLiteral("Mixer unavailable")} }; }
+
+	const QString preset = params.value("preset").toString().trimmed().toLower();
+	auto ensureBus = [&](const QString& name, const QString& hexColor) -> int {
+		for (int i = 1; i < mixer->numChannels(); ++i)
+		{
+			if (mixer->mixerChannel(i)->m_name.compare(name, Qt::CaseInsensitive) == 0)
+			{
+				if (!hexColor.isEmpty()) { mixer->mixerChannel(i)->setColor(QColor(hexColor)); }
+				return i;
+			}
+		}
+		const int idx = mixer->createChannel();
+		MixerChannel* ch = mixer->mixerChannel(idx);
+		ch->m_name = name;
+		if (!hexColor.isEmpty()) { ch->setColor(QColor(hexColor)); }
+		return idx;
+	};
+
+	QJsonObject created;
+	if (preset == QLatin1String("studio_stereo"))
+	{
+		mixer->mixerChannel(0)->setExternalOutputPair(0);
+	}
+	else if (preset == QLatin1String("dj_main_cue"))
+	{
+		mixer->mixerChannel(0)->setExternalOutputPair(0);
+		const int deckA = ensureBus(QStringLiteral("Deck A"), QStringLiteral("#4f8cff"));
+		const int deckB = ensureBus(QStringLiteral("Deck B"), QStringLiteral("#ff6b4a"));
+		const int cue = ensureBus(QStringLiteral("Cue"), QStringLiteral("#f5b731"));
+
+		// Cue bus goes only to Out 3-4 / JACK Cue port, never to Master
+		mixer->deleteChannelSend(cue, 0);
+		mixer->mixerChannel(cue)->setExternalOutputPair(1);
+		mixer->mixerChannel(cue)->setExportJackPort(true);
+
+		// Decks route post-fader to Master and pre-fader (0.0 initially, ready to audition) to Cue
+		mixer->createChannelSend(deckA, 0, 1.0f, false, false);
+		mixer->createChannelSend(deckB, 0, 1.0f, false, false);
+		mixer->createChannelSend(deckA, cue, 0.0f, false, true);
+		mixer->createChannelSend(deckB, cue, 0.0f, false, true);
+
+		created["deck_a"] = deckA;
+		created["deck_b"] = deckB;
+		created["cue"] = cue;
+	}
+	else if (preset == QLatin1String("live_click_iem"))
+	{
+		mixer->mixerChannel(0)->setExternalOutputPair(0);
+		const int iem = ensureBus(QStringLiteral("IEM / Click"), QStringLiteral("#f5b731"));
+		mixer->deleteChannelSend(iem, 0);
+		mixer->mixerChannel(iem)->setExternalOutputPair(1);
+		mixer->mixerChannel(iem)->setExportJackPort(true);
+		created["iem_click"] = iem;
+	}
+	else if (preset == QLatin1String("stems_bus"))
+	{
+		const int stems = ensureBus(QStringLiteral("Stems"), QStringLiteral("#9b6bff"));
+		const int vocals = ensureBus(QStringLiteral("Vocals"), QStringLiteral("#ff5588"));
+		const int drums = ensureBus(QStringLiteral("Drums"), QStringLiteral("#ff8a3d"));
+		const int bass = ensureBus(QStringLiteral("Bass"), QStringLiteral("#4f8cff"));
+		const int other = ensureBus(QStringLiteral("Other"), QStringLiteral("#32d583"));
+
+		for (int chIdx : {vocals, drums, bass, other})
+		{
+			mixer->deleteChannelSend(chIdx, 0);
+			mixer->createChannelSend(chIdx, stems, 1.0f, false, false);
+		}
+		mixer->createChannelSend(stems, 0, 1.0f, false, false);
+
+		created["stems"] = stems;
+		created["vocals"] = vocals;
+		created["drums"] = drums;
+		created["bass"] = bass;
+		created["other"] = other;
+	}
+	else
+	{
+		return QJsonObject{ {"_error", QStringLiteral("Unknown routing preset '%1'. Supported: studio_stereo, dj_main_cue, live_click_iem, stems_bus").arg(preset)} };
+	}
+
+	mixer->recalculateLatencyCompensation();
+	mixer->syncExternalBusPorts();
+
+	QJsonObject res;
+	res["preset"] = preset;
+	res["buses"] = created;
+	res["channels"] = handleListMixer(QJsonObject{}).value("channels");
 	return res;
 }
 

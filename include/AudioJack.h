@@ -35,6 +35,7 @@
 #endif
 
 #include <atomic>
+#include <mutex>
 #include <vector>
 #ifdef AUDIO_BUS_HANDLE_SUPPORT
 #include <QMap>
@@ -78,6 +79,10 @@ public:
 	QStringList availableCaptureDevices() const override;
 	QString currentCaptureDevice() const override;
 	bool setCaptureDevice(const QString& deviceName, QString* errorOut = nullptr) override;
+
+	bool supportsNamedBusPorts() const override { return m_client != nullptr; }
+	void syncMixerBusPorts() override;
+	QStringList registeredBusPortNames() const override;
 
 	class setupWidget : public gui::AudioDeviceSetupWidget
 	{
@@ -133,6 +138,16 @@ private:
 	jack_default_audio_sample_t** m_tempOutBufs;
 	std::vector<SampleFrame> m_inputFrameBuffer;
 	QString m_currentInputSource;
+
+	struct MixerBusJackPort
+	{
+		int channelIndex = -1;
+		QString busName;
+		jack_port_t* left = nullptr;
+		jack_port_t* right = nullptr;
+	};
+	mutable std::mutex m_busPortsMutex;
+	std::vector<MixerBusJackPort> m_mixerBusPorts;
 
 #ifdef AUDIO_BUS_HANDLE_SUPPORT
 	struct StereoPort

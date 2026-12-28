@@ -151,6 +151,8 @@ private:
 	QJsonObject handleGetNotes(const QJsonObject& params);
 	QJsonObject handleListAutomation(const QJsonObject& params);
 	QJsonObject handleGetSelection(const QJsonObject& params);
+	QJsonObject handleListAudioIo(const QJsonObject& params);
+	QJsonObject handleApplyRoutingPreset(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef,
 		bool preferPatternStore = false,

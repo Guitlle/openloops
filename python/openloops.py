@@ -1615,15 +1615,23 @@ class Studio:
         self,
         channel: int,
         *,
+        name: str | None = None,
+        color: str | None = None,
         volume: float | None = None,
         pan: float | None = None,
         stereo_separation: float | None = None,
         invert_phase: bool | None = None,
         swap_stereo: bool | None = None,
         muted: bool | None = None,
+        external_output_pair: int | None = None,
+        export_jack_port: bool | None = None,
     ) -> dict:
-        """Configure mixer channel volume, pan (-100..+100), stereo separation (-100..+100), polarity, L/R swap, and mute."""
+        """Configure mixer channel properties, external hardware output pair (-1=internal, 0=Out 1-2, 1=Out 3-4...), and JACK port export."""
         payload: dict = {"channel": int(channel)}
+        if name is not None:
+            payload["name"] = name
+        if color is not None:
+            payload["color"] = color
         if volume is not None:
             payload["volume"] = float(volume)
         if pan is not None:
@@ -1636,16 +1644,42 @@ class Studio:
             payload["swap_stereo"] = bool(swap_stereo)
         if muted is not None:
             payload["muted"] = bool(muted)
+        if external_output_pair is not None:
+            payload["external_output_pair"] = int(external_output_pair)
+        if export_jack_port is not None:
+            payload["export_jack_port"] = bool(export_jack_port)
         return self.call("set_mixer_channel", payload)
 
-    def send(self, from_ch: int, to_ch: int, amount: float = 1.0, *, sidechain: bool = False) -> dict:
-        """Create or update a mixer send (set sidechain=True for Aux 3/4 sidechain routing)."""
-        return self.call("add_send", {
+    def send(
+        self,
+        from_ch: int,
+        to_ch: int,
+        amount: float = 1.0,
+        *,
+        sidechain: bool = False,
+        pre_fader: bool = False,
+        tap: str | None = None,
+        muted: bool | None = None,
+        pan: float | None = None,
+        mono: bool | None = None,
+    ) -> dict:
+        """Create or update a mixer send (tap: 'post_fader'|'pre_fader'|'pre_fx', muted, pan -100..100, mono, sidechain)."""
+        payload: dict = {
             "from": int(from_ch),
             "to": int(to_ch),
             "amount": float(amount),
             "sidechain": bool(sidechain),
-        })
+            "pre_fader": bool(pre_fader),
+        }
+        if tap is not None:
+            payload["tap"] = tap
+        if muted is not None:
+            payload["muted"] = bool(muted)
+        if pan is not None:
+            payload["pan"] = float(pan)
+        if mono is not None:
+            payload["mono"] = bool(mono)
+        return self.call("add_send", payload)
 
     def sidechain(self, from_ch: int, to_ch: int, amount: float = 1.0) -> dict:
         """Route from_ch into to_ch's Aux 3/4 sidechain input with automatic PDC alignment."""
@@ -1654,6 +1688,14 @@ class Studio:
     def remove_send(self, from_ch: int, to_ch: int) -> dict:
         """Remove a mixer send between from_ch and to_ch."""
         return self.call("remove_send", {"from": int(from_ch), "to": int(to_ch)})
+
+    def audio_io(self) -> dict:
+        """Inspect active audio device, available hardware output pairs, and registered JACK bus ports."""
+        return self.call("list_audio_io")
+
+    def apply_routing_preset(self, preset: str) -> dict:
+        """Apply a routing preset ('studio_stereo', 'dj_main_cue', 'live_click_iem', 'stems_bus')."""
+        return self.call("apply_routing_preset", {"preset": preset})
 
     def pdc(self) -> dict:
         """Return full-graph Plugin Delay Compensation metrics (master total, channels, and buses)."""

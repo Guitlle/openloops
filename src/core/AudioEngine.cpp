@@ -111,6 +111,11 @@ AudioEngine::AudioEngine(bool renderOnly)
 	}
 	m_outputBufferRead = std::make_unique<SampleFrame[]>(m_framesPerPeriod);
 	m_outputBufferWrite = std::make_unique<SampleFrame[]>(m_framesPerPeriod);
+	for (int p = 1; p < kMaxAuxOutputPairs; ++p)
+	{
+		m_auxOutputRead[p] = std::make_unique<SampleFrame[]>(m_framesPerPeriod);
+		m_auxOutputWrite[p] = std::make_unique<SampleFrame[]>(m_framesPerPeriod);
+	}
 
 
 	for( int i = 0; i < m_numWorkers+1; ++i )
@@ -567,6 +572,18 @@ void AudioEngine::swapBuffers()
 
 	std::swap(m_outputBufferRead, m_outputBufferWrite);
 	zeroSampleFrames(m_outputBufferWrite.get(), m_framesPerPeriod);
+	for (int p = 1; p < kMaxAuxOutputPairs; ++p)
+	{
+		std::swap(m_auxOutputRead[p], m_auxOutputWrite[p]);
+		if (m_auxOutputWrite[p])
+		{
+			zeroSampleFrames(m_auxOutputWrite[p].get(), m_framesPerPeriod);
+		}
+	}
+	if (auto* mixer = Engine::mixer())
+	{
+		mixer->swapBusOutputBuffers();
+	}
 }
 
 void AudioEngine::clear()

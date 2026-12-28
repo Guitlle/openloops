@@ -702,6 +702,136 @@ private slots:
 		(void)ch2Idx;
 		mixer->clear();
 	}
+
+	void testPreFaderCueBusExternalOutputAndXmlRoundTrip()
+	{
+		Mixer* mixer = Engine::mixer();
+		auto* ae = Engine::audioEngine();
+		mixer->clear();
+
+		const f_cnt_t fpp = ae->framesPerPeriod();
+		const int deckIdx = mixer->createChannel();
+		const int cueIdx = mixer->createChannel();
+		MixerChannel* deck = mixer->mixerChannel(deckIdx);
+		MixerChannel* cue = mixer->mixerChannel(cueIdx);
+		deck->m_name = QStringLiteral("Deck A");
+		cue->m_name = QStringLiteral("Cue");
+
+		// Cue bus does NOT feed Master; it outputs directly to hardware Out 3-4 (pair 1) + JACK port
+		mixer->deleteChannelSend(cueIdx, 0);
+		cue->setExternalOutputPair(1);
+		cue->setExportJackPort(true);
+
+		// Deck A sends post-fader to Master (0) AND pre-fader to Cue
+		mixer->createChannelSend(deckIdx, 0, 1.0f, false, false);
+		MixerRoute* pfRoute = mixer->createChannelSend(deckIdx, cueIdx, 0.75f, false, /*isPreFader=*/true);
+		QVERIFY(pfRoute != nullptr);
+		QVERIFY(pfRoute->isPreFader());
+
+		// Pull Deck A fader to 0.0 AND mute Deck A -> Master MUST be silent, Cue (Out 3-4 & JACK) MUST get 0.75f!
+		deck->m_volumeModel.setValue(0.0f);
+		deck->m_muteModel.setValue(true);
+
+		SampleFrame* aux1Write = ae->auxOutputWriteBuffer(1);
+		QVERIFY(aux1Write != nullptr);
+		std::fill_n(aux1Write, static_cast<size_t>(fpp), SampleFrame{0.0f, 0.0f});
+
+		std::vector<SampleFrame> masterOut(static_cast<size_t>(fpp), SampleFrame{0.0f, 0.0f});
+		{
+			auto lockGuard = ae->requestChangesGuard();
+			mixer->prepareMasterMix();
+			auto imp = makeImpulseBuffer(fpp, 4, 1.0f, 0.5f);
+			mixer->mixToChannel(imp, deckIdx);
+			mixer->masterMix(masterOut.data());
+		}
+
+		// Master (Out 1-2) must remain silent
+		for (f_cnt_t f = 0; f < fpp; ++f)
+		{
+			QVERIFY2(std::abs(masterOut[static_cast<size_t>(f)][0]) < 1e-6f, "Master should be silent when Deck A is muted");
+		}
+		// Cue (Out 3-4) must receive pre-fader impulse scaled by 0.75f
+		QVERIFY2(std::abs(aux1Write[4][0] - 0.75f) < 1e-5f,
+			qPrintable(QString("Expected Cue Out 3-4 L=0.75, got %1").arg(aux1Write[4][0])));
+		QVERIFY2(std::abs(aux1Write[4][1] - 0.375f) < 1e-5f,
+			qPrintable(QString("Expected Cue Out 3-4 R=0.375, got %1").arg(aux1Write[4][1])));
+
+		// JACK exported bus buffer must also contain the exact rendered Cue signal after swap
+		mixer->swapBusOutputBuffers();
+		const auto& jackRead = cue->exportedBusReadBuffer();
+		QVERIFY(static_cast<f_cnt_t>(jackRead.size()) >= fpp);
+		QVERIFY2(std::abs(jackRead[4][0] - 0.75f) < 1e-5f,
+			qPrintable(QString("Expected JACK Cue L=0.75, got %1").arg(jackRead[4][0])));
+
+		// Verify XML save/load round-trip preserves pre_fader, ext_out_pair, and jack_port
+		QDomDocument doc;
+		QDomElement root = doc.createElement(QStringLiteral("mixer"));
+		doc.appendChild(root);
+		mixer->saveSettings(doc, root);
+
+		mixer->clear();
+		mixer->loadSettings(root);
+
+		QVERIFY(mixer->numChannels() > cueIdx);
+		QCOMPARE(mixer->mixerChannel(cueIdx)->externalOutputPair(), 1);
+		QCOMPARE(mixer->mixerChannel(cueIdx)->exportJackPort(), true);
+		MixerRoute* reloadedRoute = mixer->channelSendRoute(deckIdx, cueIdx);
+		QVERIFY(reloadedRoute != nullptr);
+		QVERIFY(reloadedRoute->isPreFader());
+		QVERIFY(std::abs(reloadedRoute->amount()->value() - 0.75f) < 1e-4f);
+
+		// Verify Pre-FX tap (bypasses 20-sample latency FX on Deck A), per-send mono/pan, and per-send mute
+		MixerChannel* deck2 = mixer->mixerChannel(deckIdx);
+		deck2->m_fxChain.appendEffect(new LatencyTestEffect(&deck2->m_fxChain, 20));
+		reloadedRoute->setTapPoint(MixerRoute::TapPoint::PreFx);
+		reloadedRoute->amount()->setInitValue(1.0f);
+		reloadedRoute->setMono(true);
+		reloadedRoute->setPan(100.0f); // hard right -> L=0, R=mono(1.0, 0.0)=0.5
+		reloadedRoute->setMuted(false);
+
+		std::fill_n(aux1Write, static_cast<size_t>(fpp), SampleFrame{0.0f, 0.0f});
+		{
+			auto lockGuard = ae->requestChangesGuard();
+			mixer->prepareMasterMix();
+			auto imp = makeImpulseBuffer(fpp, 4, 1.0f, 0.0f);
+			mixer->mixToChannel(imp, deckIdx);
+			mixer->masterMix(masterOut.data());
+		}
+		// Pre-FX tap arrives at sample 4 (NOT delayed by the 20-sample FX), mono-summed to 0.5 and panned hard right
+		QVERIFY2(std::abs(aux1Write[4][0]) < 1e-5f,
+			qPrintable(QString("Expected Pre-FX hard-right L=0, got %1").arg(aux1Write[4][0])));
+		QVERIFY2(std::abs(aux1Write[4][1] - 0.5f) < 1e-5f,
+			qPrintable(QString("Expected Pre-FX mono+hard-right R=0.5, got %1").arg(aux1Write[4][1])));
+
+		// Muting the individual send silences Cue while preserving level
+		reloadedRoute->setMuted(true);
+		std::fill_n(aux1Write, static_cast<size_t>(fpp), SampleFrame{0.0f, 0.0f});
+		{
+			auto lockGuard = ae->requestChangesGuard();
+			mixer->prepareMasterMix();
+			auto imp = makeImpulseBuffer(fpp, 4, 1.0f, 1.0f);
+			mixer->mixToChannel(imp, deckIdx);
+			mixer->masterMix(masterOut.data());
+		}
+		QVERIFY(std::abs(aux1Write[4][0]) < 1e-6f && std::abs(aux1Write[4][1]) < 1e-6f);
+
+		// XML round-trip of Pre-FX + muted + pan + mono
+		QDomDocument doc2;
+		QDomElement root2 = doc2.createElement(QStringLiteral("mixer"));
+		doc2.appendChild(root2);
+		mixer->saveSettings(doc2, root2);
+		mixer->clear();
+		mixer->loadSettings(root2);
+
+		MixerRoute* r2 = mixer->channelSendRoute(deckIdx, cueIdx);
+		QVERIFY(r2 != nullptr);
+		QVERIFY(r2->isPreFx());
+		QVERIFY(r2->isMuted());
+		QVERIFY(r2->isMono());
+		QVERIFY(std::abs(r2->pan() - 100.0f) < 1e-3f);
+
+		mixer->clear();
+	}
 };
 
 QTEST_GUILESS_MAIN(MixerPdcTest)

@@ -38,10 +38,12 @@
 
 #include "AudioEngine.h"
 #include "ConfigManager.h"
+#include "Engine.h"
 #include "GuiApplication.h"
 #include "LmmsCommonMacros.h"
 #include "MainWindow.h"
 #include "MidiJack.h"
+#include "Mixer.h"
 
 namespace lmms {
 namespace {
@@ -309,6 +311,8 @@ void AudioJack::startProcessingImpl()
 	{
 		attemptToReconnectInput(i, cm->value(audioJackClass, getInputKeyByChannel(i)));
 	}
+
+	syncMixerBusPorts();
 }
 
 
@@ -562,13 +566,157 @@ int AudioJack::processCallback(jack_nframes_t nframes)
 		{
 			std::fill_n(m_tempOutBufs[c], nframes, 0.f);
 		}
+		std::unique_lock<std::mutex> lock(m_busPortsMutex, std::try_to_lock);
+		if (lock.owns_lock())
+		{
+			for (const auto& bp : m_mixerBusPorts)
+			{
+				if (bp.left)
+				{
+					auto* lBuf = static_cast<jack_default_audio_sample_t*>(jack_port_get_buffer(bp.left, nframes));
+					if (lBuf) { std::fill_n(lBuf, nframes, 0.f); }
+				}
+				if (bp.right)
+				{
+					auto* rBuf = static_cast<jack_default_audio_sample_t*>(jack_port_get_buffer(bp.right, nframes));
+					if (rBuf) { std::fill_n(rBuf, nframes, 0.f); }
+				}
+			}
+		}
 	}
 	else
 	{
-		audioEngine()->renderNextBuffer({m_tempOutBufs, channels(), nframes});
+		std::unique_lock<std::mutex> lock(m_busPortsMutex, std::try_to_lock);
+		Mixer* mixer = Engine::mixer();
+		if (lock.owns_lock() && mixer && !m_mixerBusPorts.empty())
+		{
+			struct ActiveBusPtr
+			{
+				MixerChannel* ch = nullptr;
+				jack_default_audio_sample_t* l = nullptr;
+				jack_default_audio_sample_t* r = nullptr;
+			};
+			// Stack-allocated fixed-cap array so the RT callback never allocates on the heap
+			static constexpr size_t kMaxJackBuses = 32;
+			ActiveBusPtr active[kMaxJackBuses];
+			size_t activeCount = 0;
+			const int numCh = mixer->numChannels();
+			for (const auto& bp : m_mixerBusPorts)
+			{
+				if (activeCount >= kMaxJackBuses) { break; }
+				if (bp.channelIndex < 0 || bp.channelIndex >= numCh) { continue; }
+				MixerChannel* ch = mixer->mixerChannel(bp.channelIndex);
+				if (!ch || !ch->exportJackPort()) { continue; }
+				auto* lBuf = bp.left
+					? static_cast<jack_default_audio_sample_t*>(jack_port_get_buffer(bp.left, nframes))
+					: nullptr;
+				auto* rBuf = bp.right
+					? static_cast<jack_default_audio_sample_t*>(jack_port_get_buffer(bp.right, nframes))
+					: nullptr;
+				if (lBuf || rBuf)
+				{
+					active[activeCount++] = ActiveBusPtr{ch, lBuf, rBuf};
+				}
+			}
+
+			audioEngine()->renderNextBuffer({m_tempOutBufs, channels(), nframes},
+				[&](f_cnt_t frame, f_cnt_t readIdx) {
+					for (size_t i = 0; i < activeCount; ++i)
+					{
+						const auto& rb = active[i].ch->exportedBusReadBuffer();
+						const float lVal = (static_cast<size_t>(readIdx) < rb.size()) ? rb[static_cast<size_t>(readIdx)][0] : 0.f;
+						const float rVal = (static_cast<size_t>(readIdx) < rb.size()) ? rb[static_cast<size_t>(readIdx)][1] : 0.f;
+						if (active[i].l) { active[i].l[frame] = lVal; }
+						if (active[i].r) { active[i].r[frame] = rVal; }
+					}
+				});
+		}
+		else
+		{
+			audioEngine()->renderNextBuffer({m_tempOutBufs, channels(), nframes});
+		}
 	}
 
 	return 0;
+}
+
+void AudioJack::syncMixerBusPorts()
+{
+	if (!m_client) { return; }
+	Mixer* mixer = Engine::mixer();
+	if (!mixer) { return; }
+
+	std::lock_guard<std::mutex> lock(m_busPortsMutex);
+
+	// Unregister ports for channels that no longer exist or disabled exportJackPort
+	const int numCh = mixer->numChannels();
+	for (auto it = m_mixerBusPorts.begin(); it != m_mixerBusPorts.end(); )
+	{
+		const bool keep = (it->channelIndex >= 0 && it->channelIndex < numCh
+			&& mixer->mixerChannel(it->channelIndex)->exportJackPort());
+		if (!keep)
+		{
+			if (it->left) { jack_port_unregister(m_client, it->left); }
+			if (it->right) { jack_port_unregister(m_client, it->right); }
+			it = m_mixerBusPorts.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+
+	// Register or rename ports for channels with exportJackPort enabled
+	for (int i = 0; i < numCh; ++i)
+	{
+		MixerChannel* ch = mixer->mixerChannel(i);
+		if (!ch || !ch->exportJackPort()) { continue; }
+
+		QString safeName = ch->m_name.trimmed();
+		if (safeName.isEmpty()) { safeName = QStringLiteral("Bus_%1").arg(i); }
+		const QString desiredL = QStringLiteral("bus_%1_%2_L").arg(i).arg(safeName);
+		const QString desiredR = QStringLiteral("bus_%1_%2_R").arg(i).arg(safeName);
+
+		auto existing = std::find_if(m_mixerBusPorts.begin(), m_mixerBusPorts.end(),
+			[i](const MixerBusJackPort& bp) { return bp.channelIndex == i; });
+		if (existing != m_mixerBusPorts.end())
+		{
+			if (existing->busName != safeName)
+			{
+				existing->busName = safeName;
+#ifdef LMMS_HAVE_JACK_PRENAME
+				if (existing->left) { jack_port_rename(m_client, existing->left, desiredL.toLatin1().constData()); }
+				if (existing->right) { jack_port_rename(m_client, existing->right, desiredR.toLatin1().constData()); }
+#else
+				if (existing->left) { jack_port_set_name(existing->left, desiredL.toLatin1().constData()); }
+				if (existing->right) { jack_port_set_name(existing->right, desiredR.toLatin1().constData()); }
+#endif
+			}
+			continue;
+		}
+
+		MixerBusJackPort bp;
+		bp.channelIndex = i;
+		bp.busName = safeName;
+		bp.left = jack_port_register(m_client, desiredL.toLatin1().constData(), JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
+		bp.right = jack_port_register(m_client, desiredR.toLatin1().constData(), JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
+		if (bp.left || bp.right)
+		{
+			m_mixerBusPorts.push_back(std::move(bp));
+		}
+	}
+}
+
+QStringList AudioJack::registeredBusPortNames() const
+{
+	std::lock_guard<std::mutex> lock(m_busPortsMutex);
+	QStringList out;
+	for (const auto& bp : m_mixerBusPorts)
+	{
+		if (bp.left) { out.append(QString::fromLatin1(jack_port_name(bp.left))); }
+		if (bp.right) { out.append(QString::fromLatin1(jack_port_name(bp.right))); }
+	}
+	return out;
 }
 
 

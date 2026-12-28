@@ -33,6 +33,7 @@
 #include <QKeyEvent>
 #include <QStackedLayout>
 #include <QStackedWidget>
+#include <QVBoxLayout>
 
 #include "EffectRackView.h"
 #include "Engine.h"
@@ -48,6 +49,7 @@
 #include "SendButtonIndicator.h"
 #include "Song.h"
 #include "MixerInputStrip.h"
+#include "RoutingMatrixDialog.h"
 #include "SubWindow.h"
 #include "TrackContainer.h" // For TrackContainer::TrackList typedef
 #include "embed.h"
@@ -148,8 +150,14 @@ MixerView::MixerView(Mixer* mixer) :
 
 	ml->addWidget(channelArea, 1);
 
-	// Slim dark studio add-channel button
-	auto newChannelBtn = new QPushButton(QStringLiteral("+"), this);
+	// Slim dark studio strip: Add Channel ("+") + Routing Matrix ("I/O")
+	auto* actionCol = new QWidget(this);
+	actionCol->setFixedWidth(34);
+	auto* actionColLayout = new QVBoxLayout(actionCol);
+	actionColLayout->setContentsMargins(0, 0, 0, 0);
+	actionColLayout->setSpacing(3);
+
+	auto newChannelBtn = new QPushButton(QStringLiteral("+"), actionCol);
 	newChannelBtn->setObjectName("newChannelBtn");
 	newChannelBtn->setToolTip(tr("Add Mixer Channel (Shift+Insert)"));
 	newChannelBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
@@ -164,7 +172,25 @@ MixerView::MixerView(Mixer* mixer) :
 		"QPushButton#newChannelBtn:hover { background: #162235; color: #38BDF8; border-color: #38BDF8; }"
 		"QPushButton#newChannelBtn:pressed { background: #0C4A6E; color: #FFFFFF; }"));
 	connect(newChannelBtn, SIGNAL(clicked()), this, SLOT(addNewChannel()));
-	ml->addWidget(newChannelBtn, 0);
+	actionColLayout->addWidget(newChannelBtn, 1);
+
+	auto routingBtn = new QPushButton(QStringLiteral("I/O"), actionCol);
+	routingBtn->setObjectName("routingMatrixBtn");
+	routingBtn->setToolTip(tr("Audio Routing Matrix (Buses, Pre-Fader Cue, Sidechains & JACK Ports)"));
+	routingBtn->setFixedSize(34, 34);
+	routingBtn->setCursor(Qt::PointingHandCursor);
+	routingBtn->setFocusPolicy(Qt::NoFocus);
+	routingBtn->setStyleSheet(QStringLiteral(
+		"QPushButton#routingMatrixBtn {"
+		"  background: #101723; color: #38BDF8; border: 1px solid #233044; border-radius: 5px;"
+		"  font-size: 10px; font-weight: 700;"
+		"}"
+		"QPushButton#routingMatrixBtn:hover { background: #162235; color: #7DD3FC; border-color: #38BDF8; }"
+		"QPushButton#routingMatrixBtn:pressed { background: #0C4A6E; color: #FFFFFF; }"));
+	connect(routingBtn, &QPushButton::clicked, this, &MixerView::openRoutingMatrix);
+	actionColLayout->addWidget(routingBtn, 0);
+
+	ml->addWidget(actionCol, 0);
 
 	// add the stacked layout for the effect racks of mixer channels
 	ml->addWidget(m_racksWidget, 0);
@@ -208,6 +234,19 @@ int MixerView::addNewChannel()
 	updateMixerChannel(newChannelIndex);
 
 	return newChannelIndex;
+}
+
+void MixerView::openRoutingMatrix()
+{
+	if (!m_routingDialog)
+	{
+		m_routingDialog = new RoutingMatrixDialog(getMixer(), this, this);
+		m_routingDialog->setAttribute(Qt::WA_DeleteOnClose, false);
+	}
+	m_routingDialog->rebuildMatrix();
+	m_routingDialog->show();
+	m_routingDialog->raise();
+	m_routingDialog->activateWindow();
 }
 
 

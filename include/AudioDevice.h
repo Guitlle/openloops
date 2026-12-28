@@ -80,6 +80,18 @@ public:
 	//! Lazily initialize and start audio capture if the backend defers opening the microphone until needed.
 	virtual bool ensureCaptureReady() { return m_supportsCapture; }
 
+	//! Total hardware/driver output channels opened on this device (2 = stereo Out 1-2, 4 = Out 1-2 + Out 3-4, etc.).
+	ch_cnt_t outputChannels() const { return m_channels; }
+
+	//! True if this backend supports dynamically registering named per-bus output ports (e.g., JACK / PipeWire).
+	virtual bool supportsNamedBusPorts() const { return false; }
+
+	//! Synchronize dynamic per-MixerChannel named output ports with the audio backend (main thread).
+	virtual void syncMixerBusPorts() {}
+
+	//! List of currently registered named bus output ports exposed to the OS audio server.
+	virtual QStringList registeredBusPortNames() const { return {}; }
+
 	inline sample_rate_t sampleRate() const
 	{
 		return m_sampleRate;

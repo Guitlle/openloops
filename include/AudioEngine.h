@@ -297,6 +297,12 @@ public:
 	//! @copydoc renderNextBuffer(InterleavedBufferView<float>)
 	void renderNextBuffer(PlanarBufferView<float> dst) { renderNextBuffer<PlanarBufferView<float>>(dst); }
 
+	template <typename PerFrameFn>
+	void renderNextBuffer(PlanarBufferView<float> dst, PerFrameFn&& onFrame)
+	{
+		renderNextBufferWithHook(dst, std::forward<PerFrameFn>(onFrame));
+	}
+
 	//! Block until a change in model can be done (i.e. wait for audio thread)
 	void requestChangeInModel();
 	void doneChangeInModel();
@@ -315,6 +321,16 @@ public:
 	//! Enable/disable sanitization of inf/nan values
 	void setSanitizationEnabled(bool enabled) { m_sanitizationEnabled.store(enabled, std::memory_order_relaxed); }
 
+	static constexpr int kMaxAuxOutputPairs = 8; // Pair 0 = Main 1-2, Pair 1..7 = Out 3-4 .. Out 15-16
+	SampleFrame* auxOutputWriteBuffer(int pair) noexcept
+	{
+		return (pair >= 1 && pair < kMaxAuxOutputPairs) ? m_auxOutputWrite[pair].get() : nullptr;
+	}
+	const SampleFrame* auxOutputReadBuffer(int pair) const noexcept
+	{
+		return (pair >= 1 && pair < kMaxAuxOutputPairs) ? m_auxOutputRead[pair].get() : nullptr;
+	}
+
 signals:
 	void qualitySettingsChanged();
 	void sampleRateChanged();
@@ -322,7 +338,8 @@ signals:
 
 
 private:
-	void renderNextBuffer(AudioBufferView<float> auto dst)
+	template <AudioBufferView<float> DstView, typename PerFrameFn>
+	void renderNextBufferWithHook(DstView dst, PerFrameFn&& onFrame)
 	{
 		for (auto frame = f_cnt_t{0}; frame < dst.frames(); ++frame)
 		{
@@ -344,15 +361,30 @@ private:
 			default:
 				dst.sample(0, frame) = m_outputBufferRead[m_outputBufferReadIndex][0];
 				dst.sample(1, frame) = m_outputBufferRead[m_outputBufferReadIndex][1];
-				for (auto channel = 2; channel < dst.channels(); ++channel)
+				for (auto channel = ch_cnt_t{2}; channel < dst.channels(); ++channel)
 				{
-					dst.sample(channel, frame) = 0.f;
+					const int pair = channel / 2;
+					const int sub = channel % 2;
+					if (pair >= 1 && pair < kMaxAuxOutputPairs && m_auxOutputRead[pair])
+					{
+						dst.sample(channel, frame) = m_auxOutputRead[pair][m_outputBufferReadIndex][sub];
+					}
+					else
+					{
+						dst.sample(channel, frame) = 0.f;
+					}
 				}
 				break;
 			}
 
+			onFrame(frame, m_outputBufferReadIndex);
 			++m_outputBufferReadIndex;
 		}
+	}
+
+	void renderNextBuffer(AudioBufferView<float> auto dst)
+	{
+		renderNextBufferWithHook(dst, [](f_cnt_t, f_cnt_t) {});
 	}
 
 	AudioEngine( bool renderOnly );
@@ -397,6 +429,8 @@ private:
 
 	std::unique_ptr<SampleFrame[]> m_outputBufferRead;
 	std::unique_ptr<SampleFrame[]> m_outputBufferWrite;
+	std::array<std::unique_ptr<SampleFrame[]>, kMaxAuxOutputPairs> m_auxOutputRead;
+	std::array<std::unique_ptr<SampleFrame[]>, kMaxAuxOutputPairs> m_auxOutputWrite;
 	f_cnt_t m_outputBufferReadIndex;
 
 	// worker thread stuff

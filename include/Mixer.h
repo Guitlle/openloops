@@ -91,6 +91,19 @@ public:
 	auto color() const -> const std::optional<QColor>& { return m_color; }
 	void setColor(const std::optional<QColor>& color) { m_color = color; }
 
+	static constexpr int kMaxExternalOutputPairs = 8; // Pair 0 = Out 1-2, Pair 1 = Out 3-4, ..., Pair 7 = Out 15-16
+	int externalOutputPair() const noexcept { return m_externalOutputPair.load(std::memory_order_relaxed); }
+	void setExternalOutputPair(int pair);
+
+	bool exportJackPort() const noexcept { return m_exportJackPort.load(std::memory_order_relaxed); }
+	void setExportJackPort(bool enabled);
+
+	bool hasPreFaderSend() const;
+	bool hasPreFxSend() const;
+	bool hasBypassMuteSend() const;
+
+	const std::vector<SampleFrame>& exportedBusReadBuffer() const noexcept { return m_exportedBusRead; }
+
 	float stereoCorrelation() const noexcept { return m_correlation.load(std::memory_order_relaxed); }
 
 	// Automatic DAG PDC metrics
@@ -112,6 +125,12 @@ private:
 	void doProcessing() override;
 	int m_channelIndex;
 	std::optional<QColor> m_color;
+	std::atomic<int> m_externalOutputPair{-1};
+	std::atomic<bool> m_exportJackPort{false};
+	std::vector<SampleFrame> m_exportedBusWrite;
+	std::vector<SampleFrame> m_exportedBusRead;
+	std::vector<SampleFrame> m_preFxBuffer;
+	bool m_hasPreFxSignal = false;
 	f_cnt_t m_inputArrivalLatency = 0;
 	f_cnt_t m_outputLatency = 0;
 	DelayLine m_directPdcDelay;
@@ -126,7 +145,15 @@ class MixerRoute : public QObject
 {
 	Q_OBJECT
 public:
-	MixerRoute( MixerChannel * from, MixerChannel * to, float amount, bool isSidechain = false );
+	enum class TapPoint : int
+	{
+		PostFader = 0,
+		PreFader = 1,
+		PreFx = 2
+	};
+
+	MixerRoute( MixerChannel * from, MixerChannel * to, float amount,
+		bool isSidechain = false, bool isPreFader = false );
 	~MixerRoute() override = default;
 
 	mix_ch_t senderIndex() const
@@ -157,6 +184,36 @@ public:
 	bool isSidechain() const { return m_isSidechain; }
 	void setSidechain(bool sidechain) { m_isSidechain = sidechain; }
 
+	TapPoint tapPoint() const noexcept { return m_tapPoint; }
+	void setTapPoint(TapPoint tap) noexcept { m_tapPoint = tap; }
+
+	bool isPreFader() const noexcept { return m_tapPoint == TapPoint::PreFader; }
+	void setPreFader(bool preFader) noexcept
+	{
+		if (preFader) { m_tapPoint = TapPoint::PreFader; }
+		else if (m_tapPoint == TapPoint::PreFader) { m_tapPoint = TapPoint::PostFader; }
+	}
+	bool isPreFx() const noexcept { return m_tapPoint == TapPoint::PreFx; }
+	void setPreFx(bool preFx) noexcept
+	{
+		if (preFx) { m_tapPoint = TapPoint::PreFx; }
+		else if (m_tapPoint == TapPoint::PreFx) { m_tapPoint = TapPoint::PostFader; }
+	}
+	bool bypassesSenderMuteAndFader() const noexcept
+	{
+		return m_tapPoint == TapPoint::PreFader || m_tapPoint == TapPoint::PreFx;
+	}
+
+	bool isMuted() const noexcept { return m_muted; }
+	void setMuted(bool muted) noexcept { m_muted = muted; }
+
+	//! Independent per-send pan: -100 (hard L) .. 0 (neutral/follow channel) .. +100 (hard R)
+	float pan() const noexcept { return m_pan; }
+	void setPan(float panPct) noexcept { m_pan = std::clamp(panPct, -100.0f, 100.0f); }
+
+	bool isMono() const noexcept { return m_mono; }
+	void setMono(bool mono) noexcept { m_mono = mono; }
+
 	f_cnt_t pdcDelaySamples() const { return m_pdcDelay.delaySamples(); }
 	void setPdcDelay(f_cnt_t samples, f_cnt_t maxFrames)
 	{
@@ -176,6 +233,10 @@ public:
 		MixerChannel * m_to;
 		FloatModel m_amount;
 		bool m_isSidechain = false;
+		TapPoint m_tapPoint = TapPoint::PostFader;
+		bool m_muted = false;
+		float m_pan = 0.0f;
+		bool m_mono = false;
 		DelayLine m_pdcDelay;
 		std::vector<SampleFrame> m_pdcScratch;
 };
@@ -192,6 +253,8 @@ public:
 
 	void prepareMasterMix();
 	void masterMix( SampleFrame* _buf );
+	void swapBusOutputBuffers();
+	void syncExternalBusPorts();
 
 	//! Compute full-graph automatic Plugin Delay Compensation across AudioBusHandles, channels, and routes.
 	void recalculateLatencyCompensation();
@@ -215,8 +278,9 @@ public:
 	// make the output of channel fromChannel go to the input of channel toChannel
 	// it is safe to call even if the send already exists
 	MixerRoute * createChannelSend(mix_ch_t fromChannel, mix_ch_t toChannel,
-						   float amount = 1.0f, bool isSidechain = false);
-	MixerRoute * createRoute( MixerChannel * from, MixerChannel * to, float amount, bool isSidechain = false );
+						   float amount = 1.0f, bool isSidechain = false, bool isPreFader = false);
+	MixerRoute * createRoute( MixerChannel * from, MixerChannel * to, float amount,
+						   bool isSidechain = false, bool isPreFader = false );
 
 	// delete the connection made by createChannelSend
 	void deleteChannelSend(mix_ch_t fromChannel, mix_ch_t toChannel);

@@ -467,6 +467,8 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "get_notes") { return dispatchMod(&OpenLoopsRpcServer::handleGetNotes); }
 	if (method == "list_automation") { return dispatchMod(&OpenLoopsRpcServer::handleListAutomation); }
 	if (method == "get_selection") { return dispatchMod(&OpenLoopsRpcServer::handleGetSelection); }
+	if (method == "list_audio_io") { return dispatchMod(&OpenLoopsRpcServer::handleListAudioIo); }
+	if (method == "apply_routing_preset") { return dispatchMod(&OpenLoopsRpcServer::handleApplyRoutingPreset); }
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }

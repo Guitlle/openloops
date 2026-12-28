@@ -35,6 +35,7 @@ SET(LMMS_SRCS
 	gui/PeakControllerDialog.cpp
 	gui/PluginBrowser.cpp
 	gui/ProjectNotes.cpp
+	gui/RoutingMatrixDialog.cpp
 	gui/RowTableView.cpp
 	gui/SampleTrackWindow.cpp
 	gui/DocsViewerPanel.cpp
