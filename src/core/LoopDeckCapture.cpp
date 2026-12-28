@@ -780,7 +780,9 @@ uint32_t LoopDeckEngine::extractFlowToNewLoop(
 	}
 	else
 	{
-		if (audioPeak >= 1e-4f) { chosenKind = LoopKind::Audio; }
+		// Auto mode: prefer MIDI when MIDI notes exist unless audio has a strong intentional signal (> -28 dBFS)
+		if (!midiSlice.empty() && audioPeak < 0.04f) { chosenKind = LoopKind::Midi; }
+		else if (audioPeak >= 1e-4f) { chosenKind = LoopKind::Audio; }
 		else if (!midiSlice.empty()) { chosenKind = LoopKind::Midi; }
 		else { chosenKind = LoopKind::Audio; }
 	}
@@ -1153,7 +1155,15 @@ LoopExportResult LoopDeckEngine::extractFlowToSongTrack(
 	}
 	else
 	{
-		chosenKind = (audioPeak >= 1e-4f || midiSlice.empty()) ? LoopKind::Audio : LoopKind::Midi;
+		// Auto mode: prefer MIDI when MIDI notes exist unless audio has a strong intentional signal (> -28 dBFS)
+		if (!midiSlice.empty() && audioPeak < 0.04f)
+		{
+			chosenKind = LoopKind::Midi;
+		}
+		else
+		{
+			chosenKind = (audioPeak >= 1e-4f || midiSlice.empty()) ? LoopKind::Audio : LoopKind::Midi;
+		}
 	}
 
 	const double bars = selBeats / static_cast<double>(std::max(1, snap.beatsPerBar));

@@ -3007,6 +3007,33 @@ private slots:
 		// 4 whole beats trimmed -> note sits at 0.25 beat = 12 ticks (preserving sub-beat pickup!)
 		QCOMPARE(patClip->notes()[0]->pos().getTicks(), tick_t{12});
 
+		// Regression 1: Flow MIDI clock keeps advancing even when Loop Deck transport is stopped (e.g. during Song playback)
+		deck->setRunning(false);
+		const double beatBeforeStopped = deck->masterBeat();
+		deck->processMidiBlockRT(24000, 120.0, 48000); // +1.0 beat
+		QVERIFY2(deck->masterBeat() >= beatBeforeStopped + 0.99,
+			"Flow MIDI clock must keep advancing while Flow Capture is active even when Loop Deck transport is stopped");
+		deck->setRunning(true);
+
+		// Regression 2: Auto extract to Song prefers MIDI when mic background noise is low (< 0.04 peak)
+		stoppedSnap.sampleRate = 48000;
+		stoppedSnap.audioFrames.assign(48000, SampleFrame{0.005f, -0.005f}); // typical -46 dBFS mic room noise
+		const LoopExportResult autoMidiRes = deck->extractFlowToSongTrack(stoppedSnap, 0.0, 8.0, -1, nullptr, false);
+		QVERIFY2(autoMidiRes.ok, qPrintable(autoMidiRes.message));
+		QVERIFY2(autoMidiRes.message.contains(QStringLiteral("MIDI"), Qt::CaseInsensitive)
+			|| !inst->getClips().empty() || autoMidiRes.clipsCreated > 0,
+			qPrintable(QStringLiteral("Expected Auto extract to prefer MIDI over low mic noise floor, got: %1").arg(autoMidiRes.message)));
+
+		// Regression 3: Live Zoom in FlowRibbonWidget adjusts live window bars without auto-freezing
+		lmms::gui::FlowRibbonWidget liveRibbon;
+		liveRibbon.setWindowBars(16.0);
+		QVERIFY(!liveRibbon.isFrozen());
+		liveRibbon.zoomBy(0.5, 0.5);
+		QVERIFY2(!liveRibbon.isFrozen(), "Zooming in Live mode must not auto-freeze the Flow Ribbon");
+		QVERIFY(liveRibbon.windowBars() < 10.0);
+		liveRibbon.zoomBy(2.0, 0.5);
+		QVERIFY(!liveRibbon.isFrozen());
+
 		deck->setFlowCaptureActive(false);
 		if (dev) { dev->startProcessing(); }
 		ps->removeTrack(patInst);

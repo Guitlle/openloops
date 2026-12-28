@@ -114,9 +114,16 @@ FlowRibbonPanel::FlowRibbonPanel(QWidget* parent)
 
 	m_previewBtn = makeBtn(tr("▶ Preview"), tr("Audition highlighted Flow range in a loop (Space)"), true);
 
-	m_toSongBtn = makeBtn(tr("→ Song"), tr("Extract selected Audio/MIDI range to Song Editor"), false, QStringLiteral("extractBtn"));
+	m_sourceCombo = new QComboBox(this);
+	m_sourceCombo->setFixedHeight(22);
+	m_sourceCombo->setToolTip(tr("Choose what to extract to Song or Loop Deck: Auto, MIDI notes, or Audio"));
+	m_sourceCombo->addItem(tr("Extract: Auto"), -1);
+	m_sourceCombo->addItem(tr("Extract: MIDI"), 1);
+	m_sourceCombo->addItem(tr("Extract: Audio"), 0);
+
+	m_toSongBtn = makeBtn(tr("→ Song"), tr("Extract selected Audio or MIDI range to Song Editor"), false, QStringLiteral("extractBtn"));
 	m_toPatternBtn = makeBtn(tr("→ Pattern"), tr("Extract selected MIDI notes into the active Pattern Editor clip"), false, QStringLiteral("extractBtn"));
-	m_toLoopBtn = makeBtn(tr("→ Loop"), tr("Extract selected Audio/MIDI range into a new Loop Deck slot"), false, QStringLiteral("extractBtn"));
+	m_toLoopBtn = makeBtn(tr("→ Loop"), tr("Extract selected Audio or MIDI range into a new Loop Deck slot"), false, QStringLiteral("extractBtn"));
 
 	m_pinBtn = makeBtn(QStringLiteral("📌"), tr("Pin Listen: keep retrospective capture running even when this pane is collapsed"), true);
 	m_closeBtn = makeBtn(QStringLiteral("✕"), tr("Collapse Flow Ribbon pane and stop retrospective capture (F8)"));
@@ -134,6 +141,7 @@ FlowRibbonPanel::FlowRibbonPanel(QWidget* parent)
 	bar->addWidget(m_snapCombo);
 	bar->addWidget(m_previewBtn);
 	bar->addStretch(1);
+	bar->addWidget(m_sourceCombo);
 	bar->addWidget(m_toSongBtn);
 	bar->addWidget(m_toPatternBtn);
 	bar->addWidget(m_toLoopBtn);
@@ -296,7 +304,7 @@ void FlowRibbonPanel::refreshLiveRibbon()
 	}
 
 	const int bpb = std::max(1, engine->beatsPerBar());
-	const double winBars = std::clamp(m_ribbon->windowBars(), 4.0, 64.0);
+	const double winBars = std::clamp(m_ribbon->windowBars(), 2.0, 128.0);
 	const double winBeats = winBars * static_cast<double>(bpb);
 	double endBeat = 0.0;
 	auto notes = engine->recentFlowMidiNotes(winBeats, &endBeat);
@@ -381,12 +389,13 @@ void FlowRibbonPanel::onExtractToSong()
 {
 	auto* engine = (Engine::audioEngine() ? Engine::audioEngine()->loopDeck() : nullptr);
 	if (!engine || !m_ribbon || !m_ribbon->hasSelection()) { return; }
+	const int kindMode = m_sourceCombo ? m_sourceCombo->currentData().toInt() : -1;
 	engine->stopFlowPreview();
 	engine->extractFlowToSongTrack(
 		m_ribbon->frozenSnapshot(),
 		m_ribbon->selectionStartBeat(),
 		m_ribbon->selectionEndBeat(),
-		-1,
+		kindMode,
 		nullptr,
 		true);
 }
@@ -407,12 +416,13 @@ void FlowRibbonPanel::onExtractToLoop()
 {
 	auto* engine = (Engine::audioEngine() ? Engine::audioEngine()->loopDeck() : nullptr);
 	if (!engine || !m_ribbon || !m_ribbon->hasSelection()) { return; }
+	const int kindMode = m_sourceCombo ? m_sourceCombo->currentData().toInt() : -1;
 	engine->stopFlowPreview();
 	engine->extractFlowToNewLoop(
 		m_ribbon->frozenSnapshot(),
 		m_ribbon->selectionStartBeat(),
 		m_ribbon->selectionEndBeat(),
-		-1,
+		kindMode,
 		QString(),
 		true);
 }

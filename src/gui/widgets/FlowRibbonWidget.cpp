@@ -1017,9 +1017,16 @@ void FlowRibbonWidget::zoomBy(double factor, double anchorNorm)
 {
 	if (!m_frozen)
 	{
-		emit freezeRequested();
+		// Live mode: zoom the rolling live window width smoothly without freezing capture
+		const double nextBars = std::clamp(m_windowBars * factor, 2.0, 128.0);
+		if (std::abs(nextBars - m_windowBars) > 1e-4)
+		{
+			m_windowBars = nextBars;
+			update();
+		}
+		return;
 	}
-	if (!m_frozen || !m_frozenSnapshot.valid()) { return; }
+	if (!m_frozenSnapshot.valid()) { return; }
 
 	const double fullS = m_frozenSnapshot.windowStartBeat;
 	const double fullE = m_frozenSnapshot.windowEndBeat;
@@ -1173,30 +1180,35 @@ bool FlowRibbonWidget::event(QEvent* ev)
 
 void FlowRibbonWidget::wheelEvent(QWheelEvent* event)
 {
-	if (!m_frozen)
+	const int dy = event->angleDelta().y();
+	const int dx = event->angleDelta().x();
+	const bool isPan = (event->modifiers() & Qt::ShiftModifier) || (dx != 0 && dy == 0);
+	if (isPan)
 	{
-		emit freezeRequested();
-	}
-	if (!m_frozen || !m_frozenSnapshot.valid())
-	{
-		QWidget::wheelEvent(event);
+		if (!m_frozen)
+		{
+			emit freezeRequested();
+		}
+		if (!m_frozen || !m_frozenSnapshot.valid())
+		{
+			QWidget::wheelEvent(event);
+			return;
+		}
+		const double deltaSign = (dx != 0) ? -static_cast<double>(dx) : -static_cast<double>(dy);
+		panByFraction((deltaSign / 120.0) * 0.22);
+		event->accept();
 		return;
 	}
 
-	const int dy = event->angleDelta().y();
-	const int dx = event->angleDelta().x();
-	if ((event->modifiers() & Qt::ShiftModifier) || (dx != 0 && dy == 0))
-	{
-		const double deltaSign = (dx != 0) ? -static_cast<double>(dx) : -static_cast<double>(dy);
-		panByFraction((deltaSign / 120.0) * 0.22);
-	}
-	else if (dy != 0)
+	if (dy != 0)
 	{
 		const double anchorNorm = std::clamp(
 			event->position().x() / std::max(1.0, static_cast<double>(width())), 0.0, 1.0);
 		zoomBy((dy > 0) ? 0.72 : 1.38, anchorNorm);
+		event->accept();
+		return;
 	}
-	event->accept();
+	QWidget::wheelEvent(event);
 }
 
 void FlowRibbonWidget::keyPressEvent(QKeyEvent* event)

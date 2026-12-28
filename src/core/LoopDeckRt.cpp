@@ -275,7 +275,9 @@ void LoopDeckEngine::applyPendingActionRT(LoopSlot& slot, double nowBeat, double
 
 void LoopDeckEngine::processMidiBlockRT(f_cnt_t frames, double bpm, sample_rate_t sampleRate) noexcept
 {
-	if (!m_active.load(std::memory_order_relaxed) || !m_running.load(std::memory_order_relaxed))
+	const bool running = m_running.load(std::memory_order_relaxed);
+	const bool flowActive = m_flowCaptureActive.load(std::memory_order_relaxed);
+	if (!m_active.load(std::memory_order_relaxed) || (!running && !flowActive))
 	{
 		return;
 	}
@@ -289,6 +291,11 @@ void LoopDeckEngine::processMidiBlockRT(f_cnt_t frames, double bpm, sample_rate_
 	const double prevMaster = m_masterBeat.load(std::memory_order_relaxed);
 	const double nextMaster = prevMaster + deltaBeats;
 	m_masterBeat.store(nextMaster, std::memory_order_relaxed);
+
+	if (!running)
+	{
+		return; // Flow MIDI clock kept advancing; skip Loop Deck slot playback & metronome while stopped
+	}
 
 	// Publish exact beat window & beat-pulse flash telemetry for metronome & UI pulse dots
 	m_blockPrevBeat = prevMaster;

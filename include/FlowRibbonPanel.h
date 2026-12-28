@@ -91,6 +91,7 @@ private:
 	QPushButton* m_freezeBtn = nullptr;
 	QComboBox* m_snapCombo = nullptr;
 	QPushButton* m_previewBtn = nullptr;
+	QComboBox* m_sourceCombo = nullptr;
 	QPushButton* m_toSongBtn = nullptr;
 	QPushButton* m_toPatternBtn = nullptr;
 	QPushButton* m_toLoopBtn = nullptr;
