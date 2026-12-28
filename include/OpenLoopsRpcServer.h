@@ -31,6 +31,8 @@ class Effect;
 class EffectChain;
 class InstrumentTrack;
 class MixerChannel;
+class SampleClip;
+class SampleTrack;
 
 /**
  * Newline-delimited JSON-RPC 2.0 server over QLocalServer (Unix socket / named pipe).
@@ -142,10 +144,20 @@ private:
 	QJsonObject handleAddScriptTrigger(const QJsonObject& params);
 	QJsonObject handleRemoveScriptTrigger(const QJsonObject& params);
 	QJsonObject handleRunScriptTrigger(const QJsonObject& params);
+	QJsonObject handleListSampleTracks(const QJsonObject& params);
+	QJsonObject handleAddSampleTrack(const QJsonObject& params);
+	QJsonObject handleAddSampleClip(const QJsonObject& params);
+	QJsonObject handleListClips(const QJsonObject& params);
+	QJsonObject handleGetNotes(const QJsonObject& params);
+	QJsonObject handleListAutomation(const QJsonObject& params);
+	QJsonObject handleGetSelection(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef,
 		bool preferPatternStore = false,
 		bool* outInPatternStore = nullptr) const;
+	SampleTrack* findSampleTrack(const QJsonValue& trackRef) const;
+	QJsonObject serializeSampleClip(SampleClip* clip, int index) const;
+	QJsonObject serializeSampleTrack(SampleTrack* track, int index) const;
 	MixerChannel* findMixerChannel(const QJsonValue& channelRef) const;
 	EffectChain* resolveEffectChain(const QJsonObject& params, QString* outTargetLabel = nullptr) const;
 	Effect* findEffect(EffectChain* chain, const QJsonValue& effectRef) const;

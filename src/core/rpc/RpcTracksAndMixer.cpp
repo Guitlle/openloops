@@ -631,4 +631,291 @@ QJsonObject OpenLoopsRpcServer::handleUnfreezeTrack(const QJsonObject& params)
 	return res;
 }
 
+SampleTrack* OpenLoopsRpcServer::findSampleTrack(const QJsonValue& trackRef) const
+{
+	auto* song = Engine::getSong();
+	if (!song) { return nullptr; }
+
+	int sampleIdx = 0;
+	if (trackRef.isDouble())
+	{
+		const int targetIdx = trackRef.toInt(-1);
+		for (Track* t : song->tracks())
+		{
+			if (auto* st = dynamic_cast<SampleTrack*>(t))
+			{
+				if (sampleIdx == targetIdx) { return st; }
+				++sampleIdx;
+			}
+		}
+		return nullptr;
+	}
+
+	const QString name = trackRef.toString().trimmed();
+	if (name.isEmpty()) { return nullptr; }
+	for (Track* t : song->tracks())
+	{
+		if (auto* st = dynamic_cast<SampleTrack*>(t))
+		{
+			if (st->name().compare(name, Qt::CaseInsensitive) == 0) { return st; }
+		}
+	}
+	return nullptr;
+}
+
+QJsonObject OpenLoopsRpcServer::serializeSampleClip(SampleClip* clip, int index) const
+{
+	QJsonObject obj;
+	if (!clip) { return obj; }
+
+	obj["index"] = index;
+	obj["name"] = clip->getName();
+	const QString rawFile = clip->sampleFile();
+	obj["file_path"] = rawFile.isEmpty() ? QString() : PathUtil::toAbsolute(rawFile);
+	obj["start_tick"] = static_cast<int>(clip->startPosition().getTicks());
+	obj["start_bar"] = static_cast<double>(clip->startPosition().getTicks()) / static_cast<double>(DefaultTicksPerBar);
+	obj["length_tick"] = static_cast<int>(clip->length().getTicks());
+	obj["length_bars"] = static_cast<double>(clip->length().getTicks()) / static_cast<double>(DefaultTicksPerBar);
+	obj["muted"] = clip->isMuted();
+	obj["gain_db"] = static_cast<double>(clip->gainDb());
+	obj["pitch_semitones"] = static_cast<double>(clip->pitchSemitones());
+	obj["fade_in_ms"] = static_cast<double>(clip->fadeInMs());
+	obj["fade_out_ms"] = static_cast<double>(clip->fadeOutMs());
+	obj["take_lane"] = clip->takeLane();
+	obj["warp_mode"] = static_cast<int>(clip->warpMode());
+	obj["source_bpm"] = static_cast<double>(clip->sourceBpm());
+	obj["color"] = clip->color().has_value() ? clip->color()->name() : QString();
+
+	const auto& buf = clip->sample().buffer();
+	const int sr = static_cast<int>(buf.sampleRate());
+	const qint64 frames = static_cast<qint64>(buf.size());
+	obj["sample_rate"] = sr;
+	obj["frames"] = frames;
+	obj["duration_sec"] = (sr > 0) ? (static_cast<double>(frames) / static_cast<double>(sr)) : 0.0;
+	return obj;
+}
+
+QJsonObject OpenLoopsRpcServer::serializeSampleTrack(SampleTrack* track, int index) const
+{
+	QJsonObject obj;
+	if (!track) { return obj; }
+
+	obj["index"] = index;
+	obj["name"] = track->name();
+	obj["volume"] = static_cast<double>(track->volumeModel()->value());
+	obj["pan"] = static_cast<double>(track->panningModel()->value());
+	obj["muted"] = track->isMuted();
+	obj["mixer_channel"] = track->mixerChannelModel()->value();
+	obj["color"] = track->color().has_value() ? track->color()->name() : QString();
+	obj["record_armed"] = track->isRecordArmed();
+	obj["monitor_input"] = track->isMonitorInput();
+	obj["auto_crossfade"] = track->autoCrossfadeEnabled();
+	obj["comp_group"] = track->compGroup();
+	obj["num_take_lanes"] = track->numTakeLanes();
+
+	QJsonArray clipsArr;
+	const auto& clips = track->getClips();
+	for (size_t i = 0; i < clips.size(); ++i)
+	{
+		if (auto* sc = dynamic_cast<SampleClip*>(clips[i]))
+		{
+			clipsArr.append(serializeSampleClip(sc, static_cast<int>(i)));
+		}
+	}
+	obj["clips"] = clipsArr;
+	return obj;
+}
+
+QJsonObject OpenLoopsRpcServer::handleListSampleTracks(const QJsonObject& params)
+{
+	auto* song = Engine::getSong();
+	if (!song) { return QJsonObject{ {"_error", QStringLiteral("Song not initialized")} }; }
+
+	const bool hasFilter = params.contains("track") && !params.value("track").isNull();
+	SampleTrack* filterTrack = hasFilter ? findSampleTrack(params.value("track")) : nullptr;
+	if (hasFilter && !filterTrack)
+	{
+		return QJsonObject{ {"_error", QStringLiteral("SampleTrack not found")} };
+	}
+
+	QJsonArray arr;
+	int sampleIdx = 0;
+	for (Track* t : song->tracks())
+	{
+		if (auto* st = dynamic_cast<SampleTrack*>(t))
+		{
+			if (!filterTrack || st == filterTrack)
+			{
+				arr.append(serializeSampleTrack(st, sampleIdx));
+			}
+			++sampleIdx;
+		}
+	}
+
+	QJsonObject res;
+	res["sample_tracks"] = arr;
+	res["count"] = arr.size();
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleAddSampleTrack(const QJsonObject& params)
+{
+	auto* song = Engine::getSong();
+	if (!song) { return QJsonObject{ {"_error", QStringLiteral("Song not initialized")} }; }
+
+	const QString name = params.value("name").toString(QStringLiteral("Audio")).trimmed();
+	const bool reuse = params.value("reuse").toBool(true);
+
+	SampleTrack* track = nullptr;
+	bool reused = false;
+	if (reuse && !name.isEmpty())
+	{
+		track = findSampleTrack(QJsonValue(name));
+		if (track) { reused = true; }
+	}
+
+	if (!track)
+	{
+		track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+		if (!track) { return QJsonObject{ {"_error", QStringLiteral("Failed to create SampleTrack")} }; }
+		if (!name.isEmpty()) { track->setName(name); }
+	}
+
+	if (params.contains("mixer_channel"))
+	{
+		if (auto* ch = findMixerChannel(params.value("mixer_channel")))
+		{
+			track->mixerChannelModel()->setValue(ch->index());
+		}
+		else if (params.value("mixer_channel").isDouble())
+		{
+			track->mixerChannelModel()->setValue(params.value("mixer_channel").toInt());
+		}
+	}
+	if (params.contains("volume"))
+	{
+		track->volumeModel()->setValue(static_cast<float>(params.value("volume").toDouble()));
+	}
+	if (params.contains("pan"))
+	{
+		track->panningModel()->setValue(static_cast<float>(params.value("pan").toDouble()));
+	}
+	if (params.contains("muted"))
+	{
+		track->setMuted(params.value("muted").toBool());
+	}
+	if (params.contains("color"))
+	{
+		const QColor col(params.value("color").toString().trimmed());
+		if (col.isValid()) { track->setColor(col); }
+	}
+
+	int sampleIdx = 0;
+	for (Track* t : song->tracks())
+	{
+		if (t == track) { break; }
+		if (t->type() == Track::Type::Sample) { ++sampleIdx; }
+	}
+
+	QJsonObject res = serializeSampleTrack(track, sampleIdx);
+	res["reused"] = reused;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleAddSampleClip(const QJsonObject& params)
+{
+	auto* song = Engine::getSong();
+	if (!song) { return QJsonObject{ {"_error", QStringLiteral("Song not initialized")} }; }
+
+	const QString rawPath = params.value("file_path").toString(params.value("path").toString()).trimmed();
+	if (rawPath.isEmpty())
+	{
+		return QJsonObject{ {"_error", QStringLiteral("Missing required parameter: file_path")} };
+	}
+	const QFileInfo fi(rawPath);
+	if (!fi.exists() || !fi.isFile())
+	{
+		return QJsonObject{ {"_error", QStringLiteral("Audio file not found: %1").arg(rawPath)} };
+	}
+
+	SampleTrack* track = findSampleTrack(params.value("track"));
+	bool trackCreated = false;
+	if (!track)
+	{
+		const bool createTrack = params.value("create_track").toBool(true);
+		const QString trackName = params.value("track").toString().trimmed();
+		if (createTrack && !trackName.isEmpty())
+		{
+			track = dynamic_cast<SampleTrack*>(Track::create(Track::Type::Sample, song));
+			if (!track) { return QJsonObject{ {"_error", QStringLiteral("Failed to create SampleTrack")} }; }
+			track->setName(trackName);
+			trackCreated = true;
+		}
+		else
+		{
+			return QJsonObject{ {"_error", QStringLiteral("SampleTrack not found")} };
+		}
+	}
+
+	tick_t startTick = 0;
+	if (params.contains("start_tick"))
+	{
+		startTick = std::max<tick_t>(0, params.value("start_tick").toInt(0));
+	}
+	else if (params.contains("bar"))
+	{
+		const double bar = std::max(0.0, params.value("bar").toDouble(0.0));
+		startTick = static_cast<tick_t>(std::llround(bar * static_cast<double>(DefaultTicksPerBar)));
+	}
+
+	auto* clip = dynamic_cast<SampleClip*>(track->createClip(TimePos(startTick)));
+	if (!clip) { return QJsonObject{ {"_error", QStringLiteral("Failed to create SampleClip")} }; }
+
+	clip->setSampleFile(fi.absoluteFilePath());
+	clip->setAutoResize(true);
+	clip->updateLength();
+
+	if (params.contains("name"))
+	{
+		const QString clipName = params.value("name").toString().trimmed();
+		if (!clipName.isEmpty()) { clip->setName(clipName); }
+	}
+	if (params.contains("muted")) { clip->setMuted(params.value("muted").toBool()); }
+	if (params.contains("gain_db")) { clip->setGainDb(static_cast<float>(params.value("gain_db").toDouble())); }
+	if (params.contains("pitch_semitones")) { clip->setPitchSemitones(static_cast<float>(params.value("pitch_semitones").toDouble())); }
+	if (params.contains("take_lane")) { clip->setTakeLane(std::max(0, params.value("take_lane").toInt(0))); }
+	if (params.contains("color"))
+	{
+		const QColor col(params.value("color").toString().trimmed());
+		if (col.isValid()) { clip->setColor(col); }
+	}
+	if (params.contains("length_tick"))
+	{
+		const tick_t len = std::max<tick_t>(1, params.value("length_tick").toInt());
+		clip->setAutoResize(false);
+		clip->changeLength(TimePos(len));
+	}
+	else if (params.contains("bars"))
+	{
+		const double bars = std::max(0.0625, params.value("bars").toDouble(1.0));
+		const tick_t len = static_cast<tick_t>(std::llround(bars * static_cast<double>(DefaultTicksPerBar)));
+		clip->setAutoResize(false);
+		clip->changeLength(TimePos(len));
+	}
+
+	track->updateAutoCrossfades();
+
+	int clipIdx = -1;
+	const auto& clips = track->getClips();
+	for (size_t i = 0; i < clips.size(); ++i)
+	{
+		if (clips[i] == clip) { clipIdx = static_cast<int>(i); break; }
+	}
+
+	QJsonObject res = serializeSampleClip(clip, clipIdx);
+	res["track"] = track->name();
+	res["track_created"] = trackCreated;
+	return res;
+}
+
 } // namespace lmms

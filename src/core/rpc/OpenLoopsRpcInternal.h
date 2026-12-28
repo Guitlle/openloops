@@ -40,6 +40,7 @@
 #include "Mixer.h"
 #include "Note.h"
 #include "ParamPath.h"
+#include "PathUtil.h"
 #include "PatternStore.h"
 #include "PatternTrack.h"
 #include "Plugin.h"

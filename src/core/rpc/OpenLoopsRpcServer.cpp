@@ -13,6 +13,10 @@
 
 #include "OpenLoopsRpcInternal.h"
 
+#include "ClipView.h"
+#include "GuiApplication.h"
+#include "SongEditor.h"
+
 namespace lmms
 {
 
@@ -456,6 +460,13 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "add_script_trigger") { return dispatchMod(&OpenLoopsRpcServer::handleAddScriptTrigger); }
 	if (method == "remove_script_trigger") { return dispatchMod(&OpenLoopsRpcServer::handleRemoveScriptTrigger); }
 	if (method == "run_script_trigger") { return dispatchMod(&OpenLoopsRpcServer::handleRunScriptTrigger); }
+	if (method == "list_sample_tracks") { return dispatchMod(&OpenLoopsRpcServer::handleListSampleTracks); }
+	if (method == "add_sample_track") { return dispatchMod(&OpenLoopsRpcServer::handleAddSampleTrack); }
+	if (method == "add_sample_clip") { return dispatchMod(&OpenLoopsRpcServer::handleAddSampleClip); }
+	if (method == "list_clips") { return dispatchMod(&OpenLoopsRpcServer::handleListClips); }
+	if (method == "get_notes") { return dispatchMod(&OpenLoopsRpcServer::handleGetNotes); }
+	if (method == "list_automation") { return dispatchMod(&OpenLoopsRpcServer::handleListAutomation); }
+	if (method == "get_selection") { return dispatchMod(&OpenLoopsRpcServer::handleGetSelection); }
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }
@@ -470,6 +481,11 @@ QJsonObject OpenLoopsRpcServer::handlePing(const QJsonObject&)
 	res["pong"] = true;
 	res["app"] = QStringLiteral("OpenLoops Studio");
 	res["version"] = QStringLiteral(LMMS_VERSION);
+	if (auto* journal = Engine::projectJournal())
+	{
+		res["undo_index"] = journal->currentIndex();
+		res["undo_count"] = journal->count();
+	}
 	return res;
 }
 
@@ -484,25 +500,52 @@ QJsonObject OpenLoopsRpcServer::handleGetState(const QJsonObject&)
 		res["ticks_per_bar"] = DefaultTicksPerBar;
 		res["tsig_num"] = song->getTimeSigModel().getNumerator();
 		res["tsig_denom"] = song->getTimeSigModel().getDenominator();
+		res["project_path"] = song->projectFileName();
+
+		const TimePos playPos = song->getPlayPos(Song::PlayMode::Song);
+		res["playhead_tick"] = static_cast<int>(playPos.getTicks());
+		res["playhead_bar"] = playPos.getBar();
+		res["song_length_bars"] = song->length();
+
+		const Timeline& tl = song->getTimeline(Song::PlayMode::Song);
+		res["loop_enabled"] = tl.loopEnabled();
+		res["loop_start_tick"] = static_cast<int>(tl.loopBegin().getTicks());
+		res["loop_end_tick"] = static_cast<int>(tl.loopEnd().getTicks());
+
+		if (auto* journal = Engine::projectJournal())
+		{
+			res["undo_index"] = journal->currentIndex();
+			res["undo_count"] = journal->count();
+		}
 
 		QJsonArray tracks;
+		QJsonArray sampleTracks;
 		int idx = 0;
+		int sampleIdx = 0;
 		for (Track* t : song->tracks())
 		{
-			if (t->type() != Track::Type::Instrument) { continue; }
-			auto* it = static_cast<InstrumentTrack*>(t);
-			QJsonObject obj;
-			obj["index"] = idx++;
-			obj["name"] = it->name();
-			obj["instrument"] = it->instrument() ? it->instrument()->nodeName() : QString();
-			obj["volume"] = it->volumeModel()->value();
-			obj["pan"] = it->panningModel()->value();
-			obj["muted"] = it->isMuted();
-			obj["frozen"] = TrackFreezer::isFrozen(it);
-			obj["mixer_channel"] = it->mixerChannelModel()->value();
-			tracks.append(obj);
+			if (t->type() == Track::Type::Instrument)
+			{
+				auto* it = static_cast<InstrumentTrack*>(t);
+				QJsonObject obj;
+				obj["index"] = idx++;
+				obj["name"] = it->name();
+				obj["instrument"] = it->instrument() ? it->instrument()->nodeName() : QString();
+				obj["volume"] = it->volumeModel()->value();
+				obj["pan"] = it->panningModel()->value();
+				obj["muted"] = it->isMuted();
+				obj["frozen"] = TrackFreezer::isFrozen(it);
+				obj["mixer_channel"] = it->mixerChannelModel()->value();
+				tracks.append(obj);
+			}
+			else if (t->type() == Track::Type::Sample)
+			{
+				auto* st = static_cast<SampleTrack*>(t);
+				sampleTracks.append(serializeSampleTrack(st, sampleIdx++));
+			}
 		}
 		res["tracks"] = tracks;
+		res["sample_tracks"] = sampleTracks;
 
 		if (auto* ps = Engine::patternStore())
 		{
@@ -542,6 +585,73 @@ QJsonObject OpenLoopsRpcServer::handleGetState(const QJsonObject&)
 		}
 	}
 	res["clap_plugins"] = clapPlugins;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleGetSelection(const QJsonObject&)
+{
+	QJsonObject res;
+	QJsonArray selectedClips;
+	auto* guiApp = gui::getGUI();
+	auto* songEdWin = guiApp ? guiApp->songEditor() : nullptr;
+	auto* songEd = songEdWin ? songEdWin->m_editor : nullptr;
+	res["gui_available"] = (songEd != nullptr);
+
+	if (songEd)
+	{
+		const auto objs = songEd->selectedObjects();
+		for (gui::selectableObject* obj : objs)
+		{
+			auto* cv = dynamic_cast<gui::ClipView*>(obj);
+			if (!cv) { continue; }
+			Clip* c = cv->getClip();
+			if (!c) { continue; }
+			Track* t = c->getTrack();
+			QJsonObject item;
+			item["track"] = t ? t->name() : QString();
+			QString trackType = QStringLiteral("other");
+			if (t)
+			{
+				switch (t->type())
+				{
+					case Track::Type::Instrument: trackType = QStringLiteral("instrument"); break;
+					case Track::Type::Sample: trackType = QStringLiteral("sample"); break;
+					case Track::Type::Pattern: trackType = QStringLiteral("pattern"); break;
+					case Track::Type::Automation: trackType = QStringLiteral("automation"); break;
+					default: break;
+				}
+			}
+			item["track_type"] = trackType;
+			int clipIdx = -1;
+			if (t)
+			{
+				const auto& clips = t->getClips();
+				for (size_t i = 0; i < clips.size(); ++i)
+				{
+					if (clips[i] == c) { clipIdx = static_cast<int>(i); break; }
+				}
+			}
+			item["clip_index"] = clipIdx;
+			item["name"] = c->name();
+			item["start_tick"] = static_cast<int>(c->startPosition().getTicks());
+			item["start_bar"] = static_cast<double>(c->startPosition().getTicks()) / static_cast<double>(DefaultTicksPerBar);
+			item["length_tick"] = static_cast<int>(c->length().getTicks());
+			item["length_bars"] = static_cast<double>(c->length().getTicks()) / static_cast<double>(DefaultTicksPerBar);
+			item["muted"] = c->isMuted();
+			if (auto* sc = dynamic_cast<SampleClip*>(c))
+			{
+				const QString rawFile = sc->sampleFile();
+				item["file_path"] = rawFile.isEmpty() ? QString() : PathUtil::toAbsolute(rawFile);
+				item["take_lane"] = sc->takeLane();
+			}
+			else if (auto* mc = dynamic_cast<MidiClip*>(c))
+			{
+				item["note_count"] = static_cast<int>(mc->notes().size());
+			}
+			selectedClips.append(item);
+		}
+	}
+	res["selected_clips"] = selectedClips;
 	return res;
 }
 

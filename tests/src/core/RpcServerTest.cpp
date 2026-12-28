@@ -465,6 +465,135 @@ print("PYTHON_LIVE_CODING_OK")
 		QVERIFY(QFileInfo::exists(savedPath));
 		QVERIFY(QFileInfo(savedPath).size() > 0);
 	}
+
+	void readCapabilitiesAndSampleTracks()
+	{
+		OpenLoopsRpcServer server;
+		const QString sockName = QString("openloops-rpc-read-test-%1").arg(QCoreApplication::applicationPid());
+		QVERIFY(server.start(sockName));
+
+		QTemporaryDir tmpDir;
+		QVERIFY(tmpDir.isValid());
+		const QString wavPath = tmpDir.path() + "/stem_vocals.wav";
+
+		const QString pySdkDir = QStringLiteral(OPENLOOPS_PYTHON_DIR);
+		const QString script = R"PY(
+import math
+import struct
+import sys
+import wave
+
+sys.path.insert(0, sys.argv[1])
+from openloops import Studio
+
+sock_name = sys.argv[2]
+wav_path = sys.argv[3]
+
+# Write a short 0.5s mono 44.1kHz sine WAV for SampleClip loading
+sr = 44100
+n_frames = sr // 2
+with wave.open(wav_path, "wb") as wf:
+    wf.setnchannels(1)
+    wf.setsampwidth(2)
+    wf.setframerate(sr)
+    samples = [int(12000 * math.sin(2 * math.pi * 440.0 * i / sr)) for i in range(n_frames)]
+    wf.writeframes(struct.pack("<" + "h" * n_frames, *samples))
+
+with Studio(socket_name=sock_name) as s:
+    # 1. Enriched ping & get_state fields
+    pong = s.ping()
+    assert "undo_index" in pong and "undo_count" in pong, pong
+    st = s.state()
+    for key in ("project_path", "playhead_tick", "playhead_bar", "song_length_bars",
+                "loop_enabled", "loop_start_tick", "loop_end_tick", "sample_tracks"):
+        assert key in st, f"Missing {key} in get_state: {st.keys()}"
+
+    # 2. SampleTrack create/reuse + SampleClip placement + readback
+    bus = s.add_channel("Stems")
+    st_res = s.add_sample_track("Vocals", mixer_channel=bus["index"], color="#4f8cff", volume=92.0, pan=-10.0)
+    assert st_res["name"] == "Vocals" and st_res["reused"] is False, st_res
+    assert st_res["mixer_channel"] == bus["index"], st_res
+    assert st_res["color"] == "#4f8cff", st_res
+
+    st_reuse = s.add_sample_track("Vocals")
+    assert st_reuse["reused"] is True, st_reuse
+
+    clip_res = s.add_sample_clip("Vocals", wav_path, bar=2.0, gain_db=-3.0, name="Vox Take 1", color="#ff5588")
+    assert clip_res["track"] == "Vocals" and clip_res["track_created"] is False, clip_res
+    assert abs(clip_res["start_bar"] - 2.0) < 1e-4, clip_res
+    assert abs(clip_res["gain_db"] - (-3.0)) < 1e-4, clip_res
+    assert clip_res["file_path"] == wav_path, clip_res
+    assert clip_res["frames"] > 0 and clip_res["sample_rate"] > 0, clip_res
+
+    # Auto-create a second SampleTrack directly from add_sample_clip
+    drums_clip = s.add_sample_clip("Drums Stem", wav_path, bar=0.0, bars=2.0)
+    assert drums_clip["track"] == "Drums Stem" and drums_clip["track_created"] is True, drums_clip
+    assert abs(drums_clip["length_bars"] - 2.0) < 1e-4, drums_clip
+
+    sample_tracks = s.sample_tracks()
+    names = [t["name"] for t in sample_tracks]
+    assert "Vocals" in names and "Drums Stem" in names, names
+    vox_track = s.sample_tracks(track="Vocals")
+    assert len(vox_track) == 1 and len(vox_track[0]["clips"]) == 1, vox_track
+    assert vox_track[0]["clips"][0]["file_path"] == wav_path
+
+    # 3. list_clips & get_notes
+    synth = s.track("ReadSynth", "tripleoscillator")
+    synth.loop([60, 64, 67], steps="x...x...x.......", bars=1)
+    midi_clips = s.clips(track="ReadSynth", clip_type="midi")
+    assert len(midi_clips) >= 1 and midi_clips[0]["note_count"] == 3, midi_clips
+
+    notes_res = synth.notes(clip_index=0)
+    assert notes_res["note_count"] == 3, notes_res
+    assert [n["key"] for n in notes_res["notes"]] == [60, 64, 67], notes_res["notes"]
+
+    sample_clips = s.clips(clip_type="sample")
+    assert any(c["track"] == "Vocals" and c["file_path"] == wav_path for c in sample_clips), sample_clips
+
+    # 4. list_automation
+    s.set_automation(
+        track="ReadSynth",
+        param="vol",
+        bar=0,
+        bars=2,
+        points=[{"bar": 0.0, "value": 0.2}, {"bar": 2.0, "value": 0.9}],
+        normalized=True,
+    )
+    auto_tracks = s.automation()
+    assert len(auto_tracks) >= 1, auto_tracks
+    assert any(
+        len(c.get("nodes", [])) >= 2 and len(c.get("targets", [])) >= 1
+        for t in auto_tracks for c in t.get("clips", [])
+    ), auto_tracks
+
+    # 5. get_selection in headless mode
+    sel = s.selection()
+    assert sel["gui_available"] is False and sel["selected_clips"] == [], sel
+
+print("READ_CAPABILITIES_OK")
+)PY";
+
+		QProcess proc;
+		proc.start(QStringLiteral("python3"), {QStringLiteral("-c"), script, pySdkDir, sockName, wavPath});
+		QVERIFY2(proc.waitForStarted(5000), "Failed to start python3");
+
+		QEventLoop loop;
+		QTimer timeout;
+		timeout.setSingleShot(true);
+		connect(&proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &loop, &QEventLoop::quit);
+		connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+		timeout.start(15000);
+		loop.exec();
+
+		const QByteArray stdOut = proc.readAllStandardOutput();
+		const QByteArray stdErr = proc.readAllStandardError();
+		QVERIFY2(proc.state() == QProcess::NotRunning,
+			qPrintable(QString("Python read test timed out.\nstdout: %1\nstderr: %2").arg(QString(stdOut), QString(stdErr))));
+		QVERIFY2(proc.exitCode() == 0,
+			qPrintable(QString("Python read test failed (exit=%1).\nstdout: %2\nstderr: %3")
+				.arg(proc.exitCode()).arg(QString(stdOut), QString(stdErr))));
+		QVERIFY(stdOut.contains("READ_CAPABILITIES_OK"));
+	}
 };
 
 QTEST_MAIN(RpcServerTest)

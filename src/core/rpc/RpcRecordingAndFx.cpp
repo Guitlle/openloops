@@ -1014,4 +1014,107 @@ QJsonObject OpenLoopsRpcServer::handleSetAutomation(const QJsonObject& params)
 	return res;
 }
 
+QJsonObject OpenLoopsRpcServer::handleListAutomation(const QJsonObject& params)
+{
+	auto* song = Engine::getSong();
+	if (!song) { return QJsonObject{ {"_error", QStringLiteral("Song not initialized")} }; }
+
+	const QString trackFilter = params.value("track").toString().trimmed();
+	const bool includeNodes = params.value("include_nodes").toBool(true);
+
+	auto progressionName = [](AutomationClip::ProgressionType p) -> QString {
+		switch (p)
+		{
+			case AutomationClip::ProgressionType::Discrete: return QStringLiteral("discrete");
+			case AutomationClip::ProgressionType::CubicHermite: return QStringLiteral("cubic_hermite");
+			case AutomationClip::ProgressionType::Linear:
+			default: return QStringLiteral("linear");
+		}
+	};
+
+	QJsonArray tracksArr;
+	auto appendAutoTrack = [&](AutomationTrack* at, bool isGlobal) {
+		if (!at) { return; }
+		if (!trackFilter.isEmpty() && at->name().compare(trackFilter, Qt::CaseInsensitive) != 0)
+		{
+			return;
+		}
+		const auto& clips = at->getClips();
+		if (isGlobal && clips.empty()) { return; }
+
+		QJsonArray clipsArr;
+		for (size_t i = 0; i < clips.size(); ++i)
+		{
+			auto* ac = dynamic_cast<AutomationClip*>(clips[i]);
+			if (!ac) { continue; }
+
+			QJsonObject co;
+			co["clip_index"] = static_cast<int>(i);
+			co["name"] = ac->name();
+			co["start_tick"] = static_cast<int>(ac->startPosition().getTicks());
+			co["start_bar"] = static_cast<double>(ac->startPosition().getTicks()) / static_cast<double>(DefaultTicksPerBar);
+			co["length_tick"] = static_cast<int>(ac->length().getTicks());
+			co["length_bars"] = static_cast<double>(ac->length().getTicks()) / static_cast<double>(DefaultTicksPerBar);
+			co["muted"] = ac->isMuted();
+			co["progression"] = progressionName(ac->progressionType());
+			co["tension"] = static_cast<double>(ac->getTension());
+
+			QJsonArray targetsArr;
+			for (const auto& mPtr : ac->objects())
+			{
+				if (!mPtr) { continue; }
+				QJsonObject to;
+				to["name"] = mPtr->displayName();
+				to["param_path"] = ParamPath::canonicalPath(mPtr.data());
+				to["min"] = static_cast<double>(mPtr->minValue<float>());
+				to["max"] = static_cast<double>(mPtr->maxValue<float>());
+				to["value"] = static_cast<double>(mPtr->value<float>());
+				targetsArr.append(to);
+			}
+			co["targets"] = targetsArr;
+
+			const auto& tm = ac->getTimeMap();
+			co["node_count"] = static_cast<int>(tm.size());
+			if (includeNodes)
+			{
+				QJsonArray nodesArr;
+				for (auto it = tm.constBegin(); it != tm.constEnd(); ++it)
+				{
+					QJsonObject no;
+					no["tick"] = it.key();
+					no["in_value"] = static_cast<double>(it.value().getInValue());
+					no["out_value"] = static_cast<double>(it.value().getOutValue());
+					nodesArr.append(no);
+				}
+				co["nodes"] = nodesArr;
+			}
+			clipsArr.append(co);
+		}
+
+		QJsonObject to;
+		to["name"] = at->name();
+		to["global"] = isGlobal;
+		to["muted"] = at->isMuted();
+		to["clips"] = clipsArr;
+		tracksArr.append(to);
+	};
+
+	if (auto* globalAt = song->globalAutomationTrack())
+	{
+		appendAutoTrack(globalAt, true);
+	}
+	for (Track* t : song->tracks())
+	{
+		if (auto* at = dynamic_cast<AutomationTrack*>(t))
+		{
+			appendAutoTrack(at, false);
+		}
+	}
+
+	QJsonObject res;
+	res["automation_tracks"] = tracksArr;
+	res["count"] = tracksArr.size();
+	return res;
+}
+
 } // namespace lmms

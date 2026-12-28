@@ -581,6 +581,53 @@ def build_parser() -> argparse.ArgumentParser:
     p_st_run.add_argument("track", help="Python Trigger Track name")
     p_st_run.add_argument("bar", type=int, help="Start bar of trigger clip")
 
+    # sample-track (audio tracks & clips)
+    p_smp = sub.add_parser("sample-track", help="List/create SampleTracks and place SampleClips")
+    smp_sub = p_smp.add_subparsers(dest="smp_cmd", required=True)
+    p_smp_ls = smp_sub.add_parser("list", help="List SampleTracks and their SampleClips")
+    p_smp_ls.add_argument("--track", help="Filter by SampleTrack name or index")
+    p_smp_add = smp_sub.add_parser("add", help="Create or reuse a SampleTrack")
+    p_smp_add.add_argument("name", help="SampleTrack name")
+    p_smp_add.add_argument("--new", action="store_true", help="Always create a new track instead of reusing")
+    p_smp_add.add_argument("--channel", help="Mixer channel index or name")
+    p_smp_add.add_argument("--color", help="Track color hex (e.g. #4f8cff)")
+    p_smp_add.add_argument("--volume", type=float, help="Track volume (0..200)")
+    p_smp_add.add_argument("--pan", type=float, help="Track pan (-100..100)")
+    p_smp_add.add_argument("--mute", action="store_true", help="Start muted")
+    p_smp_clip = smp_sub.add_parser("add-clip", help="Place an audio file onto a SampleTrack")
+    p_smp_clip.add_argument("track", help="SampleTrack name or index")
+    p_smp_clip.add_argument("file_path", help="Path to audio file (.wav, .flac, .ogg, .mp3)")
+    p_smp_clip.add_argument("--bar", type=float, default=0.0, help="Start bar (default: 0)")
+    p_smp_clip.add_argument("--start-tick", type=int, help="Start tick (overrides --bar)")
+    p_smp_clip.add_argument("--bars", type=float, help="Optional custom clip length in bars")
+    p_smp_clip.add_argument("--name", help="Optional clip display name")
+    p_smp_clip.add_argument("--gain-db", type=float, help="Clip gain in dB")
+    p_smp_clip.add_argument("--pitch", type=float, help="Clip pitch shift in semitones")
+    p_smp_clip.add_argument("--take-lane", type=int, help="Take lane index (0 = main)")
+    p_smp_clip.add_argument("--color", help="Clip color hex")
+    p_smp_clip.add_argument("--no-create-track", action="store_true", help="Fail if SampleTrack does not exist")
+
+    # clips
+    p_clips = sub.add_parser("clips", help="List timeline clips across Song or PatternStore tracks")
+    p_clips.add_argument("--track", help="Filter by track name")
+    p_clips.add_argument("--type", default="all", choices=["all", "midi", "sample", "pattern", "automation"], help="Clip/track type filter")
+    p_clips.add_argument("--scope", default="song", choices=["song", "pattern"], help="Container scope (default: song)")
+
+    # notes
+    p_notes = sub.add_parser("notes", help="Read MIDI notes from a track clip")
+    p_notes.add_argument("track", help="InstrumentTrack name or index")
+    p_notes.add_argument("--pattern", type=int, help="PatternStore pattern index")
+    p_notes.add_argument("--clip-index", type=int, help="Clip index on Song track (default: 0)")
+    p_notes.add_argument("--bar", type=float, help="Select Song clip covering this bar")
+
+    # automation-list
+    p_autols = sub.add_parser("automation-list", help="List AutomationTracks, targets, and curve nodes")
+    p_autols.add_argument("--track", help="Filter by AutomationTrack name")
+    p_autols.add_argument("--no-nodes", action="store_true", help="Omit curve node points")
+
+    # selection
+    sub.add_parser("selection", help="Read currently selected Song Editor clips")
+
     # rpc (raw escape hatch)
     p_rpc = sub.add_parser("rpc", help="Send a raw JSON-RPC method call")
     p_rpc.add_argument("method", help="JSON-RPC method name")
@@ -1339,6 +1386,101 @@ def main(argv: list[str] | None = None) -> int:
                     _emit(res, as_json=as_json, human_fn=lambda d: print(
                         f"{d.get('track')} @ bar {d.get('bar')}: {'launched' if d.get('ok') else 'failed'} ({d.get('label')})"
                     ))
+
+            elif args.cmd == "sample-track":
+                if args.smp_cmd == "list":
+                    trk_ref = int(args.track) if (args.track is not None and args.track.isdigit()) else args.track
+                    items = studio.sample_tracks(track=trk_ref)
+                    def _show_smp_tracks(tracks: list[dict]) -> None:
+                        if not tracks:
+                            print("(no SampleTracks)")
+                            return
+                        for t in tracks:
+                            print(f"[{t['index']}] {t['name']} (ch={t['mixer_channel']}, vol={t['volume']:.1f}, clips={len(t.get('clips', []))})")
+                            for c in t.get("clips", []):
+                                print(f"    clip[{c['index']}] bar={c['start_bar']:.2f} len={c['length_bars']:.2f}b gain={c['gain_db']:+.1f}dB file={c['file_path']}")
+                    _emit(items, as_json=as_json, human_fn=_show_smp_tracks)
+                elif args.smp_cmd == "add":
+                    ch_ref = int(args.channel) if (args.channel is not None and args.channel.isdigit()) else args.channel
+                    res = studio.add_sample_track(
+                        args.name,
+                        reuse=not args.new,
+                        mixer_channel=ch_ref,
+                        color=args.color,
+                        volume=args.volume,
+                        pan=args.pan,
+                        muted=True if args.mute else None,
+                    )
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"SampleTrack [{d['index']}] '{d['name']}' ({'reused' if d.get('reused') else 'created'}, ch={d['mixer_channel']})"
+                    ))
+                elif args.smp_cmd == "add-clip":
+                    trk_ref = int(args.track) if args.track.isdigit() else args.track
+                    res = studio.add_sample_clip(
+                        trk_ref,
+                        args.file_path,
+                        bar=args.bar,
+                        start_tick=args.start_tick,
+                        bars=args.bars,
+                        name=args.name,
+                        gain_db=args.gain_db,
+                        pitch_semitones=args.pitch,
+                        take_lane=args.take_lane,
+                        color=args.color,
+                        create_track=not args.no_create_track,
+                    )
+                    _emit(res, as_json=as_json, human_fn=lambda d: print(
+                        f"Added clip[{d['index']}] on '{d['track']}' @ bar {d['start_bar']:.2f} ({d['length_bars']:.2f}b) <- {d['file_path']}"
+                    ))
+
+            elif args.cmd == "clips":
+                items = studio.clips(track=args.track, clip_type=args.type, scope=args.scope)
+                def _show_clips(clips_list: list[dict]) -> None:
+                    if not clips_list:
+                        print("(no clips)")
+                        return
+                    for c in clips_list:
+                        extra = ""
+                        if "note_count" in c:
+                            extra = f" notes={c['note_count']}"
+                        elif "file_path" in c:
+                            extra = f" file={c['file_path']}"
+                        elif "node_count" in c:
+                            extra = f" nodes={c['node_count']}"
+                        print(f"[{c['track_type']}] {c['track']} clip[{c['clip_index']}] bar={c['start_bar']:.2f} len={c['length_bars']:.2f}b{extra}")
+                _emit(items, as_json=as_json, human_fn=_show_clips)
+
+            elif args.cmd == "notes":
+                trk_ref = int(args.track) if args.track.isdigit() else args.track
+                res = studio.get_notes(trk_ref, pattern=args.pattern, clip_index=args.clip_index, bar=args.bar)
+                def _show_notes(d: dict) -> None:
+                    print(f"{d['track']} ({d['scope']} clip[{d['clip_index']}], {d['note_count']} notes):")
+                    for n in d.get("notes", []):
+                        print(f"  key={n['key']:3d} tick={n['pos_tick']:5d} len={n['length_tick']:4d} vol={n['volume']:3d} pan={n['panning']:4d}")
+                _emit(res, as_json=as_json, human_fn=_show_notes)
+
+            elif args.cmd == "automation-list":
+                items = studio.automation(track=args.track, include_nodes=not args.no_nodes)
+                def _show_auto(tracks: list[dict]) -> None:
+                    if not tracks:
+                        print("(no automation tracks)")
+                        return
+                    for t in tracks:
+                        print(f"AutomationTrack '{t['name']}' (global={t['global']}, clips={len(t.get('clips', []))}):")
+                        for c in t.get("clips", []):
+                            tgts = ", ".join(x.get("param_path") or x.get("name", "") for x in c.get("targets", []))
+                            print(f"  clip[{c['clip_index']}] bar={c['start_bar']:.2f} len={c['length_bars']:.2f}b ({c['progression']}, {c['node_count']} nodes) -> [{tgts}]")
+                _emit(items, as_json=as_json, human_fn=_show_auto)
+
+            elif args.cmd == "selection":
+                res = studio.selection()
+                def _show_sel(d: dict) -> None:
+                    clips_sel = d.get("selected_clips", [])
+                    print(f"GUI available: {d.get('gui_available', False)}, selected clips: {len(clips_sel)}")
+                    for c in clips_sel:
+                        extra = f" file={c['file_path']}" if "file_path" in c else ""
+                        print(f"  [{c['track_type']}] {c['track']} clip[{c['clip_index']}] bar={c['start_bar']:.2f}{extra}")
+                _emit(res, as_json=as_json, human_fn=_show_sel)
 
             elif args.cmd == "rpc":
                 payload = json.loads(args.params_json)

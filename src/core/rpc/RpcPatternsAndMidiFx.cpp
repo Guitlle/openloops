@@ -1255,4 +1255,194 @@ QJsonObject OpenLoopsRpcServer::handleCancelQueuedPattern(const QJsonObject&)
 	return out;
 }
 
+QJsonObject OpenLoopsRpcServer::handleListClips(const QJsonObject& params)
+{
+	auto* song = Engine::getSong();
+	if (!song) { return QJsonObject{{"_error", QStringLiteral("Song not initialized")}}; }
+
+	const QString scope = params.value("scope").toString(QStringLiteral("song")).trimmed().toLower();
+	const bool inPatternStore = (scope == QLatin1String("pattern") || scope == QLatin1String("pattern_editor"));
+	TrackContainer* container = inPatternStore ? static_cast<TrackContainer*>(Engine::patternStore())
+		: static_cast<TrackContainer*>(song);
+	if (!container) { return QJsonObject{{"_error", QStringLiteral("TrackContainer unavailable")}}; }
+
+	const QString typeFilter = params.value("type").toString(QStringLiteral("all")).trimmed().toLower();
+	const QString trackFilter = params.value("track").toString().trimmed();
+
+	QJsonArray clipsArr;
+	for (Track* t : container->tracks())
+	{
+		if (!t) { continue; }
+		if (!trackFilter.isEmpty() && t->name().compare(trackFilter, Qt::CaseInsensitive) != 0)
+		{
+			continue;
+		}
+
+		QString trackType;
+		switch (t->type())
+		{
+			case Track::Type::Instrument: trackType = QStringLiteral("instrument"); break;
+			case Track::Type::Sample: trackType = QStringLiteral("sample"); break;
+			case Track::Type::Pattern: trackType = QStringLiteral("pattern"); break;
+			case Track::Type::Automation: trackType = QStringLiteral("automation"); break;
+			default: continue;
+		}
+
+		if (typeFilter != QLatin1String("all"))
+		{
+			const bool matchMidi = (typeFilter == QLatin1String("midi") || typeFilter == QLatin1String("instrument"))
+				&& t->type() == Track::Type::Instrument;
+			const bool matchSample = (typeFilter == QLatin1String("sample") || typeFilter == QLatin1String("audio"))
+				&& t->type() == Track::Type::Sample;
+			const bool matchPattern = (typeFilter == QLatin1String("pattern"))
+				&& t->type() == Track::Type::Pattern;
+			const bool matchAuto = (typeFilter == QLatin1String("automation"))
+				&& t->type() == Track::Type::Automation;
+			if (!matchMidi && !matchSample && !matchPattern && !matchAuto) { continue; }
+		}
+
+		const auto& clips = t->getClips();
+		for (size_t i = 0; i < clips.size(); ++i)
+		{
+			Clip* c = clips[i];
+			if (!c) { continue; }
+
+			QJsonObject obj;
+			obj["track"] = t->name();
+			obj["track_type"] = trackType;
+			obj["scope"] = inPatternStore ? QStringLiteral("pattern") : QStringLiteral("song");
+			obj["clip_index"] = static_cast<int>(i);
+			obj["name"] = c->name();
+			obj["start_tick"] = static_cast<int>(c->startPosition().getTicks());
+			obj["start_bar"] = static_cast<double>(c->startPosition().getTicks()) / static_cast<double>(DefaultTicksPerBar);
+			obj["length_tick"] = static_cast<int>(c->length().getTicks());
+			obj["length_bars"] = static_cast<double>(c->length().getTicks()) / static_cast<double>(DefaultTicksPerBar);
+			obj["muted"] = c->isMuted();
+			obj["color"] = c->color().has_value() ? c->color()->name() : QString();
+
+			if (auto* mc = dynamic_cast<MidiClip*>(c))
+			{
+				obj["note_count"] = static_cast<int>(mc->notes().size());
+				obj["has_code"] = mc->isCodeMode();
+				if (inPatternStore) { obj["pattern"] = static_cast<int>(i); }
+			}
+			else if (auto* sc = dynamic_cast<SampleClip*>(c))
+			{
+				const QString rawFile = sc->sampleFile();
+				obj["file_path"] = rawFile.isEmpty() ? QString() : PathUtil::toAbsolute(rawFile);
+				obj["gain_db"] = static_cast<double>(sc->gainDb());
+				obj["take_lane"] = sc->takeLane();
+			}
+			else if (auto* pt = dynamic_cast<PatternTrack*>(t))
+			{
+				obj["pattern_index"] = pt->patternIndex();
+			}
+			else if (auto* ac = dynamic_cast<AutomationClip*>(c))
+			{
+				obj["node_count"] = static_cast<int>(ac->getTimeMap().size());
+				QJsonArray targetNames;
+				for (const auto& mPtr : ac->objects())
+				{
+					if (mPtr) { targetNames.append(mPtr->displayName()); }
+				}
+				obj["targets"] = targetNames;
+			}
+
+			clipsArr.append(obj);
+		}
+	}
+
+	QJsonObject res;
+	res["scope"] = inPatternStore ? QStringLiteral("pattern") : QStringLiteral("song");
+	res["clips"] = clipsArr;
+	res["count"] = clipsArr.size();
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleGetNotes(const QJsonObject& params)
+{
+	const bool hasPattern = params.contains("pattern") && !params.value("pattern").isNull();
+	bool inPatternStore = false;
+	InstrumentTrack* track = findInstrumentTrack(params.value("track"), hasPattern, &inPatternStore);
+	if (!track) { return QJsonObject{{"_error", QStringLiteral("Track not found")}}; }
+
+	MidiClip* clip = nullptr;
+	int resolvedIndex = -1;
+
+	if (inPatternStore)
+	{
+		int patIdx = 0;
+		if (hasPattern) { patIdx = std::max(0, params.value("pattern").toInt(0)); }
+		else if (auto* ps = Engine::patternStore()) { patIdx = std::max(0, ps->currentPattern()); }
+
+		const auto& clips = track->getClips();
+		if (patIdx < static_cast<int>(clips.size()))
+		{
+			clip = dynamic_cast<MidiClip*>(clips[static_cast<size_t>(patIdx)]);
+			resolvedIndex = patIdx;
+		}
+	}
+	else
+	{
+		const auto& clips = track->getClips();
+		if (params.contains("bar") && !params.value("bar").isNull())
+		{
+			const tick_t targetTick = static_cast<tick_t>(
+				std::llround(std::max(0.0, params.value("bar").toDouble(0.0)) * static_cast<double>(DefaultTicksPerBar)));
+			for (size_t i = 0; i < clips.size(); ++i)
+			{
+				auto* mc = dynamic_cast<MidiClip*>(clips[i]);
+				if (!mc) { continue; }
+				const tick_t s = mc->startPosition().getTicks();
+				const tick_t e = s + mc->length().getTicks();
+				if (targetTick >= s && targetTick < e)
+				{
+					clip = mc;
+					resolvedIndex = static_cast<int>(i);
+					break;
+				}
+			}
+		}
+		else
+		{
+			const int clipIdx = std::max(0, params.value("clip_index").toInt(0));
+			if (clipIdx < static_cast<int>(clips.size()))
+			{
+				clip = dynamic_cast<MidiClip*>(clips[static_cast<size_t>(clipIdx)]);
+				resolvedIndex = clipIdx;
+			}
+		}
+	}
+
+	if (!clip)
+	{
+		return QJsonObject{{"_error", QStringLiteral("MidiClip not found on track")}};
+	}
+
+	QJsonArray notesArr;
+	for (const Note* n : clip->notes())
+	{
+		if (!n) { continue; }
+		QJsonObject no;
+		no["key"] = n->key();
+		no["pos_tick"] = static_cast<int>(n->pos().getTicks());
+		no["length_tick"] = static_cast<int>(n->length().getTicks());
+		no["volume"] = static_cast<int>(n->getVolume());
+		no["panning"] = static_cast<int>(n->getPanning());
+		no["slide"] = n->isSlide();
+		no["type"] = (n->type() == Note::Type::Step) ? QStringLiteral("step") : QStringLiteral("regular");
+		notesArr.append(no);
+	}
+
+	QJsonObject res;
+	res["track"] = track->name();
+	res["scope"] = inPatternStore ? QStringLiteral("pattern") : QStringLiteral("song");
+	res["clip_index"] = resolvedIndex;
+	res["start_tick"] = static_cast<int>(clip->startPosition().getTicks());
+	res["length_tick"] = static_cast<int>(clip->length().getTicks());
+	res["note_count"] = notesArr.size();
+	res["notes"] = notesArr;
+	return res;
+}
+
 } // namespace lmms

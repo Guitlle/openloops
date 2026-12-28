@@ -947,6 +947,17 @@ class TrackProxy:
         pat_idx = self._pattern if pattern is None else pattern
         return self._studio.bake_pattern_code(self.name, pattern=pat_idx, bar=bar)
 
+    def notes(
+        self,
+        *,
+        pattern: int | None = None,
+        clip_index: int | None = None,
+        bar: float | None = None,
+    ) -> dict:
+        """Read MIDI notes from a clip on this track."""
+        pat_idx = self._pattern if pattern is None else pattern
+        return self._studio.get_notes(self.name, pattern=pat_idx, clip_index=clip_index, bar=bar)
+
     def params(self, *, pattern: int | None = None) -> list[dict]:
         """List all automatable parameters on this track (native or CLAP)."""
         payload: dict = {"track": self.name}
@@ -1988,6 +1999,132 @@ class Studio:
         if name is not None:
             payload["name"] = name
         return self.call("add_modulator", payload)
+
+    # ---- SampleTracks, Timeline Clips, Notes, Automation & Selection ----
+
+    def sample_tracks(self, *, track: Union[str, int, None] = None) -> list[dict]:
+        """List SampleTracks and their SampleClips (file paths, timing, gain, mixer channel)."""
+        payload: dict = {}
+        if track is not None:
+            payload["track"] = track
+        return self.call("list_sample_tracks", payload).get("sample_tracks", [])
+
+    def add_sample_track(
+        self,
+        name: str = "Audio",
+        *,
+        reuse: bool = True,
+        mixer_channel: Union[int, str, None] = None,
+        color: str | None = None,
+        volume: float | None = None,
+        pan: float | None = None,
+        muted: bool | None = None,
+    ) -> dict:
+        """Create or reuse a SampleTrack in the Song Editor."""
+        payload: dict = {"name": name, "reuse": bool(reuse)}
+        if mixer_channel is not None:
+            payload["mixer_channel"] = mixer_channel
+        if color is not None:
+            payload["color"] = color
+        if volume is not None:
+            payload["volume"] = float(volume)
+        if pan is not None:
+            payload["pan"] = float(pan)
+        if muted is not None:
+            payload["muted"] = bool(muted)
+        return self.call("add_sample_track", payload)
+
+    def add_sample_clip(
+        self,
+        track: Union[str, int],
+        file_path: str,
+        *,
+        bar: float | None = None,
+        start_tick: int | None = None,
+        bars: float | None = None,
+        length_tick: int | None = None,
+        name: str | None = None,
+        muted: bool | None = None,
+        gain_db: float | None = None,
+        pitch_semitones: float | None = None,
+        take_lane: int | None = None,
+        color: str | None = None,
+        create_track: bool = True,
+    ) -> dict:
+        """Place an audio file as a SampleClip on a SampleTrack (auto-creating the track if requested)."""
+        payload: dict = {
+            "track": track,
+            "file_path": str(file_path),
+            "create_track": bool(create_track),
+        }
+        if start_tick is not None:
+            payload["start_tick"] = int(start_tick)
+        elif bar is not None:
+            payload["bar"] = float(bar)
+        if length_tick is not None:
+            payload["length_tick"] = int(length_tick)
+        elif bars is not None:
+            payload["bars"] = float(bars)
+        if name is not None:
+            payload["name"] = name
+        if muted is not None:
+            payload["muted"] = bool(muted)
+        if gain_db is not None:
+            payload["gain_db"] = float(gain_db)
+        if pitch_semitones is not None:
+            payload["pitch_semitones"] = float(pitch_semitones)
+        if take_lane is not None:
+            payload["take_lane"] = int(take_lane)
+        if color is not None:
+            payload["color"] = color
+        return self.call("add_sample_clip", payload)
+
+    def clips(
+        self,
+        *,
+        track: str | None = None,
+        clip_type: str = "all",
+        scope: str = "song",
+    ) -> list[dict]:
+        """List timeline clips across Song or PatternStore tracks."""
+        payload: dict = {"type": clip_type, "scope": scope}
+        if track is not None:
+            payload["track"] = track
+        return self.call("list_clips", payload).get("clips", [])
+
+    def get_notes(
+        self,
+        track: Union[str, int],
+        *,
+        pattern: int | None = None,
+        clip_index: int | None = None,
+        bar: float | None = None,
+    ) -> dict:
+        """Read all MIDI notes from a MidiClip on an InstrumentTrack."""
+        payload: dict = {"track": track}
+        if pattern is not None:
+            payload["pattern"] = int(pattern)
+        if clip_index is not None:
+            payload["clip_index"] = int(clip_index)
+        if bar is not None:
+            payload["bar"] = float(bar)
+        return self.call("get_notes", payload)
+
+    def automation(
+        self,
+        *,
+        track: str | None = None,
+        include_nodes: bool = True,
+    ) -> list[dict]:
+        """List AutomationTracks, target parameters, and automation curve nodes."""
+        payload: dict = {"include_nodes": bool(include_nodes)}
+        if track is not None:
+            payload["track"] = track
+        return self.call("list_automation", payload).get("automation_tracks", [])
+
+    def selection(self) -> dict:
+        """Return currently selected Song Editor clips (empty list in headless mode)."""
+        return self.call("get_selection")
 
     @property
     def loopdeck(self) -> "LoopDeckHandle":
