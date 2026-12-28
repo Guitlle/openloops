@@ -4,10 +4,26 @@
   <head timesig_numerator="4" mastervol="100" timesig_denominator="4" bpm="140" masterpitch="0"/>
   <song>
     <trackcontainer width="600" x="5" y="5" maximized="0" height="300" visible="1" type="song" minimized="0">
-      <track muted="0" type="0" name="TripleOscillator" solo="0">
-        <instrumenttrack pan="0" mixch="0" usemasterpitch="1" pitchrange="1" pitch="0" basenote="57" vol="100">
-          <instrument name="tripleoscillator">
-            <tripleoscillator phoffset2="0" userwavefile0="" finer0="0" userwavefile1="" finer1="0" userwavefile2="" finer2="0" coarse0="0" coarse1="-12" coarse2="-24" finel0="0" finel1="0" modalgo1="2" modalgo2="2" finel2="0" pan0="0" modalgo3="2" pan1="0" stphdetun0="0" pan2="0" stphdetun1="0" wavetype0="0" stphdetun2="0" wavetype1="0" wavetype2="0" vol0="33" vol1="33" phoffset0="0" phoffset1="0" vol2="33" useWaveTable1="1" useWaveTable2="1" useWaveTable3="1"/>
+      <track muted="0" type="0" name="Grand Piano" solo="0">
+        <instrumenttrack pan="0" mixch="0" usemasterpitch="1" pitchrange="2" pitch="0" basenote="57" vol="100">
+          <instrument name="sf2player">
+            <sf2player src="" bank="0" patch="0" gain="1" reverbOn="1" reverbRoomSize="0.45" reverbDamping="0.35" reverbWidth="0.7" reverbLevel="0.22" chorusOn="0" chorusLevel="0.2"/>
+          </instrument>
+          <eldata fres="0.5" ftype="0" fcut="14000" fwet="0">
+            <elvol lspd_denominator="4" sustain="0.5" pdel="0" userwavefile="" dec="0.5" lamt="0" latt="0" rel="0.1" amt="0" x100="0" att="0" lpdel="0" hold="0.5" lspd_syncmode="0" lshp="0" lspd="0.1" ctlenvamt="0" lspd_numerator="4"/>
+            <elcut lspd_denominator="4" sustain="0.5" pdel="0" userwavefile="" dec="0.5" lamt="0" latt="0" rel="0.1" amt="0" x100="0" att="0" lpdel="0" hold="0.5" lspd_syncmode="0" lshp="0" lspd="0.1" ctlenvamt="0" lspd_numerator="4"/>
+            <elres lspd_denominator="4" sustain="0.5" pdel="0" userwavefile="" dec="0.5" lamt="0" latt="0" rel="0.1" amt="0" x100="0" att="0" lpdel="0" hold="0.5" lspd_syncmode="0" lshp="0" lspd="0.1" ctlenvamt="0" lspd_numerator="4"/>
+          </eldata>
+          <chordcreator chord="0" chordrange="1" chord-enabled="0"/>
+          <arpeggiator arptime="100" arprange="1" arpskip="0" arptime_denominator="4" arptime_syncmode="0" arpmode="0" arpcycle="0" arp-enabled="0" arp="0" arptime_numerator="4" arpdir="0" arpmiss="0" arpgate="100"/>
+          <midiport inputcontroller="0" fixedoutputvelocity="-1" inputchannel="0" outputcontroller="0" writable="0" outputchannel="1" fixedinputvelocity="-1" fixedoutputnote="-1" outputprogram="1" basevelocity="63" readable="0"/>
+          <fxchain numofeffects="0" enabled="0"/>
+        </instrumenttrack>
+      </track>
+      <track muted="0" type="0" name="WaveForge Organ" solo="0">
+        <instrumenttrack pan="0" mixch="0" usemasterpitch="1" pitchrange="2" pitch="0" basenote="57" vol="92">
+          <instrument name="waveforge">
+            <waveforge osc_a_engine="0" osc_a_bank="0" osc_a_pos="0.18" osc_a_oct="0" osc_a_unison="2" osc_a_detune="0.08" osc_a_spread="0.45" osc_a_level="0.85" osc_b_engine="0" osc_b_bank="3" osc_b_pos="0.12" osc_b_oct="1" osc_b_unison="1" osc_b_level="0.42" sub_level="0.45" sub_oct="-1" noise_level="0.03" noise_mode="3" filter_mode="0" filter_cutoff="4800" filter_res="0.15" filter_drive="0.22" filter_drive_mode="1" filter_keytrack="0.4" amp_attack="0.005" amp_decay="0.15" amp_sustain="1" amp_release="0.07" lfo1_shape="0" lfo1_sync="0" lfo1_rate_hz="5.6" lfo1_retrig="0" mod_src_0="10" mod_dst_0="1" mod_amt_0="0.6" mod_src_1="10" mod_dst_1="2" mod_amt_1="0.55" mod_src_2="11" mod_dst_2="18" mod_amt_2="0.7" mod_src_3="4" mod_dst_3="14" mod_amt_3="0.32" mod_src_4="14" mod_dst_4="5" mod_amt_4="0.18" mod_src_5="12" mod_dst_5="10" mod_amt_5="0.65" mod_src_6="12" mod_dst_6="8" mod_amt_6="0.35" mod_src_7="13" mod_dst_7="17" mod_amt_7="0.55" macro_0="0.3" macro_name_0="DRAWBARS" macro_1="0.25" macro_name_1="LESLIE" macro_2="0.2" macro_name_2="DRIVE" macro_3="0.4" macro_name_3="SUB/PERC" voice_mode="0" pitch_bend_range="2" master_gain="0.85"/>
           </instrument>
           <eldata fres="0.5" ftype="0" fcut="14000" fwet="0">
             <elvol lspd_denominator="4" sustain="0.5" pdel="0" userwavefile="" dec="0.5" lamt="0" latt="0" rel="0.1" amt="0" x100="0" att="0" lpdel="0" hold="0.5" lspd_syncmode="0" lshp="0" lspd="0.1" ctlenvamt="0" lspd_numerator="4"/>

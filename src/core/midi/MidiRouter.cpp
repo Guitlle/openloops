@@ -30,14 +30,19 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutexLocker>
+#include <QPointer>
 
+#include "AutomatableModel.h"
 #include "ConfigManager.h"
+#include "ControllerConnection.h"
 #include "Engine.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClient.h"
 #include "MidiPort.h"
 #include "PatternStore.h"
 #include "Song.h"
+#include "Timeline.h"
 
 namespace lmms
 {
@@ -46,6 +51,85 @@ namespace
 {
 constexpr qint64 kStaccatoNoteHoldMs = 800;
 const QString kRawRoleKey = QStringLiteral("__lmms_raw__");
+
+bool parseBoolConfig(const QString& val, bool fallback = true)
+{
+	if (val.isEmpty())
+	{
+		return fallback;
+	}
+	return (QString::compare(val, QStringLiteral("0"), Qt::CaseInsensitive) != 0)
+		&& (QString::compare(val, QStringLiteral("false"), Qt::CaseInsensitive) != 0);
+}
+
+MidiDeviceTargetMode parseTargetMode(const QString& raw)
+{
+	if (QString::compare(raw, QStringLiteral("focus"), Qt::CaseInsensitive) == 0)
+	{
+		return MidiDeviceTargetMode::FollowFocus;
+	}
+	if (QString::compare(raw, QStringLiteral("drumrack"), Qt::CaseInsensitive) == 0)
+	{
+		return MidiDeviceTargetMode::DrumRack;
+	}
+	return MidiDeviceTargetMode::Auto;
+}
+
+QString targetModeToString(MidiDeviceTargetMode mode)
+{
+	switch (mode)
+	{
+	case MidiDeviceTargetMode::FollowFocus:
+		return QStringLiteral("focus");
+	case MidiDeviceTargetMode::DrumRack:
+		return QStringLiteral("drumrack");
+	case MidiDeviceTargetMode::Auto:
+	default:
+		return QStringLiteral("auto");
+	}
+}
+
+bool isDrumRackTrack(const InstrumentTrack* track)
+{
+	if (!track)
+	{
+		return false;
+	}
+	if (const Instrument* inst = track->instrument())
+	{
+		if (const auto* desc = inst->descriptor(); desc && desc->name)
+		{
+			return QString::compare(QString::fromLatin1(desc->name), QStringLiteral("drumrack"), Qt::CaseInsensitive) == 0;
+		}
+	}
+	return track->name().contains(QStringLiteral("drum"), Qt::CaseInsensitive);
+}
+
+AutomatableModel* findChildModelByNames(QObject* root, std::initializer_list<const char*> names)
+{
+	if (!root)
+	{
+		return nullptr;
+	}
+	const auto models = root->findChildren<AutomatableModel*>();
+	for (const char* targetName : names)
+	{
+		const QString needle = QString::fromLatin1(targetName);
+		for (AutomatableModel* m : models)
+		{
+			if (!m)
+			{
+				continue;
+			}
+			if (QString::compare(m->objectName(), needle, Qt::CaseInsensitive) == 0
+				|| QString::compare(m->displayName(), needle, Qt::CaseInsensitive) == 0)
+			{
+				return m;
+			}
+		}
+	}
+	return nullptr;
+}
 }
 
 MidiRouter* MidiRouter::instance()
@@ -67,10 +151,12 @@ MidiRouter::~MidiRouter()
 
 void MidiRouter::loadConfig()
 {
-	const QString autoPlayVal = ConfigManager::inst()->value(
-		QStringLiteral("midi"), QStringLiteral("autoplayselected"), QStringLiteral("1"));
-	const bool autoPlay = (QString::compare(autoPlayVal, QStringLiteral("0"), Qt::CaseInsensitive) != 0)
-		&& (QString::compare(autoPlayVal, QStringLiteral("false"), Qt::CaseInsensitive) != 0);
+	const bool autoPlay = parseBoolConfig(ConfigManager::inst()->value(
+		QStringLiteral("midi"), QStringLiteral("autoplayselected"), QStringLiteral("1")));
+	const bool smartChannel = parseBoolConfig(ConfigManager::inst()->value(
+		QStringLiteral("midi"), QStringLiteral("smartchannelrouting"), QStringLiteral("1")));
+	const bool standardCc = parseBoolConfig(ConfigManager::inst()->value(
+		QStringLiteral("midi"), QStringLiteral("standardccmapping"), QStringLiteral("1")));
 
 	QHash<QString, RoleConfig> loadedRoles;
 	bool rawTrack = true;
@@ -104,6 +190,7 @@ void MidiRouter::loadConfig()
 					RoleConfig cfg;
 					cfg.trackEnabled = trackEn;
 					cfg.remoteEnabled = remoteEn;
+					cfg.targetMode = parseTargetMode(obj.value(QStringLiteral("target")).toString());
 					cfg.lastDisplayName = obj.value(QStringLiteral("name")).toString();
 					loadedRoles.insert(it.key(), cfg);
 				}
@@ -114,6 +201,8 @@ void MidiRouter::loadConfig()
 	{
 		QMutexLocker lock(&m_devicesMutex);
 		m_autoAssignEnabled = autoPlay;
+		m_smartChannelRoutingEnabled = smartChannel;
+		m_standardCcMappingEnabled = standardCc;
 		m_rawTrackEnabled = rawTrack;
 		m_rawRemoteEnabled = rawRemote;
 		m_deviceRoles = loadedRoles;
@@ -123,6 +212,8 @@ void MidiRouter::loadConfig()
 void MidiRouter::saveConfig() const
 {
 	bool autoPlay = true;
+	bool smartChannel = true;
+	bool standardCc = true;
 	bool rawTrack = true;
 	bool rawRemote = true;
 	QHash<QString, RoleConfig> rolesCopy;
@@ -130,6 +221,8 @@ void MidiRouter::saveConfig() const
 	{
 		QMutexLocker lock(&m_devicesMutex);
 		autoPlay = m_autoAssignEnabled;
+		smartChannel = m_smartChannelRoutingEnabled;
+		standardCc = m_standardCcMappingEnabled;
 		rawTrack = m_rawTrackEnabled;
 		rawRemote = m_rawRemoteEnabled;
 		rolesCopy = m_deviceRoles;
@@ -141,6 +234,10 @@ void MidiRouter::saveConfig() const
 		QJsonObject obj;
 		obj.insert(QStringLiteral("track"), it.value().trackEnabled);
 		obj.insert(QStringLiteral("remote"), it.value().remoteEnabled);
+		if (it.value().targetMode != MidiDeviceTargetMode::Auto)
+		{
+			obj.insert(QStringLiteral("target"), targetModeToString(it.value().targetMode));
+		}
 		if (!it.value().lastDisplayName.isEmpty())
 		{
 			obj.insert(QStringLiteral("name"), it.value().lastDisplayName);
@@ -159,6 +256,14 @@ void MidiRouter::saveConfig() const
 		QStringLiteral("midi"),
 		QStringLiteral("autoplayselected"),
 		autoPlay ? QStringLiteral("1") : QStringLiteral("0"));
+	ConfigManager::inst()->setValue(
+		QStringLiteral("midi"),
+		QStringLiteral("smartchannelrouting"),
+		smartChannel ? QStringLiteral("1") : QStringLiteral("0"));
+	ConfigManager::inst()->setValue(
+		QStringLiteral("midi"),
+		QStringLiteral("standardccmapping"),
+		standardCc ? QStringLiteral("1") : QStringLiteral("0"));
 	ConfigManager::inst()->setValue(
 		QStringLiteral("midi"),
 		QStringLiteral("deviceroles"),
@@ -233,6 +338,80 @@ void MidiRouter::setAutoAssignEnabled(bool enabled)
 	emit settingsChanged();
 }
 
+bool MidiRouter::isSmartChannelRoutingEnabled() const
+{
+	QMutexLocker lock(&m_devicesMutex);
+	return m_smartChannelRoutingEnabled;
+}
+
+void MidiRouter::setSmartChannelRoutingEnabled(bool enabled)
+{
+	{
+		QMutexLocker lock(&m_devicesMutex);
+		if (m_smartChannelRoutingEnabled == enabled)
+		{
+			return;
+		}
+		m_smartChannelRoutingEnabled = enabled;
+	}
+	saveConfig();
+	emit settingsChanged();
+}
+
+bool MidiRouter::isStandardCcMappingEnabled() const
+{
+	QMutexLocker lock(&m_devicesMutex);
+	return m_standardCcMappingEnabled;
+}
+
+void MidiRouter::setStandardCcMappingEnabled(bool enabled)
+{
+	{
+		QMutexLocker lock(&m_devicesMutex);
+		if (m_standardCcMappingEnabled == enabled)
+		{
+			return;
+		}
+		m_standardCcMappingEnabled = enabled;
+	}
+	saveConfig();
+	emit settingsChanged();
+}
+
+bool MidiRouter::isLikelyPadController(const QString& keyOrPort)
+{
+	const QString low = keyOrPort.toLower();
+	if (low.isEmpty())
+	{
+		return false;
+	}
+	// Avoid false positives on combo keyboards that have "pad" only in a sub-port name vs keyboard port
+	static const QStringList kPadKeywords = {
+		QStringLiteral("mpd"),
+		QStringLiteral("lpd"),
+		QStringLiteral("launchpad"),
+		QStringLiteral("beatstep"),
+		QStringLiteral("maschine"),
+		QStringLiteral("drum"),
+		QStringLiteral("spd-"),
+		QStringLiteral("dd-"),
+		QStringLiteral("finger"),
+		QStringLiteral("trigger finger"),
+		QStringLiteral("padkontrol"),
+		QStringLiteral("nanopad"),
+		QStringLiteral("mpk mini pad"),
+		QStringLiteral("pad"),
+	};
+	for (const QString& kw : kPadKeywords)
+	{
+		if (low.contains(kw))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 InstrumentTrack* MidiRouter::focusedTrack() const
 {
 	QMutexLocker lock(&m_routeMutex);
@@ -247,6 +426,21 @@ void MidiRouter::setFocusedTrack(InstrumentTrack* track)
 
 	{
 		QMutexLocker lock(&m_routeMutex);
+		if (track && isDrumRackTrack(track) && m_activeDrumRackTrack != track)
+		{
+			if (m_drumRackDestroyConn)
+			{
+				disconnect(m_drumRackDestroyConn);
+				m_drumRackDestroyConn = QMetaObject::Connection();
+			}
+			m_activeDrumRackTrack = track;
+			m_drumRackDestroyConn = connect(
+				m_activeDrumRackTrack,
+				&QObject::destroyed,
+				this,
+				[this, track]() { clearFocusedTrack(track); },
+				Qt::DirectConnection);
+		}
 		if (m_focusedTrack == track)
 		{
 			return;
@@ -303,6 +497,15 @@ void MidiRouter::clearFocusedTrack(InstrumentTrack* track)
 	bool cleared = false;
 	{
 		QMutexLocker lock(&m_routeMutex);
+		if (m_activeDrumRackTrack == track)
+		{
+			if (m_drumRackDestroyConn)
+			{
+				disconnect(m_drumRackDestroyConn);
+				m_drumRackDestroyConn = QMetaObject::Connection();
+			}
+			m_activeDrumRackTrack = nullptr;
+		}
 		if (m_focusedTrack != track)
 		{
 			return;
@@ -366,6 +569,69 @@ InstrumentTrack* MidiRouter::ensureFallbackFocusedTrack()
 		setFocusedTrack(fallback);
 	}
 	return fallback;
+}
+
+InstrumentTrack* MidiRouter::findDrumRackTrack() const
+{
+	{
+		QMutexLocker lock(&m_routeMutex);
+		if (m_activeDrumRackTrack)
+		{
+			return m_activeDrumRackTrack;
+		}
+	}
+	if (auto* ps = Engine::patternStore())
+	{
+		for (Track* t : ps->tracks())
+		{
+			if (auto* inst = dynamic_cast<InstrumentTrack*>(t); inst && isDrumRackTrack(inst))
+			{
+				return inst;
+			}
+		}
+	}
+	if (auto* song = Engine::getSong())
+	{
+		for (Track* t : song->tracks())
+		{
+			if (auto* inst = dynamic_cast<InstrumentTrack*>(t); inst && isDrumRackTrack(inst))
+			{
+				return inst;
+			}
+		}
+	}
+	return nullptr;
+}
+
+InstrumentTrack* MidiRouter::findSecondaryChannelTrack() const
+{
+	if (auto* song = Engine::getSong())
+	{
+		InstrumentTrack* secondInst = nullptr;
+		int idx = 0;
+		for (Track* t : song->tracks())
+		{
+			auto* inst = dynamic_cast<InstrumentTrack*>(t);
+			if (!inst || isDrumRackTrack(inst))
+			{
+				continue;
+			}
+			if (inst->name().contains(QStringLiteral("organ"), Qt::CaseInsensitive))
+			{
+				return inst;
+			}
+			if (idx == 1)
+			{
+				secondInst = inst;
+			}
+			++idx;
+		}
+		if (secondInst)
+		{
+			return secondInst;
+		}
+	}
+	return nullptr;
 }
 
 void MidiRouter::panicAllNotes()
@@ -492,6 +758,21 @@ bool MidiRouter::isRemoteEnabledForEvent(const MidiEvent& event) const
 	return isRemotePortEnabled(portName);
 }
 
+MidiDeviceTargetMode MidiRouter::deviceTargetMode(const QString& portName) const
+{
+	QMutexLocker lock(&m_devicesMutex);
+	if (portName.isEmpty())
+	{
+		return MidiDeviceTargetMode::Auto;
+	}
+	const QString key = MidiPort::canonicalDeviceKey(portName);
+	if (key.isEmpty())
+	{
+		return MidiDeviceTargetMode::Auto;
+	}
+	return roleForKeyLocked(key).targetMode;
+}
+
 void MidiRouter::setDeviceTrackEnabled(const QString& keyOrPort, bool enabled)
 {
 	const QString key = (keyOrPort == kRawRoleKey)
@@ -586,6 +867,35 @@ void MidiRouter::setDeviceRemoteEnabled(const QString& keyOrPort, bool enabled)
 	emit settingsChanged();
 }
 
+void MidiRouter::setDeviceTargetMode(const QString& keyOrPort, MidiDeviceTargetMode mode)
+{
+	const QString key = MidiPort::canonicalDeviceKey(keyOrPort);
+	if (key.isEmpty() || key == kRawRoleKey)
+	{
+		return;
+	}
+	{
+		QMutexLocker lock(&m_devicesMutex);
+		RoleConfig cfg = roleForKeyLocked(key);
+		if (cfg.targetMode == mode)
+		{
+			return;
+		}
+		cfg.targetMode = mode;
+		m_deviceRoles.insert(key, cfg);
+		for (MidiDeviceInfo& dev : m_cachedDevices)
+		{
+			if (dev.key == key)
+			{
+				dev.targetMode = mode;
+			}
+		}
+	}
+	saveConfig();
+	emit devicesChanged();
+	emit settingsChanged();
+}
+
 void MidiRouter::refreshDevices()
 {
 	MidiClient* client = m_client;
@@ -631,6 +941,8 @@ void MidiRouter::refreshDevices()
 			info.remoteEnabled = role.remoteEnabled;
 			info.connected = true;
 			info.isInternal = isInternal;
+			info.isLikelyPad = !isInternal && isLikelyPadController(info.displayName + QStringLiteral(" ") + rawPort);
+			info.targetMode = role.targetMode;
 			nextDevices.push_back(info);
 
 			if (!isInternal)
@@ -674,6 +986,8 @@ void MidiRouter::refreshDevices()
 			offlineInfo.remoteEnabled = it.value().remoteEnabled;
 			offlineInfo.connected = false;
 			offlineInfo.isInternal = false;
+			offlineInfo.isLikelyPad = isLikelyPadController(offlineInfo.displayName + QStringLiteral(" ") + it.key());
+			offlineInfo.targetMode = it.value().targetMode;
 			nextDevices.push_back(offlineInfo);
 		}
 
@@ -768,24 +1082,281 @@ void MidiRouter::syncGlobalPortSubscriptions()
 	}
 }
 
-void MidiRouter::processInEvent(const MidiEvent& event, const TimePos& time, f_cnt_t offset)
+InstrumentTrack* MidiRouter::resolveTargetTrack(const QString& portName, int channel) const
 {
-	if (!isAutoAssignEnabled())
+	const MidiDeviceTargetMode mode = deviceTargetMode(portName);
+	const bool smart = isSmartChannelRoutingEnabled();
+
+	if (mode == MidiDeviceTargetMode::DrumRack
+		|| (mode == MidiDeviceTargetMode::Auto && smart && isLikelyPadController(portName)))
+	{
+		if (auto* dr = findDrumRackTrack())
+		{
+			return dr;
+		}
+	}
+
+	if (mode == MidiDeviceTargetMode::Auto && smart)
+	{
+		// MIDI Channel 10 (0-indexed 9) -> DrumRack (GM drums & Oxygen/MPK combo pads)
+		if (channel == 9)
+		{
+			if (auto* dr = findDrumRackTrack())
+			{
+				return dr;
+			}
+		}
+		// MIDI Channel 2 (0-indexed 1) -> Secondary Song instrument (e.g. WaveForge Organ)
+		if (channel == 1)
+		{
+			if (auto* sec = findSecondaryChannelTrack())
+			{
+				return sec;
+			}
+		}
+	}
+
+	return focusedTrack();
+}
+
+bool MidiRouter::handleTransportEvent(const MidiEvent& event)
+{
+	Song* song = Engine::getSong();
+	if (!song)
+	{
+		return false;
+	}
+
+	enum class TransportCmd { None, PlayToggle, Stop, RecordToggle, Rewind, FastForward, LoopToggle };
+	TransportCmd cmd = TransportCmd::None;
+
+	if (event.type() == MidiStart || event.type() == MidiContinue)
+	{
+		cmd = TransportCmd::PlayToggle;
+	}
+	else if (event.type() == MidiStop)
+	{
+		cmd = TransportCmd::Stop;
+	}
+	else if (event.type() == MidiControlChange)
+	{
+		const int cc = event.controllerNumber();
+		const int val = event.controllerValue();
+		// Trigger on button press (val >= 64); swallow release (val < 64) for transport CCs
+		switch (cc)
+		{
+		case 113: // Loop (Oxygen 49 / standard DAW transport)
+			if (val >= 64) { cmd = TransportCmd::LoopToggle; }
+			else { return true; }
+			break;
+		case 114: // Rewind
+			if (val >= 64) { cmd = TransportCmd::Rewind; }
+			else { return true; }
+			break;
+		case 115: // Fast Forward
+			if (val >= 64) { cmd = TransportCmd::FastForward; }
+			else { return true; }
+			break;
+		case 116: // Stop
+			if (val >= 64) { cmd = TransportCmd::Stop; }
+			else { return true; }
+			break;
+		case 117: // Play
+			if (val >= 64) { cmd = TransportCmd::PlayToggle; }
+			else { return true; }
+			break;
+		case 118: // Record
+			if (val >= 64) { cmd = TransportCmd::RecordToggle; }
+			else { return true; }
+			break;
+		default:
+			return false;
+		}
+	}
+
+	if (cmd == TransportCmd::None)
+	{
+		return false;
+	}
+
+	QMetaObject::invokeMethod(song, [song, cmd]() {
+		switch (cmd)
+		{
+		case TransportCmd::PlayToggle:
+			if (song->isPlaying())
+			{
+				song->togglePause();
+			}
+			else
+			{
+				song->playSong();
+			}
+			break;
+		case TransportCmd::Stop:
+			song->stop();
+			break;
+		case TransportCmd::RecordToggle:
+			if (song->isRecording())
+			{
+				song->stop();
+			}
+			else
+			{
+				song->playAndRecord();
+			}
+			break;
+		case TransportCmd::Rewind:
+		{
+			const tick_t cur = song->getPlayPos().getTicks();
+			const tick_t step = DefaultTicksPerBar;
+			song->setPlayPos(cur > step ? (cur - step) : 0, song->playMode());
+			break;
+		}
+		case TransportCmd::FastForward:
+		{
+			const tick_t cur = song->getPlayPos().getTicks();
+			song->setPlayPos(cur + DefaultTicksPerBar, song->playMode());
+			break;
+		}
+		case TransportCmd::LoopToggle:
+		{
+			auto& tl = song->getTimeline();
+			tl.setLoopEnabled(!tl.loopEnabled());
+			break;
+		}
+		case TransportCmd::None:
+			break;
+		}
+	}, Qt::QueuedConnection);
+
+	return true;
+}
+
+void MidiRouter::handleStandardCcForTrack(InstrumentTrack* target, int cc, int value)
+{
+	if (!target)
 	{
 		return;
 	}
 
+	const float norm = std::clamp(static_cast<float>(value) / 127.0f, 0.0f, 1.0f);
+	QPointer<InstrumentTrack> safeTrack(target);
+
+	QMetaObject::invokeMethod(target, [safeTrack, cc, value, norm]() {
+		InstrumentTrack* tr = safeTrack.data();
+		if (!tr)
+		{
+			return;
+		}
+
+		auto setIfUnbound = [](AutomatableModel* m, float targetVal) {
+			if (!m || m->controllerConnection() != nullptr)
+			{
+				return;
+			}
+			m->setValue(targetVal);
+		};
+		auto setNormalizedIfUnbound = [&setIfUnbound](AutomatableModel* m, float n) {
+			if (!m || m->controllerConnection() != nullptr)
+			{
+				return;
+			}
+			const float lo = m->minValue<float>();
+			const float hi = m->maxValue<float>();
+			setIfUnbound(m, lo + n * (hi - lo));
+		};
+
+		Instrument* inst = tr->instrument();
+		switch (cc)
+		{
+		case 7: // Channel / Track Volume (map 0..127 -> 0..100% nominal)
+			setIfUnbound(tr->volumeModel(), norm * 100.0f);
+			break;
+		case 10: // Pan (-100..+100 with clean center snap at 64)
+			setIfUnbound(tr->panningModel(), (value == 64) ? 0.0f : (norm * 200.0f - 100.0f));
+			break;
+		case 74: // Brightness / Cutoff / Macro 1 (Oxygen Knob 1)
+		case 20:
+			if (auto* m = findChildModelByNames(inst, {"macro_0", "cutoff", "Cutoff", "Filter Cutoff"}))
+			{
+				setNormalizedIfUnbound(m, norm);
+			}
+			break;
+		case 71: // Resonance / Timbre / Macro 2 (Oxygen Knob 2)
+		case 21:
+			if (auto* m = findChildModelByNames(inst, {"macro_1", "resonance", "Resonance", "Filter Resonance"}))
+			{
+				setNormalizedIfUnbound(m, norm);
+			}
+			break;
+		case 73: // Attack / Macro 3 (Oxygen Knob 5)
+		case 22:
+			if (auto* m = findChildModelByNames(inst, {"macro_2", "attack", "Attack"}))
+			{
+				setNormalizedIfUnbound(m, norm);
+			}
+			break;
+		case 72: // Release / Macro 4 (Oxygen Knob 6)
+		case 23:
+			if (auto* m = findChildModelByNames(inst, {"macro_3", "release", "Release"}))
+			{
+				setNormalizedIfUnbound(m, norm);
+			}
+			break;
+		case 91: // Reverb Send / Level (Oxygen Knob 3)
+			if (auto* revOn = findChildModelByNames(inst, {"reverbOn", "Reverb"}))
+			{
+				setIfUnbound(revOn, value > 0 ? 1.0f : 0.0f);
+			}
+			if (auto* revLvl = findChildModelByNames(inst, {"reverbLevel", "Reverb level"}))
+			{
+				setNormalizedIfUnbound(revLvl, norm);
+			}
+			break;
+		case 93: // Chorus Send / Level (Oxygen Knob 4)
+			if (auto* choOn = findChildModelByNames(inst, {"chorusOn", "Chorus"}))
+			{
+				setIfUnbound(choOn, value > 0 ? 1.0f : 0.0f);
+			}
+			if (auto* choLvl = findChildModelByNames(inst, {"chorusLevel", "Chorus level"}))
+			{
+				setNormalizedIfUnbound(choLvl, norm);
+			}
+			break;
+		default:
+			break;
+		}
+	}, Qt::QueuedConnection);
+}
+
+void MidiRouter::processInEvent(const MidiEvent& event, const TimePos& time, f_cnt_t offset)
+{
 	QString portName;
 	if (event.source() == MidiEvent::Source::External && m_client)
 	{
 		portName = m_client->sourcePortName(event);
-		if (!isTrackPortEnabled(portName))
+	}
+
+	// Transport buttons (Oxygen 49 CC 113-118 + MidiStart/Stop/Continue) work whenever Remote is enabled
+	if (isStandardCcMappingEnabled() && isRemotePortEnabled(portName))
+	{
+		if (handleTransportEvent(event))
 		{
 			return;
 		}
 	}
 
-	InstrumentTrack* target = focusedTrack();
+	if (!isAutoAssignEnabled())
+	{
+		return;
+	}
+
+	if (event.source() == MidiEvent::Source::External && m_client && !isTrackPortEnabled(portName))
+	{
+		return;
+	}
+
+	InstrumentTrack* target = resolveTargetTrack(portName, event.channel());
 	if (!target)
 	{
 		return;
@@ -819,34 +1390,46 @@ void MidiRouter::processInEvent(const MidiEvent& event, const TimePos& time, f_c
 		}
 	}
 
+	// Standard hardware knobs/sliders -> Volume, Pan, Macros 1-4, Reverb, Chorus (respects explicit MIDI Learn)
+	if (filteredEvent.type() == MidiControlChange
+		&& isStandardCcMappingEnabled()
+		&& isRemotePortEnabled(portName))
+	{
+		const int cc = filteredEvent.controllerNumber();
+		if (cc == 7 || cc == 10 || cc == 71 || cc == 72 || cc == 73 || cc == 74
+			|| cc == 91 || cc == 93 || (cc >= 20 && cc <= 23))
+		{
+			handleStandardCcForTrack(target, cc, filteredEvent.controllerValue());
+		}
+	}
+
 	{
 		QMutexLocker lock(&m_routeMutex);
-		if (m_focusedTrack != target)
+		if (m_focusedTrack == target)
 		{
-			return;
-		}
-		const int ch = std::clamp<int>(filteredEvent.channel(), 0, MidiChannelCount - 1);
-		if (filteredEvent.type() == MidiNoteOn && filteredEvent.velocity() > 0)
-		{
-			const int key = std::clamp<int>(filteredEvent.key(), 0, MidiMaxKey);
-			m_activeNotes[ch][key] = true;
-		}
-		else if (filteredEvent.type() == MidiNoteOff
-			|| (filteredEvent.type() == MidiNoteOn && filteredEvent.velocity() == 0))
-		{
-			const int key = std::clamp<int>(filteredEvent.key(), 0, MidiMaxKey);
-			m_activeNotes[ch][key] = false;
-		}
-		else if (filteredEvent.type() == MidiControlChange
-			&& filteredEvent.controllerNumber() == MidiControllerSustain)
-		{
-			if (filteredEvent.controllerValue() >= 64)
+			const int ch = std::clamp<int>(filteredEvent.channel(), 0, MidiChannelCount - 1);
+			if (filteredEvent.type() == MidiNoteOn && filteredEvent.velocity() > 0)
 			{
-				m_activeSustainMask |= static_cast<uint16_t>(1u << ch);
+				const int key = std::clamp<int>(filteredEvent.key(), 0, MidiMaxKey);
+				m_activeNotes[ch][key] = true;
 			}
-			else
+			else if (filteredEvent.type() == MidiNoteOff
+				|| (filteredEvent.type() == MidiNoteOn && filteredEvent.velocity() == 0))
 			{
-				m_activeSustainMask &= static_cast<uint16_t>(~(1u << ch));
+				const int key = std::clamp<int>(filteredEvent.key(), 0, MidiMaxKey);
+				m_activeNotes[ch][key] = false;
+			}
+			else if (filteredEvent.type() == MidiControlChange
+				&& filteredEvent.controllerNumber() == MidiControllerSustain)
+			{
+				if (filteredEvent.controllerValue() >= 64)
+				{
+					m_activeSustainMask |= static_cast<uint16_t>(1u << ch);
+				}
+				else
+				{
+					m_activeSustainMask &= static_cast<uint16_t>(~(1u << ch));
+				}
 			}
 		}
 	}

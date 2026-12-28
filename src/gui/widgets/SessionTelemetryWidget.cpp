@@ -463,14 +463,42 @@ void SessionTelemetryWidget::openMidiQuickMenu()
 	QMenu menu(this);
 	auto* focused = router->focusedTrack();
 	QAction* targetAct = menu.addAction(
-		tr("Target Track: %1").arg(focused ? focused->name() : tr("None")));
+		tr("Ch 1 / Focus: %1").arg(focused ? focused->name() : tr("None")));
 	targetAct->setEnabled(false);
+
+	if (router->isSmartChannelRoutingEnabled())
+	{
+		auto* sec = router->findSecondaryChannelTrack();
+		auto* dr = router->findDrumRackTrack();
+		if (sec || dr)
+		{
+			QStringList parts;
+			if (sec) { parts << tr("Ch 2: %1").arg(sec->name()); }
+			if (dr) { parts << tr("Ch 10 / Pads: %1").arg(dr->name()); }
+			QAction* smartInfo = menu.addAction(parts.join(QStringLiteral("  ·  ")));
+			smartInfo->setEnabled(false);
+		}
+	}
 
 	QAction* autoPlayAct = menu.addAction(tr("Auto-Play Selected Track"));
 	autoPlayAct->setCheckable(true);
 	autoPlayAct->setChecked(router->isAutoAssignEnabled());
 	connect(autoPlayAct, &QAction::toggled, this, [router](bool on) {
 		router->setAutoAssignEnabled(on);
+	});
+
+	QAction* smartAct = menu.addAction(tr("Smart Ch 2/10 & Pad Routing"));
+	smartAct->setCheckable(true);
+	smartAct->setChecked(router->isSmartChannelRoutingEnabled());
+	connect(smartAct, &QAction::toggled, this, [router](bool on) {
+		router->setSmartChannelRoutingEnabled(on);
+	});
+
+	QAction* ccAct = menu.addAction(tr("Standard Knobs, Macros & Transport"));
+	ccAct->setCheckable(true);
+	ccAct->setChecked(router->isStandardCcMappingEnabled());
+	connect(ccAct, &QAction::toggled, this, [router](bool on) {
+		router->setStandardCcMappingEnabled(on);
 	});
 
 	menu.addSeparator();
@@ -484,9 +512,16 @@ void SessionTelemetryWidget::openMidiQuickMenu()
 			continue;
 		}
 		addedAny = true;
-		const QString subTitle = dev.isInternal
-			? tr("%1 (Internal)").arg(dev.displayName)
-			: dev.displayName;
+		QString subTitle = dev.displayName;
+		if (dev.isInternal)
+		{
+			subTitle = tr("%1 (Internal)").arg(dev.displayName);
+		}
+		else if (dev.targetMode == MidiDeviceTargetMode::DrumRack
+			|| (dev.targetMode == MidiDeviceTargetMode::Auto && dev.isLikelyPad && router->isSmartChannelRoutingEnabled()))
+		{
+			subTitle = tr("%1 -> DrumRack").arg(dev.displayName);
+		}
 		QMenu* sub = menu.addMenu(subTitle);
 
 		QAction* trackRole = sub->addAction(tr("Track Input (Auto-Play)"));
@@ -503,6 +538,33 @@ void SessionTelemetryWidget::openMidiQuickMenu()
 		connect(remoteRole, &QAction::toggled, this, [router, key](bool on) {
 			router->setDeviceRemoteEnabled(key, on);
 		});
+
+		if (!dev.isInternal)
+		{
+			sub->addSeparator();
+			auto* modeAuto = sub->addAction(dev.isLikelyPad
+				? tr("Target: Auto (Pad -> DrumRack)")
+				: tr("Target: Auto (Ch 1 Focus / Ch 2 / Ch 10)"));
+			modeAuto->setCheckable(true);
+			modeAuto->setChecked(dev.targetMode == MidiDeviceTargetMode::Auto);
+			connect(modeAuto, &QAction::triggered, this, [router, key]() {
+				router->setDeviceTargetMode(key, MidiDeviceTargetMode::Auto);
+			});
+
+			auto* modeFocus = sub->addAction(tr("Target: Follow Focus Only"));
+			modeFocus->setCheckable(true);
+			modeFocus->setChecked(dev.targetMode == MidiDeviceTargetMode::FollowFocus);
+			connect(modeFocus, &QAction::triggered, this, [router, key]() {
+				router->setDeviceTargetMode(key, MidiDeviceTargetMode::FollowFocus);
+			});
+
+			auto* modeDrum = sub->addAction(tr("Target: Pin to DrumRack"));
+			modeDrum->setCheckable(true);
+			modeDrum->setChecked(dev.targetMode == MidiDeviceTargetMode::DrumRack);
+			connect(modeDrum, &QAction::triggered, this, [router, key]() {
+				router->setDeviceTargetMode(key, MidiDeviceTargetMode::DrumRack);
+			});
+		}
 	}
 	if (!addedAny)
 	{

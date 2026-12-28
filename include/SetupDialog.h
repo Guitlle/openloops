@@ -197,6 +197,8 @@ private:
 	MswMap m_midiIfaceSetupWidgets;
 	trMap m_midiIfaceNames;
 	QCheckBox * m_midiAutoPlayCheckBox = nullptr;
+	QCheckBox * m_midiSmartRoutingCheckBox = nullptr;
+	QCheckBox * m_midiStandardCcCheckBox = nullptr;
 	QTableWidget * m_midiDevicesTable = nullptr;
 	bool m_midiAutoQuantize;
 

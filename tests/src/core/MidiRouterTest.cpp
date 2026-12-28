@@ -26,6 +26,7 @@
 #include "AudioEngine.h"
 #include "ConfigManager.h"
 #include "Engine.h"
+#include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClient.h"
 #include "MidiController.h"
@@ -540,6 +541,108 @@ private slots:
 		QCOMPARE(telemetry.midiText(), QStringLiteral("● C4 100"));
 
 		router->detachClient();
+	}
+
+	void testOxygenSmartRoutingTransportAndStandardCc()
+	{
+		auto* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+		song->clearProject();
+
+		auto* piano = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(piano != nullptr);
+		piano->setName(QStringLiteral("Grand Piano"));
+		piano->loadInstrument(QStringLiteral("sf2player"));
+
+		auto* organ = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(organ != nullptr);
+		organ->setName(QStringLiteral("WaveForge Organ"));
+		organ->loadInstrument(QStringLiteral("waveforge"));
+
+		auto* drums = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(drums != nullptr);
+		drums->setName(QStringLiteral("DrumRack"));
+		drums->loadInstrument(QStringLiteral("drumrack"));
+
+		MockSequencedMidiClient mock;
+		const QString oxygenPort = QStringLiteral("20:0 Oxygen 49:Oxygen 49 MIDI 1");
+		const QString padPort = QStringLiteral("24:0 Akai MPD218:Akai MPD218 MIDI 1");
+		mock.setPorts({oxygenPort, padPort});
+
+		auto* router = MidiRouter::instance();
+		router->setAutoAssignEnabled(true);
+		router->setSmartChannelRoutingEnabled(true);
+		router->setStandardCcMappingEnabled(true);
+		router->attachClient(&mock);
+		router->setFocusedTrack(piano);
+
+		int pianoNotes = 0;
+		int organNotes = 0;
+		int drumNotes = 0;
+		connect(piano, &InstrumentTrack::midiNoteOn, this, [&pianoNotes](const Note&) { ++pianoNotes; });
+		connect(organ, &InstrumentTrack::midiNoteOn, this, [&organNotes](const Note&) { ++organNotes; });
+		connect(drums, &InstrumentTrack::midiNoteOn, this, [&drumNotes](const Note&) { ++drumNotes; });
+
+		QVERIFY(!MidiRouter::isLikelyPadController(oxygenPort));
+		QVERIFY(MidiRouter::isLikelyPadController(padPort));
+		QCOMPARE(router->findDrumRackTrack(), drums);
+		QCOMPARE(router->findSecondaryChannelTrack(), organ);
+
+		// 1. Oxygen Ch 1 -> focused Grand Piano
+		mock.emitExternalEvent(oxygenPort, MidiNoteOn, 0, 60, 100);
+		QCOMPARE(pianoNotes, 1);
+		QCOMPARE(organNotes, 0);
+		QCOMPARE(drumNotes, 0);
+		mock.emitExternalEvent(oxygenPort, MidiNoteOff, 0, 60, 0);
+
+		// 2. Oxygen Ch 2 -> WaveForge Organ without clicking!
+		mock.emitExternalEvent(oxygenPort, MidiNoteOn, 1, 64, 100);
+		QCOMPARE(pianoNotes, 1);
+		QCOMPARE(organNotes, 1);
+		QCOMPARE(drumNotes, 0);
+		mock.emitExternalEvent(oxygenPort, MidiNoteOff, 1, 64, 0);
+
+		// 3. Oxygen Ch 10 (built-in pads) -> DrumRack without clicking!
+		mock.emitExternalEvent(oxygenPort, MidiNoteOn, 9, 36, 110);
+		QCOMPARE(pianoNotes, 1);
+		QCOMPARE(organNotes, 1);
+		QCOMPARE(drumNotes, 1);
+		mock.emitExternalEvent(oxygenPort, MidiNoteOff, 9, 36, 0);
+
+		// 4. Dedicated Pad controller (Ch 1) -> auto-pinned to DrumRack!
+		mock.emitExternalEvent(padPort, MidiNoteOn, 0, 38, 105);
+		QCOMPARE(pianoNotes, 1);
+		QCOMPARE(organNotes, 1);
+		QCOMPARE(drumNotes, 2);
+		mock.emitExternalEvent(padPort, MidiNoteOff, 0, 38, 0);
+
+		// 5. Standard CC 74 on Ch 2 -> WaveForge Macro 1 (macro_0), CC 7 -> Organ Volume
+		mock.emitExternalEvent(oxygenPort, MidiControlChange, 1, 74, 127);
+		mock.emitExternalEvent(oxygenPort, MidiControlChange, 1, 7, 64);
+		QCoreApplication::processEvents();
+		auto* macro0 = organ->instrument() ? organ->instrument()->findChild<AutomatableModel*>(QStringLiteral("macro_0")) : nullptr;
+		if (macro0)
+		{
+			QVERIFY(macro0->value<float>() > 0.9f);
+		}
+		QVERIFY(qAbs(organ->volumeModel()->value() - 50.39f) < 1.5f);
+
+		// 6. Oxygen 49 Transport CCs: CC 117 Play, CC 116 Stop, CC 113 Loop
+		const bool loopBefore = song->getTimeline().loopEnabled();
+		mock.emitExternalEvent(oxygenPort, MidiControlChange, 0, 113, 127);
+		QCoreApplication::processEvents();
+		QCOMPARE(song->getTimeline().loopEnabled(), !loopBefore);
+
+		mock.emitExternalEvent(oxygenPort, MidiControlChange, 0, 117, 127);
+		QCoreApplication::processEvents();
+		QVERIFY(song->isPlaying());
+
+		mock.emitExternalEvent(oxygenPort, MidiControlChange, 0, 116, 127);
+		QCoreApplication::processEvents();
+		QVERIFY(!song->isPlaying());
+
+		router->detachClient();
+		song->clearProject();
 	}
 };
 

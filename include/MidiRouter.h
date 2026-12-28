@@ -49,6 +49,13 @@ class InstrumentTrack;
 class MidiClient;
 class MidiPort;
 
+enum class MidiDeviceTargetMode : int
+{
+	Auto = 0,
+	FollowFocus = 1,
+	DrumRack = 2
+};
+
 struct LMMS_EXPORT MidiDeviceInfo
 {
 	QString key;
@@ -58,6 +65,8 @@ struct LMMS_EXPORT MidiDeviceInfo
 	bool remoteEnabled = true;
 	bool connected = true;
 	bool isInternal = false;
+	bool isLikelyPad = false;
+	MidiDeviceTargetMode targetMode = MidiDeviceTargetMode::Auto;
 };
 
 struct LMMS_EXPORT MidiActivitySnapshot
@@ -86,10 +95,20 @@ public:
 	bool isAutoAssignEnabled() const;
 	void setAutoAssignEnabled(bool enabled);
 
+	bool isSmartChannelRoutingEnabled() const;
+	void setSmartChannelRoutingEnabled(bool enabled);
+
+	bool isStandardCcMappingEnabled() const;
+	void setStandardCcMappingEnabled(bool enabled);
+
+	static bool isLikelyPadController(const QString& keyOrPort);
+
 	InstrumentTrack* focusedTrack() const;
 	void setFocusedTrack(InstrumentTrack* track);
 	void clearFocusedTrack(InstrumentTrack* track);
 	InstrumentTrack* ensureFallbackFocusedTrack();
+	InstrumentTrack* findDrumRackTrack() const;
+	InstrumentTrack* findSecondaryChannelTrack() const;
 	void panicAllNotes();
 
 	QVector<MidiDeviceInfo> devices() const;
@@ -97,9 +116,11 @@ public:
 	bool isTrackPortEnabled(const QString& portName) const;
 	bool isRemotePortEnabled(const QString& portName) const;
 	bool isRemoteEnabledForEvent(const MidiEvent& event) const;
+	MidiDeviceTargetMode deviceTargetMode(const QString& portName) const;
 
 	void setDeviceTrackEnabled(const QString& keyOrPort, bool enabled);
 	void setDeviceRemoteEnabled(const QString& keyOrPort, bool enabled);
+	void setDeviceTargetMode(const QString& keyOrPort, MidiDeviceTargetMode mode);
 
 	void processInEvent(const MidiEvent& event, const TimePos& time = TimePos(), f_cnt_t offset = 0) override;
 	void processOutEvent(const MidiEvent& event, const TimePos& time = TimePos(), f_cnt_t offset = 0) override {}
@@ -122,6 +143,7 @@ private:
 	{
 		bool trackEnabled = true;
 		bool remoteEnabled = true;
+		MidiDeviceTargetMode targetMode = MidiDeviceTargetMode::Auto;
 		QString lastDisplayName;
 	};
 
@@ -131,6 +153,9 @@ private:
 	void syncGlobalPortSubscriptions();
 	static RoleConfig defaultRoleForKey(const QString& canonicalKey);
 	RoleConfig roleForKeyLocked(const QString& canonicalKey) const;
+	InstrumentTrack* resolveTargetTrack(const QString& portName, int channel) const;
+	bool handleTransportEvent(const MidiEvent& event);
+	void handleStandardCcForTrack(InstrumentTrack* target, int cc, int value);
 
 	MidiClient* m_client = nullptr;
 	MidiPort* m_globalInputPort = nullptr;
@@ -138,11 +163,15 @@ private:
 	mutable QMutex m_routeMutex;
 	InstrumentTrack* m_focusedTrack = nullptr;
 	QMetaObject::Connection m_focusedDestroyConn;
+	InstrumentTrack* m_activeDrumRackTrack = nullptr;
+	QMetaObject::Connection m_drumRackDestroyConn;
 	std::array<std::array<bool, MidiMaxKey + 1>, MidiChannelCount> m_activeNotes{};
 	uint16_t m_activeSustainMask = 0;
 
 	mutable QMutex m_devicesMutex;
 	bool m_autoAssignEnabled = true;
+	bool m_smartChannelRoutingEnabled = true;
+	bool m_standardCcMappingEnabled = true;
 	bool m_rawTrackEnabled = true;
 	bool m_rawRemoteEnabled = true;
 	QHash<QString, RoleConfig> m_deviceRoles;

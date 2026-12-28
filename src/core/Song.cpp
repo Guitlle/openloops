@@ -60,6 +60,7 @@
 #include "LoopStateClip.h"
 #include "NotePlayHandle.h"
 #include "MidiClip.h"
+#include "MidiRouter.h"
 #include "ModulatorRack.h"
 #include "PatternEditor.h"
 #include "PatternStore.h"
@@ -2049,6 +2050,16 @@ void Song::createNewProjectFromTemplate( const QString & templ )
 	setProjectFileName("");
 	// update window title
 	m_loadOnLaunch = false;
+
+	// Focus the first Song InstrumentTrack (e.g. Grand Piano) so keyboards play it immediately
+	for (Track* t : tracks())
+	{
+		if (auto* inst = dynamic_cast<InstrumentTrack*>(t))
+		{
+			MidiRouter::instance()->setFocusedTrack(inst);
+			break;
+		}
+	}
 }
 
 

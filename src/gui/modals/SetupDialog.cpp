@@ -774,6 +774,22 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 		tr("Automatically routes incoming Track-enabled MIDI keyboards and pads to the currently focused Instrument Track."));
 	midiDevicesLayout->addWidget(m_midiAutoPlayCheckBox);
 
+	m_midiSmartRoutingCheckBox = new QCheckBox(
+		tr("Smart channel & pad routing (Ch 2 -> Organ, Ch 10 / Pad controllers -> DrumRack)"),
+		midiDevicesBox);
+	m_midiSmartRoutingCheckBox->setChecked(MidiRouter::instance()->isSmartChannelRoutingEnabled());
+	m_midiSmartRoutingCheckBox->setToolTip(
+		tr("Routes MIDI Channel 10 and detected drum pad controllers directly to DrumRack, and MIDI Channel 2 to the secondary Song instrument (e.g. WaveForge Organ)."));
+	midiDevicesLayout->addWidget(m_midiSmartRoutingCheckBox);
+
+	m_midiStandardCcCheckBox = new QCheckBox(
+		tr("Auto-map standard knobs, macros & transport (CC 7/10/71-74/91/93 & Play/Stop/Rec)"),
+		midiDevicesBox);
+	m_midiStandardCcCheckBox->setChecked(MidiRouter::instance()->isStandardCcMappingEnabled());
+	m_midiStandardCcCheckBox->setToolTip(
+		tr("Maps standard hardware CCs (Volume, Pan, WaveForge Macros 1-4 / SF2 Cutoff-Release, Reverb, Chorus) and Oxygen/standard Transport buttons (CC 113-118, MIDI Start/Stop) automatically unless overridden by MIDI Learn."));
+	midiDevicesLayout->addWidget(m_midiStandardCcCheckBox);
+
 	m_midiDevicesTable = new QTableWidget(0, 3, midiDevicesBox);
 	m_midiDevicesTable->setHorizontalHeaderLabels({tr("Device"), tr("Track"), tr("Remote")});
 	m_midiDevicesTable->verticalHeader()->setVisible(false);
@@ -1057,6 +1073,14 @@ void SetupDialog::accept()
 	if (m_midiAutoPlayCheckBox)
 	{
 		MidiRouter::instance()->setAutoAssignEnabled(m_midiAutoPlayCheckBox->isChecked());
+	}
+	if (m_midiSmartRoutingCheckBox)
+	{
+		MidiRouter::instance()->setSmartChannelRoutingEnabled(m_midiSmartRoutingCheckBox->isChecked());
+	}
+	if (m_midiStandardCcCheckBox)
+	{
+		MidiRouter::instance()->setStandardCcMappingEnabled(m_midiStandardCcCheckBox->isChecked());
 	}
 	if (m_midiDevicesTable)
 	{
