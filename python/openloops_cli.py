@@ -644,6 +644,10 @@ def build_parser() -> argparse.ArgumentParser:
     # selection
     sub.add_parser("selection", help="Read currently selected Song Editor clips")
 
+    # telemetry
+    p_tel = sub.add_parser("telemetry", help="Read live beat phase, active MIDI notes, detected chords, and mixer peaks")
+    p_tel.add_argument("--active-only", action="store_true", help="Only include tracks with currently sounding notes")
+
     # rpc (raw escape hatch)
     p_rpc = sub.add_parser("rpc", help="Send a raw JSON-RPC method call")
     p_rpc.add_argument("method", help="JSON-RPC method name")
@@ -1544,6 +1548,18 @@ def main(argv: list[str] | None = None) -> int:
                         extra = f" file={c['file_path']}" if "file_path" in c else ""
                         print(f"  [{c['track_type']}] {c['track']} clip[{c['clip_index']}] bar={c['start_bar']:.2f}{extra}")
                 _emit(res, as_json=as_json, human_fn=_show_sel)
+
+            elif args.cmd == "telemetry":
+                res = studio.telemetry(active_only=args.active_only)
+                def _show_tel(d: dict) -> None:
+                    chord = d.get("global_chord") or "—"
+                    print(f"{d.get('bpm')} BPM | {'PLAY' if d.get('is_playing') else 'STOP'} | "
+                          f"bar={d.get('bar')} beat={d.get('beat')} phase={d.get('beat_phase', 0.0):.2f} | "
+                          f"chord={chord} notes={d.get('global_active_notes', [])}")
+                    for t in d.get("tracks", []):
+                        if t.get("active_notes"):
+                            print(f"  [{t['scope']}] {t['name']}: chord={t.get('chord') or '—'} notes={t['active_notes']}")
+                _emit(res, as_json=as_json, human_fn=_show_tel)
 
             elif args.cmd == "rpc":
                 payload = json.loads(args.params_json)

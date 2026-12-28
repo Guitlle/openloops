@@ -153,6 +153,7 @@ private:
 	QJsonObject handleGetSelection(const QJsonObject& params);
 	QJsonObject handleListAudioIo(const QJsonObject& params);
 	QJsonObject handleApplyRoutingPreset(const QJsonObject& params);
+	QJsonObject handleGetTelemetry(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef,
 		bool preferPatternStore = false,

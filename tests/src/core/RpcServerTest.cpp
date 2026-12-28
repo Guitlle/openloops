@@ -33,6 +33,7 @@
 #include "Instrument.h"
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
+#include "MidiFx.h"
 #include "Mixer.h"
 #include "OpenLoopsRpcServer.h"
 #include "PatternStore.h"
@@ -612,6 +613,62 @@ print("READ_CAPABILITIES_OK")
 			qPrintable(QString("Python read test failed (exit=%1).\nstdout: %2\nstderr: %3")
 				.arg(proc.exitCode()).arg(QString(stdOut), QString(stdErr))));
 		QVERIFY(stdOut.contains("READ_CAPABILITIES_OK"));
+	}
+
+	void liveTelemetryAndChordDetection()
+	{
+		OpenLoopsRpcServer server;
+		auto callRpc = [&](const QString& method, const QJsonObject& params = {}) -> QJsonObject {
+			return server.dispatchRequest(QJsonObject{
+				{"jsonrpc", "2.0"},
+				{"id", 1},
+				{"method", method},
+				{"params", params}
+			});
+		};
+
+		// Create a track and publish a live C minor 7 chord (C4, Eb4, G4, Bb4) onto MidiLivePitchBus
+		const QJsonObject addRes = callRpc("add_track", {{"name", "TonnetzPad"}, {"instrument", "tripleoscillator"}});
+		QVERIFY2(!addRes.contains("error"), qPrintable(QJsonDocument(addRes).toJson()));
+
+		InstrumentTrack* padTrack = nullptr;
+		for (Track* t : Engine::getSong()->tracks())
+		{
+			if (t->type() == Track::Type::Instrument && t->name() == "TonnetzPad")
+			{
+				padTrack = static_cast<InstrumentTrack*>(t);
+				break;
+			}
+		}
+		QVERIFY(padTrack != nullptr);
+
+		const uint32_t uid = padTrack->livePitchUid();
+		MidiLivePitchBus::clearTrack(uid);
+		MidiLivePitchBus::publishNoteOn(uid, 60); // C4
+		MidiLivePitchBus::publishNoteOn(uid, 63); // Eb4
+		MidiLivePitchBus::publishNoteOn(uid, 67); // G4
+		MidiLivePitchBus::publishNoteOn(uid, 70); // Bb4
+
+		const QJsonObject telResp = callRpc("get_telemetry", {{"active_only", true}});
+		QVERIFY2(!telResp.contains("error"), qPrintable(QJsonDocument(telResp).toJson()));
+		const QJsonObject tel = telResp["result"].toObject();
+
+		QCOMPARE(tel["global_chord"].toString(), QStringLiteral("Cm7"));
+		QCOMPARE(tel["global_chord_root"].toString(), QStringLiteral("C"));
+		QCOMPARE(tel["global_chord_quality"].toString(), QStringLiteral("min7"));
+		QCOMPARE(tel["global_active_notes"].toArray().size(), 4);
+		QVERIFY(tel.contains("beat_phase") && tel.contains("bar_phase"));
+		QVERIFY(tel["mixer_peaks"].toArray().size() >= 1);
+
+		const QJsonArray tracks = tel["tracks"].toArray();
+		QCOMPARE(tracks.size(), 1);
+		QCOMPARE(tracks[0].toObject()["name"].toString(), QStringLiteral("TonnetzPad"));
+		QCOMPARE(tracks[0].toObject()["chord"].toString(), QStringLiteral("Cm7"));
+
+		MidiLivePitchBus::clearTrack(uid);
+		const QJsonObject cleared = callRpc("get_telemetry", {{"active_only", true}})["result"].toObject();
+		QCOMPARE(cleared["global_chord"].toString(), QString());
+		QCOMPARE(cleared["tracks"].toArray().size(), 0);
 	}
 };
 

@@ -469,6 +469,7 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "get_selection") { return dispatchMod(&OpenLoopsRpcServer::handleGetSelection); }
 	if (method == "list_audio_io") { return dispatchMod(&OpenLoopsRpcServer::handleListAudioIo); }
 	if (method == "apply_routing_preset") { return dispatchMod(&OpenLoopsRpcServer::handleApplyRoutingPreset); }
+	if (method == "get_telemetry") { return dispatchMod(&OpenLoopsRpcServer::handleGetTelemetry); }
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }
@@ -654,6 +655,194 @@ QJsonObject OpenLoopsRpcServer::handleGetSelection(const QJsonObject&)
 		}
 	}
 	res["selected_clips"] = selectedClips;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handleGetTelemetry(const QJsonObject& params)
+{
+	QJsonObject res;
+	auto* song = Engine::getSong();
+	const bool activeOnly = params.value("active_only").toBool(false);
+
+	if (song)
+	{
+		const int tsigNum = std::max(1, song->getTimeSigModel().getNumerator());
+		const int tsigDenom = std::max(1, song->getTimeSigModel().getDenominator());
+		const int ticksPerBar = std::max(1, TimePos::ticksPerBar(song->getTimeSigModel()));
+		const double ticksPerBeat = static_cast<double>(ticksPerBar) / static_cast<double>(tsigNum);
+		const TimePos playPos = song->getPlayPos(Song::PlayMode::Song);
+		const int tick = static_cast<int>(playPos.getTicks());
+		const int tickInBar = ((tick % ticksPerBar) + ticksPerBar) % ticksPerBar;
+		const int beat = std::clamp(static_cast<int>(tickInBar / ticksPerBeat), 0, tsigNum - 1);
+		const double beatPhase = std::clamp(std::fmod(static_cast<double>(tickInBar), ticksPerBeat) / ticksPerBeat, 0.0, 1.0);
+		const double barPhase = std::clamp(static_cast<double>(tickInBar) / static_cast<double>(ticksPerBar), 0.0, 1.0);
+
+		res["bpm"] = static_cast<int>(song->getTempo());
+		res["is_playing"] = song->isPlaying();
+		res["tick"] = tick;
+		res["bar"] = playPos.getBar();
+		res["beat"] = beat;
+		res["beat_phase"] = beatPhase;
+		res["bar_phase"] = barPhase;
+		res["tsig_num"] = tsigNum;
+		res["tsig_denom"] = tsigDenom;
+	}
+	if (auto* journal = Engine::projectJournal())
+	{
+		res["undo_index"] = journal->currentIndex();
+	}
+
+	struct ChordResult
+	{
+		QString name;
+		QString root;
+		QString quality;
+	};
+	auto detectChord = [](uint16_t pcMask, int lowestKey) -> ChordResult {
+		static constexpr const char* kNoteNames[12] = {
+			"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+		};
+		struct ChordTemplate { uint16_t mask; const char* suffix; const char* quality; };
+		static constexpr ChordTemplate kTemplates[] = {
+			// 4-note & 5-note chords first
+			{ (1u<<0)|(1u<<4)|(1u<<7)|(1u<<11)|(1u<<2), "maj9", "maj9" },
+			{ (1u<<0)|(1u<<3)|(1u<<7)|(1u<<10)|(1u<<2), "m9",   "min9" },
+			{ (1u<<0)|(1u<<4)|(1u<<7)|(1u<<10)|(1u<<2), "9",    "dom9" },
+			{ (1u<<0)|(1u<<4)|(1u<<7)|(1u<<11),         "maj7", "maj7" },
+			{ (1u<<0)|(1u<<3)|(1u<<7)|(1u<<10),         "m7",   "min7" },
+			{ (1u<<0)|(1u<<4)|(1u<<7)|(1u<<10),         "7",    "dom7" },
+			{ (1u<<0)|(1u<<3)|(1u<<6)|(1u<<10),         "m7b5", "m7b5" },
+			{ (1u<<0)|(1u<<3)|(1u<<6)|(1u<<9),          "dim7", "dim7" },
+			{ (1u<<0)|(1u<<3)|(1u<<7)|(1u<<11),         "mMaj7","minMaj7" },
+			{ (1u<<0)|(1u<<4)|(1u<<7)|(1u<<2),          "add9", "add9" },
+			// Triads & power chords
+			{ (1u<<0)|(1u<<4)|(1u<<7),                  "maj",  "maj" },
+			{ (1u<<0)|(1u<<3)|(1u<<7),                  "m",    "min" },
+			{ (1u<<0)|(1u<<3)|(1u<<6),                  "dim",  "dim" },
+			{ (1u<<0)|(1u<<4)|(1u<<8),                  "aug",  "aug" },
+			{ (1u<<0)|(1u<<2)|(1u<<7),                  "sus2", "sus2" },
+			{ (1u<<0)|(1u<<5)|(1u<<7),                  "sus4", "sus4" },
+			{ (1u<<0)|(1u<<7),                          "5",    "power" }
+		};
+
+		if (pcMask == 0) { return {}; }
+		// Check lowest sounding pitch class first so root-position chords win over inversions
+		const int prefRoot = (lowestKey >= 0) ? (lowestKey % 12) : 0;
+		for (int pass = 0; pass < 12; ++pass)
+		{
+			const int r = (prefRoot + pass) % 12;
+			if ((pcMask & (1u << r)) == 0) { continue; }
+			uint16_t norm = 0;
+			for (int pc = 0; pc < 12; ++pc)
+			{
+				if (pcMask & (1u << pc))
+				{
+					norm |= static_cast<uint16_t>(1u << ((pc - r + 12) % 12));
+				}
+			}
+			for (const auto& tmpl : kTemplates)
+			{
+				if (norm == tmpl.mask)
+				{
+					const QString rootStr = QString::fromLatin1(kNoteNames[r]);
+					return ChordResult{
+						rootStr + QString::fromLatin1(tmpl.suffix),
+						rootStr,
+						QString::fromLatin1(tmpl.quality)
+					};
+				}
+			}
+		}
+		return {};
+	};
+
+	uint64_t globalLo = 0;
+	uint64_t globalHi = 0;
+	QJsonArray tracksArr;
+
+	auto collectFromContainer = [&](TrackContainer* tc, const QString& scope) {
+		if (!tc) { return; }
+		for (Track* t : tc->tracks())
+		{
+			if (!t || t->type() != Track::Type::Instrument) { continue; }
+			auto* it = static_cast<InstrumentTrack*>(t);
+			const MidiLivePitchSnapshot snap = MidiLivePitchBus::readSnapshot(it->livePitchUid());
+			const bool hasNotes = (snap.activeMaskLo != 0 || snap.activeMaskHi != 0);
+			if (activeOnly && !hasNotes) { continue; }
+
+			globalLo |= snap.activeMaskLo;
+			globalHi |= snap.activeMaskHi;
+
+			QJsonArray notesArr;
+			uint16_t pcMask = 0;
+			int lowestKey = -1;
+			for (int k = 0; k < 128; ++k)
+			{
+				const bool on = (k < 64)
+					? ((snap.activeMaskLo & (uint64_t{1} << k)) != 0)
+					: ((snap.activeMaskHi & (uint64_t{1} << (k - 64))) != 0);
+				if (on)
+				{
+					notesArr.append(k);
+					pcMask |= static_cast<uint16_t>(1u << (k % 12));
+					if (lowestKey < 0) { lowestKey = k; }
+				}
+			}
+
+			const ChordResult cr = detectChord(pcMask, lowestKey);
+			QJsonObject to;
+			to["name"] = it->name();
+			to["scope"] = scope;
+			to["active_notes"] = notesArr;
+			to["last_root_key"] = snap.lastRootKey;
+			to["chord"] = cr.name;
+			to["chord_root"] = cr.root;
+			to["chord_quality"] = cr.quality;
+			tracksArr.append(to);
+		}
+	};
+
+	collectFromContainer(song, QStringLiteral("song"));
+	collectFromContainer(Engine::patternStore(), QStringLiteral("pattern"));
+
+	QJsonArray globalNotesArr;
+	uint16_t globalPcMask = 0;
+	int globalLowest = -1;
+	for (int k = 0; k < 128; ++k)
+	{
+		const bool on = (k < 64)
+			? ((globalLo & (uint64_t{1} << k)) != 0)
+			: ((globalHi & (uint64_t{1} << (k - 64))) != 0);
+		if (on)
+		{
+			globalNotesArr.append(k);
+			globalPcMask |= static_cast<uint16_t>(1u << (k % 12));
+			if (globalLowest < 0) { globalLowest = k; }
+		}
+	}
+	const ChordResult globalChord = detectChord(globalPcMask, globalLowest);
+	res["global_active_notes"] = globalNotesArr;
+	res["global_chord"] = globalChord.name;
+	res["global_chord_root"] = globalChord.root;
+	res["global_chord_quality"] = globalChord.quality;
+	res["tracks"] = tracksArr;
+
+	QJsonArray peaksArr;
+	if (auto* mixer = Engine::mixer())
+	{
+		for (int i = 0; i < mixer->numChannels(); ++i)
+		{
+			const MixerChannel* ch = mixer->mixerChannel(i);
+			QJsonObject po;
+			po["index"] = i;
+			po["name"] = ch->m_name;
+			po["peak_l"] = static_cast<double>(ch->m_peakLeft);
+			po["peak_r"] = static_cast<double>(ch->m_peakRight);
+			po["muted"] = ch->m_muteModel.value();
+			peaksArr.append(po);
+		}
+	}
+	res["mixer_peaks"] = peaksArr;
 	return res;
 }
 

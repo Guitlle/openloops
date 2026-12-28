@@ -2168,6 +2168,10 @@ class Studio:
         """Return currently selected Song Editor clips (empty list in headless mode)."""
         return self.call("get_selection")
 
+    def telemetry(self, *, active_only: bool = False) -> dict:
+        """Read live RT telemetry: musical clock/phase, active MIDI notes & detected chords per track, and mixer channel peaks."""
+        return self.call("get_telemetry", {"active_only": bool(active_only)})
+
     @property
     def loopdeck(self) -> "LoopDeckHandle":
         """Live Phase-Ring Loop Deck controller (Audio & MIDI loops, peelable layers, Retro Commit, Print to Song)."""
