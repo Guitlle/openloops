@@ -23,13 +23,18 @@
 #include <QStackedWidget>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QVBoxLayout>
 #include <QtTest>
 
+#include "AudioEngine.h"
+#include "AudioRecorder.h"
 #include "CommandPalette.h"
 #include "ConfigManager.h"
 #include "Engine.h"
+#include "FlowRibbonPanel.h"
 #include "MainWindow.h"
 #include "Mixer.h"
+#include "MixerPanel.h"
 #include "PluginFactory.h"
 #include "SampleTrack.h"
 #include "SessionTelemetryWidget.h"
@@ -490,6 +495,123 @@ private slots:
 		QCOMPARE(ws.floatingPluginCount(), 0);
 		QVERIFY(!ws.isPluginWidgetOpen(synthA));
 		QVERIFY(!ws.isPluginWidgetOpen(fxB));
+	}
+
+	void testCollapsibleBottomMixerPanelAndMiniStrip()
+	{
+		auto* mixer = Engine::mixer();
+		QVERIFY(mixer != nullptr);
+		while (mixer->numChannels() < 4)
+		{
+			mixer->createChannel();
+		}
+		mixer->mixerChannel(1)->m_name = QStringLiteral("Drums");
+		mixer->mixerChannel(2)->m_name = QStringLiteral("Piano");
+		mixer->mixerChannel(3)->m_name = QStringLiteral("Organ");
+		mixer->mixerChannel(0)->m_peakLeft = 0.65f;
+		mixer->mixerChannel(0)->m_peakRight = 0.58f;
+		mixer->mixerChannel(1)->m_peakLeft = 0.92f;
+		mixer->mixerChannel(1)->m_peakRight = 0.88f;
+		mixer->mixerChannel(2)->m_peakLeft = 1.02f;
+		mixer->mixerChannel(2)->m_peakRight = 0.95f;
+
+		QWidget host;
+		host.resize(960, 480);
+		auto* layout = new QVBoxLayout(&host);
+		layout->setContentsMargins(0, 0, 0, 0);
+		layout->setSpacing(0);
+		layout->addStretch(1);
+
+		auto* flow = new FlowRibbonPanel(&host);
+		auto* panel = new MixerPanel(&host);
+		layout->addWidget(flow);
+		layout->addWidget(panel);
+
+		// Wire Option A auto-switch just like MainWindow
+		QObject::connect(panel, &MixerPanel::expandedChanged, flow, [flow](bool on) {
+			if (on && flow->isExpanded()) { flow->setExpanded(false); }
+		});
+		QObject::connect(flow, &FlowRibbonPanel::expandedChanged, panel, [panel](bool on) {
+			if (on && panel->isExpanded()) { panel->setExpanded(false); }
+		});
+
+		host.show();
+		QCoreApplication::processEvents();
+
+		// Starts collapsed at 32px with visible mini strip
+		QVERIFY(!panel->isExpanded());
+		QCOMPARE(panel->height(), 32);
+		QVERIFY(panel->miniStrip() != nullptr);
+		QVERIFY(panel->miniStrip()->isVisible());
+
+		// Clicking IN chip toggles AudioRecorder input mute
+		auto* rec = Engine::audioEngine() ? Engine::audioEngine()->audioRecorder() : nullptr;
+		if (rec)
+		{
+			const bool beforeInMute = rec->isInputMuted();
+			QTest::mouseClick(panel->miniStrip(), Qt::LeftButton, Qt::NoModifier, QPoint(24, 12));
+			QCoreApplication::processEvents();
+			QCOMPARE(rec->isInputMuted(), !beforeInMute);
+			// Restore
+			QTest::mouseClick(panel->miniStrip(), Qt::LeftButton, Qt::NoModifier, QPoint(24, 12));
+			QCOMPARE(rec->isInputMuted(), beforeInMute);
+		}
+
+		// Clicking Master chip (x ~ 100) toggles Master mute
+		auto* master = mixer->mixerChannel(0);
+		const bool beforeMasterMute = master->m_muteModel.value();
+		QTest::mouseClick(panel->miniStrip(), Qt::LeftButton, Qt::NoModifier, QPoint(95, 12));
+		QCoreApplication::processEvents();
+		QCOMPARE(master->m_muteModel.value(), !beforeMasterMute);
+		QTest::mouseClick(panel->miniStrip(), Qt::LeftButton, Qt::NoModifier, QPoint(95, 12));
+		QCOMPARE(master->m_muteModel.value(), beforeMasterMute);
+
+		// Clicking Channel 1 chip (x ~ 185) toggles Ch 1 mute; Shift+Click toggles Solo
+		auto* ch1 = mixer->mixerChannel(1);
+		const bool beforeCh1Mute = ch1->m_muteModel.value();
+		QTest::mouseClick(panel->miniStrip(), Qt::LeftButton, Qt::NoModifier, QPoint(185, 12));
+		QCoreApplication::processEvents();
+		QCOMPARE(ch1->m_muteModel.value(), !beforeCh1Mute);
+		QTest::mouseClick(panel->miniStrip(), Qt::LeftButton, Qt::NoModifier, QPoint(185, 12));
+		QCOMPARE(ch1->m_muteModel.value(), beforeCh1Mute);
+
+		const bool beforeCh1Solo = ch1->m_soloModel.value();
+		QTest::mouseClick(panel->miniStrip(), Qt::LeftButton, Qt::ShiftModifier, QPoint(185, 12));
+		QCoreApplication::processEvents();
+		QCOMPARE(ch1->m_soloModel.value(), !beforeCh1Solo);
+		QTest::mouseClick(panel->miniStrip(), Qt::LeftButton, Qt::ShiftModifier, QPoint(185, 12));
+		QCOMPARE(ch1->m_soloModel.value(), beforeCh1Solo);
+
+		// Render collapsed mini strip with live peaks cleanly
+		const QPixmap collapsedShot = panel->grab();
+		QVERIFY(!collapsedShot.isNull() && collapsedShot.width() >= 900 && collapsedShot.height() == 32);
+
+		// Expand Mixer -> resize -> mini strip hides while expanded -> Option A auto-switch with FlowRibbonPanel
+		panel->setExpanded(true);
+		QCoreApplication::processEvents();
+		QVERIFY(panel->isExpanded());
+		QVERIFY(!panel->miniStrip()->isVisible());
+		QVERIFY(panel->height() >= 240);
+
+		panel->setExpandedHeight(320);
+		QCOMPARE(panel->expandedHeight(), 320);
+
+		flow->setExpanded(true);
+		QCoreApplication::processEvents();
+		QVERIFY(flow->isExpanded());
+		QVERIFY(!panel->isExpanded());
+		QVERIFY(panel->miniStrip()->isVisible());
+		QCOMPARE(panel->height(), 32);
+
+		panel->setExpanded(true);
+		QCoreApplication::processEvents();
+		QVERIFY(panel->isExpanded());
+		QVERIFY(!panel->miniStrip()->isVisible());
+		QVERIFY(!flow->isExpanded());
+
+		panel->setExpanded(false);
+		flow->setExpanded(false);
+		QVERIFY(panel->miniStrip()->isVisible());
 	}
 };
 

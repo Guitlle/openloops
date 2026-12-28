@@ -62,6 +62,7 @@ public:
 
 signals:
 	void expandedChanged(bool expanded);
+	void pinnedListeningChanged(bool pinned);
 
 private slots:
 	void refreshLiveRibbon();

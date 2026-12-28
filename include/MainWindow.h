@@ -180,6 +180,9 @@ public:
 
 	bool eventFilter(QObject* watched, QEvent* event) override;
 
+	class MixerPanel* mixerPanel() const { return m_mixerPanel; }
+	class FlowRibbonPanel* flowRibbonPanel() const { return m_flowRibbonPanel; }
+
 signals:
 	void detachAllSubWindows(bool detached);
 
@@ -320,6 +323,7 @@ private:
 	QPushButton* m_undoHistoryBtn = nullptr;
 	QMenu* m_undoHistoryMenu = nullptr;
 	QPushButton* m_mixerDrawerBtn = nullptr;
+	class MixerPanel* m_mixerPanel = nullptr;
 	QPushButton* m_flowRibbonBtn = nullptr;
 	class FlowRibbonPanel* m_flowRibbonPanel = nullptr;
 	QPushButton* m_windowOverviewBtn = nullptr;

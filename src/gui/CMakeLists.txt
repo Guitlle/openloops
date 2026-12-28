@@ -68,6 +68,7 @@ SET(LMMS_SRCS
 	gui/widgets/FlowRibbonPanel.cpp
 	gui/widgets/FlowRibbonWidget.cpp
 	gui/widgets/InputMonitorPill.cpp
+	gui/widgets/MixerPanel.cpp
 	gui/widgets/PhaseRingWidget.cpp
 	gui/widgets/PolarLayerGridWidget.cpp
 	gui/editors/Rubberband.cpp

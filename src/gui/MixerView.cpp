@@ -49,6 +49,7 @@
 #include "SendButtonIndicator.h"
 #include "Song.h"
 #include "MixerInputStrip.h"
+#include "MixerPanel.h"
 #include "RoutingMatrixDialog.h"
 #include "SubWindow.h"
 #include "TrackContainer.h" // For TrackContainer::TrackList typedef
@@ -207,11 +208,17 @@ MixerView::MixerView(Mixer* mixer) :
 	// timer for updating faders
 	connect(mainWindow, &MainWindow::periodicUpdate, this, &MixerView::updateFaders);
 
-	// add ourself to workspace
-	mainWindow->addWindowedWidget(this);
-
-	parentWidget()->setAttribute(Qt::WA_DeleteOnClose, false);
-	parentWidget()->move(5, 310);
+	// Attach into the global collapsible bottom MixerPanel (falls back to MDI subwindow if absent)
+	if (auto* panel = mainWindow->mixerPanel())
+	{
+		panel->attachMixerView(this);
+	}
+	else
+	{
+		mainWindow->addWindowedWidget(this);
+		parentWidget()->setAttribute(Qt::WA_DeleteOnClose, false);
+		parentWidget()->move(5, 310);
+	}
 
 	// we want to receive dataChanged-signals in order to update
 	setModel(mixer);

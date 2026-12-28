@@ -56,6 +56,7 @@
 #include "Metronome.h"
 #include "FlowRibbonPanel.h"
 #include "MidiRouter.h"
+#include "MixerPanel.h"
 #include "MixerView.h"
 #include "GuiApplication.h"
 #include "ImportFilter.h"
@@ -225,10 +226,12 @@ MainWindow::MainWindow() :
 	m_toolBarLayout->setSpacing( 0 );
 
 	m_flowRibbonPanel = new FlowRibbonPanel( main_widget );
+	m_mixerPanel = new MixerPanel( main_widget );
 
 	vbox->addWidget( m_toolBar );
 	vbox->addWidget( w, 1 );
 	vbox->addWidget( m_flowRibbonPanel );
+	vbox->addWidget( m_mixerPanel );
 	setCentralWidget( main_widget );
 
 	m_updateTimer.start( 1000 / 60, this );  // 60 fps
@@ -575,6 +578,25 @@ void MainWindow::finalize()
 	auto* mixerF9Shortcut = new QShortcut(QKeySequence(Qt::Key_F9), this);
 	connect(mixerF9Shortcut, &QShortcut::activated, this, &MainWindow::toggleMixerWin);
 
+	if (m_mixerPanel)
+	{
+		connect(m_mixerPanel, &MixerPanel::expandedChanged, this, [this](bool on) {
+			if (m_mixerDrawerBtn)
+			{
+				const QSignalBlocker b(m_mixerDrawerBtn);
+				m_mixerDrawerBtn->setChecked(on);
+			}
+			// Option A: auto-collapse Flow Ribbon when expanding Mixer
+			if (on && m_flowRibbonPanel && m_flowRibbonPanel->isExpanded())
+			{
+				m_flowRibbonPanel->setExpanded(false);
+			}
+		});
+		connect(m_mixerPanel, &MixerPanel::flowToggleRequested, this, [this]() {
+			if (m_flowRibbonPanel) { m_flowRibbonPanel->toggleExpanded(); }
+		});
+	}
+
 	// Global collapsible bottom Audio + MIDI Flow Ribbon pane toggle (F8)
 	m_flowRibbonBtn = new QPushButton(tr("Flow"), m_toolBar);
 	m_flowRibbonBtn->setCheckable(true);
@@ -586,12 +608,29 @@ void MainWindow::finalize()
 	});
 	if (m_flowRibbonPanel)
 	{
-		connect(m_flowRibbonPanel, &FlowRibbonPanel::expandedChanged, this, [this](bool on) {
+		auto syncBottomFlowBtn = [this]() {
+			if (m_mixerPanel && m_flowRibbonPanel)
+			{
+				m_mixerPanel->setFlowRibbonState(
+					m_flowRibbonPanel->isExpanded(),
+					m_flowRibbonPanel->isPinnedListening());
+			}
+		};
+		connect(m_flowRibbonPanel, &FlowRibbonPanel::expandedChanged, this, [this, syncBottomFlowBtn](bool on) {
 			if (m_flowRibbonBtn)
 			{
 				const QSignalBlocker b(m_flowRibbonBtn);
 				m_flowRibbonBtn->setChecked(on);
 			}
+			// Option A: auto-collapse Mixer drawer back to its Mini Meter Strip when expanding Flow Ribbon
+			if (on && m_mixerPanel && m_mixerPanel->isExpanded())
+			{
+				m_mixerPanel->setExpanded(false);
+			}
+			syncBottomFlowBtn();
+		});
+		connect(m_flowRibbonPanel, &FlowRibbonPanel::pinnedListeningChanged, this, [syncBottomFlowBtn](bool) {
+			syncBottomFlowBtn();
 		});
 	}
 	auto* flowF8Shortcut = new QShortcut(QKeySequence(Qt::Key_F8), this);
@@ -619,10 +658,10 @@ void MainWindow::finalize()
 	if (m_dockWorkspace)
 	{
 		connect(m_dockWorkspace, &StudioDockWorkspace::panelVisibilityChanged, this, [this]() {
-			if (m_mixerDrawerBtn && m_dockWorkspace)
+			if (m_mixerDrawerBtn && m_mixerPanel)
 			{
 				const QSignalBlocker blocker(m_mixerDrawerBtn);
-				m_mixerDrawerBtn->setChecked(m_dockWorkspace->isPanelVisible(StudioDockWorkspace::PanelId::Mixer));
+				m_mixerDrawerBtn->setChecked(m_mixerPanel->isExpanded());
 			}
 		});
 		connect(m_dockWorkspace, &StudioDockWorkspace::floatingPluginsChanged, this, [this](int openCount, bool allHidden) {
@@ -1530,11 +1569,21 @@ void MainWindow::toggleAutomationEditorWin()
 
 void MainWindow::toggleMixerWin()
 {
+	if (m_mixerPanel)
+	{
+		m_mixerPanel->toggleExpanded();
+		return;
+	}
 	toggleWindow( getGUI()->mixerView() );
 }
 
 void MainWindow::showMixerWin()
 {
+	if (m_mixerPanel)
+	{
+		m_mixerPanel->setExpanded(true);
+		return;
+	}
 	toggleWindow(getGUI()->mixerView(), true);
 }
 
@@ -2424,6 +2473,10 @@ void MainWindow::applyWorkspaceLayout(WorkspaceLayout layout)
 	if (m_dockedMode && m_dockWorkspace)
 	{
 		m_dockWorkspace->applyPreset(layout);
+		if (m_mixerPanel && !m_mixerPanel->isUndocked())
+		{
+			m_mixerPanel->setExpanded(layout == WorkspaceLayout::Mix);
+		}
 		saveDockedWorkspaceState();
 		return;
 	}
@@ -2452,7 +2505,14 @@ void MainWindow::applyWorkspaceLayout(WorkspaceLayout layout)
 	};
 
 	placeEditor(getGUI()->songEditor(), rects.song);
-	placeEditor(getGUI()->mixerView(), rects.mixer);
+	if (m_mixerPanel && !m_mixerPanel->isUndocked())
+	{
+		m_mixerPanel->setExpanded(layout == WorkspaceLayout::Mix || layout == WorkspaceLayout::Beat);
+	}
+	else
+	{
+		placeEditor(getGUI()->mixerView(), rects.mixer);
+	}
 	placeEditor(getGUI()->pianoRoll(), rects.pianoRoll);
 	placeEditor(getGUI()->patternEditor(), rects.pattern);
 
@@ -2513,9 +2573,10 @@ void MainWindow::applyDockedWorkspaceMode(bool enabled, bool fromStartup)
 		const char* icon;
 	};
 
+	// Note: MixerView is hosted globally in the collapsible bottom MixerPanel (F9)
+	// rather than inside StudioDockWorkspace / MDI.
 	const PanelSpec specs[] = {
 		{StudioDockWorkspace::PanelId::SongEditor, gui->songEditor(), tr("Song Editor"), QStringLiteral("dock_song_editor"), "songeditor"},
-		{StudioDockWorkspace::PanelId::Mixer, gui->mixerView(), tr("Mixer"), QStringLiteral("dock_mixer"), "mixer"},
 		{StudioDockWorkspace::PanelId::PianoRoll, gui->pianoRoll(), tr("Piano Roll"), QStringLiteral("dock_piano_roll"), "piano"},
 		{StudioDockWorkspace::PanelId::PatternEditor, gui->patternEditor(), tr("Pattern Editor"), QStringLiteral("dock_pattern_editor"), "pattern_track"},
 		{StudioDockWorkspace::PanelId::AutomationEditor, gui->automationEditor(), tr("Automation Editor"), QStringLiteral("dock_automation_editor"), "automation"},

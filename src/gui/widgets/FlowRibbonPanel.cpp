@@ -252,6 +252,7 @@ void FlowRibbonPanel::setPinnedListening(bool pinned)
 	}
 	syncCaptureState();
 	updateActionButtons();
+	emit pinnedListeningChanged(m_pinListen);
 }
 
 void FlowRibbonPanel::syncCaptureState()
