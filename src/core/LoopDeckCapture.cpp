@@ -76,24 +76,56 @@ bool LoopDeckEngine::commitRetrospective(uint32_t loopId, double bars)
 		const uint64_t avail = std::min<uint64_t>(w, static_cast<uint64_t>(kRetroMidiCapacity));
 		const uint64_t startIdx = w - avail;
 
-		std::vector<ActiveMidiNote> openNotes;
+		struct RetroOpenNote
+		{
+			int key = 60;
+			int velocity = 100;
+			double startBeat = 0.0;
+			bool sustained = false;
+		};
+		std::vector<RetroOpenNote> openNotes;
 		std::vector<MidiLoopNote> captured;
+		bool sustainDown = false;
 		for (uint64_t i = 0; i < avail; ++i)
 		{
 			RetroMidiEvent ev{};
 			if (!m_retroMidiRing.tryRead(startIdx + i, ev)) { continue; }
-			if (ev.beat < windowStart) { continue; }
 			if (cfg.instrumentTrack && ev.track && ev.track != cfg.instrumentTrack.data()) { continue; }
+			if (ev.isSustain)
+			{
+				if (ev.beat > nowBeat + 0.01) { continue; }
+				sustainDown = ev.isNoteOn;
+				if (!sustainDown && ev.beat >= windowStart)
+				{
+					const double relBeat = std::clamp(ev.beat - windowStart, 0.0, targetBeats);
+					for (auto it = openNotes.begin(); it != openNotes.end();)
+					{
+						if (it->sustained)
+						{
+							MidiLoopNote n;
+							n.key = it->key;
+							n.velocity = it->velocity;
+							n.startBeat = it->startBeat;
+							n.lengthBeats = std::max(0.0625, relBeat - it->startBeat);
+							captured.push_back(n);
+							it = openNotes.erase(it);
+						}
+						else
+						{
+							++it;
+						}
+					}
+				}
+				continue;
+			}
+			if (ev.beat < windowStart) { continue; }
 			const double relBeat = std::clamp(ev.beat - windowStart, 0.0, targetBeats - 1e-4);
 			if (ev.isNoteOn)
 			{
-				openNotes.push_back({ev.key, ev.velocity, relBeat});
-			}
-			else
-			{
-				for (auto it = openNotes.begin(); it != openNotes.end(); ++it)
+				// Close any previously sustained note on the same key before re-striking
+				for (auto it = openNotes.begin(); it != openNotes.end();)
 				{
-					if (it->key == ev.key)
+					if (it->sustained && it->key == ev.key)
 					{
 						MidiLoopNote n;
 						n.key = it->key;
@@ -101,7 +133,35 @@ bool LoopDeckEngine::commitRetrospective(uint32_t loopId, double bars)
 						n.startBeat = it->startBeat;
 						n.lengthBeats = std::max(0.0625, relBeat - it->startBeat);
 						captured.push_back(n);
-						openNotes.erase(it);
+						it = openNotes.erase(it);
+					}
+					else
+					{
+						++it;
+					}
+				}
+				openNotes.push_back({ev.key, ev.velocity, relBeat, false});
+			}
+			else
+			{
+				for (auto it = openNotes.begin(); it != openNotes.end(); ++it)
+				{
+					if (!it->sustained && it->key == ev.key)
+					{
+						if (sustainDown)
+						{
+							it->sustained = true;
+						}
+						else
+						{
+							MidiLoopNote n;
+							n.key = it->key;
+							n.velocity = it->velocity;
+							n.startBeat = it->startBeat;
+							n.lengthBeats = std::max(0.0625, relBeat - it->startBeat);
+							captured.push_back(n);
+							openNotes.erase(it);
+						}
 						break;
 					}
 				}
@@ -255,35 +315,94 @@ bool LoopDeckEngine::commitRetrospectiveWindow(
 		const uint64_t startIdx = w - avail;
 		constexpr double kPickupGraceBeats = 0.125;
 
-		std::vector<ActiveMidiNote> openNotes;
+		struct RetroOpenNote
+		{
+			int key = 60;
+			int velocity = 100;
+			double startBeat = 0.0;
+			bool sustained = false;
+		};
+		std::vector<RetroOpenNote> openNotes;
 		std::vector<MidiLoopNote> captured;
+		bool sustainDown = false;
 		for (uint64_t i = 0; i < avail; ++i)
 		{
 			RetroMidiEvent ev{};
 			if (!m_retroMidiRing.tryRead(startIdx + i, ev)) { continue; }
-			if (ev.beat < windowStartBeat - kPickupGraceBeats || ev.beat > windowEndBeat + 0.01) { continue; }
 			if (cfg.instrumentTrack && ev.track && ev.track != cfg.instrumentTrack.data()) { continue; }
+			if (ev.isSustain)
+			{
+				if (ev.beat > windowEndBeat + 0.01) { continue; }
+				sustainDown = ev.isNoteOn;
+				if (!sustainDown && ev.beat >= windowStartBeat - kPickupGraceBeats)
+				{
+					const double relEnd = std::clamp(ev.beat - windowStartBeat, 0.0, cycleBeats);
+					for (auto it = openNotes.begin(); it != openNotes.end();)
+					{
+						if (it->sustained)
+						{
+							MidiLoopNote n;
+							n.key = it->key;
+							n.velocity = it->velocity;
+							n.startBeat = it->startBeat;
+							n.lengthBeats = std::max(0.0625, relEnd - it->startBeat);
+							captured.push_back(n);
+							it = openNotes.erase(it);
+						}
+						else
+						{
+							++it;
+						}
+					}
+				}
+				continue;
+			}
+			if (ev.beat < windowStartBeat - kPickupGraceBeats || ev.beat > windowEndBeat + 0.01) { continue; }
 
 			if (ev.isNoteOn)
 			{
 				if (ev.beat >= windowEndBeat - 1e-4) { continue; }
 				const double relStart = std::clamp(ev.beat - windowStartBeat, 0.0, cycleBeats - 1e-4);
-				openNotes.push_back({ev.key, ev.velocity, relStart});
+				for (auto it = openNotes.begin(); it != openNotes.end();)
+				{
+					if (it->sustained && it->key == ev.key)
+					{
+						MidiLoopNote n;
+						n.key = it->key;
+						n.velocity = it->velocity;
+						n.startBeat = it->startBeat;
+						n.lengthBeats = std::max(0.0625, relStart - it->startBeat);
+						captured.push_back(n);
+						it = openNotes.erase(it);
+					}
+					else
+					{
+						++it;
+					}
+				}
+				openNotes.push_back({ev.key, ev.velocity, relStart, false});
 			}
 			else
 			{
 				const double relEnd = std::clamp(ev.beat - windowStartBeat, 0.0, cycleBeats);
 				for (auto it = openNotes.begin(); it != openNotes.end(); ++it)
 				{
-					if (it->key == ev.key)
+					if (!it->sustained && it->key == ev.key)
 					{
-						MidiLoopNote n;
-						n.key = it->key;
-						n.velocity = it->velocity;
-						n.startBeat = it->startBeat;
-						n.lengthBeats = std::max(0.0625, relEnd - it->startBeat);
-						captured.push_back(n);
-						openNotes.erase(it);
+						if (sustainDown)
+						{
+							it->sustained = true;
+						}
+						else
+						{
+							MidiLoopNote n;
+							n.key = it->key;
+							n.velocity = it->velocity;
+							n.startBeat = it->startBeat;
+							n.lengthBeats = std::max(0.0625, relEnd - it->startBeat);
+							captured.push_back(n);
+							openNotes.erase(it);
+						}
 						break;
 					}
 				}

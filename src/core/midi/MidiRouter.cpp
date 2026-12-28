@@ -33,6 +33,7 @@
 #include <QJsonObject>
 #include <QMutexLocker>
 #include <QPointer>
+#include <QThread>
 
 #include "AutomatableModel.h"
 #include "ConfigManager.h"
@@ -324,13 +325,14 @@ void MidiRouter::attachClient(MidiClient* client)
 		nullptr,
 		MidiPort::Mode::Input,
 		true);
-	m_clockOutPort = new MidiPort(
+	auto* clockPort = new MidiPort(
 		QStringLiteral("MidiRouterClockOut"),
 		m_client,
 		nullptr,
 		nullptr,
 		MidiPort::Mode::Output,
 		true);
+	m_clockOutPort.store(clockPort, std::memory_order_release);
 	m_client->connectRPChanged(this, SLOT(refreshDevices()));
 	m_client->connectWPChanged(this, SLOT(refreshDevices()));
 	refreshDevices();
@@ -343,13 +345,18 @@ void MidiRouter::detachClient()
 
 	MidiPort* oldPort = m_globalInputPort;
 	m_globalInputPort = nullptr;
-	MidiPort* oldClockPort = m_clockOutPort;
-	m_clockOutPort = nullptr;
+	MidiPort* oldClockPort = m_clockOutPort.exchange(nullptr, std::memory_order_acq_rel);
+	// Wait for any in-flight RT advanceMidiClockRT() call to finish before deleting oldClockPort
+	while (m_clockRtInFlight.load(std::memory_order_acquire) > 0)
+	{
+		QThread::yieldCurrentThread();
+	}
 	m_client = nullptr;
 	delete oldPort;
 	delete oldClockPort;
 	m_clockWasPlaying = false;
 	m_clockPulseAccum = 0.0;
+	m_pickupLastNorm.clear();
 
 	m_activitySeq.store(0, std::memory_order_relaxed);
 	m_activityTimeMs.store(0, std::memory_order_relaxed);
@@ -526,7 +533,7 @@ void MidiRouter::setMidiClockOutPort(const QString& port)
 
 void MidiRouter::syncClockOutPortSubscriptions()
 {
-	MidiPort* clockPort = m_clockOutPort;
+	MidiPort* clockPort = m_clockOutPort.load(std::memory_order_acquire);
 	MidiClient* client = m_client;
 	if (!clockPort || !client || client->isRaw())
 	{
@@ -566,15 +573,30 @@ void MidiRouter::syncClockOutPortSubscriptions()
 
 void MidiRouter::advanceMidiClockRT(f_cnt_t frames, sample_rate_t sampleRate, double bpm, bool isPlaying) noexcept
 {
-	MidiPort* clockPort = m_clockOutPort;
-	if (!clockPort || !m_clockOutEnabled.load(std::memory_order_relaxed))
+	m_clockRtInFlight.fetch_add(1, std::memory_order_acq_rel);
+	MidiPort* clockPort = m_clockOutPort.load(std::memory_order_acquire);
+	if (!clockPort)
 	{
 		m_clockWasPlaying = false;
 		m_clockPulseAccum = 0.0;
+		m_clockRtInFlight.fetch_sub(1, std::memory_order_release);
+		return;
+	}
+
+	if (!m_clockOutEnabled.load(std::memory_order_relaxed))
+	{
+		if (m_clockWasPlaying)
+		{
+			m_clockWasPlaying = false;
+			m_clockPulseAccum = 0.0;
+			clockPort->processOutEvent(MidiEvent(MidiStop, 0, 0, 0), TimePos());
+		}
+		m_clockRtInFlight.fetch_sub(1, std::memory_order_release);
 		return;
 	}
 	if (frames <= 0 || sampleRate <= 0 || bpm <= 0.0)
 	{
+		m_clockRtInFlight.fetch_sub(1, std::memory_order_release);
 		return;
 	}
 
@@ -590,11 +612,13 @@ void MidiRouter::advanceMidiClockRT(f_cnt_t frames, sample_rate_t sampleRate, do
 		m_clockWasPlaying = false;
 		m_clockPulseAccum = 0.0;
 		clockPort->processOutEvent(MidiEvent(MidiStop, 0, 0, 0), TimePos());
+		m_clockRtInFlight.fetch_sub(1, std::memory_order_release);
 		return;
 	}
 
 	if (!isPlaying)
 	{
+		m_clockRtInFlight.fetch_sub(1, std::memory_order_release);
 		return;
 	}
 
@@ -608,6 +632,7 @@ void MidiRouter::advanceMidiClockRT(f_cnt_t frames, sample_rate_t sampleRate, do
 		clockPort->processOutEvent(MidiEvent(MidiSync, 0, 0, 0), TimePos());
 		++emitted;
 	}
+	m_clockRtInFlight.fetch_sub(1, std::memory_order_release);
 }
 
 QVector<MidiInEventRecord> MidiRouter::pollIncomingEvents(
@@ -1537,6 +1562,12 @@ void MidiRouter::handleStandardCcForTrack(InstrumentTrack* target, int cc, int v
 			{
 				const float prevNorm = it.value();
 				crossed = ((prevNorm - curNorm) * (tgtNorm - curNorm) <= 0.0f);
+			}
+			else
+			{
+				connect(m, &QObject::destroyed, this, [this, m]() {
+					m_pickupLastNorm.remove(m);
+				});
 			}
 			m_pickupLastNorm.insert(m, tgtNorm);
 			return closeEnough || crossed;

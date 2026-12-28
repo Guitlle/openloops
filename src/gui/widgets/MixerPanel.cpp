@@ -205,6 +205,25 @@ public:
 		m_timer->start();
 	}
 
+	void showEvent(QShowEvent* e) override
+	{
+		QWidget::showEvent(e);
+		if (m_timer && !m_timer->isActive())
+		{
+			m_timer->start();
+		}
+		pollLevels();
+	}
+
+	void hideEvent(QHideEvent* e) override
+	{
+		if (m_timer && m_timer->isActive())
+		{
+			m_timer->stop();
+		}
+		QWidget::hideEvent(e);
+	}
+
 	void scrollToEnd()
 	{
 		const int maxOff = maxScrollOffset();

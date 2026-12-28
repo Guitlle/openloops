@@ -209,7 +209,8 @@ private:
 
 	MidiClient* m_client = nullptr;
 	MidiPort* m_globalInputPort = nullptr;
-	MidiPort* m_clockOutPort = nullptr;
+	std::atomic<MidiPort*> m_clockOutPort{nullptr};
+	std::atomic<int> m_clockRtInFlight{0};
 
 	mutable QMutex m_routeMutex;
 	InstrumentTrack* m_focusedTrack = nullptr;
