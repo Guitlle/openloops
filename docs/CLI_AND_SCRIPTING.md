@@ -242,7 +242,7 @@ Newline-delimited JSON-RPC 2.0 over a Unix domain stream socket (`AF_UNIX`, `SOC
 ```
 
 ### Supported RPC Methods (`OpenLoopsRpcServer`)
-* **Session, State, Telemetry & Undo:** `ping`, `get_state`, `get_selection`, `get_telemetry`, `list_midi_outputs`, `send_midi_out`, `set_bpm`, `play`, `stop`, `list_plugins`, `get_pdc`, `save_project`, `undo`, `redo`, `undo_history`, `begin_undo_macro`, `end_undo_macro`
+* **Session, State, Telemetry & Undo:** `ping`, `get_state`, `get_selection`, `get_telemetry`, `list_midi_outputs`, `send_midi_out`, `poll_midi_in`, `set_bpm`, `play`, `stop`, `list_plugins`, `get_pdc`, `save_project`, `undo`, `redo`, `undo_history`, `begin_undo_macro`, `end_undo_macro`
 * **Tracks, Clips, Notes, Patterns & Live-Code:** `add_track`, `list_clips`, `get_notes`, `set_pattern`, `set_pattern_code`, `get_pattern_code`, `bake_pattern_code`, `pattern_steps`, `list_patterns`, `ensure_pattern`, `queue_pattern`, `cancel_queued_pattern`, `list_params`, `set_param`, `set_track_mix`, `set_automation`, `list_automation`, `list_groove_styles`, `generate_groove`, `freeze_track`, `unfreeze_track`
 * **Audio / SampleTracks:** `list_sample_tracks`, `add_sample_track`, `add_sample_clip`
 * **Python Trigger Tracks:** `add_script_track`, `list_script_tracks`, `add_script_trigger`, `remove_script_trigger`, `run_script_trigger`

@@ -41,10 +41,12 @@
 #include "Midi.h"
 #include "MidiEvent.h"
 #include "MidiEventProcessor.h"
+#include "rt/RtPrimitives.h"
 
 namespace lmms
 {
 
+class AutomatableModel;
 class InstrumentTrack;
 class MidiClient;
 class MidiPort;
@@ -54,6 +56,25 @@ enum class MidiDeviceTargetMode : int
 	Auto = 0,
 	FollowFocus = 1,
 	DrumRack = 2
+};
+
+enum class MidiVelocityCurve : int
+{
+	Linear = 0,
+	Soft = 1,
+	Hard = 2,
+	Fixed100 = 3
+};
+
+struct LMMS_EXPORT MidiInEventRecord
+{
+	uint64_t sequence = 0;
+	qint64 timestampMs = 0;
+	MidiEventTypes type = MidiNoteOn;
+	int channel = 0; // 0..15
+	int data1 = 0;
+	int data2 = 0;
+	char portName[64]{};
 };
 
 struct LMMS_EXPORT MidiDeviceInfo
@@ -83,6 +104,8 @@ class LMMS_EXPORT MidiRouter : public QObject, public MidiEventProcessor
 {
 	Q_OBJECT
 public:
+	static constexpr size_t kMidiInRingCapacity = 1024;
+
 	static MidiRouter* instance();
 
 	void loadConfig();
@@ -100,6 +123,32 @@ public:
 
 	bool isStandardCcMappingEnabled() const;
 	void setStandardCcMappingEnabled(bool enabled);
+
+	// Soft-takeover (Pickup Mode) for standard CC knobs/faders
+	bool isPickupModeEnabled() const;
+	void setPickupModeEnabled(bool enabled);
+
+	// Input velocity curve (Linear, Soft, Hard, Fixed100)
+	MidiVelocityCurve velocityCurve() const;
+	void setVelocityCurve(MidiVelocityCurve curve);
+	static int applyVelocityCurve(int rawVelocity, MidiVelocityCurve curve) noexcept;
+
+	// 24 PPQN MIDI Clock Output + Start/Stop
+	bool isMidiClockOutEnabled() const;
+	void setMidiClockOutEnabled(bool enabled);
+	QString midiClockOutPort() const;
+	void setMidiClockOutPort(const QString& port);
+	void advanceMidiClockRT(f_cnt_t frames, sample_rate_t sampleRate, double bpm, bool isPlaying) noexcept;
+
+	// Lock-free incoming MIDI event stream for Project Scripts / RPC (poll_midi_in)
+	QVector<MidiInEventRecord> pollIncomingEvents(
+		uint64_t sinceSeq,
+		int maxEvents = 64,
+		uint64_t* outLatestSeq = nullptr) const;
+	uint64_t latestIncomingEventSeq() const noexcept
+	{
+		return m_midiInSeq.load(std::memory_order_acquire);
+	}
 
 	static bool isLikelyPadController(const QString& keyOrPort);
 
@@ -151,6 +200,7 @@ private:
 	~MidiRouter() override;
 
 	void syncGlobalPortSubscriptions();
+	void syncClockOutPortSubscriptions();
 	static RoleConfig defaultRoleForKey(const QString& canonicalKey);
 	RoleConfig roleForKeyLocked(const QString& canonicalKey) const;
 	InstrumentTrack* resolveTargetTrack(const QString& portName, int channel) const;
@@ -159,6 +209,7 @@ private:
 
 	MidiClient* m_client = nullptr;
 	MidiPort* m_globalInputPort = nullptr;
+	MidiPort* m_clockOutPort = nullptr;
 
 	mutable QMutex m_routeMutex;
 	InstrumentTrack* m_focusedTrack = nullptr;
@@ -168,10 +219,17 @@ private:
 	std::array<std::array<bool, MidiMaxKey + 1>, MidiChannelCount> m_activeNotes{};
 	uint16_t m_activeSustainMask = 0;
 
+	// Main-thread pickup latch map (model -> last normalized CC seen)
+	QHash<const AutomatableModel*, float> m_pickupLastNorm;
+
 	mutable QMutex m_devicesMutex;
 	bool m_autoAssignEnabled = true;
 	bool m_smartChannelRoutingEnabled = true;
 	bool m_standardCcMappingEnabled = true;
+	std::atomic<bool> m_pickupModeEnabled{true};
+	std::atomic<int> m_velocityCurve{static_cast<int>(MidiVelocityCurve::Linear)};
+	std::atomic<bool> m_clockOutEnabled{false};
+	QString m_clockOutPortFilter;
 	bool m_rawTrackEnabled = true;
 	bool m_rawRemoteEnabled = true;
 	QHash<QString, RoleConfig> m_deviceRoles;
@@ -179,9 +237,17 @@ private:
 	QSet<QString> m_connectedExternalKeys;
 	bool m_hasBaselineScan = false;
 
+	// RT MIDI Clock generator state (audio thread only)
+	bool m_clockWasPlaying = false;
+	double m_clockPulseAccum = 0.0;
+
 	std::atomic<uint64_t> m_activitySeq{0};
 	std::atomic<qint64> m_activityTimeMs{0};
 	std::atomic<uint64_t> m_activityPacked{0};
+
+	// Lock-free incoming MIDI event stream ring for Project Scripts / RPC
+	std::atomic<uint64_t> m_midiInSeq{0};
+	rt::SeqlockRing<MidiInEventRecord, kMidiInRingCapacity> m_midiInRing;
 };
 
 } // namespace lmms

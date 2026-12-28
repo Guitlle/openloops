@@ -2218,6 +2218,10 @@ class Studio:
         """Convenience helper for lighting a single hardware pad LED via NoteOn velocity/color index."""
         return self.send_midi_out(port=port, type="note_on", channel=channel, note=pad_note, color=color)
 
+    def poll_midi_in(self, since_seq: int = 0, *, max_events: int = 64) -> dict:
+        """Poll recent incoming external MIDI events (NoteOn/Off, CC, PitchBend, ProgramChange) for Project Scripts & controllers."""
+        return self.call("poll_midi_in", {"since_seq": int(since_seq), "max_events": int(max_events)})
+
     @property
     def loopdeck(self) -> "LoopDeckHandle":
         """Live Phase-Ring Loop Deck controller (Audio & MIDI loops, peelable layers, Retro Commit, Print to Song)."""

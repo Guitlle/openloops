@@ -199,6 +199,9 @@ private:
 	QCheckBox * m_midiAutoPlayCheckBox = nullptr;
 	QCheckBox * m_midiSmartRoutingCheckBox = nullptr;
 	QCheckBox * m_midiStandardCcCheckBox = nullptr;
+	QCheckBox * m_midiPickupCheckBox = nullptr;
+	QCheckBox * m_midiClockOutCheckBox = nullptr;
+	QComboBox * m_midiVelocityCurveCombo = nullptr;
 	QTableWidget * m_midiDevicesTable = nullptr;
 	bool m_midiAutoQuantize;
 

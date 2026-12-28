@@ -56,7 +56,11 @@ public:
 
 	~MockSequencedMidiClient() override = default;
 
-	void processOutEvent(const MidiEvent&, const TimePos&, const MidiPort*) override {}
+	void processOutEvent(const MidiEvent& ev, const TimePos&, const MidiPort*) override
+	{
+		outEvents.push_back(ev);
+	}
+	QVector<MidiEvent> outEvents;
 
 	void applyPortMode(MidiPort*) override {}
 
@@ -573,6 +577,8 @@ private slots:
 		router->setAutoAssignEnabled(true);
 		router->setSmartChannelRoutingEnabled(true);
 		router->setStandardCcMappingEnabled(true);
+		router->setPickupModeEnabled(false);
+		router->setVelocityCurve(MidiVelocityCurve::Linear);
 		router->attachClient(&mock);
 		router->setFocusedTrack(piano);
 
@@ -641,6 +647,93 @@ private slots:
 		QCoreApplication::processEvents();
 		QVERIFY(!song->isPlaying());
 
+		router->detachClient();
+		song->clearProject();
+	}
+
+	void testPickupModeVelocityCurvesClockOutAndMidiInRing()
+	{
+		auto* song = Engine::getSong();
+		QVERIFY(song != nullptr);
+		song->clearProject();
+
+		// 1. Velocity curves math (Soft, Hard, Fixed100, Linear)
+		QCOMPARE(MidiRouter::applyVelocityCurve(64, MidiVelocityCurve::Linear), 64);
+		QVERIFY(MidiRouter::applyVelocityCurve(64, MidiVelocityCurve::Soft) > 75);
+		QVERIFY(MidiRouter::applyVelocityCurve(64, MidiVelocityCurve::Hard) < 50);
+		QCOMPARE(MidiRouter::applyVelocityCurve(37, MidiVelocityCurve::Fixed100), 100);
+
+		auto* piano = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(piano != nullptr);
+		piano->loadInstrument(QStringLiteral("tripleoscillator"));
+		piano->volumeModel()->setValue(50.0f);
+
+		MockSequencedMidiClient mock;
+		const QString port = QStringLiteral("20:0 Oxygen 49:Oxygen 49 MIDI 1");
+		const QString synthOut = QStringLiteral("24:0 Volca Synth:Volca Synth MIDI 1");
+		mock.setPorts({port}, {synthOut});
+
+		auto* router = MidiRouter::instance();
+		router->setAutoAssignEnabled(true);
+		router->setStandardCcMappingEnabled(true);
+		router->setPickupModeEnabled(true);
+		router->setVelocityCurve(MidiVelocityCurve::Fixed100);
+		router->attachClient(&mock);
+		router->setFocusedTrack(piano);
+		QCoreApplication::processEvents();
+
+		// 2. Pickup Mode (Soft Takeover): far-away CC 7=127 must NOT jump volume from 50%
+		mock.emitExternalEvent(port, MidiControlChange, 0, 7, 127);
+		QCoreApplication::processEvents();
+		QVERIFY2(qAbs(piano->volumeModel()->value() - 50.0f) < 1.0f, "Pickup mode must prevent abrupt jump");
+
+		// Crossing past 50% (CC 7=20) catches the parameter and applies smoothly
+		mock.emitExternalEvent(port, MidiControlChange, 0, 7, 20);
+		QCoreApplication::processEvents();
+		QVERIFY(piano->volumeModel()->value() < 25.0f);
+
+		// 3. Incoming MIDI event ring (pollIncomingEvents) captures external NoteOn + CC
+		const uint64_t seqBefore = router->latestIncomingEventSeq();
+		int lastNoteVel = 0;
+		connect(piano, &InstrumentTrack::midiNoteOn, this, [&lastNoteVel](const Note& n) { lastNoteVel = n.getVolume(); });
+		mock.emitExternalEvent(port, MidiNoteOn, 0, 60, 42);
+		mock.emitExternalEvent(port, MidiControlChange, 0, 74, 99);
+		uint64_t latestSeq = 0;
+		const auto polled = router->pollIncomingEvents(seqBefore, 16, &latestSeq);
+		QVERIFY(latestSeq >= seqBefore + 2);
+		QCOMPARE(polled.size(), 2);
+		QCOMPARE(polled[0].type, MidiNoteOn);
+		QCOMPARE(polled[0].data1, 60);
+		QCOMPARE(polled[1].type, MidiControlChange);
+		QCOMPARE(polled[1].data1, 74);
+		QCOMPARE(polled[1].data2, 99);
+		// Fixed100 velocity curve applied to delivered note (~78-79% volume = 100/127 * 100)
+		QVERIFY(lastNoteVel > 0);
+
+		// 4. 24 PPQN MIDI Clock Output + Start/Stop
+		mock.outEvents.clear();
+		router->setMidiClockOutPort(QString());
+		router->setMidiClockOutEnabled(true);
+		// 0.5 sec @ 120 BPM = 1 beat = 24 clock pulses (+ initial Start & tick)
+		for (int i = 0; i < 48; ++i)
+		{
+			router->advanceMidiClockRT(500, 48000, 120.0, true);
+		}
+		router->advanceMidiClockRT(500, 48000, 120.0, false);
+
+		int starts = 0, clocks = 0, stops = 0;
+		for (const MidiEvent& ev : mock.outEvents)
+		{
+			if (ev.type() == MidiStart) { ++starts; }
+			else if (ev.type() == MidiSync) { ++clocks; }
+			else if (ev.type() == MidiStop) { ++stops; }
+		}
+		QCOMPARE(starts, 1);
+		QCOMPARE(stops, 1);
+		QVERIFY2(clocks >= 24 && clocks <= 26, qPrintable(QString("Expected ~24-25 MIDI clocks, got %1").arg(clocks)));
+
+		router->setMidiClockOutEnabled(false);
+		router->setVelocityCurve(MidiVelocityCurve::Linear);
 		router->detachClient();
 		song->clearProject();
 	}

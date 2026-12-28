@@ -351,6 +351,11 @@ void AudioEngine::renderStageNoteSetup()
 	{
 		m_loopDeck->processMidiBlockRT(framesPerPeriod(), blockBpm, outputSampleRate());
 	}
+	if (!isExporting)
+	{
+		const bool songPlaying = Engine::getSong() && Engine::getSong()->isPlaying();
+		MidiRouter::instance()->advanceMidiClockRT(framesPerPeriod(), outputSampleRate(), blockBpm, songPlaying);
+	}
 
 	// process RT-safe MIDI FX chains before draining m_newPlayHandles (zero latency)
 	auto processTrackContainerMidiFx = [this](TrackContainer* container) {

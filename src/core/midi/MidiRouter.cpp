@@ -25,6 +25,8 @@
 #include "MidiRouter.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 
 #include <QDateTime>
 #include <QJsonDocument>
@@ -157,6 +159,14 @@ void MidiRouter::loadConfig()
 		QStringLiteral("midi"), QStringLiteral("smartchannelrouting"), QStringLiteral("1")));
 	const bool standardCc = parseBoolConfig(ConfigManager::inst()->value(
 		QStringLiteral("midi"), QStringLiteral("standardccmapping"), QStringLiteral("1")));
+	const bool pickupMode = parseBoolConfig(ConfigManager::inst()->value(
+		QStringLiteral("midi"), QStringLiteral("pickupmode"), QStringLiteral("1")));
+	const int velCurve = std::clamp(ConfigManager::inst()->value(
+		QStringLiteral("midi"), QStringLiteral("velocitycurve"), QStringLiteral("0")).toInt(), 0, 3);
+	const bool clockOutEn = parseBoolConfig(ConfigManager::inst()->value(
+		QStringLiteral("midi"), QStringLiteral("clockoutenabled"), QStringLiteral("0")), false);
+	const QString clockOutPort = ConfigManager::inst()->value(
+		QStringLiteral("midi"), QStringLiteral("clockoutport"), QString());
 
 	QHash<QString, RoleConfig> loadedRoles;
 	bool rawTrack = true;
@@ -203,6 +213,10 @@ void MidiRouter::loadConfig()
 		m_autoAssignEnabled = autoPlay;
 		m_smartChannelRoutingEnabled = smartChannel;
 		m_standardCcMappingEnabled = standardCc;
+		m_pickupModeEnabled.store(pickupMode, std::memory_order_relaxed);
+		m_velocityCurve.store(velCurve, std::memory_order_relaxed);
+		m_clockOutEnabled.store(clockOutEn, std::memory_order_relaxed);
+		m_clockOutPortFilter = clockOutPort;
 		m_rawTrackEnabled = rawTrack;
 		m_rawRemoteEnabled = rawRemote;
 		m_deviceRoles = loadedRoles;
@@ -214,6 +228,10 @@ void MidiRouter::saveConfig() const
 	bool autoPlay = true;
 	bool smartChannel = true;
 	bool standardCc = true;
+	bool pickupMode = true;
+	int velCurve = 0;
+	bool clockOutEn = false;
+	QString clockOutPort;
 	bool rawTrack = true;
 	bool rawRemote = true;
 	QHash<QString, RoleConfig> rolesCopy;
@@ -223,6 +241,10 @@ void MidiRouter::saveConfig() const
 		autoPlay = m_autoAssignEnabled;
 		smartChannel = m_smartChannelRoutingEnabled;
 		standardCc = m_standardCcMappingEnabled;
+		pickupMode = m_pickupModeEnabled.load(std::memory_order_relaxed);
+		velCurve = m_velocityCurve.load(std::memory_order_relaxed);
+		clockOutEn = m_clockOutEnabled.load(std::memory_order_relaxed);
+		clockOutPort = m_clockOutPortFilter;
 		rawTrack = m_rawTrackEnabled;
 		rawRemote = m_rawRemoteEnabled;
 		rolesCopy = m_deviceRoles;
@@ -266,6 +288,22 @@ void MidiRouter::saveConfig() const
 		standardCc ? QStringLiteral("1") : QStringLiteral("0"));
 	ConfigManager::inst()->setValue(
 		QStringLiteral("midi"),
+		QStringLiteral("pickupmode"),
+		pickupMode ? QStringLiteral("1") : QStringLiteral("0"));
+	ConfigManager::inst()->setValue(
+		QStringLiteral("midi"),
+		QStringLiteral("velocitycurve"),
+		QString::number(velCurve));
+	ConfigManager::inst()->setValue(
+		QStringLiteral("midi"),
+		QStringLiteral("clockoutenabled"),
+		clockOutEn ? QStringLiteral("1") : QStringLiteral("0"));
+	ConfigManager::inst()->setValue(
+		QStringLiteral("midi"),
+		QStringLiteral("clockoutport"),
+		clockOutPort);
+	ConfigManager::inst()->setValue(
+		QStringLiteral("midi"),
 		QStringLiteral("deviceroles"),
 		QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
 }
@@ -286,8 +324,17 @@ void MidiRouter::attachClient(MidiClient* client)
 		nullptr,
 		MidiPort::Mode::Input,
 		true);
+	m_clockOutPort = new MidiPort(
+		QStringLiteral("MidiRouterClockOut"),
+		m_client,
+		nullptr,
+		nullptr,
+		MidiPort::Mode::Output,
+		true);
 	m_client->connectRPChanged(this, SLOT(refreshDevices()));
+	m_client->connectWPChanged(this, SLOT(refreshDevices()));
 	refreshDevices();
+	syncClockOutPortSubscriptions();
 }
 
 void MidiRouter::detachClient()
@@ -296,8 +343,13 @@ void MidiRouter::detachClient()
 
 	MidiPort* oldPort = m_globalInputPort;
 	m_globalInputPort = nullptr;
+	MidiPort* oldClockPort = m_clockOutPort;
+	m_clockOutPort = nullptr;
 	m_client = nullptr;
 	delete oldPort;
+	delete oldClockPort;
+	m_clockWasPlaying = false;
+	m_clockPulseAccum = 0.0;
 
 	m_activitySeq.store(0, std::memory_order_relaxed);
 	m_activityTimeMs.store(0, std::memory_order_relaxed);
@@ -376,6 +428,219 @@ void MidiRouter::setStandardCcMappingEnabled(bool enabled)
 	}
 	saveConfig();
 	emit settingsChanged();
+}
+
+bool MidiRouter::isPickupModeEnabled() const
+{
+	return m_pickupModeEnabled.load(std::memory_order_relaxed);
+}
+
+void MidiRouter::setPickupModeEnabled(bool enabled)
+{
+	if (m_pickupModeEnabled.exchange(enabled, std::memory_order_relaxed) == enabled)
+	{
+		return;
+	}
+	QMetaObject::invokeMethod(this, [this]() { m_pickupLastNorm.clear(); }, Qt::QueuedConnection);
+	saveConfig();
+	emit settingsChanged();
+}
+
+MidiVelocityCurve MidiRouter::velocityCurve() const
+{
+	return static_cast<MidiVelocityCurve>(
+		std::clamp(m_velocityCurve.load(std::memory_order_relaxed), 0, 3));
+}
+
+void MidiRouter::setVelocityCurve(MidiVelocityCurve curve)
+{
+	const int val = std::clamp(static_cast<int>(curve), 0, 3);
+	if (m_velocityCurve.exchange(val, std::memory_order_relaxed) == val)
+	{
+		return;
+	}
+	saveConfig();
+	emit settingsChanged();
+}
+
+int MidiRouter::applyVelocityCurve(int rawVelocity, MidiVelocityCurve curve) noexcept
+{
+	if (rawVelocity <= 0) { return 0; }
+	const int v = std::clamp(rawVelocity, 1, 127);
+	switch (curve)
+	{
+	case MidiVelocityCurve::Soft:
+	{
+		const float n = static_cast<float>(v) / 127.0f;
+		return std::clamp(static_cast<int>(std::lround(std::pow(n, 0.65f) * 127.0f)), 1, 127);
+	}
+	case MidiVelocityCurve::Hard:
+	{
+		const float n = static_cast<float>(v) / 127.0f;
+		return std::clamp(static_cast<int>(std::lround(std::pow(n, 1.55f) * 127.0f)), 1, 127);
+	}
+	case MidiVelocityCurve::Fixed100:
+		return 100;
+	case MidiVelocityCurve::Linear:
+	default:
+		return v;
+	}
+}
+
+bool MidiRouter::isMidiClockOutEnabled() const
+{
+	return m_clockOutEnabled.load(std::memory_order_relaxed);
+}
+
+void MidiRouter::setMidiClockOutEnabled(bool enabled)
+{
+	if (m_clockOutEnabled.exchange(enabled, std::memory_order_relaxed) == enabled)
+	{
+		return;
+	}
+	syncClockOutPortSubscriptions();
+	saveConfig();
+	emit settingsChanged();
+}
+
+QString MidiRouter::midiClockOutPort() const
+{
+	QMutexLocker lock(&m_devicesMutex);
+	return m_clockOutPortFilter;
+}
+
+void MidiRouter::setMidiClockOutPort(const QString& port)
+{
+	{
+		QMutexLocker lock(&m_devicesMutex);
+		if (m_clockOutPortFilter == port)
+		{
+			return;
+		}
+		m_clockOutPortFilter = port;
+	}
+	syncClockOutPortSubscriptions();
+	saveConfig();
+	emit settingsChanged();
+}
+
+void MidiRouter::syncClockOutPortSubscriptions()
+{
+	MidiPort* clockPort = m_clockOutPort;
+	MidiClient* client = m_client;
+	if (!clockPort || !client || client->isRaw())
+	{
+		return;
+	}
+
+	const bool enabled = m_clockOutEnabled.load(std::memory_order_relaxed);
+	QString filter;
+	{
+		QMutexLocker lock(&m_devicesMutex);
+		filter = m_clockOutPortFilter.trimmed();
+	}
+
+	const MidiPort::Map currentMap = clockPort->writablePorts();
+	for (auto it = currentMap.cbegin(); it != currentMap.cend(); ++it)
+	{
+		bool want = false;
+		if (enabled)
+		{
+			if (filter.isEmpty())
+			{
+				want = !MidiPort::isInternalOrThroughPort(it.key());
+			}
+			else
+			{
+				want = (it.key() == filter)
+					|| it.key().contains(filter, Qt::CaseInsensitive)
+					|| MidiPort::friendlyDeviceName(it.key()).contains(filter, Qt::CaseInsensitive);
+			}
+		}
+		if (it.value() != want)
+		{
+			clockPort->subscribeWritablePort(it.key(), want);
+		}
+	}
+}
+
+void MidiRouter::advanceMidiClockRT(f_cnt_t frames, sample_rate_t sampleRate, double bpm, bool isPlaying) noexcept
+{
+	MidiPort* clockPort = m_clockOutPort;
+	if (!clockPort || !m_clockOutEnabled.load(std::memory_order_relaxed))
+	{
+		m_clockWasPlaying = false;
+		m_clockPulseAccum = 0.0;
+		return;
+	}
+	if (frames <= 0 || sampleRate <= 0 || bpm <= 0.0)
+	{
+		return;
+	}
+
+	if (isPlaying && !m_clockWasPlaying)
+	{
+		m_clockWasPlaying = true;
+		m_clockPulseAccum = 0.0;
+		clockPort->processOutEvent(MidiEvent(MidiStart, 0, 0, 0), TimePos());
+		clockPort->processOutEvent(MidiEvent(MidiSync, 0, 0, 0), TimePos());
+	}
+	else if (!isPlaying && m_clockWasPlaying)
+	{
+		m_clockWasPlaying = false;
+		m_clockPulseAccum = 0.0;
+		clockPort->processOutEvent(MidiEvent(MidiStop, 0, 0, 0), TimePos());
+		return;
+	}
+
+	if (!isPlaying)
+	{
+		return;
+	}
+
+	// 24 MIDI Clock pulses per quarter note (PPQN)
+	const double sec = static_cast<double>(frames) / static_cast<double>(sampleRate);
+	m_clockPulseAccum += sec * (bpm / 60.0) * 24.0;
+	int emitted = 0;
+	while (m_clockPulseAccum >= 1.0 && emitted < 16)
+	{
+		m_clockPulseAccum -= 1.0;
+		clockPort->processOutEvent(MidiEvent(MidiSync, 0, 0, 0), TimePos());
+		++emitted;
+	}
+}
+
+QVector<MidiInEventRecord> MidiRouter::pollIncomingEvents(
+	uint64_t sinceSeq,
+	int maxEvents,
+	uint64_t* outLatestSeq) const
+{
+	const uint64_t latest = m_midiInSeq.load(std::memory_order_acquire);
+	if (outLatestSeq) { *outLatestSeq = latest; }
+
+	QVector<MidiInEventRecord> out;
+	const uint64_t w = m_midiInRing.writeCount();
+	if (w == 0 || latest <= sinceSeq)
+	{
+		return out;
+	}
+
+	const uint64_t avail = std::min<uint64_t>(w, kMidiInRingCapacity);
+	const uint64_t startIdx = w - avail;
+	const int limit = std::clamp(maxEvents, 1, static_cast<int>(kMidiInRingCapacity));
+	out.reserve(std::min<int>(limit, static_cast<int>(avail)));
+
+	for (uint64_t i = 0; i < avail; ++i)
+	{
+		MidiInEventRecord rec{};
+		if (!m_midiInRing.tryRead(startIdx + i, rec)) { continue; }
+		if (rec.sequence > sinceSeq)
+		{
+			out.push_back(rec);
+			if (out.size() >= limit) { break; }
+		}
+	}
+	return out;
 }
 
 bool MidiRouter::isLikelyPadController(const QString& keyOrPort)
@@ -489,6 +754,7 @@ void MidiRouter::setFocusedTrack(InstrumentTrack* track)
 		}
 	}
 
+	QMetaObject::invokeMethod(this, [this]() { m_pickupLastNorm.clear(); }, Qt::QueuedConnection);
 	emit focusedTrackChanged(track);
 }
 
@@ -1014,6 +1280,7 @@ void MidiRouter::refreshDevices()
 	}
 
 	syncGlobalPortSubscriptions();
+	syncClockOutPortSubscriptions();
 	emit devicesChanged();
 
 	for (const QString& name : newlyConnectedNames)
@@ -1240,17 +1507,46 @@ void MidiRouter::handleStandardCcForTrack(InstrumentTrack* target, int cc, int v
 	}
 
 	const float norm = std::clamp(static_cast<float>(value) / 127.0f, 0.0f, 1.0f);
+	const bool pickup = m_pickupModeEnabled.load(std::memory_order_relaxed);
 	QPointer<InstrumentTrack> safeTrack(target);
 
-	QMetaObject::invokeMethod(target, [safeTrack, cc, value, norm]() {
+	QMetaObject::invokeMethod(target, [this, safeTrack, cc, value, norm, pickup]() {
 		InstrumentTrack* tr = safeTrack.data();
 		if (!tr)
 		{
 			return;
 		}
 
-		auto setIfUnbound = [](AutomatableModel* m, float targetVal) {
+		auto shouldApplyWithPickup = [this, pickup](AutomatableModel* m, float targetVal, float lo, float hi) -> bool {
 			if (!m || m->controllerConnection() != nullptr)
+			{
+				return false;
+			}
+			if (!pickup)
+			{
+				return true;
+			}
+			const float span = std::max(1e-6f, hi - lo);
+			const float curNorm = std::clamp((m->value<float>() - lo) / span, 0.0f, 1.0f);
+			const float tgtNorm = std::clamp((targetVal - lo) / span, 0.0f, 1.0f);
+			constexpr float kCatchTol = 0.045f; // ~5 MIDI steps tolerance
+			const bool closeEnough = std::abs(tgtNorm - curNorm) <= kCatchTol;
+			bool crossed = false;
+			auto it = m_pickupLastNorm.constFind(m);
+			if (it != m_pickupLastNorm.constEnd())
+			{
+				const float prevNorm = it.value();
+				crossed = ((prevNorm - curNorm) * (tgtNorm - curNorm) <= 0.0f);
+			}
+			m_pickupLastNorm.insert(m, tgtNorm);
+			return closeEnough || crossed;
+		};
+
+		auto setIfUnbound = [&shouldApplyWithPickup](AutomatableModel* m, float targetVal) {
+			if (!m) { return; }
+			const float lo = m->minValue<float>();
+			const float hi = m->maxValue<float>();
+			if (!shouldApplyWithPickup(m, targetVal, lo, hi))
 			{
 				return;
 			}
@@ -1270,7 +1566,10 @@ void MidiRouter::handleStandardCcForTrack(InstrumentTrack* target, int cc, int v
 		switch (cc)
 		{
 		case 7: // Channel / Track Volume (map 0..127 -> 0..100% nominal)
-			setIfUnbound(tr->volumeModel(), norm * 100.0f);
+			if (auto* vm = tr->volumeModel(); vm && shouldApplyWithPickup(vm, norm * 100.0f, 0.0f, 100.0f))
+			{
+				vm->setValue(norm * 100.0f);
+			}
 			break;
 		case 10: // Pan (-100..+100 with clean center snap at 64)
 			setIfUnbound(tr->panningModel(), (value == 64) ? 0.0f : (norm * 200.0f - 100.0f));
@@ -1306,7 +1605,7 @@ void MidiRouter::handleStandardCcForTrack(InstrumentTrack* target, int cc, int v
 		case 91: // Reverb Send / Level (Oxygen Knob 3)
 			if (auto* revOn = findChildModelByNames(inst, {"reverbOn", "Reverb"}))
 			{
-				setIfUnbound(revOn, value > 0 ? 1.0f : 0.0f);
+				if (revOn->controllerConnection() == nullptr) { revOn->setValue(value > 0 ? 1.0f : 0.0f); }
 			}
 			if (auto* revLvl = findChildModelByNames(inst, {"reverbLevel", "Reverb level"}))
 			{
@@ -1316,7 +1615,7 @@ void MidiRouter::handleStandardCcForTrack(InstrumentTrack* target, int cc, int v
 		case 93: // Chorus Send / Level (Oxygen Knob 4)
 			if (auto* choOn = findChildModelByNames(inst, {"chorusOn", "Chorus"}))
 			{
-				setIfUnbound(choOn, value > 0 ? 1.0f : 0.0f);
+				if (choOn->controllerConnection() == nullptr) { choOn->setValue(value > 0 ? 1.0f : 0.0f); }
 			}
 			if (auto* choLvl = findChildModelByNames(inst, {"chorusLevel", "Chorus level"}))
 			{
@@ -1390,6 +1689,17 @@ void MidiRouter::processInEvent(const MidiEvent& event, const TimePos& time, f_c
 		}
 	}
 
+	// Apply global input velocity curve (Soft / Linear / Hard / Fixed100) when track doesn't override fixed velocity
+	if (filteredEvent.type() == MidiNoteOn && filteredEvent.velocity() > 0
+		&& (!targetPort || targetPort->m_fixedInputVelocityModel.value() < 0))
+	{
+		const MidiVelocityCurve curve = velocityCurve();
+		if (curve != MidiVelocityCurve::Linear)
+		{
+			filteredEvent.setVelocity(applyVelocityCurve(filteredEvent.velocity(), curve));
+		}
+	}
+
 	// Standard hardware knobs/sliders -> Volume, Pan, Macros 1-4, Reverb, Chorus (respects explicit MIDI Learn)
 	if (filteredEvent.type() == MidiControlChange
 		&& isStandardCcMappingEnabled()
@@ -1444,9 +1754,51 @@ void MidiRouter::recordActivityRT(const MidiEvent& event)
 		return;
 	}
 
+	const qint64 eventNowMs = QDateTime::currentMSecsSinceEpoch();
+	const MidiEventTypes type = event.type();
+
+	// Always push into the lock-free incoming MIDI stream ring (used by poll_midi_in / Project Scripts)
+	if (type == MidiNoteOn || type == MidiNoteOff || type == MidiControlChange
+		|| type == MidiPitchBend || type == MidiProgramChange
+		|| type == MidiChannelPressure || type == MidiKeyPressure)
+	{
+		MidiInEventRecord rec{};
+		rec.sequence = m_midiInSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+		rec.timestampMs = eventNowMs;
+		rec.type = type;
+		rec.channel = std::clamp<int>(event.channel(), 0, MidiChannelCount - 1);
+		if (type == MidiNoteOn || type == MidiNoteOff || type == MidiKeyPressure)
+		{
+			rec.data1 = std::clamp<int>(event.key(), 0, MidiMaxKey);
+			rec.data2 = std::clamp<int>(event.velocity(), 0, MidiMaxVelocity);
+		}
+		else if (type == MidiControlChange)
+		{
+			rec.data1 = std::clamp<int>(event.controllerNumber(), 0, MidiControllerCount - 1);
+			rec.data2 = std::clamp<int>(event.controllerValue(), 0, MidiMaxControllerValue);
+		}
+		else if (type == MidiPitchBend)
+		{
+			rec.data1 = std::clamp<int>(event.pitchBend(), MidiMinPitchBend, MidiMaxPitchBend);
+			rec.data2 = 0;
+		}
+		else
+		{
+			rec.data1 = std::clamp<int>(event.param(0), 0, 127);
+			rec.data2 = std::clamp<int>(event.param(1), 0, 127);
+		}
+		if (m_client)
+		{
+			const QByteArray pUtf8 = m_client->sourcePortName(event).toUtf8();
+			const size_t n = std::min<size_t>(static_cast<size_t>(pUtf8.size()), sizeof(rec.portName) - 1);
+			if (n > 0) { std::memcpy(rec.portName, pUtf8.constData(), n); }
+			rec.portName[n] = '\0';
+		}
+		m_midiInRing.push(rec);
+	}
+
 	int data1 = 0;
 	int data2 = 0;
-	const MidiEventTypes type = event.type();
 
 	switch (type)
 	{

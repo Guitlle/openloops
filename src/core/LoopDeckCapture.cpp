@@ -344,8 +344,10 @@ std::vector<FlowMidiNote> LoopDeckEngine::recentFlowMidiNotes(double windowBeats
 		int velocity = 100;
 		double startBeat = 0.0;
 		InstrumentTrack* track = nullptr;
+		bool sustained = false; // Released by finger while CC 64 pedal is held
 	};
 	std::vector<OpenFlowNote> openNotes;
+	std::unordered_map<InstrumentTrack*, bool> sustainHeldByTrack;
 
 	// Build a set of currently-live InstrumentTrack pointers so we never wrap a deleted raw pointer from the RT ring
 	std::vector<InstrumentTrack*> liveTracks;
@@ -366,32 +368,81 @@ std::vector<FlowMidiNote> LoopDeckEngine::recentFlowMidiNotes(double windowBeats
 		return (std::find(liveTracks.begin(), liveTracks.end(), raw) != liveTracks.end()) ? raw : nullptr;
 	};
 
+	auto finishNote = [&](const OpenFlowNote& n, double endBeat) {
+		FlowMidiNote fn;
+		fn.key = n.key;
+		fn.velocity = n.velocity;
+		fn.startBeat = n.startBeat;
+		fn.endBeat = std::max(n.startBeat + 0.0625, std::min(nowBeat, endBeat));
+		fn.track = resolveLiveTrack(n.track);
+		notes.push_back(fn);
+	};
+
 	for (uint64_t i = 0; i < avail; ++i)
 	{
 		RetroMidiEvent ev{};
 		if (!m_retroMidiRing.tryRead(startIdx + i, ev)) { continue; }
 		if (ev.beat < windowStart - 4.0 || ev.beat > nowBeat + 0.01) { continue; }
+
+		if (ev.isSustain)
+		{
+			const bool down = ev.isNoteOn;
+			sustainHeldByTrack[ev.track] = down;
+			if (!down)
+			{
+				// Pedal released: end all finger-released sustained notes for this track
+				for (auto it = openNotes.begin(); it != openNotes.end();)
+				{
+					if (it->sustained && (!ev.track || !it->track || it->track == ev.track))
+					{
+						finishNote(*it, ev.beat);
+						it = openNotes.erase(it);
+					}
+					else
+					{
+						++it;
+					}
+				}
+			}
+			continue;
+		}
+
 		if (ev.isNoteOn)
 		{
+			// If the same key was already sustained by pedal, close the previous note cleanly before re-striking
+			for (auto it = openNotes.begin(); it != openNotes.end();)
+			{
+				if (it->sustained && it->key == ev.key && (!ev.track || !it->track || it->track == ev.track))
+				{
+					finishNote(*it, ev.beat);
+					it = openNotes.erase(it);
+				}
+				else
+				{
+					++it;
+				}
+			}
 			if (ev.beat >= windowStart - 0.125)
 			{
-				openNotes.push_back({ev.key, ev.velocity, std::max(windowStart, ev.beat), ev.track});
+				openNotes.push_back({ev.key, ev.velocity, std::max(windowStart, ev.beat), ev.track, false});
 			}
 		}
 		else
 		{
+			const bool pedalDown = sustainHeldByTrack[ev.track];
 			for (auto it = openNotes.begin(); it != openNotes.end(); ++it)
 			{
-				if (it->key == ev.key && (!ev.track || !it->track || it->track == ev.track))
+				if (!it->sustained && it->key == ev.key && (!ev.track || !it->track || it->track == ev.track))
 				{
-					FlowMidiNote fn;
-					fn.key = it->key;
-					fn.velocity = it->velocity;
-					fn.startBeat = it->startBeat;
-					fn.endBeat = std::max(it->startBeat + 0.0625, std::min(nowBeat, ev.beat));
-					fn.track = resolveLiveTrack(it->track);
-					notes.push_back(fn);
-					openNotes.erase(it);
+					if (pedalDown)
+					{
+						it->sustained = true;
+					}
+					else
+					{
+						finishNote(*it, ev.beat);
+						openNotes.erase(it);
+					}
 					break;
 				}
 			}
@@ -400,19 +451,33 @@ std::vector<FlowMidiNote> LoopDeckEngine::recentFlowMidiNotes(double windowBeats
 
 	for (const auto& open : openNotes)
 	{
-		FlowMidiNote fn;
-		fn.key = open.key;
-		fn.velocity = open.velocity;
-		fn.startBeat = open.startBeat;
-		fn.endBeat = std::max(open.startBeat + 0.0625, nowBeat);
-		fn.track = resolveLiveTrack(open.track);
-		notes.push_back(fn);
+		finishNote(open, nowBeat);
 	}
 	return notes;
 }
 
 namespace
 {
+// Item 2: When jamming freely with transport stopped, trim leading empty silence (>= 2 beats)
+// so the extracted MIDI phrase starts cleanly near Beat 0 while preserving sub-beat pickup timing.
+void trimStoppedPhraseLeadingSilence(std::vector<MidiLoopNote>& midiSlice, double& selBeats)
+{
+	if (midiSlice.empty()) { return; }
+	if (Song* song = Engine::getSong(); song && song->isPlaying()) { return; }
+	double minStart = midiSlice.front().startBeat;
+	for (const auto& n : midiSlice)
+	{
+		minStart = std::min(minStart, n.startBeat);
+	}
+	if (minStart < 2.0) { return; }
+	const double shiftBeats = std::floor(minStart);
+	if (shiftBeats <= 0.0 || shiftBeats >= selBeats - 0.25) { return; }
+	for (auto& n : midiSlice)
+	{
+		n.startBeat = std::max(0.0, n.startBeat - shiftBeats);
+	}
+	selBeats = std::max(0.25, selBeats - shiftBeats);
+}
 bool sliceFlowSnapshotAudio(
 	const FlowSnapshot& snap,
 	double s0,
@@ -1030,6 +1095,8 @@ LoopExportResult LoopDeckEngine::extractFlowToSongTrack(
 			emit statusMessage(res.message);
 			return res;
 		}
+		double trimmedBeats = selBeats;
+		trimStoppedPhraseLeadingSilence(midiSlice, trimmedBeats);
 		auto* it = dynamic_cast<InstrumentTrack*>(targetTrack);
 		if (!it) { it = votedInst; }
 		if (!it)
@@ -1166,6 +1233,8 @@ LoopExportResult LoopDeckEngine::extractFlowToPattern(
 		emit statusMessage(res.message);
 		return res;
 	}
+	double trimmedBeats = selBeats;
+	trimStoppedPhraseLeadingSilence(midiSlice, trimmedBeats);
 
 	// Pick target InstrumentTrack inside PatternStore (prefer voted track if in PatternStore, else first PatternStore track)
 	InstrumentTrack* dstTrack = targetTrack;

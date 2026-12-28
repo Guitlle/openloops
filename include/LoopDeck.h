@@ -655,6 +655,7 @@ private:
 		int key = 60;
 		int velocity = 100;
 		bool isNoteOn = true;
+		bool isSustain = false; // true when event is CC 64 (isNoteOn = pedal down >= 64)
 	};
 
 	struct LoopSlot

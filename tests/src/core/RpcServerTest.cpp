@@ -34,6 +34,7 @@
 #include "InstrumentTrack.h"
 #include "MidiClip.h"
 #include "MidiFx.h"
+#include "MidiRouter.h"
 #include "Mixer.h"
 #include "OpenLoopsRpcServer.h"
 #include "PatternStore.h"
@@ -712,6 +713,25 @@ print("READ_CAPABILITIES_OK")
 			QVERIFY2(!batchResp.contains("error"), qPrintable(QJsonDocument(batchResp).toJson()));
 			QCOMPARE(batchResp["result"].toObject()["sent"].toInt(), 3);
 		}
+
+		// Verify poll_midi_in RPC reads external MIDI events pushed to MidiRouter
+		const uint64_t beforeSeq = MidiRouter::instance()->latestIncomingEventSeq();
+		MidiEvent extNote(MidiNoteOn, 0, 64, 112);
+		extNote.setSource(MidiEvent::Source::External);
+		MidiRouter::instance()->recordActivityRT(extNote);
+
+		const QJsonObject pollResp = callRpc("poll_midi_in", {
+			{"since_seq", static_cast<qint64>(beforeSeq)},
+			{"max_events", 16}
+		});
+		QVERIFY2(!pollResp.contains("error"), qPrintable(QJsonDocument(pollResp).toJson()));
+		const QJsonObject pollRes = pollResp["result"].toObject();
+		QVERIFY(pollRes["latest_seq"].toInteger() > static_cast<qint64>(beforeSeq));
+		const QJsonArray polledEvents = pollRes["events"].toArray();
+		QCOMPARE(polledEvents.size(), 1);
+		QCOMPARE(polledEvents[0].toObject()["type"].toString(), QStringLiteral("note_on"));
+		QCOMPARE(polledEvents[0].toObject()["note"].toInt(), 64);
+		QCOMPARE(polledEvents[0].toObject()["velocity"].toInt(), 112);
 	}
 };
 

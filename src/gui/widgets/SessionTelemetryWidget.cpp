@@ -501,6 +501,38 @@ void SessionTelemetryWidget::openMidiQuickMenu()
 		router->setStandardCcMappingEnabled(on);
 	});
 
+	QAction* pickupAct = menu.addAction(tr("Knob Pickup Mode (Soft Takeover)"));
+	pickupAct->setCheckable(true);
+	pickupAct->setChecked(router->isPickupModeEnabled());
+	connect(pickupAct, &QAction::toggled, this, [router](bool on) {
+		router->setPickupModeEnabled(on);
+	});
+
+	QMenu* velMenu = menu.addMenu(tr("Velocity Curve"));
+	const MidiVelocityCurve curCurve = router->velocityCurve();
+	const std::pair<const char*, MidiVelocityCurve> curves[] = {
+		{"Linear (Default)", MidiVelocityCurve::Linear},
+		{"Soft (Light Touch)", MidiVelocityCurve::Soft},
+		{"Hard (Wide Dynamic)", MidiVelocityCurve::Hard},
+		{"Fixed 100 (Full Level Pads)", MidiVelocityCurve::Fixed100},
+	};
+	for (const auto& [label, mode] : curves)
+	{
+		QAction* a = velMenu->addAction(tr(label));
+		a->setCheckable(true);
+		a->setChecked(curCurve == mode);
+		connect(a, &QAction::triggered, this, [router, mode]() {
+			router->setVelocityCurve(mode);
+		});
+	}
+
+	QAction* clockAct = menu.addAction(tr("MIDI Clock Out (24 PPQN + Start/Stop)"));
+	clockAct->setCheckable(true);
+	clockAct->setChecked(router->isMidiClockOutEnabled());
+	connect(clockAct, &QAction::toggled, this, [router](bool on) {
+		router->setMidiClockOutEnabled(on);
+	});
+
 	menu.addSeparator();
 
 	const QVector<MidiDeviceInfo> devs = router->devices();

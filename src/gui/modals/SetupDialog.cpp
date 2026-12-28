@@ -790,6 +790,30 @@ SetupDialog::SetupDialog(ConfigTab tab_to_open) :
 		tr("Maps standard hardware CCs (Volume, Pan, WaveForge Macros 1-4 / SF2 Cutoff-Release, Reverb, Chorus) and Oxygen/standard Transport buttons (CC 113-118, MIDI Start/Stop) automatically unless overridden by MIDI Learn."));
 	midiDevicesLayout->addWidget(m_midiStandardCcCheckBox);
 
+	m_midiPickupCheckBox = new QCheckBox(
+		tr("Knob/fader Pickup Mode (Soft Takeover — prevent jumps on track switch)"),
+		midiDevicesBox);
+	m_midiPickupCheckBox->setChecked(MidiRouter::instance()->isPickupModeEnabled());
+	midiDevicesLayout->addWidget(m_midiPickupCheckBox);
+
+	m_midiClockOutCheckBox = new QCheckBox(
+		tr("Send MIDI Clock Out (24 PPQN + Start/Stop) to external hardware"),
+		midiDevicesBox);
+	m_midiClockOutCheckBox->setChecked(MidiRouter::instance()->isMidiClockOutEnabled());
+	midiDevicesLayout->addWidget(m_midiClockOutCheckBox);
+
+	auto* velRow = new QHBoxLayout();
+	velRow->addWidget(new QLabel(tr("Input Velocity Curve:"), midiDevicesBox));
+	m_midiVelocityCurveCombo = new QComboBox(midiDevicesBox);
+	m_midiVelocityCurveCombo->addItem(tr("Linear (Default)"), static_cast<int>(MidiVelocityCurve::Linear));
+	m_midiVelocityCurveCombo->addItem(tr("Soft (Light Touch)"), static_cast<int>(MidiVelocityCurve::Soft));
+	m_midiVelocityCurveCombo->addItem(tr("Hard (Wide Dynamic)"), static_cast<int>(MidiVelocityCurve::Hard));
+	m_midiVelocityCurveCombo->addItem(tr("Fixed 100 (Full Level Pads)"), static_cast<int>(MidiVelocityCurve::Fixed100));
+	m_midiVelocityCurveCombo->setCurrentIndex(static_cast<int>(MidiRouter::instance()->velocityCurve()));
+	velRow->addWidget(m_midiVelocityCurveCombo);
+	velRow->addStretch(1);
+	midiDevicesLayout->addLayout(velRow);
+
 	m_midiDevicesTable = new QTableWidget(0, 3, midiDevicesBox);
 	m_midiDevicesTable->setHorizontalHeaderLabels({tr("Device"), tr("Track"), tr("Remote")});
 	m_midiDevicesTable->verticalHeader()->setVisible(false);
@@ -1081,6 +1105,19 @@ void SetupDialog::accept()
 	if (m_midiStandardCcCheckBox)
 	{
 		MidiRouter::instance()->setStandardCcMappingEnabled(m_midiStandardCcCheckBox->isChecked());
+	}
+	if (m_midiPickupCheckBox)
+	{
+		MidiRouter::instance()->setPickupModeEnabled(m_midiPickupCheckBox->isChecked());
+	}
+	if (m_midiClockOutCheckBox)
+	{
+		MidiRouter::instance()->setMidiClockOutEnabled(m_midiClockOutCheckBox->isChecked());
+	}
+	if (m_midiVelocityCurveCombo)
+	{
+		MidiRouter::instance()->setVelocityCurve(
+			static_cast<MidiVelocityCurve>(m_midiVelocityCurveCombo->currentData().toInt()));
 	}
 	if (m_midiDevicesTable)
 	{

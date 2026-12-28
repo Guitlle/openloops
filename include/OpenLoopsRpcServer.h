@@ -158,6 +158,7 @@ private:
 	QJsonObject handleGetTelemetry(const QJsonObject& params);
 	QJsonObject handleListMidiOutputs(const QJsonObject& params);
 	QJsonObject handleSendMidiOut(const QJsonObject& params);
+	QJsonObject handlePollMidiIn(const QJsonObject& params);
 
 	InstrumentTrack* findInstrumentTrack(const QJsonValue& trackRef,
 		bool preferPatternStore = false,

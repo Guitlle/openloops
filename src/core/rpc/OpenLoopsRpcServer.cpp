@@ -480,6 +480,7 @@ QJsonObject OpenLoopsRpcServer::dispatchRequest(const QJsonObject& request)
 	if (method == "get_telemetry") { return dispatchMod(&OpenLoopsRpcServer::handleGetTelemetry); }
 	if (method == "list_midi_outputs") { return dispatchMod(&OpenLoopsRpcServer::handleListMidiOutputs); }
 	if (method == "send_midi_out") { return dispatchMod(&OpenLoopsRpcServer::handleSendMidiOut); }
+	if (method == "poll_midi_in") { return dispatchMod(&OpenLoopsRpcServer::handlePollMidiIn); }
 
 	return makeError(id, -32601, QStringLiteral("Unknown method: %1").arg(method));
 }
@@ -1058,6 +1059,72 @@ QJsonObject OpenLoopsRpcServer::handleSendMidiOut(const QJsonObject& params)
 	QJsonObject res;
 	res["port"] = client->isRaw() ? QStringLiteral("(raw)") : targetPort;
 	res["sent"] = sent;
+	return res;
+}
+
+QJsonObject OpenLoopsRpcServer::handlePollMidiIn(const QJsonObject& params)
+{
+	const uint64_t sinceSeq = static_cast<uint64_t>(std::max<qint64>(0, params["since_seq"].toInteger(0)));
+	const int maxEvents = std::clamp(params["max_events"].toInt(64), 1, static_cast<int>(MidiRouter::kMidiInRingCapacity));
+
+	uint64_t latestSeq = 0;
+	const QVector<MidiInEventRecord> recs = MidiRouter::instance()->pollIncomingEvents(sinceSeq, maxEvents, &latestSeq);
+
+	QJsonArray eventsArr;
+	for (const MidiInEventRecord& r : recs)
+	{
+		QJsonObject eo;
+		eo["seq"] = static_cast<qint64>(r.sequence);
+		eo["timestamp_ms"] = r.timestampMs;
+		eo["channel"] = r.channel + 1; // 1..16
+		eo["port"] = QString::fromUtf8(r.portName);
+
+		switch (r.type)
+		{
+		case MidiNoteOn:
+			eo["type"] = (r.data2 > 0) ? QStringLiteral("note_on") : QStringLiteral("note_off");
+			eo["note"] = r.data1;
+			eo["velocity"] = r.data2;
+			break;
+		case MidiNoteOff:
+			eo["type"] = QStringLiteral("note_off");
+			eo["note"] = r.data1;
+			eo["velocity"] = r.data2;
+			break;
+		case MidiControlChange:
+			eo["type"] = QStringLiteral("cc");
+			eo["cc"] = r.data1;
+			eo["value"] = r.data2;
+			break;
+		case MidiPitchBend:
+			eo["type"] = QStringLiteral("pitch_bend");
+			eo["value"] = r.data1;
+			break;
+		case MidiProgramChange:
+			eo["type"] = QStringLiteral("program_change");
+			eo["program"] = r.data1;
+			break;
+		case MidiChannelPressure:
+			eo["type"] = QStringLiteral("channel_pressure");
+			eo["value"] = r.data1;
+			break;
+		case MidiKeyPressure:
+			eo["type"] = QStringLiteral("key_pressure");
+			eo["note"] = r.data1;
+			eo["value"] = r.data2;
+			break;
+		default:
+			eo["type"] = QStringLiteral("other");
+			eo["data1"] = r.data1;
+			eo["data2"] = r.data2;
+			break;
+		}
+		eventsArr.append(eo);
+	}
+
+	QJsonObject res;
+	res["latest_seq"] = static_cast<qint64>(latestSeq);
+	res["events"] = eventsArr;
 	return res;
 }
 

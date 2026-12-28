@@ -39,6 +39,7 @@
 #include "MidiClip.h"
 #include "MidiFx.h"
 #include "MidiPort.h"
+#include "MidiRouter.h"
 #include "Mixer.h"
 #include "Note.h"
 #include "ParamPath.h"

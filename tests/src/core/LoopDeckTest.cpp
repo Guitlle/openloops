@@ -2941,6 +2941,79 @@ private slots:
 		ps->removeTrack(patInst);
 		delete patInst;
 	}
+
+	void testSustainPedalAndStoppedPhraseAutoTrim()
+	{
+		AudioEngine* ae = Engine::audioEngine();
+		Song* song = Engine::getSong();
+		PatternStore* ps = Engine::patternStore();
+		LoopDeckEngine* deck = ae ? ae->loopDeck() : nullptr;
+		QVERIFY(ae && song && ps && deck);
+
+		auto* dev = ae->audioDev();
+		if (dev) { dev->stopProcessing(); }
+		song->stop();
+		deck->clearAll();
+		deck->setFlowCaptureActive(true);
+
+		auto* inst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(inst != nullptr);
+		inst->loadInstrument(QStringLiteral("tripleoscillator"));
+
+		// Item 1: Sustain Pedal (CC 64) extends finger-released notes until pedal release
+		// Advance master beat manually via processMidiBlockRT at 120 BPM (24000 frames = 1 beat @ 48 kHz)
+		deck->captureLiveMidiRT(inst, MidiEvent(MidiControlChange, 0, MidiControllerSustain, 127));
+		deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOn, 0, 60, 100));
+		deck->processMidiBlockRT(12000, 120.0, 48000); // +0.5 beat
+		deck->captureLiveMidiRT(inst, MidiEvent(MidiNoteOff, 0, 60, 0)); // finger lifts at 0.5b while pedal held!
+		deck->processMidiBlockRT(24000, 120.0, 48000); // +1.0 beat (total 1.5b)
+		deck->processMidiBlockRT(24000, 120.0, 48000); // +1.0 beat (total 2.5b)
+		deck->captureLiveMidiRT(inst, MidiEvent(MidiControlChange, 0, MidiControllerSustain, 0)); // pedal up at 2.5b!
+		deck->processMidiBlockRT(12000, 120.0, 48000); // +0.5 beat (total 3.0b)
+
+		const auto notes = deck->recentFlowMidiNotes(8.0);
+		QVERIFY(!notes.empty());
+		bool foundSustainedC4 = false;
+		for (const auto& n : notes)
+		{
+			if (n.key == 60 && (n.endBeat - n.startBeat) >= 2.2)
+			{
+				foundSustainedC4 = true;
+			}
+		}
+		QVERIFY2(foundSustainedC4, "CC 64 sustain pedal must extend captured note duration until pedal release");
+
+		// Item 2: Stopped-Transport Phrase Auto-Trim removes empty leading bars (>= 2 beats)
+		auto* patInst = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		QVERIFY(patInst != nullptr);
+		FlowSnapshot stoppedSnap;
+		stoppedSnap.windowStartBeat = 0.0;
+		stoppedSnap.windowEndBeat = 16.0;
+		stoppedSnap.bpm = 120.0;
+		stoppedSnap.beatsPerBar = 4;
+		FlowMidiNote lateNote;
+		lateNote.startBeat = 4.25; // 4.25 beats of leading silence!
+		lateNote.endBeat = 5.25;
+		lateNote.key = 64;
+		lateNote.velocity = 100;
+		lateNote.track = patInst;
+		stoppedSnap.midiNotes = {lateNote};
+
+		const LoopExportResult trimRes = deck->extractFlowToPattern(stoppedSnap, 0.0, 8.0, patInst);
+		QVERIFY2(trimRes.ok, qPrintable(trimRes.message));
+		auto* patClip = dynamic_cast<MidiClip*>(patInst->getClip(std::max(0, ps->currentPattern())));
+		QVERIFY(patClip != nullptr);
+		QCOMPARE(patClip->notes().size(), size_t{1});
+		// 4 whole beats trimmed -> note sits at 0.25 beat = 12 ticks (preserving sub-beat pickup!)
+		QCOMPARE(patClip->notes()[0]->pos().getTicks(), tick_t{12});
+
+		deck->setFlowCaptureActive(false);
+		if (dev) { dev->startProcessing(); }
+		ps->removeTrack(patInst);
+		delete patInst;
+		song->removeTrack(inst);
+		delete inst;
+	}
 };
 
 QTEST_MAIN(LoopDeckTest)

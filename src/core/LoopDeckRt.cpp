@@ -980,17 +980,30 @@ float LoopDeckEngine::synthesizeMetronomeBlock(
 void LoopDeckEngine::captureLiveMidiRT(InstrumentTrack* track, const MidiEvent& ev) noexcept
 {
 	if (!m_active.load(std::memory_order_relaxed)) { return; }
-	if (ev.type() != MidiNoteOn && ev.type() != MidiNoteOff) { return; }
 	if (ev.source() == MidiEvent::Source::Internal) { return; } // Avoid feedback loop from our own playback!
 
-	const bool isNoteOn = (ev.type() == MidiNoteOn && ev.velocity() > 0);
+	const bool isSustainCc = (ev.type() == MidiControlChange && ev.controllerNumber() == MidiControllerSustain);
+	if (!isSustainCc && ev.type() != MidiNoteOn && ev.type() != MidiNoteOff) { return; }
+
 	const double nowBeat = m_masterBeat.load(std::memory_order_relaxed);
+	if (isSustainCc)
+	{
+		if (m_flowCaptureActive.load(std::memory_order_relaxed) || m_deckOpen.load(std::memory_order_relaxed))
+		{
+			m_retroMidiRing.push(RetroMidiEvent{
+				nowBeat, track, MidiControllerSustain, ev.controllerValue(), ev.controllerValue() >= 64, true
+			});
+		}
+		return;
+	}
+
+	const bool isNoteOn = (ev.type() == MidiNoteOn && ev.velocity() > 0);
 
 	// 1. Push into lock-free MIDI retrospective ring only when Flow capture or Loop Deck is active
 	if (m_flowCaptureActive.load(std::memory_order_relaxed) || m_deckOpen.load(std::memory_order_relaxed))
 	{
 		m_retroMidiRing.push(RetroMidiEvent{
-			nowBeat, track, ev.key(), ev.velocity(), isNoteOn
+			nowBeat, track, ev.key(), ev.velocity(), isNoteOn, false
 		});
 	}
 

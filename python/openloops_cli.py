@@ -661,6 +661,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_mos.add_argument("--cc", type=int, default=None, help="MIDI CC number 0..127")
     p_mos.add_argument("--value", type=int, default=None, help="CC/velocity/program/pitch-bend value")
 
+    # midi-in (poll recent incoming external MIDI events for scripts)
+    p_mi = sub.add_parser("midi-in", help="Poll recent incoming external MIDI events (Notes, CCs, Program Change)")
+    p_mi.add_argument("--since", type=int, default=0, help="Only return events with sequence > since (default: 0)")
+    p_mi.add_argument("--max", type=int, default=64, help="Maximum number of events to return (default: 64)")
+
     # vj (bundled Three.js Auto-VJ & Live-Coding Toy)
     p_vj = sub.add_parser("vj", help="Launch the bundled Three.js Auto-VJ & Live-Coding web toy")
     p_vj.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
@@ -1621,6 +1626,15 @@ def main(argv: list[str] | None = None) -> int:
                     _emit(res, as_json=as_json, human_fn=lambda d: print(
                         f"Sent {d['sent']} MIDI event(s) -> {d['port']}"
                     ))
+
+            elif args.cmd == "midi-in":
+                res = studio.poll_midi_in(since_seq=args.since, max_events=args.max)
+                def _show_mi(d: dict) -> None:
+                    evs = d.get("events", [])
+                    print(f"MIDI In (latest_seq={d.get('latest_seq', 0)}, {len(evs)} event(s)):")
+                    for e in evs:
+                        print(f"  #{e['seq']} ch={e['channel']} {e['type']} { {k: v for k, v in e.items() if k not in ('seq', 'timestamp_ms', 'channel', 'type')} }")
+                _emit(res, as_json=as_json, human_fn=_show_mi)
 
             elif args.cmd == "rpc":
                 payload = json.loads(args.params_json)
