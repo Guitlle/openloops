@@ -55,6 +55,7 @@
 #include "FileDialog.h"
 #include "Metronome.h"
 #include "FlowRibbonPanel.h"
+#include "MidiControllerHud.h"
 #include "MidiRouter.h"
 #include "MixerPanel.h"
 #include "MixerView.h"
@@ -213,6 +214,8 @@ MainWindow::MainWindow() :
 		splitter->insertWidget(0, m_workspaceStack);
 		hbox->insertWidget(0, splitter);
 	}
+	m_midiHudPanel = new MidiControllerHud(w);
+	hbox->addWidget(m_midiHudPanel);
 
 	// create global-toolbar at the top of our window
 	m_toolBar = new QWidget( main_widget );
@@ -595,7 +598,24 @@ void MainWindow::finalize()
 		connect(m_mixerPanel, &MixerPanel::flowToggleRequested, this, [this]() {
 			if (m_flowRibbonPanel) { m_flowRibbonPanel->toggleExpanded(); }
 		});
+		connect(m_mixerPanel, &MixerPanel::midiHudToggleRequested, this, [this]() {
+			if (m_midiHudPanel) { m_midiHudPanel->toggleExpanded(); }
+		});
 	}
+	if (m_midiHudPanel)
+	{
+		connect(m_midiHudPanel, &MidiControllerHud::expandedChanged, this, [this](bool on) {
+			if (m_mixerPanel) { m_mixerPanel->setMidiHudState(on); }
+		});
+		connect(m_midiHudPanel, &MidiControllerHud::midiSettingsRequested, this, [this]() {
+			SetupDialog sd(SetupDialog::ConfigTab::MidiSettings);
+			sd.exec();
+		});
+	}
+	auto* midiHudShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+M")), this);
+	connect(midiHudShortcut, &QShortcut::activated, this, [this]() {
+		if (m_midiHudPanel) { m_midiHudPanel->toggleExpanded(); }
+	});
 
 	// Global collapsible bottom Audio + MIDI Flow Ribbon pane toggle (F8)
 	m_flowRibbonBtn = new QPushButton(tr("Flow"), m_toolBar);
@@ -760,6 +780,9 @@ void MainWindow::finalize()
 	connect(m_telemetryWidget, &SessionTelemetryWidget::midiSettingsClicked, this, [this]() {
 		SetupDialog sd(SetupDialog::ConfigTab::MidiSettings);
 		sd.exec();
+	});
+	connect(m_telemetryWidget, &SessionTelemetryWidget::midiHudToggleRequested, this, [this]() {
+		if (m_midiHudPanel) { m_midiHudPanel->toggleExpanded(); }
 	});
 	connect(MidiRouter::instance(), &MidiRouter::deviceHotPlugged, this,
 		[this](const QString& displayName, bool connected) {
@@ -1679,6 +1702,12 @@ void MainWindow::updateViewMenu()
 	m_viewMenu->addAction(embed::getIconPixmap("loop_points"),
 			      tr("Loop Deck") + "\tCtrl+9",
 			      this, SLOT(toggleLoopDeckWin())
+		);
+	m_viewMenu->addAction(embed::getIconPixmap("piano"),
+			      tr("MIDI Side HUD") + "\tCtrl+Shift+M",
+			      this, [this]() {
+				      if (m_midiHudPanel) { m_midiHudPanel->toggleExpanded(); }
+			      }
 		);
 	m_viewMenu->addAction(embed::getIconPixmap("help"),
 			      tr("Documentation") + "\tF1",

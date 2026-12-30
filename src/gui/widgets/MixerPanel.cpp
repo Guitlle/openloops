@@ -834,6 +834,11 @@ MixerPanel::MixerPanel(QWidget* parent)
 	m_undockBtn->setFixedWidth(26);
 	connect(m_undockBtn, &QPushButton::toggled, this, &MixerPanel::setUndocked);
 
+	m_midiHudBtn = makeBarBtn(tr("◀ MIDI"), tr("Toggle docked right-side MIDI Controller HUD (Ctrl+Shift+M)"), true);
+	connect(m_midiHudBtn, &QPushButton::clicked, this, [this]() {
+		emit midiHudToggleRequested();
+	});
+
 	m_flowBtn = makeBarBtn(tr("▲ Flow"), tr("Toggle global bottom Audio + MIDI Flow Ribbon (23-min retro capture, F8)"), true);
 	connect(m_flowBtn, &QPushButton::clicked, this, [this]() {
 		emit flowToggleRequested();
@@ -845,6 +850,7 @@ MixerPanel::MixerPanel(QWidget* parent)
 	bar->addWidget(m_addChannelBtn);
 	bar->addWidget(m_routingBtn);
 	bar->addWidget(m_undockBtn);
+	bar->addWidget(m_midiHudBtn);
 	bar->addWidget(m_flowBtn);
 	bar->addWidget(m_toggleBtn);
 	root->addWidget(m_barWrap);
@@ -1045,6 +1051,13 @@ void MixerPanel::setFlowRibbonState(bool expanded, bool pinned)
 	syncHeaderUi();
 }
 
+void MixerPanel::setMidiHudState(bool expanded)
+{
+	if (m_midiHudExpanded == expanded) { return; }
+	m_midiHudExpanded = expanded;
+	syncHeaderUi();
+}
+
 void MixerPanel::syncHeaderUi()
 {
 	// Hide the compact mini strip & duplicate '+'/'I/O' buttons while full MixerView is expanded
@@ -1053,6 +1066,13 @@ void MixerPanel::syncHeaderUi()
 	if (m_addChannelBtn) { m_addChannelBtn->setVisible(showMini); }
 	if (m_routingBtn) { m_routingBtn->setVisible(showMini); }
 	if (m_expandedTitle) { m_expandedTitle->setVisible(!showMini); }
+
+	if (m_midiHudBtn)
+	{
+		const QSignalBlocker b(m_midiHudBtn);
+		m_midiHudBtn->setChecked(m_midiHudExpanded);
+		m_midiHudBtn->setText(m_midiHudExpanded ? tr("▶ MIDI") : tr("◀ MIDI"));
+	}
 
 	if (m_flowBtn)
 	{

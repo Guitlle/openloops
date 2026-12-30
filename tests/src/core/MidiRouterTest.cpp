@@ -17,6 +17,7 @@
 #include <QDomDocument>
 #include <QHash>
 #include <QSet>
+#include <QPixmap>
 #include <QSignalSpy>
 #include <QThread>
 #include <QtTest>
@@ -30,10 +31,12 @@
 #include "InstrumentTrack.h"
 #include "MidiClient.h"
 #include "MidiController.h"
+#include "MidiControllerHud.h"
 #include "MidiEvent.h"
 #include "MidiPort.h"
 #include "MidiRouter.h"
 #include "Note.h"
+#include "PatternStore.h"
 #include "Piano.h"
 #include "PluginFactory.h"
 #include "SessionTelemetryWidget.h"
@@ -735,6 +738,120 @@ private slots:
 		router->setMidiClockOutEnabled(false);
 		router->setVelocityCurve(MidiVelocityCurve::Linear);
 		router->detachClient();
+		song->clearProject();
+	}
+
+	void testTrackSteppingProgramChangePresetsAndHud()
+	{
+		auto* song = Engine::getSong();
+		auto* ps = Engine::patternStore();
+		QVERIFY(song && ps);
+		song->clearProject();
+
+		auto* synthA = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(synthA != nullptr);
+		synthA->setName(QStringLiteral("WaveForge Lead"));
+		synthA->loadInstrument(QStringLiteral("waveforge"));
+
+		auto* synthB = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, song));
+		QVERIFY(synthB != nullptr);
+		synthB->setName(QStringLiteral("Pinned Bass"));
+		synthB->loadInstrument(QStringLiteral("tripleoscillator"));
+		synthB->midiPort()->setInputChannel(5); // Explicitly pinned to Ch 5
+
+		auto* patDrums = dynamic_cast<InstrumentTrack*>(Track::create(Track::Type::Instrument, ps));
+		QVERIFY(patDrums != nullptr);
+		patDrums->setName(QStringLiteral("Pattern Kit"));
+		patDrums->loadInstrument(QStringLiteral("drumrack"));
+
+		MockSequencedMidiClient mock;
+		const QString oxygenPort = QStringLiteral("20:0 Oxygen 49:Oxygen 49 MIDI 1");
+		mock.setPorts({oxygenPort});
+
+		auto* router = MidiRouter::instance();
+		router->setAutoAssignEnabled(true);
+		router->setStandardCcMappingEnabled(true);
+		router->setPickupModeEnabled(true);
+		router->attachClient(&mock);
+		router->setFocusedTrack(synthA);
+
+		// 1. Unified Song -> Pattern Track </> stepping (CC 15 = Next, CC 14 = Prev)
+		QCOMPARE(router->trackContainerLabel(synthA), QStringLiteral("Song"));
+		QCOMPARE(router->trackContainerLabel(patDrums), QStringLiteral("Pattern"));
+		mock.emitExternalEvent(oxygenPort, MidiControlChange, 0, 15, 127); // Track >
+		QCoreApplication::processEvents();
+		QCOMPARE(router->focusedTrack(), synthB);
+
+		mock.emitExternalEvent(oxygenPort, MidiControlChange, 0, 15, 127); // Track > into PatternStore!
+		QCoreApplication::processEvents();
+		QCOMPARE(router->focusedTrack(), patDrums);
+
+		mock.emitExternalEvent(oxygenPort, MidiControlChange, 0, 15, 127); // Track > wraps back to Song!
+		QCoreApplication::processEvents();
+		QCOMPARE(router->focusedTrack(), synthA);
+
+		mock.emitExternalEvent(oxygenPort, MidiControlChange, 0, 14, 127); // Track < wraps to PatternStore!
+		QCoreApplication::processEvents();
+		QCOMPARE(router->focusedTrack(), patDrums);
+		router->setFocusedTrack(synthA);
+
+		// 2. Generic Rule 1: Explicit channel pinning (Ch 5 -> synthB regardless of focus)
+		int bassNotes = 0;
+		connect(synthB, &InstrumentTrack::midiNoteOn, this, [&bassNotes](const Note&) { ++bassNotes; });
+		mock.emitExternalEvent(oxygenPort, MidiNoteOn, 4, 48, 100); // 0-indexed ch 4 == Ch 5
+		QCOMPARE(bassNotes, 1);
+		mock.emitExternalEvent(oxygenPort, MidiNoteOff, 4, 48, 0);
+
+		// 3. Universal .xpf Preset Switching via MIDI Program Change (0xC0) on WaveForge
+		const auto presets = router->availablePresetsForTrack(synthA);
+		if (!presets.isEmpty())
+		{
+			QSignalSpy presetSpy(router, &MidiRouter::presetChanged);
+			mock.emitExternalEvent(oxygenPort, MidiProgramChange, 0, 2, 0); // Program 2 -> 3rd preset
+			QCoreApplication::processEvents();
+			QVERIFY(!presetSpy.isEmpty());
+			QCOMPARE(router->currentPresetIndex(synthA), 2 % presets.size());
+			QVERIFY(!router->currentPresetName(synthA).isEmpty());
+		}
+
+		// 4. Docked right-side Tabbed MIDI HUD renders cleanly with multi-device tabs & draggable controls
+		const QString padPort = QStringLiteral("24:0 Akai MPD218:MPD218 MIDI 1");
+		mock.setPorts({oxygenPort, padPort});
+		router->refreshDevices();
+
+		const auto snaps = router->standardControlSnapshots(synthA);
+		QCOMPARE(snaps.size(), 8);
+		QVERIFY(router->setStandardControlValueNorm(synthA, 7, 0.72f));
+
+		MidiControllerHud hud;
+		QVERIFY(!hud.isExpanded());
+		hud.setExpanded(true);
+		QVERIFY(hud.isExpanded());
+		hud.resize(276, 680);
+		// Trigger a soft-takeover pickup state on CC 74 (Macro 1) and live activity badge
+		mock.emitExternalEvent(oxygenPort, MidiControlChange, 0, 74, 24);
+		mock.emitExternalEvent(oxygenPort, MidiControlChange, 0, 71, 96);
+		mock.emitExternalEvent(oxygenPort, MidiNoteOn, 0, 60, 108);
+		QCoreApplication::processEvents();
+		hud.refreshNow();
+		QCoreApplication::processEvents();
+		QCOMPARE(hud.deviceTabCount(), 2);
+
+		const QPixmap hudShot = hud.grab();
+		QVERIFY(!hudShot.isNull() && hudShot.width() == 276);
+
+		// Switch to Tab 2 (MPD218 Pads -> auto-resolves to DrumRack)
+		hud.selectDeviceTab(1);
+		QCoreApplication::processEvents();
+		const QPixmap hudShot2 = hud.grab();
+		QVERIFY(!hudShot2.isNull() && hudShot2.width() == 276);
+
+		hud.toggleExpanded();
+		QVERIFY(!hud.isExpanded());
+
+		router->detachClient();
+		ps->removeTrack(patDrums);
+		delete patDrums;
 		song->clearProject();
 	}
 };

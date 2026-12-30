@@ -65,10 +65,12 @@ public:
 	QWidget* miniStrip() const noexcept;
 
 	void setFlowRibbonState(bool expanded, bool pinned);
+	void setMidiHudState(bool expanded);
 
 signals:
 	void expandedChanged(bool expanded);
 	void flowToggleRequested();
+	void midiHudToggleRequested();
 
 private slots:
 	void onAddChannelClicked();
@@ -82,6 +84,7 @@ private:
 	bool m_undocked = false;
 	bool m_flowExpanded = false;
 	bool m_flowPinned = false;
+	bool m_midiHudExpanded = false;
 	int m_expandedHeight = 272;
 
 	QPointer<MixerView> m_mixerView;
@@ -94,6 +97,7 @@ private:
 	QPushButton* m_addChannelBtn = nullptr;
 	QPushButton* m_routingBtn = nullptr;
 	QPushButton* m_undockBtn = nullptr;
+	QPushButton* m_midiHudBtn = nullptr;
 	QPushButton* m_flowBtn = nullptr;
 	QPushButton* m_toggleBtn = nullptr;
 

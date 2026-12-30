@@ -182,6 +182,7 @@ public:
 
 	class MixerPanel* mixerPanel() const { return m_mixerPanel; }
 	class FlowRibbonPanel* flowRibbonPanel() const { return m_flowRibbonPanel; }
+	class MidiControllerHud* midiHudPanel() const { return m_midiHudPanel; }
 
 signals:
 	void detachAllSubWindows(bool detached);
@@ -326,6 +327,7 @@ private:
 	class MixerPanel* m_mixerPanel = nullptr;
 	QPushButton* m_flowRibbonBtn = nullptr;
 	class FlowRibbonPanel* m_flowRibbonPanel = nullptr;
+	class MidiControllerHud* m_midiHudPanel = nullptr;
 	QPushButton* m_windowOverviewBtn = nullptr;
 	WorkspaceLayout m_activeLayout = WorkspaceLayout::Free;
 	std::array<QPushButton*, 4> m_layoutButtons{};

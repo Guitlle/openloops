@@ -63,6 +63,7 @@ signals:
 	void pdcClicked();
 	void recordClicked();
 	void midiSettingsClicked();
+	void midiHudToggleRequested();
 
 private:
 	void updatePeakButton(float linearPeak);

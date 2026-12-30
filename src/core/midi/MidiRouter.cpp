@@ -29,6 +29,8 @@
 #include <cstring>
 
 #include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutexLocker>
@@ -862,6 +864,292 @@ InstrumentTrack* MidiRouter::ensureFallbackFocusedTrack()
 	return fallback;
 }
 
+QVector<InstrumentTrack*> MidiRouter::allInstrumentTracks() const
+{
+	QVector<InstrumentTrack*> list;
+	if (auto* song = Engine::getSong())
+	{
+		for (Track* t : song->tracks())
+		{
+			if (auto* inst = dynamic_cast<InstrumentTrack*>(t))
+			{
+				list.push_back(inst);
+			}
+		}
+	}
+	if (auto* ps = Engine::patternStore())
+	{
+		for (Track* t : ps->tracks())
+		{
+			if (auto* inst = dynamic_cast<InstrumentTrack*>(t))
+			{
+				list.push_back(inst);
+			}
+		}
+	}
+	return list;
+}
+
+InstrumentTrack* MidiRouter::stepFocusedTrack(int delta)
+{
+	const QVector<InstrumentTrack*> tracks = allInstrumentTracks();
+	if (tracks.isEmpty())
+	{
+		return nullptr;
+	}
+	InstrumentTrack* cur = focusedTrack();
+	int idx = tracks.indexOf(cur);
+	if (idx < 0)
+	{
+		idx = 0;
+	}
+	else if (delta != 0)
+	{
+		const int n = tracks.size();
+		idx = ((idx + delta) % n + n) % n;
+	}
+	InstrumentTrack* next = tracks[idx];
+	setFocusedTrack(next);
+	return next;
+}
+
+QString MidiRouter::trackContainerLabel(const InstrumentTrack* track) const
+{
+	if (!track)
+	{
+		return QString();
+	}
+	if (auto* ps = Engine::patternStore())
+	{
+		for (Track* t : ps->tracks())
+		{
+			if (t == track)
+			{
+				return QStringLiteral("Pattern");
+			}
+		}
+	}
+	return QStringLiteral("Song");
+}
+
+InstrumentTrack* MidiRouter::findTrackPinnedToChannel(int channel) const
+{
+	const int targetCh = channel + 1; // MidiPort inputChannelModel is 1..16 (0 = All/Omni)
+	if (targetCh < 1 || targetCh > 16)
+	{
+		return nullptr;
+	}
+	for (InstrumentTrack* inst : allInstrumentTracks())
+	{
+		if (auto* port = inst->midiPort(); port && port->m_inputChannelModel.value() == targetCh)
+		{
+			return inst;
+		}
+	}
+	return nullptr;
+}
+
+QVector<MidiRouter::PresetEntry> MidiRouter::availablePresetsForTrack(const InstrumentTrack* track) const
+{
+	QVector<PresetEntry> out;
+	if (!track || !track->instrument() || !track->instrument()->descriptor())
+	{
+		return out;
+	}
+	const QString pluginId = QString::fromUtf8(track->instrument()->descriptor()->name);
+	const QString pluginDisplay = QString::fromUtf8(track->instrument()->descriptor()->displayName);
+	if (pluginId.isEmpty() || pluginId.compare(QStringLiteral("sf2player"), Qt::CaseInsensitive) == 0)
+	{
+		return out;
+	}
+
+	auto* cfg = ConfigManager::inst();
+	if (!cfg) { return out; }
+
+	QStringList roots;
+	roots << cfg->factoryPresetsDir() << cfg->userPresetsDir();
+	QSet<QString> seenPaths;
+
+	for (const QString& rootPath : roots)
+	{
+		QDir rootDir(rootPath);
+		if (!rootDir.exists()) { continue; }
+		const QStringList subdirs = rootDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+		for (const QString& sub : subdirs)
+		{
+			if (sub.compare(pluginId, Qt::CaseInsensitive) != 0
+				&& sub.compare(pluginDisplay, Qt::CaseInsensitive) != 0)
+			{
+				continue;
+			}
+			QDir pDir(rootDir.filePath(sub));
+			const QFileInfoList files = pDir.entryInfoList(
+				QStringList{QStringLiteral("*.xpf")},
+				QDir::Files | QDir::Readable,
+				QDir::Name | QDir::IgnoreCase);
+			for (const QFileInfo& fi : files)
+			{
+				const QString canon = fi.absoluteFilePath();
+				if (seenPaths.contains(canon)) { continue; }
+				seenPaths.insert(canon);
+				out.push_back({fi.completeBaseName(), canon});
+			}
+		}
+	}
+	return out;
+}
+
+bool MidiRouter::loadPresetByProgram(InstrumentTrack* track, int program)
+{
+	if (!track) { return false; }
+	const QVector<PresetEntry> presets = availablePresetsForTrack(track);
+	if (presets.isEmpty()) { return false; }
+
+	const int count = presets.size();
+	const int idx = ((program % count) + count) % count;
+	const PresetEntry& chosen = presets[idx];
+	if (!track->loadPresetFile(chosen.path, /*preserveTrackName=*/true))
+	{
+		return false;
+	}
+
+	if (!m_trackPresetState.contains(track))
+	{
+		connect(track, &QObject::destroyed, this, [this, track]() {
+			m_trackPresetState.remove(track);
+		});
+	}
+	m_trackPresetState.insert(track, qMakePair(idx, chosen.name));
+	emit presetChanged(track, chosen.name, idx, count);
+	return true;
+}
+
+bool MidiRouter::stepPreset(InstrumentTrack* track, int delta)
+{
+	if (!track) { return false; }
+	const QVector<PresetEntry> presets = availablePresetsForTrack(track);
+	if (presets.isEmpty()) { return false; }
+	const int cur = currentPresetIndex(track);
+	const int next = (cur < 0) ? (delta >= 0 ? 0 : presets.size() - 1) : (cur + delta);
+	return loadPresetByProgram(track, next);
+}
+
+QString MidiRouter::currentPresetName(const InstrumentTrack* track) const
+{
+	auto it = m_trackPresetState.constFind(track);
+	return (it != m_trackPresetState.constEnd()) ? it.value().second : QString();
+}
+
+int MidiRouter::currentPresetIndex(const InstrumentTrack* track) const
+{
+	auto it = m_trackPresetState.constFind(track);
+	return (it != m_trackPresetState.constEnd()) ? it.value().first : -1;
+}
+
+QVector<MidiControlSnapshot> MidiRouter::standardControlSnapshots(InstrumentTrack* track) const
+{
+	QVector<MidiControlSnapshot> out;
+	if (!track) { return out; }
+
+	Instrument* inst = track->instrument();
+	const bool pickup = m_pickupModeEnabled.load(std::memory_order_relaxed);
+	constexpr float kCatchTol = 0.045f;
+
+	auto addCtrl = [&](const QString& fallbackName, int cc, AutomatableModel* m, float overrideLo = 0.0f, float overrideHi = 0.0f, bool useOverride = false) {
+		MidiControlSnapshot snap;
+		snap.cc = cc;
+		snap.label = fallbackName;
+		if (m)
+		{
+			snap.bound = true;
+			const QString dn = m->displayName().trimmed();
+			if (!dn.isEmpty() && dn.length() <= 16)
+			{
+				snap.label = dn;
+			}
+			const float lo = useOverride ? overrideLo : m->minValue<float>();
+			const float hi = useOverride ? overrideHi : m->maxValue<float>();
+			const float span = std::max(1e-6f, hi - lo);
+			snap.valueNorm = std::clamp((m->value<float>() - lo) / span, 0.0f, 1.0f);
+			if (pickup)
+			{
+				auto it = m_pickupLastNorm.constFind(m);
+				if (it != m_pickupLastNorm.constEnd() && std::abs(it.value() - snap.valueNorm) > kCatchTol)
+				{
+					snap.hasPickupGhost = true;
+					snap.pickupGhostNorm = std::clamp(it.value(), 0.0f, 1.0f);
+				}
+			}
+		}
+		out.push_back(snap);
+	};
+
+	addCtrl(QStringLiteral("Vol"), 7, track->volumeModel(), 0.0f, 100.0f, true);
+	addCtrl(QStringLiteral("Pan"), 10, track->panningModel());
+	addCtrl(QStringLiteral("Macro 1"), 74, findChildModelByNames(inst, {"macro_0", "cutoff", "Cutoff", "Filter Cutoff"}));
+	addCtrl(QStringLiteral("Macro 2"), 71, findChildModelByNames(inst, {"macro_1", "resonance", "Resonance", "Filter Resonance"}));
+	addCtrl(QStringLiteral("Macro 3"), 73, findChildModelByNames(inst, {"macro_2", "attack", "Attack"}));
+	addCtrl(QStringLiteral("Macro 4"), 72, findChildModelByNames(inst, {"macro_3", "release", "Release"}));
+	addCtrl(QStringLiteral("Reverb"), 91, findChildModelByNames(inst, {"reverbLevel", "Reverb level"}));
+	addCtrl(QStringLiteral("Chorus"), 93, findChildModelByNames(inst, {"chorusLevel", "Chorus level"}));
+	return out;
+}
+
+bool MidiRouter::setStandardControlValueNorm(InstrumentTrack* track, int cc, float norm)
+{
+	if (!track) { return false; }
+	const float clamped = std::clamp(norm, 0.0f, 1.0f);
+	Instrument* inst = track->instrument();
+
+	AutomatableModel* m = nullptr;
+	float lo = 0.0f;
+	float hi = 1.0f;
+	bool useOverride = false;
+
+	switch (cc)
+	{
+		case 7:
+			m = track->volumeModel();
+			lo = 0.0f;
+			hi = 100.0f;
+			useOverride = true;
+			break;
+		case 10:
+			m = track->panningModel();
+			break;
+		case 74:
+			m = findChildModelByNames(inst, {"macro_0", "cutoff", "Cutoff", "Filter Cutoff"});
+			break;
+		case 71:
+			m = findChildModelByNames(inst, {"macro_1", "resonance", "Resonance", "Filter Resonance"});
+			break;
+		case 73:
+			m = findChildModelByNames(inst, {"macro_2", "attack", "Attack"});
+			break;
+		case 72:
+			m = findChildModelByNames(inst, {"macro_3", "release", "Release"});
+			break;
+		case 91:
+			m = findChildModelByNames(inst, {"reverbLevel", "Reverb level"});
+			break;
+		case 93:
+			m = findChildModelByNames(inst, {"chorusLevel", "Chorus level"});
+			break;
+		default:
+			return false;
+	}
+
+	if (!m) { return false; }
+	if (!useOverride)
+	{
+		lo = m->minValue<float>();
+		hi = m->maxValue<float>();
+	}
+	m->setValue(lo + clamped * (hi - lo));
+	m_pickupLastNorm.remove(m); // Direct UI/touch drag clears any stale hardware pickup offset
+	return true;
+}
+
 InstrumentTrack* MidiRouter::findDrumRackTrack() const
 {
 	{
@@ -1379,6 +1667,15 @@ InstrumentTrack* MidiRouter::resolveTargetTrack(const QString& portName, int cha
 	const MidiDeviceTargetMode mode = deviceTargetMode(portName);
 	const bool smart = isSmartChannelRoutingEnabled();
 
+	// Rule 1: Any track explicitly pinned to this MIDI channel (Ch 1..16) routes directly
+	if (mode == MidiDeviceTargetMode::Auto)
+	{
+		if (auto* pinned = findTrackPinnedToChannel(channel))
+		{
+			return pinned;
+		}
+	}
+
 	if (mode == MidiDeviceTargetMode::DrumRack
 		|| (mode == MidiDeviceTargetMode::Auto && smart && isLikelyPadController(portName)))
 	{
@@ -1419,7 +1716,7 @@ bool MidiRouter::handleTransportEvent(const MidiEvent& event)
 		return false;
 	}
 
-	enum class TransportCmd { None, PlayToggle, Stop, RecordToggle, Rewind, FastForward, LoopToggle };
+	enum class TransportCmd { None, PlayToggle, Stop, RecordToggle, Rewind, FastForward, LoopToggle, TrackPrev, TrackNext };
 	TransportCmd cmd = TransportCmd::None;
 
 	if (event.type() == MidiStart || event.type() == MidiContinue)
@@ -1434,9 +1731,19 @@ bool MidiRouter::handleTransportEvent(const MidiEvent& event)
 	{
 		const int cc = event.controllerNumber();
 		const int val = event.controllerValue();
-		// Trigger on button press (val >= 64); swallow release (val < 64) for transport CCs
+		// Trigger on button press (val >= 64); swallow release (val < 64) for transport/track CCs
 		switch (cc)
 		{
+		case 14:  // Oxygen 49 Track < (standard mode)
+		case 110: // Oxygen 49 / DAW Track < (DirectLink)
+			if (val >= 64) { cmd = TransportCmd::TrackPrev; }
+			else { return true; }
+			break;
+		case 15:  // Oxygen 49 Track > (standard mode)
+		case 111: // Oxygen 49 / DAW Track > (DirectLink)
+			if (val >= 64) { cmd = TransportCmd::TrackNext; }
+			else { return true; }
+			break;
 		case 113: // Loop (Oxygen 49 / standard DAW transport)
 			if (val >= 64) { cmd = TransportCmd::LoopToggle; }
 			else { return true; }
@@ -1471,9 +1778,15 @@ bool MidiRouter::handleTransportEvent(const MidiEvent& event)
 		return false;
 	}
 
-	QMetaObject::invokeMethod(song, [song, cmd]() {
+	QMetaObject::invokeMethod(song, [this, song, cmd]() {
 		switch (cmd)
 		{
+		case TransportCmd::TrackPrev:
+			stepFocusedTrack(-1);
+			break;
+		case TransportCmd::TrackNext:
+			stepFocusedTrack(+1);
+			break;
 		case TransportCmd::PlayToggle:
 			if (song->isPlaying())
 			{
@@ -1728,6 +2041,26 @@ void MidiRouter::processInEvent(const MidiEvent& event, const TimePos& time, f_c
 		if (curve != MidiVelocityCurve::Linear)
 		{
 			filteredEvent.setVelocity(applyVelocityCurve(filteredEvent.velocity(), curve));
+		}
+	}
+
+	// MIDI Program Change (0xC0, e.g. Oxygen 49 PGM -/+) -> switch .xpf presets for WaveForge & other native synths
+	// (Sf2Player handles Program Change natively for General MIDI SoundFont patches.)
+	if (filteredEvent.type() == MidiProgramChange)
+	{
+		const bool isSf2 = target->instrument() && target->instrument()->descriptor()
+			&& QString::fromUtf8(target->instrument()->descriptor()->name).compare(QStringLiteral("sf2player"), Qt::CaseInsensitive) == 0;
+		if (!isSf2)
+		{
+			const int prog = std::clamp<int>(filteredEvent.program(), 0, MidiProgramCount - 1);
+			QPointer<InstrumentTrack> safeTarget(target);
+			QMetaObject::invokeMethod(this, [this, safeTarget, prog]() {
+				if (InstrumentTrack* tr = safeTarget.data())
+				{
+					loadPresetByProgram(tr, prog);
+				}
+			}, Qt::QueuedConnection);
+			return;
 		}
 	}
 

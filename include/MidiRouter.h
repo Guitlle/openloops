@@ -100,6 +100,16 @@ struct LMMS_EXPORT MidiActivitySnapshot
 	int data2 = 0;
 };
 
+struct LMMS_EXPORT MidiControlSnapshot
+{
+	QString label;
+	int cc = 0;
+	float valueNorm = 0.0f;
+	bool bound = false;
+	bool hasPickupGhost = false;
+	float pickupGhostNorm = 0.0f;
+};
+
 class LMMS_EXPORT MidiRouter : public QObject, public MidiEventProcessor
 {
 	Q_OBJECT
@@ -156,9 +166,29 @@ public:
 	void setFocusedTrack(InstrumentTrack* track);
 	void clearFocusedTrack(InstrumentTrack* track);
 	InstrumentTrack* ensureFallbackFocusedTrack();
+	QVector<InstrumentTrack*> allInstrumentTracks() const;
+	InstrumentTrack* stepFocusedTrack(int delta);
+	QString trackContainerLabel(const InstrumentTrack* track) const;
+	InstrumentTrack* findTrackPinnedToChannel(int channel) const;
 	InstrumentTrack* findDrumRackTrack() const;
 	InstrumentTrack* findSecondaryChannelTrack() const;
 	void panicAllNotes();
+
+	// Universal .xpf preset switching via MIDI Program Change (0xC0) & HUD
+	struct PresetEntry
+	{
+		QString name;
+		QString path;
+	};
+	QVector<PresetEntry> availablePresetsForTrack(const InstrumentTrack* track) const;
+	bool loadPresetByProgram(InstrumentTrack* track, int program);
+	bool stepPreset(InstrumentTrack* track, int delta);
+	QString currentPresetName(const InstrumentTrack* track) const;
+	int currentPresetIndex(const InstrumentTrack* track) const;
+
+	// Live 8-control snapshot (with Pickup Mode ghost position) for the MIDI Controller HUD
+	QVector<MidiControlSnapshot> standardControlSnapshots(InstrumentTrack* track) const;
+	bool setStandardControlValueNorm(InstrumentTrack* track, int cc, float norm);
 
 	QVector<MidiDeviceInfo> devices() const;
 	int connectedExternalDeviceCount() const;
@@ -183,6 +213,7 @@ public slots:
 
 signals:
 	void focusedTrackChanged(lmms::InstrumentTrack* track);
+	void presetChanged(lmms::InstrumentTrack* track, const QString& presetName, int index, int total);
 	void devicesChanged();
 	void settingsChanged();
 	void deviceHotPlugged(const QString& displayName, bool connected);
@@ -222,6 +253,8 @@ private:
 
 	// Main-thread pickup latch map (model -> last normalized CC seen)
 	QHash<const AutomatableModel*, float> m_pickupLastNorm;
+	// Main-thread last loaded preset per track (track -> {index, displayName})
+	QHash<const InstrumentTrack*, QPair<int, QString>> m_trackPresetState;
 
 	mutable QMutex m_devicesMutex;
 	bool m_autoAssignEnabled = true;

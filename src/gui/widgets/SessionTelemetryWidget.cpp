@@ -18,6 +18,7 @@
 #include "Engine.h"
 #include "InstrumentTrack.h"
 #include "MidiClient.h"
+#include "MidiControllerHud.h"
 #include "MidiDummy.h"
 #include "MidiRouter.h"
 #include "Mixer.h"
@@ -98,8 +99,12 @@ SessionTelemetryWidget::SessionTelemetryWidget(QWidget* parent)
 	m_midiBtn->setCursor(Qt::PointingHandCursor);
 	m_midiBtn->setFixedHeight(22);
 	m_midiBtn->setMinimumWidth(68);
-	m_midiBtn->setToolTip(tr("MIDI devices & activity monitor (click for quick routing menu)"));
-	connect(m_midiBtn, &QPushButton::clicked, this, &SessionTelemetryWidget::openMidiQuickMenu);
+	m_midiBtn->setToolTip(tr("MIDI devices & activity monitor (click to toggle MIDI HUD, right-click for quick routing menu)"));
+	m_midiBtn->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(m_midiBtn, &QPushButton::clicked, this, &SessionTelemetryWidget::midiHudToggleRequested);
+	connect(m_midiBtn, &QWidget::customContextMenuRequested, this, [this](const QPoint&) {
+		openMidiQuickMenu();
+	});
 	layout->addWidget(m_midiBtn);
 
 	updatePeakButton(0.0f);
@@ -462,6 +467,10 @@ void SessionTelemetryWidget::openMidiQuickMenu()
 
 	QMenu menu(this);
 	auto* focused = router->focusedTrack();
+	QAction* hudAct = menu.addAction(tr("Toggle MIDI Side HUD (Ctrl+Shift+M)"));
+	connect(hudAct, &QAction::triggered, this, &SessionTelemetryWidget::midiHudToggleRequested);
+	menu.addSeparator();
+
 	QAction* targetAct = menu.addAction(
 		tr("Ch 1 / Focus: %1").arg(focused ? focused->name() : tr("None")));
 	targetAct->setEnabled(false);
