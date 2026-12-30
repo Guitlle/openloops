@@ -359,6 +359,7 @@ void MidiRouter::detachClient()
 	m_clockWasPlaying = false;
 	m_clockPulseAccum = 0.0;
 	m_pickupLastNorm.clear();
+	m_pickupDestroyedWired.clear();
 
 	m_activitySeq.store(0, std::memory_order_relaxed);
 	m_activityTimeMs.store(0, std::memory_order_relaxed);
@@ -939,14 +940,22 @@ InstrumentTrack* MidiRouter::findTrackPinnedToChannel(int channel) const
 	{
 		return nullptr;
 	}
-	for (InstrumentTrack* inst : allInstrumentTracks())
-	{
-		if (auto* port = inst->midiPort(); port && port->m_inputChannelModel.value() == targetCh)
+	auto scanContainer = [targetCh](TrackContainer* container) -> InstrumentTrack* {
+		if (!container) { return nullptr; }
+		for (Track* t : container->tracks())
 		{
-			return inst;
+			if (auto* inst = dynamic_cast<InstrumentTrack*>(t))
+			{
+				if (auto* port = inst->midiPort(); port && port->m_inputChannelModel.value() == targetCh)
+				{
+					return inst;
+				}
+			}
 		}
-	}
-	return nullptr;
+		return nullptr;
+	};
+	if (auto* hit = scanContainer(Engine::getSong())) { return hit; }
+	return scanContainer(Engine::patternStore());
 }
 
 QVector<MidiRouter::PresetEntry> MidiRouter::availablePresetsForTrack(const InstrumentTrack* track) const
@@ -1876,10 +1885,12 @@ void MidiRouter::handleStandardCcForTrack(InstrumentTrack* target, int cc, int v
 				const float prevNorm = it.value();
 				crossed = ((prevNorm - curNorm) * (tgtNorm - curNorm) <= 0.0f);
 			}
-			else
+			if (!m_pickupDestroyedWired.contains(m))
 			{
+				m_pickupDestroyedWired.insert(m);
 				connect(m, &QObject::destroyed, this, [this, m]() {
 					m_pickupLastNorm.remove(m);
+					m_pickupDestroyedWired.remove(m);
 				});
 			}
 			m_pickupLastNorm.insert(m, tgtNorm);
@@ -2044,13 +2055,20 @@ void MidiRouter::processInEvent(const MidiEvent& event, const TimePos& time, f_c
 		}
 	}
 
-	// MIDI Program Change (0xC0, e.g. Oxygen 49 PGM -/+) -> switch .xpf presets for WaveForge & other native synths
-	// (Sf2Player handles Program Change natively for General MIDI SoundFont patches.)
+	// MIDI Program Change (0xC0, e.g. Oxygen 49 PGM -/+) -> switch .xpf presets for native LMMS synths (e.g. WaveForge).
+	// Pass through natively to SF2, CLAP, VST3, LV2, and DrumRack plugins (zero-alloc check on MIDI thread).
 	if (filteredEvent.type() == MidiProgramChange)
 	{
-		const bool isSf2 = target->instrument() && target->instrument()->descriptor()
-			&& QString::fromUtf8(target->instrument()->descriptor()->name).compare(QStringLiteral("sf2player"), Qt::CaseInsensitive) == 0;
-		if (!isSf2)
+		const char* pluginName = (target->instrument() && target->instrument()->descriptor())
+			? target->instrument()->descriptor()->name
+			: nullptr;
+		const bool passThroughNative = !pluginName
+			|| qstricmp(pluginName, "sf2player") == 0
+			|| qstricmp(pluginName, "clapinstrument") == 0
+			|| qstricmp(pluginName, "vst3instrument") == 0
+			|| qstricmp(pluginName, "lv2instrument") == 0
+			|| qstricmp(pluginName, "drumrack") == 0;
+		if (!passThroughNative)
 		{
 			const int prog = std::clamp<int>(filteredEvent.program(), 0, MidiProgramCount - 1);
 			QPointer<InstrumentTrack> safeTarget(target);

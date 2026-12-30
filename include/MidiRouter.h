@@ -253,6 +253,7 @@ private:
 
 	// Main-thread pickup latch map (model -> last normalized CC seen)
 	QHash<const AutomatableModel*, float> m_pickupLastNorm;
+	QSet<const AutomatableModel*> m_pickupDestroyedWired;
 	// Main-thread last loaded preset per track (track -> {index, displayName})
 	QHash<const InstrumentTrack*, QPair<int, QString>> m_trackPresetState;
 

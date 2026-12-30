@@ -90,6 +90,7 @@ private:
 
 	void rebuildDeviceTabs();
 	void rebuildPresetCombo(InstrumentTrack* track);
+	bool isCurrentTabPinnedToDrumRack() const;
 	InstrumentTrack* resolveDisplayTrack() const;
 	void syncControlsForCurrentTab();
 
@@ -138,6 +139,7 @@ private:
 	QPushButton* m_settingsBtn = nullptr;
 
 	QPointer<InstrumentTrack> m_lastTrack;
+	QString m_lastPluginId;
 	uint64_t m_lastActivitySeq = 0;
 };
 

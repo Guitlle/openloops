@@ -846,8 +846,25 @@ private slots:
 		const QPixmap hudShot2 = hud.grab();
 		QVERIFY(!hudShot2.isNull() && hudShot2.width() == 276);
 
+		// Regression: repeated UI drag + hardware CC pickup cycles & instrument swap on same track
+		hud.selectDeviceTab(0);
+		QVERIFY(router->setStandardControlValueNorm(synthA, 74, 0.5f));
+		mock.emitExternalEvent(oxygenPort, MidiControlChange, 0, 74, 12);
+		QCoreApplication::processEvents();
+		synthA->loadInstrument(QStringLiteral("drumrack")); // swap instrument on same track
+		hud.refreshNow();
+		QCoreApplication::processEvents();
+
 		hud.toggleExpanded();
 		QVERIFY(!hud.isExpanded());
+
+		// Regression: direct show() emits expandedChanged(true) so MixerPanel button stays synced
+		QSignalSpy expSpy(&hud, &MidiControllerHud::expandedChanged);
+		hud.show();
+		QCoreApplication::processEvents();
+		QVERIFY(hud.isExpanded());
+		QCOMPARE(expSpy.count(), 1);
+		hud.setExpanded(false);
 
 		router->detachClient();
 		ps->removeTrack(patDrums);

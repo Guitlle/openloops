@@ -664,11 +664,16 @@ QString MidiControllerHud::selectedDeviceKey() const
 void MidiControllerHud::showEvent(QShowEvent* event)
 {
 	QFrame::showEvent(event);
+	const bool wasExpanded = m_expanded;
 	m_expanded = true;
 	refreshNow();
 	if (m_refreshTimer && !m_refreshTimer->isActive())
 	{
 		m_refreshTimer->start();
+	}
+	if (!wasExpanded)
+	{
+		emit expandedChanged(true);
 	}
 }
 
@@ -746,10 +751,10 @@ void MidiControllerHud::rebuildDeviceTabs()
 	m_deviceTabs->setCurrentIndex(restoreIdx);
 }
 
-InstrumentTrack* MidiControllerHud::resolveDisplayTrack() const
+bool MidiControllerHud::isCurrentTabPinnedToDrumRack() const
 {
 	auto* router = MidiRouter::instance();
-	if (!router) { return nullptr; }
+	if (!router) { return false; }
 
 	const int idx = m_deviceTabs ? m_deviceTabs->currentIndex() : -1;
 	if (idx >= 0 && idx < m_tabEntries.size() && m_tabEntries[idx].isHardware)
@@ -758,10 +763,22 @@ InstrumentTrack* MidiControllerHud::resolveDisplayTrack() const
 		if (mode == MidiDeviceTargetMode::DrumRack
 			|| (mode == MidiDeviceTargetMode::Auto && m_tabEntries[idx].isLikelyPad))
 		{
-			if (auto* dr = router->findDrumRackTrack())
-			{
-				return dr;
-			}
+			return router->findDrumRackTrack() != nullptr;
+		}
+	}
+	return false;
+}
+
+InstrumentTrack* MidiControllerHud::resolveDisplayTrack() const
+{
+	auto* router = MidiRouter::instance();
+	if (!router) { return nullptr; }
+
+	if (isCurrentTabPinnedToDrumRack())
+	{
+		if (auto* dr = router->findDrumRackTrack())
+		{
+			return dr;
 		}
 	}
 
@@ -834,10 +851,24 @@ void MidiControllerHud::syncControlsForCurrentTab()
 		}
 	}
 
+	const bool pinnedToDrums = isCurrentTabPinnedToDrumRack();
+	m_trackPrevBtn->setEnabled(!pinnedToDrums);
+	m_trackNextBtn->setEnabled(!pinnedToDrums);
+	m_trackPrevBtn->setToolTip(pinnedToDrums
+		? tr("Pinned to DrumRack — switch Routing to Focus to step tracks")
+		: tr("Previous Instrument Track (Song -> Pattern) [CC 14 / 110]"));
+	m_trackNextBtn->setToolTip(pinnedToDrums
+		? tr("Pinned to DrumRack — switch Routing to Focus to step tracks")
+		: tr("Next Instrument Track (Song -> Pattern) [CC 15 / 111]"));
+
 	InstrumentTrack* trk = resolveDisplayTrack();
-	if (trk != m_lastTrack)
+	const QString pluginId = (trk && trk->instrument() && trk->instrument()->descriptor())
+		? QString::fromLatin1(trk->instrument()->descriptor()->name)
+		: QString();
+	if (trk != m_lastTrack || pluginId != m_lastPluginId)
 	{
 		m_lastTrack = trk;
+		m_lastPluginId = pluginId;
 		rebuildPresetCombo(trk);
 	}
 	else if (trk && m_presetSection->isVisible())
