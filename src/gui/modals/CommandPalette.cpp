@@ -595,10 +595,18 @@ void CommandPalette::rebuildDefaultItems()
 		items.push_back({
 			QStringLiteral("session.metronome"),
 			tr("Toggle Metronome"),
-			tr("Enable or disable the metronome click"),
+			tr("Enable or disable the unified metronome click (Song & Loop Deck)"),
 			QStringLiteral("SESSION"),
 			QString(),
 			[mw]() { mw->toggleMetronome(); }
+		});
+		items.push_back({
+			QStringLiteral("session.tuner"),
+			tr("Chromatic Tuner"),
+			tr("Open or hide the live Chromatic Tuner"),
+			QStringLiteral("SESSION"),
+			QStringLiteral("Ctrl+Shift+U"),
+			[mw]() { mw->toggleChromaticTuner(); }
 		});
 		items.push_back({QStringLiteral("session.save"), tr("Save Project"), tr("Save current project"), QStringLiteral("SESSION"), QStringLiteral("Ctrl+S"), [mw]() { mw->saveProject(); }});
 		items.push_back({QStringLiteral("session.new"), tr("New Project"), tr("Create a new empty project"), QStringLiteral("SESSION"), QStringLiteral("Ctrl+N"), [mw]() { mw->createNewProject(); }});

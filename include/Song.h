@@ -339,6 +339,7 @@ public:
 	const std::string& syncKey() const noexcept { return m_vstSyncController.sharedMemoryKey(); }
 
 	Metronome& metronome() { return m_metronome; }
+	void setMetronomeActive(bool active);
 	ProjectScriptStore* scriptStore() { return &m_scriptStore; }
 	const ProjectScriptStore* scriptStore() const { return &m_scriptStore; }
 
@@ -579,6 +580,7 @@ signals:
 	void queuedPatternChanged(int patternIndex);
 	void lastTouchedModelChanged(lmms::AutomatableModel* model);
 	void automationRecordModeChanged(int mode);
+	void metronomeChanged(bool active);
 } ;
 
 

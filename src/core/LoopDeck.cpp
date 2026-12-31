@@ -305,16 +305,34 @@ double LoopDeckEngine::tempoBpm() const noexcept
 	return m_lastBpm.load(std::memory_order_relaxed);
 }
 
+void LoopDeckEngine::syncMetronomeFromSong(bool enabled)
+{
+	const bool prev = m_metronomeEnabled.exchange(enabled, std::memory_order_release);
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		refreshActiveFlagLocked();
+	}
+	if (prev != enabled)
+	{
+		emit metronomeChanged(enabled);
+	}
+}
+
 void LoopDeckEngine::setMetronomeEnabled(bool enabled)
 {
 	const bool prev = m_metronomeEnabled.exchange(enabled, std::memory_order_release);
-	if (enabled && !m_running.load(std::memory_order_relaxed))
+	const bool songPlaying = Engine::getSong() && Engine::getSong()->isPlaying();
+	if (enabled && !songPlaying && !m_running.load(std::memory_order_relaxed))
 	{
 		m_running.store(true, std::memory_order_release);
 	}
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		refreshActiveFlagLocked();
+	}
+	if (auto* song = Engine::getSong(); song && song->metronome().active() != enabled)
+	{
+		song->setMetronomeActive(enabled);
 	}
 	if (prev != enabled)
 	{
@@ -575,6 +593,10 @@ void LoopDeckEngine::clearDeckStateOnly()
 		m_flowPreviewSnap = FlowSnapshot{};
 		refreshActiveFlagLocked();
 		refreshMidiInterestLocked();
+	}
+	if (auto* s = Engine::getSong(); s && s->metronome().active())
+	{
+		s->setMetronomeActive(false);
 	}
 	if (InstrumentTrack* tr = oldFlowTrack.data())
 	{

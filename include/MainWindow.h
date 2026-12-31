@@ -226,6 +226,7 @@ public slots:
 	void openDocsTopic(const QString& topic = QString());
 	void toggleFullscreen();
 	void toggleMetronome();
+	void toggleChromaticTuner();
 
 	void updatePlayPauseIcons();
 
@@ -314,6 +315,8 @@ private:
 	QMenu * m_viewMenu;
 
 	ToolButton * m_metronomeToggle;
+	ToolButton * m_tunerToggle = nullptr;
+	class ChromaticTunerDialog* m_tunerDialog = nullptr;
 	QPointer<GrooveDesignerDialog> m_grooveDesignerDialog;
 	QPointer<TonnetzDialog> m_tonnetzDialog;
 	QPointer<AudioToolsDialog> m_audioToolsDialog;

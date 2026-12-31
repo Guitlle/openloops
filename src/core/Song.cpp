@@ -1187,6 +1187,20 @@ void Song::finishAutomationRecordingSession()
 	m_autoRecSession->clearMainThreadState();
 }
 
+void Song::setMetronomeActive(bool active)
+{
+	const bool prev = m_metronome.active();
+	m_metronome.setActive(active);
+	if (auto* ae = Engine::audioEngine(); ae && ae->loopDeck())
+	{
+		ae->loopDeck()->syncMetronomeFromSong(active);
+	}
+	if (prev != active)
+	{
+		emit metronomeChanged(active);
+	}
+}
+
 void Song::processMetronome(size_t bufferOffset)
 {
 	const auto currentPlayMode = playMode();

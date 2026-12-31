@@ -98,6 +98,7 @@ SET(LMMS_SRCS
 
 	gui/modals/AboutDialog.cpp
 	gui/modals/AudioToolsDialog.cpp
+	gui/modals/ChromaticTunerDialog.cpp
 	gui/modals/CommandPalette.cpp
 	gui/modals/ContentManagerDialog.cpp
 	gui/modals/ColorChooser.cpp

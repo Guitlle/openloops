@@ -888,11 +888,10 @@ void LoopDeckEngine::processAudioBlockRT(const SampleFrame* liveInput, f_cnt_t f
 		}
 	}
 
-	// Built-in Loop Deck Metronome click (bypasses Wash / Tape Stop; suppressed if Song metronome is already clicking)
-	const bool songMetronomeAudible = Engine::getSong()
-		&& Engine::getSong()->isPlaying()
-		&& Engine::getSong()->metronome().active();
-	if (mixer && m_metronomeEnabled.load(std::memory_order_relaxed) && !songMetronomeAudible)
+	// Unified Metronome click: Song::processMetronome owns clicks whenever Song/Pattern/MidiClip
+	// transport is playing; LoopDeck synthesizes the click only while Song transport is stopped.
+	const bool songIsPlaying = Engine::getSong() && Engine::getSong()->isPlaying();
+	if (mixer && m_metronomeEnabled.load(std::memory_order_relaxed) && !songIsPlaying)
 	{
 		float* outL = m_rtMixScratch->group(0).buffer(0);
 		float* outR = m_rtMixScratch->group(0).buffer(1);

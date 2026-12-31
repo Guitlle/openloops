@@ -28,10 +28,12 @@
 
 #include "AudioEngine.h"
 #include "AudioRecorder.h"
+#include "ChromaticTunerDialog.h"
 #include "CommandPalette.h"
 #include "ConfigManager.h"
 #include "Engine.h"
 #include "FlowRibbonPanel.h"
+#include "LoopDeck.h"
 #include "MainWindow.h"
 #include "Mixer.h"
 #include "MixerPanel.h"
@@ -612,6 +614,56 @@ private slots:
 		panel->setExpanded(false);
 		flow->setExpanded(false);
 		QVERIFY(panel->miniStrip()->isVisible());
+	}
+
+	void testUnifiedMetronomeAndGlobalChromaticTuner()
+	{
+		auto* song = Engine::getSong();
+		auto* ld = Engine::audioEngine() ? Engine::audioEngine()->loopDeck() : nullptr;
+		QVERIFY(song && ld);
+
+		// 1. Unified Metronome bidirectional sync between Song and LoopDeckEngine
+		song->setMetronomeActive(false);
+		QVERIFY(!song->metronome().active());
+		QVERIFY(!ld->isMetronomeEnabled());
+
+		QSignalSpy songMetroSpy(song, &Song::metronomeChanged);
+		QSignalSpy ldMetroSpy(ld, &LoopDeckEngine::metronomeChanged);
+
+		song->setMetronomeActive(true);
+		QVERIFY(song->metronome().active());
+		QVERIFY(ld->isMetronomeEnabled());
+		QCOMPARE(songMetroSpy.count(), 1);
+		QCOMPARE(ldMetroSpy.count(), 1);
+
+		ld->setMetronomeEnabled(false);
+		QVERIFY(!song->metronome().active());
+		QVERIFY(!ld->isMetronomeEnabled());
+		QCOMPARE(songMetroSpy.count(), 2);
+		QCOMPARE(ldMetroSpy.count(), 2);
+
+		// 2. Global ChromaticTunerDialog calibration & rendering
+		ChromaticTunerDialog tuner;
+		tuner.show();
+		QCoreApplication::processEvents();
+
+		TunerReading a440;
+		a440.valid = true;
+		a440.frequencyHz = 440.0f;
+		a440.cents = 0.0f;
+		a440.noteName = QStringLiteral("A4");
+		tuner.applyPitchReading(a440, 0.4f);
+		QCOMPARE(tuner.lastDisplayedNote(), QStringLiteral("A4"));
+		QVERIFY(std::abs(tuner.lastDisplayedCents()) < 0.5);
+
+		tuner.setReferenceHz(432.0);
+		tuner.applyPitchReading(a440, 0.4f);
+		QCOMPARE(tuner.lastDisplayedNote(), QStringLiteral("A4"));
+		QVERIFY(tuner.lastDisplayedCents() > 30.0 && tuner.lastDisplayedCents() < 34.0);
+
+		const QPixmap shot = tuner.grab();
+		QVERIFY(!shot.isNull() && shot.width() >= 330);
+		tuner.hide();
 	}
 };
 

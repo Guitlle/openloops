@@ -52,6 +52,7 @@
 #include "Engine.h"
 #include "ExportProjectDialog.h"
 #include "FileBrowser.h"
+#include "ChromaticTunerDialog.h"
 #include "FileDialog.h"
 #include "Metronome.h"
 #include "FlowRibbonPanel.h"
@@ -498,11 +499,18 @@ void MainWindow::finalize()
 
 	m_metronomeToggle = new ToolButton(
 				embed::getIconPixmap( "metronome" ),
-				tr( "Metronome" ),
+				tr( "Metronome (Unified Song & Loop Deck Click)" ),
 				this, SLOT(onToggleMetronome()),
 							m_toolBar );
 	m_metronomeToggle->setCheckable(true);
 	m_metronomeToggle->setChecked(Engine::getSong()->metronome().active());
+	connect(Engine::getSong(), &Song::metronomeChanged, this, [this](bool active) {
+		if (m_metronomeToggle && m_metronomeToggle->isChecked() != active)
+		{
+			const QSignalBlocker b(m_metronomeToggle);
+			m_metronomeToggle->setChecked(active);
+		}
+	});
 
 	m_toolBarLayout->setColumnMinimumWidth( 0, 5 );
 	m_toolBarLayout->addWidget( project_new, 0, 1 );
@@ -539,12 +547,21 @@ void MainWindow::finalize()
 		tr("Show/hide project notes") + " (Ctrl+7)", this, SLOT(toggleProjectNotesWin()), m_toolBar);
 	project_notes_window->setShortcut(keySequence(Qt::CTRL, Qt::Key_7));
 
+	m_tunerToggle = new ToolButton(
+		embed::getIconPixmap("microtuner"),
+		tr("Chromatic Tuner (Ctrl+Shift+U)"),
+		this, SLOT(toggleChromaticTuner()), m_toolBar);
+	m_tunerToggle->setCheckable(true);
+	auto* tunerShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+U")), this);
+	connect(tunerShortcut, &QShortcut::activated, this, &MainWindow::toggleChromaticTuner);
+
 	m_toolBarLayout->addWidget( song_editor_window, 1, 1 );
 	m_toolBarLayout->addWidget( pattern_editor_window, 1, 2 );
 	m_toolBarLayout->addWidget( piano_roll_window, 1, 3 );
 	m_toolBarLayout->addWidget( automation_editor_window, 1, 4 );
 	m_toolBarLayout->addWidget( mixer_window, 1, 5 );
 	m_toolBarLayout->addWidget( project_notes_window, 1, 6 );
+	m_toolBarLayout->addWidget( m_tunerToggle, 1, 7 );
 
 	// Quick-access OpenLoops Studio buttons on the top toolbar (compact so nothing clips at 1280/1366px)
 	const QString quickBtnStyle = QStringLiteral(
@@ -557,10 +574,11 @@ void MainWindow::finalize()
 
 	// Compact Tools dropdown folding Groove / Audio Rec / Plugins / Scripts while keeping all shortcuts active
 	auto* toolsQuickBtn = new QPushButton(tr("Tools ▾"), m_toolBar);
-	toolsQuickBtn->setToolTip(tr("Studio Tools (Groove Designer, Audio Recorder, Plugin Manager, Scripts)"));
+	toolsQuickBtn->setToolTip(tr("Studio Tools (Chromatic Tuner, Groove Designer, Audio Recorder, Plugin Manager, Scripts)"));
 	toolsQuickBtn->setStyleSheet(quickBtnStyle);
 	toolsQuickBtn->setFixedHeight(26);
 	auto* toolsQuickMenu = new QMenu(toolsQuickBtn);
+	toolsQuickMenu->addAction(tr("Chromatic Tuner...\tCtrl+Shift+U"), this, &MainWindow::toggleChromaticTuner);
 	toolsQuickMenu->addAction(tr("Rhythm & Groove Designer...\tCtrl+Shift+G"), this, &MainWindow::showGrooveDesigner);
 	toolsQuickMenu->addAction(tr("Tonnetz Explorer (Live Ambient)...\tCtrl+Shift+T"), this, &MainWindow::showTonnetzExplorer);
 	toolsQuickMenu->addAction(tr("Live Audio Recorder & Clips...\tCtrl+Shift+R"), this, [this]() { showAudioTools(nullptr); });
@@ -1709,6 +1727,10 @@ void MainWindow::updateViewMenu()
 				      if (m_midiHudPanel) { m_midiHudPanel->toggleExpanded(); }
 			      }
 		);
+	m_viewMenu->addAction(embed::getIconPixmap("microtuner"),
+			      tr("Chromatic Tuner") + "\tCtrl+Shift+U",
+			      this, SLOT(toggleChromaticTuner())
+		);
 	m_viewMenu->addAction(embed::getIconPixmap("help"),
 			      tr("Documentation") + "\tF1",
 			      this, SLOT(toggleDocsPanel())
@@ -1824,19 +1846,48 @@ void MainWindow::updateConfig( QAction * _who )
 
 void MainWindow::onToggleMetronome()
 {
-	Engine::getSong()->metronome().setActive(m_metronomeToggle->isChecked());
+	if (auto* s = Engine::getSong())
+	{
+		s->setMetronomeActive(m_metronomeToggle->isChecked());
+	}
 }
 
 void MainWindow::toggleMetronome()
 {
-	if (m_metronomeToggle)
+	if (auto* s = Engine::getSong())
 	{
-		m_metronomeToggle->setChecked(!m_metronomeToggle->isChecked());
-		onToggleMetronome();
+		s->setMetronomeActive(!s->metronome().active());
 	}
-	else if (auto* s = Engine::getSong())
+}
+
+void MainWindow::toggleChromaticTuner()
+{
+	if (!m_tunerDialog)
 	{
-		s->metronome().setActive(!s->metronome().active());
+		m_tunerDialog = new ChromaticTunerDialog(this);
+		connect(m_tunerDialog, &QDialog::finished, this, [this](int) {
+			if (m_tunerToggle)
+			{
+				const QSignalBlocker b(m_tunerToggle);
+				m_tunerToggle->setChecked(false);
+			}
+		});
+	}
+	const bool showNow = !m_tunerDialog->isVisible();
+	if (showNow)
+	{
+		m_tunerDialog->show();
+		m_tunerDialog->raise();
+		m_tunerDialog->activateWindow();
+	}
+	else
+	{
+		m_tunerDialog->hide();
+	}
+	if (m_tunerToggle)
+	{
+		const QSignalBlocker b(m_tunerToggle);
+		m_tunerToggle->setChecked(showNow);
 	}
 }
 

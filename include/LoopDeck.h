@@ -352,6 +352,7 @@ public:
 	double tempoBpm() const noexcept;
 
 	void setMetronomeEnabled(bool enabled);
+	void syncMetronomeFromSong(bool enabled);
 	bool isMetronomeEnabled() const noexcept { return m_metronomeEnabled.load(std::memory_order_relaxed); }
 	void setMetronomeGain(float gain);
 	float metronomeGain() const noexcept { return m_metronomeGain.load(std::memory_order_relaxed); }

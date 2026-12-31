@@ -206,7 +206,7 @@ LoopDeckView::LoopDeckView(LoopDeckEngine* engine, QWidget* parent)
 	m_metronomeBtn = new QPushButton(tr("Click"), topBar);
 	m_metronomeBtn->setCheckable(true);
 	m_metronomeBtn->setContextMenuPolicy(Qt::CustomContextMenu);
-	m_metronomeBtn->setToolTip(tr("Toggle built-in Loop Deck metronome click (right-click for click volume)"));
+	m_metronomeBtn->setToolTip(tr("Toggle unified Metronome click (synced with main toolbar; right-click for click volume)"));
 	connect(m_metronomeBtn, &QPushButton::toggled, this, [this](bool on) {
 		if (m_updatingUi || !m_engine) { return; }
 		m_engine->setMetronomeEnabled(on);
